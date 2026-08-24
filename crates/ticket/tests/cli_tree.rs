@@ -381,6 +381,7 @@ fn list_parses_with_all_flags() {
         release,
         open,
         closed,
+        all,
         limit,
     } = &cli.command
     else {
@@ -391,12 +392,19 @@ fn list_parses_with_all_flags() {
     assert_eq!(*release, Some(2));
     assert!(open);
     assert!(!closed);
+    assert!(!all);
     assert_eq!(*limit, Some(10));
 
     assert!(matches!(
         parse(&["list", "--closed"]).command,
         Commands::List { closed: true, .. }
     ));
+    assert!(matches!(
+        parse(&["list", "--all"]).command,
+        Commands::List { all: true, .. }
+    ));
+    // `--open` and `--closed` conflict (clap exit 2 at the binary level).
+    assert!(Cli::try_parse_from(["ticket", "list", "--open", "--closed"]).is_err());
 }
 
 #[test]

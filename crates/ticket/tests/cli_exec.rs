@@ -4,7 +4,8 @@
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::contains;
-use ticket::consts::{MD_FMT_VERSION, STORAGE_SCHEMA_VERSION};
+use ticket::consts::STORAGE_SCHEMA_VERSION;
+use ticket::render::MD_FMT_VERSION;
 
 fn ticket() -> Command {
     Command::cargo_bin("ticket").expect("cargo builds the ticket binary")
@@ -89,8 +90,11 @@ fn version_markdown_contains_all_three_versions() {
 fn version_json_envelope_is_exact() {
     // Envelope key order is fixed by the struct; the `data` payload goes
     // through `serde_json::Value`, whose map is alphabetical — both stable.
+    // The markdown-format key is `md_fmt` — SPEC §6's contract-governance
+    // spelling (TCK-0009's pick over TCK-0001's provisional
+    // `markdown_format`).
     let expected = format!(
-        "{{\"ok\":true,\"data\":{{\"markdown_format\":{md},\"storage_schema\":{schema},\"version\":\"{semver}\"}}}}\n",
+        "{{\"ok\":true,\"data\":{{\"md_fmt\":{md},\"storage_schema\":{schema},\"version\":\"{semver}\"}}}}\n",
         semver = env!("CARGO_PKG_VERSION"),
         schema = STORAGE_SCHEMA_VERSION,
         md = MD_FMT_VERSION,
@@ -106,27 +110,28 @@ fn version_json_envelope_is_exact() {
 
 #[test]
 fn stub_command_errors_on_stderr_with_exit_1() {
+    // `serve` is the stub example since `list` went live (TCK-0009).
     ticket()
-        .arg("list")
+        .arg("serve")
         .assert()
         .code(1)
         .stdout("")
         .stderr(contains(
-            "error: not-implemented: this command lands in TCK-0009",
+            "error: not-implemented: this command lands in TCK-0019",
         ));
 }
 
 #[test]
 fn stub_command_json_envelope_is_exact_with_exit_1() {
     ticket()
-        .arg("list")
+        .arg("serve")
         .arg("--json")
         .assert()
         .code(1)
         .stdout(concat!(
             "{\"ok\":false,\"error\":{\"code\":\"not-implemented\",",
-            "\"message\":\"not-implemented: this command lands in TCK-0009\",",
-            "\"details\":{\"ticket\":\"TCK-0009\"}}}\n"
+            "\"message\":\"not-implemented: this command lands in TCK-0019\",",
+            "\"details\":{\"ticket\":\"TCK-0019\"}}}\n"
         ))
         .stderr("");
 }

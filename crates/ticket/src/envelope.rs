@@ -121,11 +121,23 @@ pub fn emit(out: &Output, json: bool) {
 }
 
 /// Emit a failure: the JSON envelope on **stdout** (`--json` — agents parse
-/// one stream) or `error: …` on **stderr** (markdown mode).
+/// one stream) or `error: …` on **stderr** (markdown mode). Write errors
+/// are ignored on purpose, symmetric with [`emit`]: `println!`/`eprintln!`
+/// panic on `EPIPE` (a consumer closing the pipe early), and the error
+/// path must not turn a closed pipe into exit 101 — partial output (or
+/// none) with the command's own exit code is the correct behavior
+/// (TCK-0004 verifier finding 1, owed fix landed with TCK-0009).
 pub fn emit_error(err: &TicketError, json: bool) {
+    use std::io::Write;
     if json {
-        println!("{}", error_json(err));
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        let _ = writeln!(lock, "{}", error_json(err));
+        let _ = lock.flush();
     } else {
-        eprintln!("error: {err}");
+        let stderr = std::io::stderr();
+        let mut lock = stderr.lock();
+        let _ = writeln!(lock, "error: {err}");
+        let _ = lock.flush();
     }
 }

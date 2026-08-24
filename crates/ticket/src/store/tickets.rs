@@ -80,11 +80,19 @@ pub struct TicketLinks {
 }
 
 /// Open-item counts for one ticket's `show` (comments TCK-0013, questions
-/// TCK-0015; the count queries exist now so `show` never churns).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// TCK-0015; the count queries exist now so `show` never churns). The open
+/// ids ride along so the markdown counts line can name them
+/// (`open questions: 2 (q-000045, q-000049)`) without a second round-trip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TicketCounts {
     pub open_comments: i64,
     pub open_questions: i64,
+    /// Ids of the open questions, id-ascending (rendered inline when
+    /// `open_questions > 0`).
+    pub open_question_ids: Vec<String>,
+    /// Ids of the open, non-deleted comments (JSON payload only — the
+    /// markdown counts line carries a bare comment count).
+    pub open_comment_ids: Vec<String>,
 }
 
 /// Soft-delete visibility for [`Store::list_tickets`]. The default excludes
@@ -125,6 +133,14 @@ pub struct PurgeReport {
     pub questions: usize,
     pub suggestions: usize,
     pub links: usize,
+}
+
+/// One `ticket list` row: the ticket plus its total link count (blocks +
+/// derived blocked-by + related) for the `Rel` column (TCK-0009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTicket {
+    pub ticket: Ticket,
+    pub links: i64,
 }
 
 /// Which markdown body a content write targets (`desc`/`spec` commands,
@@ -381,23 +397,37 @@ impl Store {
     }
 
     /// Open-item counts for `show`: open comments (ignoring soft-deleted
-    /// ones) and open questions.
+    /// ones) and open questions, with their ids (id-ascending).
     pub fn ticket_counts(&self, id: &str) -> Result<TicketCounts, TicketError> {
         let conn = &self.conn;
-        let open_comments = conn.query_row(
+        let open_comments: i64 = conn.query_row(
             "SELECT COUNT(*) FROM comments WHERE ticket = ?1 AND status = 'open' \
              AND deleted_at IS NULL",
             params![id],
             |row| row.get(0),
         )?;
-        let open_questions = conn.query_row(
+        let open_questions: i64 = conn.query_row(
             "SELECT COUNT(*) FROM questions WHERE ticket = ?1 AND status = 'open'",
             params![id],
             |row| row.get(0),
         )?;
+        let ids = |sql: &str| -> Result<Vec<String>, TicketError> {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt
+                .query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        };
         Ok(TicketCounts {
             open_comments,
             open_questions,
+            open_question_ids: ids(
+                "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' ORDER BY id",
+            )?,
+            open_comment_ids: ids(
+                "SELECT id FROM comments WHERE ticket = ?1 AND status = 'open' \
+                 AND deleted_at IS NULL ORDER BY id",
+            )?,
         })
     }
 
@@ -408,31 +438,8 @@ impl Store {
         const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
+        let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
-        let mut clauses: Vec<String> = Vec::new();
-        let mut values: Vec<SqlValue> = Vec::new();
-
-        if !filter.statuses.is_empty() {
-            clauses.push(in_clause("status", &filter.statuses, &mut values));
-        }
-        if !filter.themes.is_empty() {
-            clauses.push(in_clause("theme", &filter.themes, &mut values));
-        }
-        if let Some(release) = filter.release {
-            values.push(SqlValue::from(release));
-            clauses.push(format!("release = ?{}", values.len()));
-        }
-        if filter.open_only {
-            clauses.push("status IN ('idea','backlog','todo','doing')".to_string());
-        }
-        if filter.closed_only {
-            clauses.push("status IN ('done','canceled')".to_string());
-        }
-        match filter.deleted {
-            DeletedFilter::Exclude => clauses.push("deleted_at IS NULL".to_string()),
-            DeletedFilter::Only => clauses.push("deleted_at IS NOT NULL".to_string()),
-            DeletedFilter::Include => {}
-        }
         if !clauses.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
@@ -449,6 +456,65 @@ impl Store {
             .query_map(rusqlite::params_from_iter(values.iter()), map_ticket)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(tickets)
+    }
+
+    /// [`Store::list_tickets`] plus each row's total link count (blocks +
+    /// derived blocked-by + related) — the `Rel` column of `ticket list`.
+    /// The counts are scalar subqueries over the same filtered set: one
+    /// query, no per-row round-trips.
+    pub fn list_tickets_with_counts(
+        &self,
+        filter: &TicketFilter,
+    ) -> Result<Vec<ListedTicket>, TicketError> {
+        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, created_at, \
+             modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+             deleted_at";
+        let (clauses, mut values) = filter_clauses(filter);
+        let mut sql = format!(
+            "SELECT {TICKET_COLUMNS}, \
+             (SELECT COUNT(*) FROM blocks WHERE blocker = tickets.id) \
+             + (SELECT COUNT(*) FROM blocks WHERE blocked = tickets.id) \
+             + (SELECT COUNT(*) FROM related WHERE a = tickets.id OR b = tickets.id) \
+             AS rel_count FROM tickets"
+        );
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY num");
+        if let Some(limit) = filter.limit {
+            values.push(SqlValue::from(limit as i64));
+            sql.push_str(&format!(" LIMIT ?{}", values.len()));
+        }
+
+        let conn = &self.conn;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok(ListedTicket {
+                    ticket: map_ticket(row)?,
+                    links: row.get("rel_count")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// How many tickets match `filter` **ignoring `filter.limit`** — the
+    /// total behind `ticket list`'s truncation hint (`…(50 of 137 …)`).
+    pub fn count_tickets(&self, filter: &TicketFilter) -> Result<usize, TicketError> {
+        let (clauses, values) = filter_clauses(filter);
+        let mut sql = String::from("SELECT COUNT(*) FROM tickets");
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        let count: i64 =
+            self.conn
+                .query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
+                    row.get(0)
+                })?;
+        Ok(count as usize)
     }
 }
 
@@ -729,6 +795,37 @@ pub fn invalid_status(status: &str) -> TicketError {
 }
 
 // --- filter SQL helpers ------------------------------------------------------
+
+/// The shared WHERE-clause builder for [`Store::list_tickets`],
+/// [`Store::list_tickets_with_counts`], and [`Store::count_tickets`]:
+/// `(clauses, values)` with positional placeholders aligned to `values`
+/// (all fields AND together; empty vecs mean "no filter").
+fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut values: Vec<SqlValue> = Vec::new();
+    if !filter.statuses.is_empty() {
+        clauses.push(in_clause("status", &filter.statuses, &mut values));
+    }
+    if !filter.themes.is_empty() {
+        clauses.push(in_clause("theme", &filter.themes, &mut values));
+    }
+    if let Some(release) = filter.release {
+        values.push(SqlValue::from(release));
+        clauses.push(format!("release = ?{}", values.len()));
+    }
+    if filter.open_only {
+        clauses.push("status IN ('idea','backlog','todo','doing')".to_string());
+    }
+    if filter.closed_only {
+        clauses.push("status IN ('done','canceled')".to_string());
+    }
+    match filter.deleted {
+        DeletedFilter::Exclude => clauses.push("deleted_at IS NULL".to_string()),
+        DeletedFilter::Only => clauses.push("deleted_at IS NOT NULL".to_string()),
+        DeletedFilter::Include => {}
+    }
+    (clauses, values)
+}
 
 /// `<column> IN (?n, ?n+1, …)` with the values pushed onto `values` in
 /// order (positional placeholders stay aligned with the parameter vec).

@@ -116,9 +116,10 @@ pub enum Commands {
         command: TaskCommand,
     },
 
-    /// List tickets, filtered by status, theme, release, or open/closed
+    /// List tickets (default scope: open statuses, not deleted)
     List {
-        /// Filter by status (repeatable: idea|backlog|todo|doing|done|canceled)
+        /// Filter by status (repeatable, AND across uses): a status name
+        /// (idea|backlog|todo|doing|done|canceled) or a group word (open|closed)
         #[arg(long, value_name = "STATUS")]
         status: Vec<String>,
         /// Filter by theme slug (repeatable)
@@ -127,13 +128,16 @@ pub enum Commands {
         /// Filter by target application release
         #[arg(long, value_name = "N")]
         release: Option<u32>,
-        /// Only open tickets (idea, backlog, todo, doing)
+        /// Only open tickets (idea, backlog, todo, doing) — the default scope
         #[arg(long, conflicts_with = "closed")]
         open: bool,
         /// Only closed tickets (done, canceled)
         #[arg(long)]
         closed: bool,
-        /// Maximum number of tickets to print
+        /// Include closed AND soft-deleted tickets (disables both defaults)
+        #[arg(long)]
+        all: bool,
+        /// Maximum number of tickets to print (default: 50; 0 = unlimited)
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
     },

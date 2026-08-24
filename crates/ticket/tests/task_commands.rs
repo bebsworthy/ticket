@@ -116,7 +116,7 @@ fn new_prints_the_id_alone_on_line_1_then_the_full_render() {
     assert_eq!(lines.next(), Some(""));
     assert!(out
         .markdown
-        .contains("# TCK-0001 · Implement the smurf   [TODO]"));
+        .contains("# TCK-0001 · Implement the smurf      [TODO]"));
     // JSON envelope payload carries id + full ticket.
     assert_eq!(out.data["id"], "TCK-0001");
     assert_eq!(out.data["ticket"]["title"], "Implement the smurf");

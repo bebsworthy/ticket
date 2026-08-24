@@ -4,16 +4,19 @@
 //! confirmation), `restore`, the content commands `desc`/`spec`
 //! `[get] / set / append` (markdown bodies over stdin — SPEC §6), and the
 //! link commands `link add|remove <kind> <OTHER-ID>` + `links` (SPEC §4.4).
+//! `ticket list` (TCK-0009) lives here too: it is ticket-domain query
+//! logic over the same [`ResolvedProject`] surface.
 //!
 //! Every handler exists as a `cmd_*` wrapper resolving the real process
 //! environment and a `*_with` core with everything injected (the form tests
-//! drive). Markdown is the provisional render from `ticket::render`
-//! (formalized in TCK-0009); every ticket-field mutation prints the updated
-//! ticket plus `changed: field: old -> new` lines, while content writes
-//! and link mutations print their one-line summary ONLY (the TCK-0006
-//! carve-out, extended to links by TCK-0007 — links never touch the ticket
-//! row, so there is no updated entity to print). Mirror regeneration and
-//! comment re-anchoring are no-op seams until TCK-0010 / TCK-0014.
+//! drive). Markdown follows the frozen output contract from
+//! `ticket::render` (TCK-0009, golden-pinned); every ticket-field mutation
+//! prints the updated ticket plus `changed: field: old -> new` lines,
+//! while content writes and link mutations print their one-line summary
+//! ONLY (the TCK-0006 carve-out, extended to links by TCK-0007 — links
+//! never touch the ticket row, so there is no updated entity to print).
+//! Mirror regeneration and comment re-anchoring are no-op seams until
+//! TCK-0010 / TCK-0014.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +32,8 @@ use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::store::{
-    invalid_link_kind, invalid_status, ContentTarget, LinkEntry, LinkKind, NewTicket, TicketLinks,
-    TicketPatch,
+    invalid_link_kind, invalid_status, ContentTarget, DeletedFilter, LinkEntries, LinkEntry,
+    LinkKind, NewTicket, TicketFilter, TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
@@ -70,7 +73,7 @@ pub fn new_with(
     };
     let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
     mirror::regenerate_ticket(resolved, &ticket.id)?;
-    let links = resolved.store.ticket_links(&ticket.id)?;
+    let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
     Ok(Output::new(
         format!(
@@ -94,7 +97,7 @@ pub fn cmd_show(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// tickets show normally, under a `DELETED` banner.
 pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
     let ticket = require(resolved, id)?;
-    let links = resolved.store.ticket_links(id)?;
+    let links = resolved.store.ticket_link_entries(id)?;
     let counts = resolved.store.ticket_counts(id)?;
     let banner = if ticket.deleted_at.is_some() {
         format!("{}\n\n", render::deleted_banner(&ticket))
@@ -108,6 +111,8 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
             "links": links_json(&links),
             "open_comments": counts.open_comments,
             "open_questions": counts.open_questions,
+            "open_question_ids": counts.open_question_ids,
+            "open_comment_ids": counts.open_comment_ids,
             "deleted": ticket.deleted_at.is_some(),
         }),
     ))
@@ -726,7 +731,152 @@ pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
     ))
 }
 
-// --- shared helpers ------------------------------------------------------------
+// --- list (TCK-0009) ------------------------------------------------------------
+
+/// The `ticket list` flag surface (parsed values, before status-word
+/// resolution). Defaults live in [`list_with`], not clap, so the command
+/// core (and its tests) see one uniform shape.
+#[derive(Debug, Clone, Default)]
+pub struct ListQuery {
+    /// `--status` words (repeatable): a status name or a group word
+    /// `open`/`closed`; repeated uses intersect (AND).
+    pub statuses: Vec<String>,
+    /// `--theme` slugs (repeatable, OR within the flag, AND with the rest).
+    pub themes: Vec<String>,
+    /// `--release N` (exact match).
+    pub release: Option<u32>,
+    /// `--open` (explicit open group — the default scope).
+    pub open: bool,
+    /// `--closed` (explicit closed group).
+    pub closed: bool,
+    /// `--all`: disable BOTH defaults (the open-status scope and the
+    /// tombstone exclusion). Composes with explicit filters.
+    pub all: bool,
+    /// `--limit N` (default 50, 0 = unlimited).
+    pub limit: Option<usize>,
+}
+
+/// `ticket list …` (env wrapper).
+pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketError> {
+    let resolved = resolve(ctx)?;
+    list_with(&resolved, query)
+}
+
+/// The `ticket list` core: filter (default scope = open statuses AND
+/// non-deleted; `--all` disables both), order `num` ASC, `--limit`
+/// (default 50, 0 = unlimited), truncation hint when the limit cut rows.
+/// The table shape is the frozen markdown contract
+/// ([`render::list_table`]); `--json` carries full [`Ticket`] rows.
+pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output, TicketError> {
+    let status_set = resolve_status_set(query)?;
+    let limit = query.limit.unwrap_or(render::LIST_DEFAULT_LIMIT);
+
+    // An explicit-but-empty status intersection (e.g. `--status todo
+    // --closed`) matches nothing; the store's empty `statuses` vec means
+    // "no filter", so short-circuit instead of querying.
+    let (rows, total) = if matches!(&status_set, Some(set) if set.is_empty()) {
+        (Vec::new(), 0usize)
+    } else {
+        let mut filter = TicketFilter {
+            themes: query.themes.clone(),
+            release: query.release.map(i64::from),
+            deleted: if query.all {
+                DeletedFilter::Include
+            } else {
+                DeletedFilter::Exclude
+            },
+            ..TicketFilter::default()
+        };
+        if let Some(set) = &status_set {
+            filter.statuses = set.clone();
+        }
+        filter.limit = (limit != 0).then_some(limit);
+        let rows = resolved.store.list_tickets_with_counts(&filter)?;
+        // The total behind the hint: same filters, no limit.
+        filter.limit = None;
+        let total = resolved.store.count_tickets(&filter)?;
+        (rows, total)
+    };
+
+    Ok(Output::new(
+        render::list_table(&rows, total),
+        json!({
+            "rows": rows.iter().map(|row| json!(&row.ticket)).collect::<Vec<_>>(),
+            "total": total,
+            "shown": rows.len(),
+            "truncated": rows.len() < total,
+            "limit": limit,
+        }),
+    ))
+}
+
+/// Resolve the `--status`/`--open`/`--closed` surface into the concrete
+/// status set, in canonical SPEC §4.1 order. Group words expand (`open` =
+/// the four Open statuses, `closed` = done|canceled); repeated `--status`
+/// uses and flag groups intersect (AND semantics, per the TCK-0009 spec).
+/// Nothing explicit → the default open-group scope, unless `--all` asked
+/// for all six (which is the same as no status clause).
+fn resolve_status_set(query: &ListQuery) -> Result<Option<Vec<String>>, TicketError> {
+    let group = |closed: bool| {
+        TicketStatus::ALL
+            .iter()
+            .filter(|status| status.is_closed() == closed)
+            .map(|status| status.as_str().to_string())
+            .collect::<Vec<String>>()
+    };
+    let mut sets: Vec<Vec<String>> = Vec::new();
+    if query.open {
+        sets.push(group(false));
+    }
+    if query.closed {
+        sets.push(group(true));
+    }
+    for word in &query.statuses {
+        let set = match word.as_str() {
+            "open" => group(false),
+            "closed" => group(true),
+            name => vec![TicketStatus::parse(name)
+                .ok_or_else(|| invalid_list_status(name))?
+                .as_str()
+                .to_string()],
+        };
+        sets.push(set);
+    }
+    if sets.is_empty() {
+        return Ok(Some(if query.all {
+            TicketStatus::ALL
+                .iter()
+                .map(|status| status.as_str().to_string())
+                .collect()
+        } else {
+            group(false)
+        }));
+    }
+    // Intersect (AND), keeping the first set's canonical order.
+    let mut result = sets.remove(0);
+    for set in &sets {
+        result.retain(|status| set.contains(status));
+    }
+    Ok(Some(result))
+}
+
+/// The list-specific invalid-status error: `--status` accepts the six
+/// status names plus the group words `open`/`closed` (deterministic text,
+/// pinned by the filter-matrix test).
+fn invalid_list_status(word: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "invalid status {word:?}: must be one of {}, or one of the group words open|closed",
+            TicketStatus::NAMES
+        ),
+    )
+    .with_details(json!({
+        "status": word,
+        "valid": TicketStatus::NAMES,
+        "groups": ["open", "closed"],
+    }))
+}
 
 /// Fetch a ticket or produce the NotFound error.
 fn require(resolved: &ResolvedProject, id: &str) -> Result<Ticket, TicketError> {
@@ -756,7 +906,7 @@ fn mutation_output(
     old: &Ticket,
     new: &Ticket,
 ) -> Result<Output, TicketError> {
-    let links = resolved.store.ticket_links(&new.id)?;
+    let links = resolved.store.ticket_link_entries(&new.id)?;
     let counts = resolved.store.ticket_counts(&new.id)?;
     let changed = render::changed_entries(old, new);
     let markdown = if changed.is_empty() {
@@ -774,11 +924,17 @@ fn mutation_output(
     ))
 }
 
-fn links_json(links: &TicketLinks) -> Value {
+fn links_json(links: &LinkEntries) -> Value {
+    let ids = |items: &[LinkEntry]| {
+        json!(items
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>())
+    };
     json!({
-        "blocks": links.blocks,
-        "blocked_by": links.blocked_by,
-        "related": links.related,
+        "blocks": ids(&links.blocks),
+        "blocked_by": ids(&links.blocked_by),
+        "related": ids(&links.related),
     })
 }
 

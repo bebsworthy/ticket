@@ -1,0 +1,309 @@
+//! Shared deterministic fixture project for the TCK-0009 golden/contract
+//! tests. One helper, `Fixture::new()`, builds a fully populated project
+//! whose rendered bytes are **stable across runs, processes, and machines**:
+//!
+//! - every timestamp is a fixed string, written *after* the store calls
+//!   (which stamp `now_utc()` first) — the fixture then rewrites the
+//!   `created_at`/`modified_at`/`closed_at`/`deleted_at` columns and
+//!   recomputes the revision through the same `recompute_hashes` helper the
+//!   write path uses (the revision hashes `closed_at`, so fixing that
+//!   column without recomputing would leave hash and state disagreeing);
+//! - all titles/themes/descriptions/specs are constants; no clock, map
+//!   iteration order, or environment value feeds a render;
+//! - comment/question rows are seeded with raw SQL (their CLIs land in
+//!   M2) so the counts line's `ids-in-parens` branch is pinned too.
+//!
+//! Golden files are generated from this fixture (`BLESS=1 cargo test
+//! --test render_golden` rewrites them); they are committed so CI only
+//! byte-compares (CONVENTIONS: goldens under tests/golden/ co-change with
+//! `render::MD_FMT_VERSION`).
+//!
+//! Layout (shortcode `TCK`, themes from the seeded registry):
+//!
+//! | id | title | status | theme | release | notes |
+//! |----|-------|--------|-------|---------|-------|
+//! | TCK-0001 | Rust workspace and CLI scaffold | todo | core | 1 | blocks TCK-0006 |
+//! | TCK-0002 | Init and project registry | doing | cli | 1 | |
+//! | TCK-0003 | Ticket CRUD and lifecycle | doing | storage | 1 | |
+//! | TCK-0004 | Content commands for desc and spec | done | cli | 1 | closed; related TCK-0006 |
+//! | TCK-0005 | Links between tickets | backlog | — | — | no relations at all |
+//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003), open c-000001 (+closed c-000002) |
+//! | TCK-0007 | Search across tickets | todo | search | 2 | soft-deleted (tombstone) |
+
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+
+use rusqlite::params;
+use tempfile::{tempdir, TempDir};
+
+use ticket::hashes::recompute_hashes;
+use ticket::model::TicketStatus;
+use ticket::project::commands::init_with;
+use ticket::project::registry::Registry;
+use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::store::{ContentTarget, LinkKind, NewTicket};
+
+/// A tempdir-backed fixture project (registry + project + home). Keep the
+/// [`TempDir`]s alive for as long as the [`ResolvedProject`] handles.
+pub struct Fixture {
+    _home: TempDir,
+    _registry_dir: TempDir,
+    _project: TempDir,
+    registry_path: PathBuf,
+    project_path: PathBuf,
+}
+
+impl Fixture {
+    /// Build the deterministic fixture project (see the module docs).
+    pub fn new() -> Fixture {
+        let home = tempdir().expect("home tempdir");
+        let registry_dir = tempdir().expect("registry tempdir");
+        let project = tempdir().expect("project tempdir");
+        let registry_path = registry_dir.path().join("projects.toml");
+        let project_path = project.path().to_path_buf();
+        let mut registry = Registry::at(&registry_path).expect("registry create");
+        init_with(
+            "TCK",
+            Some(project_path.to_str().expect("utf8 project path")),
+            None,
+            false,
+            home.path(),
+            &std::env::temp_dir(),
+            &mut registry,
+        )
+        .expect("fixture init");
+
+        let mut fixture = Fixture {
+            _home: home,
+            _registry_dir: registry_dir,
+            _project: project,
+            registry_path,
+            project_path,
+        };
+        fixture.populate();
+        fixture
+    }
+
+    /// A fresh resolved handle (a new SQLite connection) onto the fixture.
+    pub fn resolved(&self) -> ResolvedProject {
+        let registry = Registry::at(&self.registry_path).expect("registry load");
+        resolve_with(None, &self.project_path, &registry).expect("fixture resolve")
+    }
+
+    fn populate(&mut self) {
+        let resolved = self.resolved();
+        let store = &resolved.store;
+
+        // 1. Tickets (ids TCK-0001..0007 in table order).
+        let cases = [
+            (
+                "Rust workspace and CLI scaffold",
+                TicketStatus::Todo,
+                Some("core"),
+                Some(1),
+            ),
+            (
+                "Init and project registry",
+                TicketStatus::Doing,
+                Some("cli"),
+                Some(1),
+            ),
+            (
+                "Ticket CRUD and lifecycle",
+                TicketStatus::Doing,
+                Some("storage"),
+                Some(1),
+            ),
+            (
+                "Content commands for desc and spec",
+                TicketStatus::Done,
+                Some("cli"),
+                Some(1),
+            ),
+            ("Links between tickets", TicketStatus::Backlog, None, None),
+            (
+                "Markdown output contract and list",
+                TicketStatus::Todo,
+                Some("cli"),
+                Some(1),
+            ),
+            (
+                "Search across tickets",
+                TicketStatus::Todo,
+                Some("search"),
+                Some(2),
+            ),
+        ];
+        for (title, status, theme, release) in cases {
+            store
+                .create_ticket(
+                    "TCK",
+                    NewTicket {
+                        title: title.to_string(),
+                        status,
+                        theme: theme.map(str::to_string),
+                        release: release.map(i64::from),
+                    },
+                )
+                .expect("fixture ticket");
+        }
+
+        // 2. Content bodies for the show-full golden (12 spec lines).
+        store
+            .set_ticket_content(
+                "TCK-0006",
+                ContentTarget::Desc,
+                "The agent-facing markdown contract: `task show`, `ticket list`, \
+                 and the shared rendering rules.\n\nStable section order, \
+                 always-visible ID, token-lean tables.\n",
+            )
+            .expect("fixture desc");
+        let spec: String = (1..=12)
+            .map(|line| format!("Plan line {line:02}\n"))
+            .collect();
+        store
+            .set_ticket_content("TCK-0006", ContentTarget::Spec, &spec)
+            .expect("fixture spec");
+
+        // 3. Links: TCK-0006 blocks 0002/0003, is blocked by 0001, related
+        //    to 0004 (stored once, normalized 0004 < 0006).
+        store
+            .link_add("TCK-0006", LinkKind::Blocks, "TCK-0002")
+            .expect("fixture link");
+        store
+            .link_add("TCK-0006", LinkKind::Blocks, "TCK-0003")
+            .expect("fixture link");
+        store
+            .link_add("TCK-0001", LinkKind::Blocks, "TCK-0006")
+            .expect("fixture link");
+        store
+            .link_add("TCK-0004", LinkKind::Related, "TCK-0006")
+            .expect("fixture link");
+
+        // 4. Tombstone.
+        store
+            .soft_delete_ticket("TCK-0007")
+            .expect("fixture delete");
+
+        // 5. Open items on TCK-0006 (comment/question CLIs land in M2;
+        //    raw SQL is the established seeding convention for dependents).
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000001', 'TCK-0006', '2026-08-22T09:00:00Z', 'open', \
+              'Group words or plain values for --status?')",
+            (),
+        )
+        .expect("fixture question");
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000002', 'TCK-0006', '2026-08-22T09:05:00Z', 'open', \
+              'Truncate link titles at 40 chars?')",
+            (),
+        )
+        .expect("fixture question");
+        // Answered: exists, but must not count as open.
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000003', 'TCK-0006', '2026-08-22T09:10:00Z', 'answered', \
+              'Show the spec hash?')",
+            (),
+        )
+        .expect("fixture question");
+        conn.execute(
+            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+             src_text, text, status) VALUES ('c-000001', 'TCK-0006', '2026-08-22T10:00:00Z', \
+             'desc', 'seed', 'L1-C1', 'L2-C1', 'shared rendering rules', \
+             'say 40 chars here, not 30', 'open')",
+            (),
+        )
+        .expect("fixture comment");
+        // Closed: exists, but must not count as open.
+        conn.execute(
+            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+             src_text, text, status) VALUES ('c-000002', 'TCK-0006', '2026-08-22T10:05:00Z', \
+             'spec', 'seed', 'L1-C1', 'L1-C9', 'Plan line', 'resolved', 'closed')",
+            (),
+        )
+        .expect("fixture comment");
+
+        // 6. Fixed timestamps. The store wrote real `now_utc()` values;
+        //    rewrite them with constants so renders are byte-stable. The
+        //    revision hashes `closed_at` (not created/modified/deleted), so
+        //    it is recomputed through the standard helper after the fix —
+        //    the same function the write path uses, never a second hashing
+        //    implementation.
+        let fixes: [(&str, &str, &str, Option<&str>); 7] = [
+            (
+                "TCK-0001",
+                "2026-08-20T09:00:00Z",
+                "2026-08-21T10:30:00Z",
+                None,
+            ),
+            (
+                "TCK-0002",
+                "2026-08-20T09:05:00Z",
+                "2026-08-22T08:00:00Z",
+                None,
+            ),
+            (
+                "TCK-0003",
+                "2026-08-20T09:10:00Z",
+                "2026-08-22T09:00:00Z",
+                None,
+            ),
+            (
+                "TCK-0004",
+                "2026-08-20T09:15:00Z",
+                "2026-08-23T16:00:00Z",
+                Some("2026-08-23T16:00:00Z"),
+            ),
+            (
+                "TCK-0005",
+                "2026-08-20T09:20:00Z",
+                "2026-08-20T09:20:00Z",
+                None,
+            ),
+            (
+                "TCK-0006",
+                "2026-08-21T09:00:00Z",
+                "2026-08-22T09:15:00Z",
+                None,
+            ),
+            (
+                "TCK-0007",
+                "2026-08-21T09:30:00Z",
+                "2026-08-21T09:30:00Z",
+                None,
+            ),
+        ];
+        for (id, created, modified, closed) in fixes {
+            let mut ticket = store.get_ticket(id).expect("fixture re-read").expect("row");
+            ticket.created_at = created.to_string();
+            ticket.modified_at = modified.to_string();
+            ticket.closed_at = closed.map(str::to_string);
+            recompute_hashes(&mut ticket);
+            conn.execute(
+                "UPDATE tickets SET created_at = ?1, modified_at = ?2, closed_at = ?3, \
+                 desc_hash = ?4, spec_hash = ?5, revision = ?6 WHERE id = ?7",
+                params![
+                    ticket.created_at,
+                    ticket.modified_at,
+                    ticket.closed_at,
+                    ticket.desc_hash,
+                    ticket.spec_hash,
+                    ticket.revision,
+                    id
+                ],
+            )
+            .expect("fixture timestamp fix");
+        }
+        // deleted_at is not hashed; `soft_delete_ticket` stamped a real now.
+        conn.execute(
+            "UPDATE tickets SET deleted_at = '2026-08-23T18:00:00Z' WHERE id = 'TCK-0007'",
+            (),
+        )
+        .expect("fixture deleted_at fix");
+    }
+}

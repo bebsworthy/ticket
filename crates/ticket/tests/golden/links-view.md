@@ -1,5 +1,5 @@
-# TCK-0010 · links
+# TCK-0006 · links
 
-blocks:      TCK-0011 (Drift detection between the database and…), TCK-0017 (Mirror auto-import)
-blocked-by:  TCK-0005 (Document hashes and composite ticket rev…)
-related:     TCK-0017 (Mirror auto-import)
+blocks:      TCK-0002 (Init and project registry), TCK-0003 (Ticket CRUD and lifecycle)
+blocked-by:  TCK-0001 (Rust workspace and CLI scaffold)
+related:     TCK-0004 (Content commands for desc and spec)

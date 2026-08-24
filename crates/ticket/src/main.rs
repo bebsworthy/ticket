@@ -11,11 +11,12 @@ use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, SpecCommand, TaskCommand,
     TaskIdCommand,
 };
-use ticket::consts::{MD_FMT_VERSION, STORAGE_SCHEMA_VERSION};
+use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
+use ticket::render::MD_FMT_VERSION;
 use ticket::store::ContentTarget;
-use ticket::task::{cmd_content, cmd_link, cmd_links, ContentOp, LinkAction};
+use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAction, ListQuery};
 
 fn main() -> ExitCode {
     cli::init_tracing();
@@ -37,8 +38,9 @@ fn main() -> ExitCode {
 /// `project list|show|register|unregister` (TCK-0003), `task new|show|
 /// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
-/// commands), `task <ID> link add|remove …` + `links` (TCK-0007), and
-/// `theme list|add|rename|delete` (TCK-0008, the theme registry); every
+/// commands), `task <ID> link add|remove …` + `links` (TCK-0007),
+/// `theme list|add|rename|delete` (TCK-0008, the theme registry), and
+/// `list` (TCK-0009, the frozen markdown table + filters); every
 /// remaining command returns a not-implemented stub naming the ticket that
 /// will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
@@ -57,7 +59,26 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::Serve { .. } => stub("TCK-0019"),
         Commands::Project { command } => ticket::project::commands::cmd_project(command, ctx),
         Commands::Task { command } => run_task(command, ctx),
-        Commands::List { .. } => stub("TCK-0009"),
+        Commands::List {
+            status,
+            theme,
+            release,
+            open,
+            closed,
+            all,
+            limit,
+        } => cmd_list(
+            &ListQuery {
+                statuses: status.clone(),
+                themes: theme.clone(),
+                release: *release,
+                open: *open,
+                closed: *closed,
+                all: *all,
+                limit: *limit,
+            },
+            ctx,
+        ),
         Commands::Search { .. } => stub("TCK-0016"),
         Commands::Similar { .. } => stub("TCK-0030"),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
@@ -146,21 +167,23 @@ fn stub(ticket: &str) -> Result<Output, TicketError> {
 struct VersionData {
     version: &'static str,
     storage_schema: u32,
-    markdown_format: u32,
+    md_fmt: u32,
 }
 
 /// `ticket version`: CLI semver plus the storage schema and markdown-format
-/// versions (constants live in `ticket::consts`).
+/// versions. The JSON key is `md_fmt` — the spelling SPEC §6's contract
+/// governance fixes (`{"md_fmt": 1}`); the markdown line stays human-worded.
+/// The constant lives in `ticket::render` next to the contract it versions.
 fn version_output() -> Output {
     let data = VersionData {
         version: env!("CARGO_PKG_VERSION"),
         storage_schema: STORAGE_SCHEMA_VERSION,
-        markdown_format: MD_FMT_VERSION,
+        md_fmt: MD_FMT_VERSION,
     };
     Output::new(
         format!(
             "ticket {}\nstorage schema: {}\nmarkdown format: {}",
-            data.version, data.storage_schema, data.markdown_format,
+            data.version, data.storage_schema, data.md_fmt,
         ),
         serde_json::to_value(&data).unwrap_or(Value::Null),
     )

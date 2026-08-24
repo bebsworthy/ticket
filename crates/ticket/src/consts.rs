@@ -2,7 +2,11 @@
 //!
 //! Single definition point: later tickets import from here and never
 //! re-declare these values (they appear in `ticket version`, the storage
-//! config, and co-change with the golden files).
+//! config, and co-change with the golden files). The markdown-format
+//! version is the exception: it lives in `render::MD_FMT_VERSION` next to
+//! the contract it versions (moved there by TCK-0009, which froze the
+//! contract — the goldens co-change rule is about the renders, so the
+//! constant sits with them).
 
 /// Storage schema version of `.ticket/` (SPEC §5.1): the `version` field in
 /// `config.toml` and the SQLite migration level. `1` since TCK-0002 (schema
@@ -17,9 +21,3 @@ pub const TICKET_DIR_NAME: &str = ".ticket";
 /// File name of the embedded SQLite database inside [`TICKET_DIR_NAME`]
 /// (SPEC §5.1). WAL sidecar files (`-wal`, `-shm`) land next to it.
 pub const TICKET_DB_FILE: &str = "ticket.db";
-
-/// Version of the CLI's markdown output contract (SPEC §6): agents may parse
-/// markdown output, so its shape must not churn between releases; bumping
-/// this constant signals a breaking change to the contract. `0` until the
-/// contract is formalized in TCK-0009 (golden files co-change with it).
-pub const MD_FMT_VERSION: u32 = 0;

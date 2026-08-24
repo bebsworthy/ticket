@@ -1,70 +1,158 @@
-//! Markdown output contract (stable sections, always-visible ID — SPEC §6).
-//! Formalized (and golden-pinned as a contract) in TCK-0009.
+//! The markdown output contract (SPEC §6, frozen by TCK-0009): stable
+//! section order, always-visible ID, token-lean tables. Agents may parse
+//! this output, so it must not churn between releases — every render here
+//! is pinned byte-for-byte by the golden files under
+//! `crates/ticket/tests/golden/`, generated from the deterministic fixture
+//! project in `tests/common/` (fixed timestamps, no clock reads). Changing
+//! any golden requires bumping [`MD_FMT_VERSION`] in the same change
+//! (enforced by `scripts/check-goldens.sh` from CI and the justfile).
 //!
-//! TCK-0004 ships the **provisional** renders its commands need — the full
-//! ticket view, the `changed:` mutation lines, and the delete tombstone —
-//! simple and deterministic, pinned by provisional golden files under
-//! `crates/ticket/tests/golden/` (renamed/re-pinned when TCK-0009 defines
-//! the versioned contract; `MD_FMT_VERSION` stays 0 until then).
+//! Contract decisions frozen here (logged in the TCK-0009 journal):
+//! - `show` header: `# <ID> · <Title>      [STATUS]` (six spaces before the
+//!   bracket; status uppercased). Absent theme/release render `-` (they are
+//!   fixed segments of the meta line, unlike relations, which are omitted
+//!   entirely when empty).
+//! - Dates in markdown headers are `YYYY-MM-DD` (`modified` adds `HH:MM`);
+//!   full ISO timestamps appear in `--json` only. Mutation feedback lines
+//!   (`changed:`, tombstone, content summary) keep full precision — they
+//!   verify writes, not describe state.
+//! - Relations lines carry the target title inline, truncated to
+//!   [`INLINE_TITLE_WIDTH`] chars with `…` (the TCK-0007 links-view rule,
+//!   now the one contract-wide width). `blocks`/`blocked-by` share one line
+//!   (`·`-separated), `related` gets its own; empty relations are omitted
+//!   entirely (no `related: -`).
+//! - Counts line: question ids appear in parentheses only when the count
+//!   is positive; comments always render a bare count (the frozen sketch
+//!   shows `open comments: 1` with no id list). The revision is the full
+//!   16 hex.
+//! - `## Spec summary` body: `<N> lines · hash <8 hex>` (line count of the
+//!   canonical spec, 8-char prefix of `spec_hash`); the full body travels
+//!   via `ticket task <ID> spec get`.
 
 use crate::model::{Ticket, TicketStatus};
-use crate::store::{ContentTarget, LinkEntries, TicketCounts, TicketLinks};
+use crate::store::{ContentTarget, LinkEntries, ListedTicket, TicketCounts};
 
-/// How many characters of a target's title the `links` view shows inline
-/// before truncating to `…` (TCK-0007 spec shows an ellipsis; the width is
-/// this ticket's pick — deterministic, char-boundary safe).
-const LINKS_TITLE_WIDTH: usize = 40;
+/// Version of the CLI's markdown output contract (SPEC §6): agents may
+/// parse markdown output, so its shape must not churn between releases;
+/// bumping this constant signals a breaking change to the contract and must
+/// co-occur with re-pinned golden files (`scripts/check-goldens.sh`
+/// enforces the pair). `1` since TCK-0009 froze the contract (the constant
+/// lived in `consts` with value 0 while the renders were provisional).
+pub const MD_FMT_VERSION: u32 = 1;
 
-/// Render one ticket for `task new`/`update`/`move`/`edit`/`restore`/`show`
-/// markdown output: heading with ID + title + status, one metadata line,
-/// links line, open-item counts, then the description (SPEC §6 sketch).
-pub fn ticket_show(ticket: &Ticket, links: &TicketLinks, counts: &TicketCounts) -> String {
-    let status = status_tag(&ticket.status);
-    let theme = ticket.theme.as_deref().unwrap_or("-");
-    let release = match ticket.release {
-        Some(release) => release.to_string(),
-        None => "-".to_string(),
-    };
-    let closed = match &ticket.closed_at {
-        Some(at) => format!(" · closed {at}"),
-        None => String::new(),
-    };
-    let deleted = match &ticket.deleted_at {
-        Some(at) => format!(" · deleted {at}"),
-        None => String::new(),
-    };
+/// How many characters of a target's title render inline (show relations,
+/// links view) before truncating to `…`. Char-boundary safe; JSON channels
+/// always carry full titles (truncation is a markdown-display concern).
+const INLINE_TITLE_WIDTH: usize = 40;
+
+/// Rows `ticket list` prints per run unless `--limit` says otherwise
+/// (spec: default 50; `--limit 0` = unlimited).
+pub const LIST_DEFAULT_LIMIT: usize = 50;
+
+/// `task show` / every ticket-mutation render (SPEC §6 sketch, frozen
+/// order): header · meta · relations · counts+revision · `## Description`
+/// (raw markdown) · `## Spec summary` (line count + hash). `## Comments on
+/// description` is M2 — comments render once they exist.
+pub fn ticket_show(ticket: &Ticket, links: &LinkEntries, counts: &TicketCounts) -> String {
+    let release = ticket
+        .release
+        .map(|release| release.to_string())
+        .unwrap_or_else(|| "-".to_string());
     let mut meta = format!(
-        "theme: {theme} · release: {release} · created {} · modified {}{closed}{deleted}",
-        ticket.created_at, ticket.modified_at
+        "theme: {} · release: {release} · created {} · modified {}",
+        ticket.theme.as_deref().unwrap_or("-"),
+        header_date(&ticket.created_at),
+        header_datetime(&ticket.modified_at),
     );
-    // Links line: `blocks`/`related` from the SPEC §6 sketch, plus the
-    // derived `blocked by` when present; `-` for an empty list.
-    let joined = |list: &[String]| {
-        if list.is_empty() {
-            "-".to_string()
-        } else {
-            list.join(", ")
-        }
+    // Relations: `blocks` + `blocked-by` share one `·`-joined line,
+    // `related` sits on its own; each part (and the whole block) is omitted
+    // entirely when empty — no `related: -` placeholders.
+    let mut relation_parts: Vec<String> = Vec::new();
+    if !links.blocks.is_empty() {
+        relation_parts.push(format!("blocks: {}", inline_list(&links.blocks)));
+    }
+    if !links.blocked_by.is_empty() {
+        relation_parts.push(format!("blocked-by: {}", inline_list(&links.blocked_by)));
+    }
+    if !relation_parts.is_empty() {
+        meta.push_str(&format!("\n{}", relation_parts.join(" · ")));
+    }
+    if !links.related.is_empty() {
+        meta.push_str(&format!("\nrelated: {}", inline_list(&links.related)));
+    }
+    let questions = if counts.open_questions > 0 {
+        format!(
+            "{} ({})",
+            counts.open_questions,
+            counts.open_question_ids.join(", ")
+        )
+    } else {
+        counts.open_questions.to_string()
     };
     meta.push_str(&format!(
-        "\nblocks: {} · blocked by: {} · related: {}",
-        joined(&links.blocks),
-        joined(&links.blocked_by),
-        joined(&links.related)
+        "\nopen questions: {questions} · open comments: {} · revision: {}",
+        counts.open_comments, ticket.revision
     ));
-    meta.push_str(&format!(
-        "\nopen questions: {} · open comments: {}",
-        counts.open_questions, counts.open_comments
-    ));
+
     let description = if ticket.description.is_empty() {
         "(no description)"
     } else {
-        ticket.description.as_str()
+        // Raw markdown, canonicalized (exactly one trailing `\n`); the
+        // section separator re-adds it, so strip before embedding.
+        ticket.description.trim_end_matches('\n')
     };
-    format!(
-        "# {} · {}   [{}]\n\n{meta}\n\n## Description\n\n{description}",
-        ticket.id, ticket.title, status
-    )
+    let blocks = [
+        format!(
+            "# {} · {}      [{}]",
+            ticket.id,
+            ticket.title,
+            status_tag(&ticket.status)
+        ),
+        meta,
+        format!("## Description\n\n{description}"),
+        format!(
+            "## Spec summary\n\n{} lines · hash {}",
+            canonical_line_count(&ticket.spec),
+            prefix(&ticket.spec_hash, 8)
+        ),
+    ];
+    blocks.join("\n\n")
+}
+
+/// The `ticket list` table (frozen shape):
+///
+/// ```text
+/// | ID | Status | Title | Theme | Rel |
+/// |---|---|---|---|---|
+/// | TCK-0001 | todo | Rust workspace and CLI scaffold | core | 1 |
+/// …(50 of 137 — use --limit/--status to narrow)
+/// ```
+///
+/// Status is the stored (lowercase) spelling; theme renders `-` when absent;
+/// `Rel` is the ticket's total link count (blocks + blocked-by + related).
+/// The hint line appears only when fewer rows were shown than matched.
+/// Soft-deleted rows (visible under `--all`) render like any other row —
+/// the five columns are the contract; no extra marker.
+pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
+    let mut table = String::from("| ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|");
+    for row in rows {
+        table.push_str(&format!(
+            "\n| {} | {} | {} | {} | {} |",
+            row.ticket.id,
+            row.ticket.status,
+            cell(&row.ticket.title),
+            row.ticket.theme.as_deref().unwrap_or("-"),
+            row.links
+        ));
+    }
+    if rows.len() < total {
+        table.push_str(&format!(
+            "\n…({} of {} — use --limit/--status to narrow)",
+            rows.len(),
+            total
+        ));
+    }
+    table
 }
 
 /// The bare `field: old -> new` entry per mutated field (TCK-0004 spec:
@@ -189,7 +277,8 @@ pub fn content_summary(target: ContentTarget, old: &Ticket, new: &Ticket) -> Str
 
 /// Line count of a canonical document: its `\n` characters (a canonical
 /// doc is either empty — 0 lines — or ends in exactly one `\n`). Shared by
-/// the summary line and the JSON payload of content writes.
+/// the summary line, the spec-summary section, and the JSON payload of
+/// content writes.
 pub fn canonical_line_count(doc: &str) -> usize {
     doc.bytes().filter(|byte| *byte == b'\n').count()
 }
@@ -201,11 +290,12 @@ fn prefix(hash: &str, n: usize) -> &str {
 }
 
 /// The DELETED banner shown above a deleted ticket's render (`show` works
-/// on tombstones, with the banner).
+/// on tombstones, with the banner). TCK-0004 semantics (banner + restore
+/// hint), re-pinned: markdown headers carry the date only (`YYYY-MM-DD`).
 pub fn deleted_banner(ticket: &Ticket) -> String {
     format!(
         "**[DELETED]** {} — soft-deleted; `ticket task {} restore` recovers it",
-        ticket.deleted_at.as_deref().unwrap_or_default(),
+        header_date(ticket.deleted_at.as_deref().unwrap_or_default()),
         ticket.id
     )
 }
@@ -228,9 +318,10 @@ pub fn status_tag(status: &str) -> String {
 /// ```
 ///
 /// Titles sit inline (agents don't re-fetch); labels align at column 14.
-/// Empty lists render `-` (the show line's convention). Titles longer than
-/// [`LINKS_TITLE_WIDTH`] chars are cut at a char boundary, right-trimmed,
-/// and end in `…`. Provisional like every render here — TCK-0009 re-pins.
+/// Empty lists render `-` (this view's convention — unlike `show`, which
+/// omits empty relations entirely). Titles longer than
+/// [`INLINE_TITLE_WIDTH`] chars are cut at a char boundary, right-trimmed,
+/// and end in `…`.
 pub fn links_view(id: &str, entries: &LinkEntries) -> String {
     let line = |label: &str, list: &[crate::store::LinkEntry]| {
         let label = format!("{label:<12} ");
@@ -239,7 +330,7 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
         }
         let items = list
             .iter()
-            .map(|entry| format!("{} ({})", entry.id, links_title(&entry.title)))
+            .map(|entry| format!("{} ({})", entry.id, inline_title(&entry.title)))
             .collect::<Vec<_>>()
             .join(", ");
         format!("{label}{items}")
@@ -252,14 +343,46 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
     )
 }
 
-/// One inline title for the `links` view, truncated at
-/// [`LINKS_TITLE_WIDTH`] chars (char boundary, trailing whitespace trimmed
-/// before the ellipsis — titles are single-line by validation, so no other
-/// normalization is needed).
-fn links_title(title: &str) -> String {
-    if title.chars().count() <= LINKS_TITLE_WIDTH {
+// --- shared partials ------------------------------------------------------------
+
+/// `ID (Title…)` items joined by `, ` — the inline form of one relation
+/// list (titles truncated at [`INLINE_TITLE_WIDTH`]).
+fn inline_list(list: &[crate::store::LinkEntry]) -> String {
+    list.iter()
+        .map(|entry| format!("{} ({})", entry.id, inline_title(&entry.title)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One inline title, truncated at [`INLINE_TITLE_WIDTH`] chars (char
+/// boundary, trailing whitespace trimmed before the ellipsis — titles are
+/// single-line by validation, so no other normalization is needed).
+fn inline_title(title: &str) -> String {
+    if title.chars().count() <= INLINE_TITLE_WIDTH {
         return title.to_string();
     }
-    let cut: String = title.chars().take(LINKS_TITLE_WIDTH).collect();
+    let cut: String = title.chars().take(INLINE_TITLE_WIDTH).collect();
     format!("{}…", cut.trim_end())
+}
+
+/// `YYYY-MM-DD` from a canonical `%Y-%m-%dT%H:%M:%SZ` timestamp (markdown
+/// headers; full ISO only in `--json`).
+fn header_date(timestamp: &str) -> &str {
+    &timestamp[..timestamp.len().min(10)]
+}
+
+/// `YYYY-MM-DD HH:MM` from a canonical timestamp (the `modified` segment).
+/// Shorter (synthetic) values fall back to the date-only form.
+fn header_datetime(timestamp: &str) -> String {
+    if timestamp.len() >= 16 {
+        format!("{} {}", header_date(timestamp), &timestamp[11..16])
+    } else {
+        header_date(timestamp).to_string()
+    }
+}
+
+/// One markdown table cell: pipes are escaped so a `|` inside a title
+/// cannot split the column (the theme-table rule).
+fn cell(value: &str) -> String {
+    value.replace('|', "\\|")
 }

@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0009 — Markdown output contract and list.** The agent-facing markdown
+  contract is frozen at `MD_FMT_VERSION` 1: `task show` renders the spec layout
+  (status-bracket header, date-only headers, 40-char truncated inline titles,
+  empty relations omitted, spec summary), `ticket list` goes live (five-column
+  table, filters `--status/--theme/--release/--open/--closed/--all/--limit`,
+  default open+ascending+50 with truncation hint). Fixture-based golden regime +
+  co-bump governance script (`just check-goldens`); `ticket version --json` now
+  reports `md_fmt`. Pipe-safe error output. 276 tests total.
 - **TCK-0008 — Theme registry.** `theme list|add|rename|delete` live (final CLI
   surface): spec-exact slug derivation with collision suggestions, immutable
   slugs (rename touches display fields only — reference-safe by construction),

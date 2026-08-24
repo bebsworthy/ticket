@@ -112,7 +112,7 @@ fn new_prints_the_bare_id_alone_on_stdout_line_1() {
         Some("TCK-0001"),
         "line 1 is the bare ID: {text:?}"
     );
-    assert!(text.contains("# TCK-0001 · Implement the smurf   [TODO]"));
+    assert!(text.contains("# TCK-0001 · Implement the smurf      [TODO]"));
     assert!(text.contains("theme: - · release: -"));
 
     // Sequential ids from 0001 per project.
@@ -203,7 +203,7 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
         ])
         .assert()
         .code(0)
-        .stdout(contains("# TCK-0001 · Flagged   [BACKLOG]"))
+        .stdout(contains("# TCK-0001 · Flagged      [BACKLOG]"))
         .stdout(contains("theme: cli · release: 2"));
 
     // Invalid status → Invalid, exit 1, nothing written.
@@ -266,7 +266,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         .stdout(contains("changed: status: todo -> done"))
         .stdout(contains("changed: release: 1 -> 4"))
         .stdout(contains("changed: closed: (none) -> "))
-        .stdout(contains("# TCK-0001 · Renamed   [DONE]"));
+        .stdout(contains("# TCK-0001 · Renamed      [DONE]"));
 
     // null clears the optional fields.
     ticket(&registry)
@@ -376,7 +376,7 @@ fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
         .args(["task", "TCK-0001"])
         .assert()
         .code(0)
-        .stdout(contains("# TCK-0001 · Show me   [TODO]"))
+        .stdout(contains("# TCK-0001 · Show me      [TODO]"))
         .stdout(contains("## Description"))
         .stdout(contains("(no description)"))
         .stdout(contains("open questions: 0 · open comments: 0"));

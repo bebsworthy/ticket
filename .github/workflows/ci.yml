@@ -23,6 +23,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo fmt
         run: cargo fmt --check
+      - name: golden governance
+        run: scripts/check-goldens.sh
 
   msrv:
     name: MSRV 1.85
