@@ -18,24 +18,26 @@
 //! state (acceptance criterion); tombstoning is reversible bookkeeping, not
 //! a content mutation.
 //!
-//! **Hashes:** [`HASH_SENTINEL`] stands in for `desc_hash`/`spec_hash`/
-//! `revision` until TCK-0005 defines real hashing. Updates leave the
-//! sentinel untouched.
+//! **Hashes:** every content-or-metadata mutation recomputes
+//! `desc_hash`/`spec_hash`/`revision` via [`crate::hashes::recompute_hashes`]
+//! before persisting (TCK-0005) — the single write-path helper. Documents
+//! are stored canonicalized, so the database, the hash input, and the future
+//! mirror file hold the same bytes. Rows written before TCK-0005 (test data
+//! only — the `pending:tck-0005` sentinel never shipped in a release) carry
+//! the sentinel; **no migration ships**: the next write recomputes the three
+//! columns and self-heals them. Soft delete/restore/purge recompute nothing
+//! — they change no hashed field, and restore must return the exact prior
+//! state.
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection};
 
 use crate::clock::{monotonic_after, now_utc};
 use crate::error::{ErrorKind, TicketError};
+use crate::hashes::{canonicalize_document, recompute_hashes};
 use crate::model::{Ticket, TicketStatus};
 
 use super::{map_ticket, Store};
-
-/// Placeholder for `desc_hash`/`spec_hash`/`revision` (schema v1 declares
-/// them NOT NULL). **Replaced by TCK-0005** — this ticket deliberately does
-/// not implement hashing; every create writes this sentinel and updates
-/// leave it unchanged.
-pub const HASH_SENTINEL: &str = "pending:tck-0005";
 
 /// Input for [`Store::create_ticket`]: everything `task new` accepts.
 #[derive(Debug, Clone)]
@@ -170,13 +172,20 @@ impl Store {
     }
 
     /// Replace the description (the `edit` $EDITOR path; `desc set` joins in
-    /// TCK-0006). Bumps `modified_at` (strictly monotonic); hash/revision
-    /// stay at [`HASH_SENTINEL`] until TCK-0005.
+    /// TCK-0006). The document is stored **canonicalized** (TCK-0005): the
+    /// database, the hash input, and the future mirror file hold the same
+    /// bytes. Bumps `modified_at` (strictly monotonic) and recomputes the
+    /// hash columns via the single helper — content changed → `desc_hash`
+    /// and `revision` change, `spec_hash` reproduces itself. Writing a
+    /// description that is canonically identical to the stored one (e.g. the
+    /// editor only changed line endings or the trailing newline) performs no
+    /// write at all.
     pub fn set_ticket_description(
         &self,
         id: &str,
         description: &str,
     ) -> Result<(Ticket, Ticket), TicketError> {
+        let canonical = canonicalize_document(description);
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -184,10 +193,24 @@ impl Store {
             if old.deleted_at.is_some() {
                 return Err(deleted_mutation_error(id, &old));
             }
-            let modified_at = monotonic_after(&old.modified_at, &now_utc());
+            if canonical == old.description {
+                return Ok((old.clone(), old));
+            }
+            let mut next = old.clone();
+            next.description = canonical;
+            next.modified_at = monotonic_after(&old.modified_at, &now_utc());
+            recompute_hashes(&mut next);
             conn.execute(
-                "UPDATE tickets SET description = ?1, modified_at = ?2 WHERE id = ?3",
-                params![description, modified_at, id],
+                "UPDATE tickets SET description = ?1, modified_at = ?2, desc_hash = ?3, \
+                 spec_hash = ?4, revision = ?5 WHERE id = ?6",
+                params![
+                    next.description,
+                    next.modified_at,
+                    next.desc_hash,
+                    next.spec_hash,
+                    next.revision,
+                    id
+                ],
             )?;
             let new = require_ticket(conn, id)?;
             Ok((old, new))
@@ -417,20 +440,46 @@ fn create_ticket_tx(
         ));
     }
     let closed_at = input.status.is_closed().then(|| now.to_string());
+    // Hashes via the single write-path helper (TCK-0005): a new ticket's
+    // documents are empty (which canonicalize to ""), so desc_hash ==
+    // spec_hash == the empty-string vector, and the revision comes from
+    // them plus the initial metadata.
+    let mut draft = Ticket {
+        id: id.clone(),
+        num,
+        title: input.title,
+        status: input.status.as_str().to_string(),
+        theme: input.theme,
+        release: input.release,
+        created_at: now.to_string(),
+        modified_at: now.to_string(),
+        closed_at: closed_at.clone(),
+        desc_hash: String::new(),
+        spec_hash: String::new(),
+        revision: String::new(),
+        description: String::new(),
+        spec: String::new(),
+        deleted_at: None,
+    };
+    recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, created_at, modified_at, \
          closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?9, ?9, '', '', NULL)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)",
         params![
-            id,
-            num,
-            input.title,
-            input.status.as_str(),
-            input.theme,
-            input.release,
+            draft.id,
+            draft.num,
+            draft.title,
+            draft.status,
+            draft.theme,
+            draft.release,
             now,
             closed_at,
-            HASH_SENTINEL
+            draft.desc_hash,
+            draft.spec_hash,
+            draft.revision,
+            draft.description,
+            draft.spec
         ],
     )?;
     require_ticket(conn, &id)
@@ -489,10 +538,36 @@ fn update_ticket_tx(
         None
     };
 
+    // Metadata changed → the revision changes; the document hashes are
+    // recomputed by the same helper and reproduce their previous values
+    // deterministically (content untouched). Writing all three columns also
+    // self-heals pre-TCK-0005 sentinel rows on their first write. The
+    // content columns themselves are NOT rewritten here — update is a
+    // metadata mutation, and write paths that set documents
+    // (`set_ticket_description`, later `spec set`) own canonical storage.
+    let mut next = old.clone();
+    next.title = title;
+    next.status = status;
+    next.theme = theme;
+    next.release = release;
+    next.modified_at = modified_at;
+    next.closed_at = closed_at;
+    recompute_hashes(&mut next);
     conn.execute(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, modified_at = ?5, \
-         closed_at = ?6 WHERE id = ?7",
-        params![title, status, theme, release, modified_at, closed_at, id],
+         closed_at = ?6, desc_hash = ?7, spec_hash = ?8, revision = ?9 WHERE id = ?10",
+        params![
+            next.title,
+            next.status,
+            next.theme,
+            next.release,
+            next.modified_at,
+            next.closed_at,
+            next.desc_hash,
+            next.spec_hash,
+            next.revision,
+            id
+        ],
     )?;
     let new = require_ticket(conn, id)?;
     Ok((old, new))

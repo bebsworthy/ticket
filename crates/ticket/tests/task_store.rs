@@ -14,10 +14,9 @@ use rusqlite::params;
 use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
+use ticket::hashes::{doc_hash, revision};
 use ticket::model::{Ticket, TicketStatus};
-use ticket::store::{
-    format_ticket_id, DeletedFilter, NewTicket, Store, TicketFilter, TicketPatch, HASH_SENTINEL,
-};
+use ticket::store::{format_ticket_id, DeletedFilter, NewTicket, Store, TicketFilter, TicketPatch};
 
 fn new_ticket(title: &str) -> NewTicket {
     NewTicket {
@@ -45,15 +44,16 @@ fn ids_are_sequential_from_0001_and_rows_start_clean() {
     assert_eq!(first.num, 1);
     let second = create(&store, "Second");
     assert_eq!(second.id, "TCK-0002");
-    // Fresh rows: created == modified, no closed_at, empty content, hash
-    // sentinel (TCK-0005 replaces), not deleted.
+    // Fresh rows: created == modified, no closed_at, empty content — and
+    // real hashes (TCK-0005): empty documents hash to the empty-string
+    // vector, revision from them + the initial metadata.
     assert_eq!(first.created_at, first.modified_at);
     assert_eq!(first.closed_at, None);
     assert_eq!(first.description, "");
     assert_eq!(first.spec, "");
-    assert_eq!(first.desc_hash, HASH_SENTINEL);
-    assert_eq!(first.spec_hash, HASH_SENTINEL);
-    assert_eq!(first.revision, HASH_SENTINEL);
+    assert_eq!(first.desc_hash, doc_hash(""));
+    assert_eq!(first.spec_hash, doc_hash(""));
+    assert_eq!(first.revision, revision(&first));
     assert_eq!(first.deleted_at, None);
     // Per-project: a second store on the same root continues the sequence
     // (same database, fresh connection — the counter lives in the DB).
@@ -216,8 +216,14 @@ fn update_applies_each_field_and_reports_before_after() {
     assert!(new.modified_at > old.modified_at);
     // created_at never moves.
     assert_eq!(new.created_at, old.created_at);
-    // Hash sentinel untouched (TCK-0005 owns hashing).
-    assert_eq!(new.revision, HASH_SENTINEL);
+    // Hashes (TCK-0005): metadata changed → new revision, recomputed via
+    // the public functions; doc hashes reproduce themselves.
+    assert_ne!(new.revision, old.revision);
+    assert_eq!(new.revision, revision(&new));
+    assert_eq!(
+        new.desc_hash, old.desc_hash,
+        "doc hashes stable on metadata updates"
+    );
 
     // Null clears the optional fields.
     let clear = TicketPatch {

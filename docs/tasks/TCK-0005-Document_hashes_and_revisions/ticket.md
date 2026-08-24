@@ -1,12 +1,12 @@
 ---
 id: TCK-0005
 title: Document hashes and revisions
-status: todo
+status: done
 theme: storage
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-24T20:38:16Z
+closed: 2026-08-24T20:38:16Z
 blocks: [TCK-0010, TCK-0013]
 related: [TCK-0014]
 ---

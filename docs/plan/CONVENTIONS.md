@@ -9,8 +9,11 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - Repo `/Users/boyd/wip/ticket`, branch `main`. One commit per ticket:
   `feat(TCK-NNNN): <title>` including plan-state files. WIP commits only per
   AUTONOMOUS-PLAN §3 P6. Never rewrite history.
-- Layout (from TCK-0001 spec — update here if it evolves):
-  `crates/ticket/src/{cli,store,model,render,mirror,sync,server,skill,embed}`.
+- Layout (from TCK-0001 spec, evolved through TCK-0003/0005 — update here if it
+  evolves): `crates/ticket/src/{cli,task,project,hashes,clock,store,model,render,
+  mirror,sync,server,skill,envelope,error,tty,consts}` (`hashes` added by TCK-0005
+  as the single canonicalization/hashing source; `task`/`project`/`clock` by
+  TCK-0003/0004).
 
 ## Rust
 

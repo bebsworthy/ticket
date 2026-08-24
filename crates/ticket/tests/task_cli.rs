@@ -10,6 +10,9 @@ use predicates::str::{contains, is_empty};
 use rusqlite::{params, Connection};
 use tempfile::{tempdir, TempDir};
 
+use ticket::hashes::{doc_hash, revision};
+use ticket::model::Ticket;
+
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
@@ -129,7 +132,57 @@ fn new_json_envelope_carries_id_and_ticket() {
         .stdout(contains(r#""ticket":{"#))
         .stdout(contains(r#""title":"Json born""#))
         .stdout(contains(r#""status":"todo""#))
-        .stdout(contains(r#""desc_hash":"pending:tck-0005""#));
+        // Real hashes (TCK-0005): a fresh ticket's documents are empty.
+        .stdout(contains(format!(r#""desc_hash":"{}""#, doc_hash(""))));
+}
+
+#[test]
+fn binary_write_paths_persist_hashes_matching_recomputation() {
+    // `task new` + `move` through the real binary, then the DB row is
+    // re-checked against independently recomputed values (the public
+    // functions). The edit/description write path is the same store
+    // function, covered store-level in tests/hashes.rs.
+    let (registry, project) = sandbox("TCK");
+    create_one(&registry, &project, "Hash me");
+    ticket(&registry)
+        .current_dir(project.path())
+        .args(["task", "TCK-0001", "move", "doing"])
+        .assert()
+        .code(0);
+
+    let conn = db(&project);
+    let row = conn
+        .query_row(
+            "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
+             desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
+             WHERE id = 'TCK-0001'",
+            (),
+            |r| {
+                Ok(Ticket {
+                    id: r.get(0)?,
+                    num: r.get(1)?,
+                    title: r.get(2)?,
+                    status: r.get(3)?,
+                    theme: r.get(4)?,
+                    release: r.get(5)?,
+                    created_at: r.get(6)?,
+                    modified_at: r.get(7)?,
+                    closed_at: r.get(8)?,
+                    desc_hash: r.get(9)?,
+                    spec_hash: r.get(10)?,
+                    revision: r.get(11)?,
+                    description: r.get(12)?,
+                    spec: r.get(13)?,
+                    deleted_at: r.get(14)?,
+                })
+            },
+        )
+        .unwrap();
+    // The sentinel is gone; each column equals the recomputation.
+    assert_ne!(row.desc_hash, "pending:tck-0005");
+    assert_eq!(row.desc_hash, doc_hash(&row.description));
+    assert_eq!(row.spec_hash, doc_hash(&row.spec));
+    assert_eq!(row.revision, revision(&row));
 }
 
 #[test]

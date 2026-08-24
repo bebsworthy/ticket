@@ -18,6 +18,7 @@ pub mod clock;
 pub mod consts;
 pub mod envelope;
 pub mod error;
+pub mod hashes;
 pub mod mirror;
 pub mod model;
 pub mod project;

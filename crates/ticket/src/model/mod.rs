@@ -82,11 +82,11 @@ pub struct Ticket {
     pub modified_at: String,
     /// Set when entering a Closed status; cleared on reopen.
     pub closed_at: Option<String>,
-    /// Content hash of `description` (TCK-0005 defines hashing).
+    /// Content hash of `description` ([`crate::hashes::doc_hash`], TCK-0005).
     pub desc_hash: String,
-    /// Content hash of `spec`.
+    /// Content hash of `spec` ([`crate::hashes::doc_hash`]).
     pub spec_hash: String,
-    /// Composite revision hash (TCK-0005).
+    /// Composite revision hash ([`crate::hashes::revision`], TCK-0005).
     pub revision: String,
     pub description: String,
     pub spec: String,

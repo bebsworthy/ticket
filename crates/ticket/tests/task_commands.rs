@@ -334,7 +334,9 @@ fn edit_runs_the_editor_on_a_temp_file_and_writes_the_new_description() {
     let out = edit_with(&mut resolved, "TCK-0001", true, Some(editor)).unwrap();
     let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
     assert_eq!(ticket.description, "edited body\n");
-    assert!(out.markdown.contains("changed: description: 8 -> 12 chars"));
+    // The seeded "old body" is stored canonicalized ("old body\n", 9 chars —
+    // TCK-0005): the editor's 12-char buffer changes the char count 9 -> 12.
+    assert!(out.markdown.contains("changed: description: 9 -> 12 chars"));
 
     let after = scan();
     let new_leftovers: Vec<&String> = after.iter().filter(|n| !before.contains(n)).collect();
@@ -374,6 +376,7 @@ fn edit_editor_failure_keeps_the_old_description() {
     let err = edit_with(&mut resolved, "TCK-0001", true, Some("false".to_string())).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(err.message.contains("exited"), "{}", err.message);
+    // Stored canonicalized (TCK-0005): "old body\n".
     assert_eq!(
         resolved
             .store
@@ -381,7 +384,7 @@ fn edit_editor_failure_keeps_the_old_description() {
             .unwrap()
             .unwrap()
             .description,
-        "old body"
+        "old body\n"
     );
 }
 

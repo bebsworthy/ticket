@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0005 — Document hashes and revisions.** Single-source canonicalization
+  (CRLF/CR → LF, BOM strip, one trailing newline) and hashing: `doc_hash`
+  (sha256, 16-hex) per document, composite `revision` over doc hashes + identity
+  metadata (comments/questions/links deliberately outside revision scope);
+  wired into every write path; documents stored canonicalized. Spec §4.1 wording
+  aligned (0.3.1). 154 tests total.
 - **TCK-0004 — Ticket CRUD, IDs and lifecycle.** `task new/show/update/move/edit/
   delete/restore` live: per-project monotonic IDs (`TCK-0043`, single-transaction
   allocation, never reused), merge-patch `update` on stdin (whitelist, null-clears,
