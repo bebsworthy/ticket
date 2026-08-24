@@ -28,10 +28,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Dispatch every command. Implemented: `version` (TCK-0001) plus `init`
-/// and `project list|show|register|unregister` (TCK-0003, the first live
-/// project lifecycle commands); everything else returns a not-implemented
-/// stub naming the ticket that will implement it (spec: "Stubs").
+/// Dispatch every command. Implemented: `version` (TCK-0001), `init` and
+/// `project list|show|register|unregister` (TCK-0003), and `task new|show|
+/// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle);
+/// everything else returns a not-implemented stub naming the ticket that
+/// will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -62,7 +63,12 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
 /// external capture + two-stage re-parse (see `ticket::cli`).
 fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match command {
-        TaskCommand::New { .. } => stub("TCK-0004"),
+        TaskCommand::New {
+            title,
+            status,
+            theme,
+            release,
+        } => ticket::task::cmd_new(title, status.as_deref(), theme.as_deref(), *release, ctx),
         TaskCommand::Other(tokens) => {
             let target = cli::parse_task_target(tokens);
             // Merge the stage-two copies of the global flags
@@ -73,15 +79,22 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             }
             match &target.command {
                 // Bare `ticket task <ID>` shows the ticket (SPEC §6).
-                None => stub("TCK-0004"),
+                None => ticket::task::cmd_show(&target.id, ctx),
+                Some(TaskIdCommand::Update) => ticket::task::cmd_update(&target.id, ctx),
+                Some(TaskIdCommand::Edit) => ticket::task::cmd_edit(&target.id, ctx),
+                Some(TaskIdCommand::Move { status }) => {
+                    ticket::task::cmd_move(&target.id, status, ctx)
+                }
+                Some(TaskIdCommand::Delete { purge, yes_purge }) => {
+                    ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
+                }
+                Some(TaskIdCommand::Restore) => ticket::task::cmd_restore(&target.id, ctx),
                 Some(TaskIdCommand::Link { .. }) | Some(TaskIdCommand::Links) => stub("TCK-0007"),
                 Some(TaskIdCommand::Comment { .. }) => stub("TCK-0013"),
                 Some(TaskIdCommand::Question { .. }) => stub("TCK-0015"),
                 Some(TaskIdCommand::Desc { .. }) | Some(TaskIdCommand::Spec { .. }) => {
                     stub("TCK-0006")
                 }
-                // update · edit · move · delete (CRUD + lifecycle) and show.
-                Some(_) => stub("TCK-0004"),
             }
         }
     }

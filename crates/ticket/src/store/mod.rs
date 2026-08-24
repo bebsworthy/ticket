@@ -10,6 +10,7 @@
 
 mod schema;
 mod seeds;
+mod tickets;
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,11 @@ use rusqlite::{params, Connection, ErrorCode, Row};
 use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
+
+pub use tickets::{
+    format_ticket_id, invalid_status, DeletedFilter, NewTicket, PurgeReport, TicketCounts,
+    TicketFilter, TicketLinks, TicketPatch, HASH_SENTINEL,
+};
 
 /// How many times [`enable_wal`] retries the WAL switch while another
 /// process holds the database, and how long it waits between attempts

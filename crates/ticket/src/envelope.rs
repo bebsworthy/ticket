@@ -78,12 +78,24 @@ pub fn error_json(err: &TicketError) -> String {
 
 /// Emit a success: markdown to stdout (default) or the JSON envelope to
 /// stdout (`--json`).
+///
+/// Write errors are ignored on purpose (CONVENTIONS: no panics on CLI
+/// paths): Rust ignores `SIGPIPE`, so a consumer that closes the pipe
+/// early (`ticket task new … | head -1`, found by the TCK-0004 concurrency
+/// hammer) surfaces as `EPIPE` — `println!` would panic there (exit 101).
+/// Dropping the write instead matches standard CLI behavior: partial
+/// output, normal exit.
 pub fn emit(out: &Output, json: bool) {
-    if json {
-        println!("{}", success_json(&out.data));
+    use std::io::Write;
+    let line = if json {
+        success_json(&out.data)
     } else {
-        println!("{}", out.markdown);
-    }
+        out.markdown.clone()
+    };
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let _ = writeln!(lock, "{line}");
+    let _ = lock.flush();
 }
 
 /// Emit a failure: the JSON envelope on **stdout** (`--json` — agents parse

@@ -2,6 +2,7 @@
 //! surface, `version`, stub behavior + envelope, parse-error exits.
 
 use assert_cmd::Command;
+use predicates::boolean::PredicateBooleanExt;
 use predicates::str::contains;
 use ticket::consts::{MD_FMT_VERSION, STORAGE_SCHEMA_VERSION};
 
@@ -132,14 +133,19 @@ fn stub_command_json_envelope_is_exact_with_exit_1() {
 
 #[test]
 fn root_json_flag_reaches_the_envelope() {
+    // `task <ID>` is live since TCK-0004: outside a project the failure is
+    // resolution NotFound — still proof the root `--json` flag shapes the
+    // output (stdout envelope, not a markdown stderr line).
     ticket()
+        .env_remove("TICKET_PROJECT")
         .arg("--json")
         .arg("task")
         .arg("PRJ-0001")
         .assert()
         .code(1)
         .stdout(contains("\"ok\":false"))
-        .stdout(contains("\"code\":\"not-implemented\""));
+        .stdout(contains("\"code\":\"not-found\""))
+        .stderr("");
 }
 
 #[test]
@@ -164,12 +170,16 @@ fn post_id_flags_are_not_swallowed() {
 }
 
 #[test]
-fn task_alias_t_and_id_show_stub() {
+fn task_alias_t_reports_missing_project_not_stub() {
+    // `t PRJ-0001` resolves a project first (TCK-0004 made show live): from
+    // a directory without a project the error is the resolution NotFound.
     ticket()
+        .env_remove("TICKET_PROJECT")
         .args(["t", "PRJ-0001"])
         .assert()
         .code(1)
-        .stderr(contains("not-implemented: this command lands in TCK-0004"));
+        .stdout("")
+        .stderr(contains("no Ticket project found"));
 }
 
 #[test]
@@ -232,6 +242,41 @@ fn ticket_project_env_does_not_break_parsing() {
         .assert()
         .code(1)
         .stdout(contains("\"ok\":false"));
+}
+
+#[test]
+fn ticket_project_env_folds_into_the_binary() {
+    // Moved from tests/cli_tree.rs (TCK-0003 forward note: set_var was a
+    // parallel-test race; assert_cmd `.env()` injects a child-process env).
+    // With `task <ID>` live (TCK-0004), resolution makes the folded value
+    // observable: an unregistered code fails by code, and an explicit
+    // --project wins over the environment.
+    let registry = tempfile::tempdir().unwrap();
+    ticket()
+        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        .env("TICKET_PROJECT", "FROM_ENV")
+        .env_remove("RUST_LOG")
+        .arg("--json")
+        .arg("task")
+        .arg("PRJ-0001")
+        .assert()
+        .code(1)
+        .stdout(contains("\"code\":\"not-found\""))
+        .stdout(contains("FROM_ENV"));
+    // Explicit --project beats the environment value.
+    ticket()
+        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        .env("TICKET_PROJECT", "FROM_ENV")
+        .arg("--json")
+        .arg("--project")
+        .arg("EXPLICIT")
+        .arg("task")
+        .arg("PRJ-0001")
+        .assert()
+        .code(1)
+        .stdout(contains("\"code\":\"not-found\""))
+        .stdout(contains("EXPLICIT"))
+        .stdout(predicates::str::contains("FROM_ENV").not());
 }
 
 #[test]

@@ -1,0 +1,614 @@
+//! Ticket CRUD, ID allocation and lifecycle ops (TCK-0004, SPEC §4.1/§10).
+//!
+//! **ID allocation** follows the TCK-0002 forward note (journal, MANDATORY):
+//! the counter read/increment and the ticket INSERT run inside **one
+//! `BEGIN IMMEDIATE` transaction** — never the committing `next_id` helper
+//! followed by a separate insert. Consequence, documented by test: if the
+//! INSERT fails the whole transaction rolls back, so a rolled-back number
+//! was never *assigned* and the next create may take it (no gap, no reuse of
+//! a live id); gaps arise only from `--purge`, which removes the row but
+//! never frees the number.
+//!
+//! **Lifecycle:** entering a Closed status sets `closed_at` (refreshed on a
+//! closed→closed transition, e.g. canceled→done), any transition out clears
+//! it; transitions are otherwise free-form (SPEC §4.1). `modified_at` is
+//! strictly monotonic per ticket via [`crate::clock::monotonic_after`].
+//! Soft delete sets `deleted_at` and restore clears it — deliberately
+//! without touching `modified_at`, so restore returns the *exact* prior
+//! state (acceptance criterion); tombstoning is reversible bookkeeping, not
+//! a content mutation.
+//!
+//! **Hashes:** [`HASH_SENTINEL`] stands in for `desc_hash`/`spec_hash`/
+//! `revision` until TCK-0005 defines real hashing. Updates leave the
+//! sentinel untouched.
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, Connection};
+
+use crate::clock::{monotonic_after, now_utc};
+use crate::error::{ErrorKind, TicketError};
+use crate::model::{Ticket, TicketStatus};
+
+use super::{map_ticket, Store};
+
+/// Placeholder for `desc_hash`/`spec_hash`/`revision` (schema v1 declares
+/// them NOT NULL). **Replaced by TCK-0005** — this ticket deliberately does
+/// not implement hashing; every create writes this sentinel and updates
+/// leave it unchanged.
+pub const HASH_SENTINEL: &str = "pending:tck-0005";
+
+/// Input for [`Store::create_ticket`]: everything `task new` accepts.
+#[derive(Debug, Clone)]
+pub struct NewTicket {
+    pub title: String,
+    pub status: TicketStatus,
+    /// Slug into the theme registry; must exist unless `None`.
+    pub theme: Option<String>,
+    /// Target application release.
+    pub release: Option<i64>,
+}
+
+/// A merge-patch over the updatable ticket fields (TCK-0004 update): each
+/// entry is the *new* value; `Some(None)` on an optional field means "clear"
+/// (JSON `null`); `None` on the outer level means "key absent, keep".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TicketPatch {
+    pub title: Option<String>,
+    pub status: Option<TicketStatus>,
+    pub theme: Option<Option<String>>,
+    pub release: Option<Option<i64>>,
+}
+
+impl TicketPatch {
+    /// True when no key of the whitelist is present.
+    pub fn is_empty(&self) -> bool {
+        *self == TicketPatch::default()
+    }
+}
+
+/// Links derived for one ticket (SPEC §4.4: `blocked_by` is derived, never
+/// stored). Rendered by `task <ID>`; the link CLI lands in TCK-0007.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TicketLinks {
+    /// This ticket blocks each of these.
+    pub blocks: Vec<String>,
+    /// Derived inverse of `blocks`.
+    pub blocked_by: Vec<String>,
+    pub related: Vec<String>,
+}
+
+/// Open-item counts for one ticket's `show` (comments TCK-0013, questions
+/// TCK-0015; the count queries exist now so `show` never churns).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TicketCounts {
+    pub open_comments: i64,
+    pub open_questions: i64,
+}
+
+/// Soft-delete visibility for [`Store::list_tickets`]. The default excludes
+/// tombstones (what `ticket list` shows); `--all` maps to [`Include`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeletedFilter {
+    #[default]
+    Exclude,
+    Include,
+    Only,
+}
+
+/// Store-level list filters consumed by the `list` command (TCK-0009) and by
+/// tests here. All fields AND together; empty vecs mean "no filter".
+#[derive(Debug, Clone, Default)]
+pub struct TicketFilter {
+    /// Status IN (…) — up to six values.
+    pub statuses: Vec<String>,
+    /// Theme slug IN (…).
+    pub themes: Vec<String>,
+    /// Exact release match.
+    pub release: Option<i64>,
+    /// Only Open statuses (idea|backlog|todo|doing).
+    pub open_only: bool,
+    /// Only Closed statuses (done|canceled).
+    pub closed_only: bool,
+    /// Deleted-ticket visibility (default: exclude).
+    pub deleted: DeletedFilter,
+    /// Maximum rows (applied in SQL).
+    pub limit: Option<usize>,
+}
+
+/// What a purge removed — printed so agents can verify the cascade.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub id: String,
+    pub comments: usize,
+    pub questions: usize,
+    pub suggestions: usize,
+    pub links: usize,
+}
+
+/// `<SHORTCODE>-<number>` with the number zero-padded to 4 below 10000 and
+/// plain digits at/above (SPEC §4.1: `{:0>4}` is a *minimum* width, so one
+/// format call covers both).
+pub fn format_ticket_id(shortcode: &str, num: i64) -> String {
+    format!("{shortcode}-{:0>4}", num)
+}
+
+impl Store {
+    /// Create a ticket, allocating its id inside the same `BEGIN IMMEDIATE`
+    /// transaction as the INSERT (TCK-0002 forward note; see module docs for
+    /// the rollback semantics). `created_at = modified_at = now`;
+    /// `closed_at = now` when the initial status is Closed.
+    pub fn create_ticket(&self, shortcode: &str, input: NewTicket) -> Result<Ticket, TicketError> {
+        validate_title(&input.title)?;
+        let now = now_utc();
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = create_ticket_tx(conn, shortcode, input, &now);
+        finish_tx(conn, result)
+    }
+
+    /// Apply a merge-patch in one transaction: read → validate → write the
+    /// changed columns → re-read, all under the write lock. Returns
+    /// `(before, after)` so callers can render `changed:` lines. A patch
+    /// that changes nothing performs no write (and does not bump
+    /// `modified_at`). Mutating a soft-deleted ticket is refused — restore
+    /// it first.
+    pub fn update_ticket(
+        &self,
+        id: &str,
+        patch: &TicketPatch,
+    ) -> Result<(Ticket, Ticket), TicketError> {
+        if let Some(title) = &patch.title {
+            validate_title(title)?;
+        }
+        if let Some(Some(theme)) = &patch.theme {
+            validate_theme(&self.conn, theme)?;
+        }
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = update_ticket_tx(conn, id, patch);
+        finish_tx(conn, result)
+    }
+
+    /// Replace the description (the `edit` $EDITOR path; `desc set` joins in
+    /// TCK-0006). Bumps `modified_at` (strictly monotonic); hash/revision
+    /// stay at [`HASH_SENTINEL`] until TCK-0005.
+    pub fn set_ticket_description(
+        &self,
+        id: &str,
+        description: &str,
+    ) -> Result<(Ticket, Ticket), TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let old = require_ticket(conn, id)?;
+            if old.deleted_at.is_some() {
+                return Err(deleted_mutation_error(id, &old));
+            }
+            let modified_at = monotonic_after(&old.modified_at, &now_utc());
+            conn.execute(
+                "UPDATE tickets SET description = ?1, modified_at = ?2 WHERE id = ?3",
+                params![description, modified_at, id],
+            )?;
+            let new = require_ticket(conn, id)?;
+            Ok((old, new))
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Soft-delete: sets `deleted_at` (only that column — see module docs).
+    /// Returns the tombstoned ticket. Already-deleted → Invalid.
+    pub fn soft_delete_ticket(&self, id: &str) -> Result<Ticket, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let old = require_ticket(conn, id)?;
+            if old.deleted_at.is_some() {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "ticket {id} is already deleted (at {}) — restore it, or pass --purge \
+                         to remove it permanently",
+                        old.deleted_at.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+            conn.execute(
+                "UPDATE tickets SET deleted_at = ?1 WHERE id = ?2",
+                params![now_utc(), id],
+            )?;
+            require_ticket(conn, id)
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Restore: clears `deleted_at`, returning the ticket to its exact prior
+    /// state (delete/restore never touch other columns). Not-deleted →
+    /// Invalid (idempotent-error semantics).
+    pub fn restore_ticket(&self, id: &str) -> Result<Ticket, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let old = require_ticket(conn, id)?;
+            if old.deleted_at.is_none() {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("ticket {id} is not deleted — nothing to restore"),
+                ));
+            }
+            conn.execute(
+                "UPDATE tickets SET deleted_at = NULL WHERE id = ?1",
+                params![id],
+            )?;
+            require_ticket(conn, id)
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Hard-delete the ticket row and every dependent: comments, questions
+    /// (their suggestions cascade via FK), `blocks`/`related` edges in both
+    /// directions. The mirror directory removal is TCK-0010's seam — not
+    /// here. Never frees the id number.
+    pub fn purge_ticket(&self, id: &str) -> Result<PurgeReport, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            require_ticket(conn, id)?;
+            let comments = conn.execute("DELETE FROM comments WHERE ticket = ?1", params![id])?;
+            let suggestions: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM suggestions WHERE question IN \
+                 (SELECT id FROM questions WHERE ticket = ?1)",
+                params![id],
+                |row| row.get(0),
+            )?;
+            let questions = conn.execute("DELETE FROM questions WHERE ticket = ?1", params![id])?;
+            let links = conn.execute(
+                "DELETE FROM blocks WHERE blocker = ?1 OR blocked = ?1",
+                params![id],
+            )? + conn
+                .execute("DELETE FROM related WHERE a = ?1 OR b = ?1", params![id])?;
+            conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])?;
+            Ok(PurgeReport {
+                id: id.to_string(),
+                comments,
+                questions,
+                suggestions: suggestions as usize,
+                links,
+            })
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Links of one ticket (derived inverse included). Read-only; the link
+    /// CLI lands in TCK-0007 — `show` renders whatever exists.
+    pub fn ticket_links(&self, id: &str) -> Result<TicketLinks, TicketError> {
+        let conn = &self.conn;
+        let mut stmt =
+            conn.prepare("SELECT blocked FROM blocks WHERE blocker = ?1 ORDER BY blocked")?;
+        let blocks = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt =
+            conn.prepare("SELECT blocker FROM blocks WHERE blocked = ?1 ORDER BY blocker")?;
+        let blocked_by = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT CASE WHEN a = ?1 THEN b ELSE a END AS other FROM related \
+             WHERE a = ?1 OR b = ?1 ORDER BY other",
+        )?;
+        let related = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(TicketLinks {
+            blocks,
+            blocked_by,
+            related,
+        })
+    }
+
+    /// Open-item counts for `show`: open comments (ignoring soft-deleted
+    /// ones) and open questions.
+    pub fn ticket_counts(&self, id: &str) -> Result<TicketCounts, TicketError> {
+        let conn = &self.conn;
+        let open_comments = conn.query_row(
+            "SELECT COUNT(*) FROM comments WHERE ticket = ?1 AND status = 'open' \
+             AND deleted_at IS NULL",
+            params![id],
+            |row| row.get(0),
+        )?;
+        let open_questions = conn.query_row(
+            "SELECT COUNT(*) FROM questions WHERE ticket = ?1 AND status = 'open'",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(TicketCounts {
+            open_comments,
+            open_questions,
+        })
+    }
+
+    /// List tickets matching `filter`, ordered by `num` ascending. The
+    /// default deleted-visibility excludes tombstones — the surface
+    /// TCK-0009's `list [--all]` consumes.
+    pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
+        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, created_at, \
+             modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+             deleted_at";
+        let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
+        let mut clauses: Vec<String> = Vec::new();
+        let mut values: Vec<SqlValue> = Vec::new();
+
+        if !filter.statuses.is_empty() {
+            clauses.push(in_clause("status", &filter.statuses, &mut values));
+        }
+        if !filter.themes.is_empty() {
+            clauses.push(in_clause("theme", &filter.themes, &mut values));
+        }
+        if let Some(release) = filter.release {
+            values.push(SqlValue::from(release));
+            clauses.push(format!("release = ?{}", values.len()));
+        }
+        if filter.open_only {
+            clauses.push("status IN ('idea','backlog','todo','doing')".to_string());
+        }
+        if filter.closed_only {
+            clauses.push("status IN ('done','canceled')".to_string());
+        }
+        match filter.deleted {
+            DeletedFilter::Exclude => clauses.push("deleted_at IS NULL".to_string()),
+            DeletedFilter::Only => clauses.push("deleted_at IS NOT NULL".to_string()),
+            DeletedFilter::Include => {}
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY num");
+        if let Some(limit) = filter.limit {
+            values.push(SqlValue::from(limit as i64));
+            sql.push_str(&format!(" LIMIT ?{}", values.len()));
+        }
+
+        let conn = &self.conn;
+        let mut stmt = conn.prepare(&sql)?;
+        let tickets = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), map_ticket)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(tickets)
+    }
+}
+
+// --- transaction bodies ------------------------------------------------------
+
+/// The allocation+insert pair, inside the caller's `BEGIN IMMEDIATE`.
+fn create_ticket_tx(
+    conn: &Connection,
+    shortcode: &str,
+    input: NewTicket,
+    now: &str,
+) -> Result<Ticket, TicketError> {
+    if let Some(theme) = &input.theme {
+        validate_theme(conn, theme)?;
+    }
+    // TCK-0002 forward note, verbatim shape: ensure-seed, then read-increment
+    // via RETURNING, then INSERT — all inside this one transaction.
+    conn.execute(
+        "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
+        (),
+    )?;
+    let num: i64 = conn.query_row(
+        "UPDATE counters SET value = value + 1 WHERE name = 'ticket' RETURNING value",
+        (),
+        |row| row.get(0),
+    )?;
+    let id = format_ticket_id(shortcode, num);
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "ticket id {id} already exists (the ticket counter is behind the data — never \
+                 reuse ids; fix the counters table manually)"
+            ),
+        ));
+    }
+    let closed_at = input.status.is_closed().then(|| now.to_string());
+    conn.execute(
+        "INSERT INTO tickets (id, num, title, status, theme, release, created_at, modified_at, \
+         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?9, ?9, '', '', NULL)",
+        params![
+            id,
+            num,
+            input.title,
+            input.status.as_str(),
+            input.theme,
+            input.release,
+            now,
+            closed_at,
+            HASH_SENTINEL
+        ],
+    )?;
+    require_ticket(conn, &id)
+}
+
+/// The patch application, inside the caller's `BEGIN IMMEDIATE`.
+fn update_ticket_tx(
+    conn: &Connection,
+    id: &str,
+    patch: &TicketPatch,
+) -> Result<(Ticket, Ticket), TicketError> {
+    let old = require_ticket(conn, id)?;
+    if old.deleted_at.is_some() {
+        return Err(deleted_mutation_error(id, &old));
+    }
+
+    let title = patch.title.clone().unwrap_or_else(|| old.title.clone());
+    let old_status = TicketStatus::parse(&old.status);
+    let new_status = patch.status.or(old_status);
+    // A stored status always parses (schema CHECK); the raw fallback only
+    // covers a hand-edited database, where re-writing it back unchanged is
+    // the least surprising behavior.
+    let status = new_status
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_else(|| old.status.clone());
+    let theme = match &patch.theme {
+        Some(value) => value.clone(),
+        None => old.theme.clone(),
+    };
+    let release = patch.release.unwrap_or(old.release);
+
+    // Only write (and bump modified_at) when something actually differs;
+    // a repeated value inside a patch is a no-op for that column.
+    let status_changed = patch.status.is_some() && patch.status != old_status;
+    let changed = title != old.title
+        || status_changed
+        || (patch.theme.is_some() && theme != old.theme)
+        || (patch.release.is_some() && release != old.release);
+    if !changed {
+        return Ok((old.clone(), old));
+    }
+
+    let modified_at = monotonic_after(&old.modified_at, &now_utc());
+    // Closed semantics (SPEC §4.1 + TCK-0004 spec): entering Closed sets
+    // closed_at (a closed→closed transition — e.g. canceled→done — refreshes
+    // it); any transition out clears it; an unchanged closed status keeps
+    // the existing timestamp.
+    let new_closed = new_status.is_some_and(TicketStatus::is_closed);
+    let closed_at = if new_closed {
+        if status_changed || old.closed_at.is_none() {
+            Some(modified_at.clone())
+        } else {
+            old.closed_at.clone()
+        }
+    } else {
+        None
+    };
+
+    conn.execute(
+        "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, modified_at = ?5, \
+         closed_at = ?6 WHERE id = ?7",
+        params![title, status, theme, release, modified_at, closed_at, id],
+    )?;
+    let new = require_ticket(conn, id)?;
+    Ok((old, new))
+}
+
+/// Fetch a ticket inside a transaction, mapping absence to NotFound.
+fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
+    conn.query_row(
+        "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
+         desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
+        params![id],
+        map_ticket,
+    )
+    .map_err(|err| match err {
+        rusqlite::Error::QueryReturnedNoRows => TicketError::new(
+            ErrorKind::NotFound,
+            format!("ticket {id} not found — check the id, or run `ticket list`"),
+        ),
+        other => other.into(),
+    })
+}
+
+/// COMMIT on Ok, best-effort ROLLBACK on Err (shared transaction epilogue;
+/// the same shape `next_id` already uses).
+fn finish_tx<T>(conn: &Connection, result: Result<T, TicketError>) -> Result<T, TicketError> {
+    match result {
+        Ok(value) => {
+            conn.execute("COMMIT", ())?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = conn.execute("ROLLBACK", ());
+            Err(err)
+        }
+    }
+}
+
+// --- validation --------------------------------------------------------------
+
+/// Titles are one non-empty line (SPEC §4.1). Whitespace-only is empty.
+fn validate_title(title: &str) -> Result<(), TicketError> {
+    if title.trim().is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "title cannot be empty (one line, non-blank)",
+        ));
+    }
+    if title.contains('\n') || title.contains('\r') {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "title must be a single line (no newline characters)",
+        ));
+    }
+    Ok(())
+}
+
+/// Themes must exist in the registry (the FK backs this; validated pre-write
+/// for a precise error).
+fn validate_theme(conn: &Connection, theme: &str) -> Result<(), TicketError> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM themes WHERE slug = ?1)",
+            params![theme],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if exists {
+        return Ok(());
+    }
+    Err(TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "unknown theme {theme:?} — themes must exist before tickets reference them \
+             (`ticket theme list` shows the registry)"
+        ),
+    )
+    .with_details(serde_json::json!({ "theme": theme })))
+}
+
+/// "Cannot mutate a soft-deleted ticket" (restore first).
+fn deleted_mutation_error(id: &str, ticket: &Ticket) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "ticket {id} is deleted (at {}) — restore it before changing it \
+             (`ticket task {id} restore`)",
+            ticket.deleted_at.as_deref().unwrap_or_default()
+        ),
+    )
+}
+
+/// The shared invalid-status error (schema CHECK wording) — also used by the
+/// CLI layer's `--status`/`move` parsing so the message has one source.
+pub fn invalid_status(status: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "invalid status {status:?}: must be one of {}",
+            TicketStatus::NAMES
+        ),
+    )
+    .with_details(serde_json::json!({ "status": status, "valid": TicketStatus::NAMES }))
+}
+
+// --- filter SQL helpers ------------------------------------------------------
+
+/// `<column> IN (?n, ?n+1, …)` with the values pushed onto `values` in
+/// order (positional placeholders stay aligned with the parameter vec).
+fn in_clause(column: &str, items: &[String], values: &mut Vec<SqlValue>) -> String {
+    let placeholders = items
+        .iter()
+        .map(|item| {
+            values.push(SqlValue::Text(item.clone()));
+            format!("?{}", values.len())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{column} IN ({placeholders})")
+}

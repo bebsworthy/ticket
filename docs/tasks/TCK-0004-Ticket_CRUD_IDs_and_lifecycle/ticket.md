@@ -1,12 +1,12 @@
 ---
 id: TCK-0004
 title: Ticket CRUD, IDs and lifecycle
-status: todo
+status: done
 theme: cli
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-24T20:20:17Z
+closed: 2026-08-24T20:20:17Z
 blocks: [TCK-0005, TCK-0006, TCK-0007, TCK-0009, TCK-0015, TCK-0016, TCK-0029]
 related: []
 ---

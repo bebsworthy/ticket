@@ -168,6 +168,8 @@ fn task_id_crud_commands_parse() {
         vec!["PRJ-0001", "move", "doing"],
         vec!["PRJ-0001", "delete"],
         vec!["PRJ-0001", "delete", "--purge"],
+        vec!["PRJ-0001", "delete", "--purge", "--yes-purge"],
+        vec!["PRJ-0001", "restore"],
     ] {
         let target = parse_task(&tokens);
         assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
@@ -178,8 +180,21 @@ fn task_id_crud_commands_parse() {
     ));
     assert!(matches!(
         parse_task(&["PRJ-0001", "delete", "--purge"]).command,
-        Some(TaskIdCommand::Delete { purge: true })
+        Some(TaskIdCommand::Delete { purge: true, .. })
     ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "delete", "--purge", "--yes-purge"]).command,
+        Some(TaskIdCommand::Delete {
+            purge: true,
+            yes_purge: true
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "restore"]).command,
+        Some(TaskIdCommand::Restore)
+    ));
+    // --yes-purge without --purge is a usage error (clap exit 2).
+    assert!(try_parse_task_target(&owned(&["PRJ-0001", "delete", "--yes-purge"])).is_err());
 }
 
 #[test]
@@ -479,18 +494,9 @@ fn global_flags_work_at_root_and_leaf_positions() {
     assert_eq!(target.project.as_deref(), Some("PRJ"));
 }
 
-#[test]
-fn ticket_project_env_is_honored() {
-    // This is the only test that mutates the process environment; the other
-    // tests never assert an absent `project` so they cannot race with it.
-    std::env::set_var("TICKET_PROJECT", "FROM_ENV");
-    let cli = parse(&["list"]);
-    std::env::remove_var("TICKET_PROJECT");
-    assert_eq!(cli.project.as_deref(), Some("FROM_ENV"));
-
-    // An explicit --project beats the environment.
-    std::env::set_var("TICKET_PROJECT", "FROM_ENV");
-    let cli = parse(&["list", "--project", "EXPLICIT"]);
-    std::env::remove_var("TICKET_PROJECT");
-    assert_eq!(cli.project.as_deref(), Some("EXPLICIT"));
-}
+// TCK-0003 journal forward note (verifier Run 2 finding 5): `ticket_project_
+// env_is_honored` here used `std::env::set_var("TICKET_PROJECT", …)` — a
+// parallel-test race. It moved to tests/cli_exec.rs (`ticket_project_env_
+// folds_into_the_binary`) as a binary-level assert_cmd `.env()` test
+// (child-process env, parallel-safe). The clap env hook is unchanged; this
+// file stays free of process-env mutation.

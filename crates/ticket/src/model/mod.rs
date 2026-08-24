@@ -12,6 +12,57 @@
 
 use serde::Serialize;
 
+/// The six ticket statuses (SPEC §4.1). Open/Closed group membership per
+/// SPEC §3: `idea|backlog|todo|doing` = Open, `done|canceled` = Closed.
+/// Lifecycle semantics (TCK-0004): transitions are free-form; entering a
+/// Closed status sets `closed_at`, any transition out clears it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketStatus {
+    Idea,
+    Backlog,
+    Todo,
+    Doing,
+    Done,
+    Canceled,
+}
+
+impl TicketStatus {
+    /// Every status, in SPEC §4.1 order.
+    pub const ALL: [TicketStatus; 6] = [
+        TicketStatus::Idea,
+        TicketStatus::Backlog,
+        TicketStatus::Todo,
+        TicketStatus::Doing,
+        TicketStatus::Done,
+        TicketStatus::Canceled,
+    ];
+
+    /// The `|`-joined name list used in error messages and help text.
+    pub const NAMES: &str = "idea|backlog|todo|doing|done|canceled";
+
+    /// The canonical wire/storage spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TicketStatus::Idea => "idea",
+            TicketStatus::Backlog => "backlog",
+            TicketStatus::Todo => "todo",
+            TicketStatus::Doing => "doing",
+            TicketStatus::Done => "done",
+            TicketStatus::Canceled => "canceled",
+        }
+    }
+
+    /// Parse one status name (case-sensitive; the schema CHECK is too).
+    pub fn parse(s: &str) -> Option<TicketStatus> {
+        TicketStatus::ALL.into_iter().find(|st| st.as_str() == s)
+    }
+
+    /// Open/Closed grouping (SPEC §3).
+    pub fn is_closed(self) -> bool {
+        matches!(self, TicketStatus::Done | TicketStatus::Canceled)
+    }
+}
+
 /// A ticket row (SPEC §4.1 / schema v1 `tickets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {

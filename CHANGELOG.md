@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0004 — Ticket CRUD, IDs and lifecycle.** `task new/show/update/move/edit/
+  delete/restore` live: per-project monotonic IDs (`TCK-0043`, single-transaction
+  allocation, never reused), merge-patch `update` on stdin (whitelist, null-clears,
+  unknown-key errors), free-form status moves with automatic `closed_at`,
+  strictly-monotonic `modified_at`, soft delete + typed-confirmation purge with
+  cascades, TTY-gated `$EDITOR` edit (exit 2 + `desc set` hint otherwise), mutation
+  feedback (`changed: field: old -> new`) and bare-ID first line for agents.
+  Pipe-safe output (no EPIPE panics). 142 tests total.
 - **TCK-0003 — Init, project registry and resolution.** `ticket init <shortcode>`
   with the full idempotency rules (home-dir refusal, create-only config, mismatch
   conflicts, fresh-machine re-register); global registry at

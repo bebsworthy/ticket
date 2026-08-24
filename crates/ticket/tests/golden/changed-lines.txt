@@ -1,0 +1,6 @@
+changed: title: Implement the smurf -> Implement the smurf in the zorglub
+changed: status: todo -> done
+changed: theme: (none) -> storage
+changed: release: (none) -> 2
+changed: closed: (none) -> 2026-08-24T13:00:00Z
+changed: description: 0 -> 23 chars

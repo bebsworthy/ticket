@@ -49,6 +49,11 @@ pub struct TicketError {
     pub message: String,
     /// Structured context for the JSON envelope; `Value::Null` when none.
     pub details: Value,
+    /// Exit-code override (rare): `None` = the default per-kind mapping.
+    /// Set to `2` by [`TicketError::needs_attention`] for the SPEC §8
+    /// "needs attention" outcomes (a human must act: e.g. `task <ID> edit`
+    /// outside a TTY must be told to use `desc set`).
+    exit_code_override: Option<u8>,
 }
 
 impl TicketError {
@@ -58,12 +63,22 @@ impl TicketError {
             kind,
             message: message.into(),
             details: Value::Null,
+            exit_code_override: None,
         }
     }
 
     /// Attach structured `details` (builder-style).
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = details;
+        self
+    }
+
+    /// Mark this error "needs attention" (SPEC §8): the process exits **2**
+    /// so agents distinguish "a human must act" (set a TTY, install the
+    /// skill, resolve a sync conflict) from ordinary operational errors.
+    /// The JSON envelope still carries the error's own `kind` code.
+    pub fn needs_attention(mut self) -> Self {
+        self.exit_code_override = Some(2);
         self
     }
 
@@ -81,18 +96,19 @@ impl TicketError {
     /// Process exit code for this error (CONVENTIONS).
     ///
     /// Exit-code contract: `0` success (never an error) · `1` operational
-    /// error — every `TicketError` kind maps here today · `2` "needs
+    /// error — every `TicketError` kind maps here by default · `2` "needs
     /// attention" (mirror drift, skill-not-installed, unresolved sync
-    /// conflicts — SPEC §5.2.1/§8). No code path raises 2 yet: drift lands
-    /// in TCK-0011, skill-not-installed in TCK-0012, sync conflicts in
-    /// TCK-0018.
+    /// conflicts — SPEC §5.2.1/§8). The first 2-raising path landed with
+    /// TCK-0004: `task <ID> edit` outside a TTY (via
+    /// [`TicketError::needs_attention`]); drift follows in TCK-0011,
+    /// skill-not-installed in TCK-0012, sync conflicts in TCK-0018.
     ///
     /// NOTE: clap itself already exits **2** on unknown commands/flags and
     /// argument-parse errors. That overloads the "needs attention" code; it
     /// is accepted and documented (journal Run 1) — parse errors never reach
     /// this mapping and are unambiguous to callers.
     pub fn exit_code(&self) -> u8 {
-        1
+        self.exit_code_override.unwrap_or(1)
     }
 }
 

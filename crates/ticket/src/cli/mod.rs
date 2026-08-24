@@ -106,7 +106,7 @@ pub enum Commands {
     ///
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
-    /// (SPEC §6): update · edit · move <status> · delete [--purge] ·
+    /// (SPEC §6): update · edit · move <status> · delete [--purge] · restore ·
     /// desc [get|set] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|resolve · link add|remove · links
@@ -290,7 +290,7 @@ pub enum TaskCommand {
 /// Operate on an existing ticket by ID (`ticket task <ID> …`)
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
-/// update · edit · move <status> · delete [--purge] · desc [get|set] ·
+/// update · edit · move <status> · delete [--purge] · restore · desc [get|set] ·
 /// spec [get|set|append] · comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|resolve · link add|remove · links
 #[derive(Debug, Parser)]
@@ -329,21 +329,28 @@ pub struct TaskTarget {
 /// Per-ticket commands (`ticket task <ID> …`, SPEC §6).
 #[derive(Debug, Subcommand)]
 pub enum TaskIdCommand {
-    /// Merge a JSON patch from stdin into the ticket (fields incl. status)
+    /// Merge a JSON patch from stdin into the ticket (fields incl. status).
+    /// Last-write-wins in v1 (SPEC §10): no optimistic locking.
     Update,
-    /// Open the description in $EDITOR (humans)
+    /// Open the description in $EDITOR (humans; needs a TTY — scripts use
+    /// `desc set`)
     Edit,
     /// Set the status (convenience for `update {"status": …}`)
     Move {
         /// New status (idea|backlog|todo|doing|done|canceled)
         status: String,
     },
-    /// Soft-delete the ticket
+    /// Soft-delete the ticket (hidden from list; `restore` recovers it)
     Delete {
-        /// Hard-delete the ticket and its tombstone (typed confirmation)
+        /// Hard-delete the ticket and its dependents (typed confirmation)
         #[arg(long)]
         purge: bool,
+        /// Skip the typed confirmation for scripts (use together with --purge)
+        #[arg(long, requires = "purge")]
+        yes_purge: bool,
     },
+    /// Restore a soft-deleted ticket (clears the tombstone)
+    Restore,
 
     /// Description markdown (`get` is the default)
     Desc {

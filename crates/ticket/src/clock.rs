@@ -7,7 +7,7 @@
 //! 1:1 match between the spec's `format("%Y-%m-%dT%H:%M:%SZ")` and chrono's
 //! format string; the choice is logged in the TCK-0002 journal.
 
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 
 /// The canonical timestamp format (SPEC §4.1): ISO-8601 UTC, second
 /// precision, literal `Z` suffix.
@@ -19,6 +19,32 @@ pub const TS_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 /// format rather than calling this function.
 pub fn now_utc() -> String {
     Utc::now().format(TS_FORMAT).to_string()
+}
+
+/// `max(now, last + 1s)` in the canonical format — the strictly-monotonic
+/// per-ticket `modified_at` rule (TCK-0004 spec, "Timestamp collision"):
+/// with second-precision timestamps two writes in the same second would
+/// otherwise compare equal, breaking mtime-based tooling. An unparsable
+/// `last` (a hand-edited database) falls back to `now` so writes keep
+/// working; comparisons stay lexicographic-safe because the format is
+/// fixed-width.
+pub fn monotonic_after(last: &str, now: &str) -> String {
+    match (
+        NaiveDateTime::parse_from_str(last, TS_FORMAT),
+        NaiveDateTime::parse_from_str(now, TS_FORMAT),
+    ) {
+        // (Binding names end in `_ts` so the arm bodies cannot accidentally
+        // shadow the `&str` parameters.)
+        (Ok(last_ts), Ok(now_ts)) if now_ts > last_ts + chrono::TimeDelta::seconds(1) => {
+            now.to_string()
+        }
+        (Ok(last_ts), Ok(_)) => (last_ts + chrono::TimeDelta::seconds(1))
+            .format(TS_FORMAT)
+            .to_string(),
+        // Unparsable inputs: trust `now` (never fail a write over a clock
+        // helper; the database CHECKs do not cover timestamp text anyway).
+        _ => now.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -38,5 +64,37 @@ mod tests {
         assert_eq!(parsed.format(TS_FORMAT).to_string(), s);
         assert_eq!(s.len(), "2026-08-24T18:00:00Z".len());
         assert!(s.ends_with('Z'));
+    }
+
+    #[test]
+    fn monotonic_after_bumps_by_one_second_and_never_goes_backwards() {
+        use super::monotonic_after as m;
+        // Same second as the last write → +1s (strictly greater).
+        assert_eq!(
+            m("2026-08-24T18:00:00Z", "2026-08-24T18:00:00Z"),
+            "2026-08-24T18:00:01Z"
+        );
+        // Within the same second after two bumps → keeps climbing.
+        assert_eq!(
+            m("2026-08-24T18:00:01Z", "2026-08-24T18:00:00Z"),
+            "2026-08-24T18:00:02Z"
+        );
+        // Wall clock ahead of last+1s → wall clock wins.
+        assert_eq!(
+            m("2026-08-24T18:00:00Z", "2026-08-24T18:00:05Z"),
+            "2026-08-24T18:00:05Z"
+        );
+        // Exactly last+1s → that value (either side is the same string).
+        assert_eq!(
+            m("2026-08-24T18:00:00Z", "2026-08-24T18:00:01Z"),
+            "2026-08-24T18:00:01Z"
+        );
+        // A future-dated last write (hand-edited) still moves forward.
+        assert_eq!(
+            m("2030-01-01T00:00:00Z", "2026-08-24T18:00:00Z"),
+            "2030-01-01T00:00:01Z"
+        );
+        // Unparsable last → now (writes never fail over the helper).
+        assert_eq!(m("garbage", "2026-08-24T18:00:00Z"), "2026-08-24T18:00:00Z");
     }
 }
