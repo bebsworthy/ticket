@@ -1,0 +1,507 @@
+//! Storage-layer integration tests (TCK-0002 spec "Tests"): idempotent
+//! open, migration from an empty file, FK/CHECK enforcement, concurrent ID
+//! allocation via `BEGIN IMMEDIATE`, FTS5 availability in the bundled
+//! SQLite build, WAL file placement, and typed row mapping.
+//!
+//! Every test runs against its own tempdir project — no global state, no
+//! shared databases (CONVENTIONS). Raw SQL through `Store::conn()` is used
+//! deliberately: the FK/CHECK tests must attempt *invalid* writes, which no
+//! typed helper will ever expose; product code never bypasses the store.
+
+use std::fs;
+use std::thread;
+
+use rusqlite::{params, Connection};
+use tempfile::tempdir;
+
+use ticket::consts::STORAGE_SCHEMA_VERSION;
+use ticket::model::{
+    BlockLink, Comment, Counter, MirrorState, Question, RelatedLink, Suggestion, Theme, Ticket,
+};
+use ticket::store::{CounterKind, Store};
+
+/// The default themes seeded at schema v1 (docs/tasks/README.md "Themes in
+/// use"), paired with their human-readable names.
+const EXPECTED_THEMES: &[(&str, &str)] = &[
+    ("core", "Core"),
+    ("storage", "Storage"),
+    ("cli", "CLI"),
+    ("mirror-sync", "Mirror sync"),
+    ("comments-questions", "Comments & questions"),
+    ("search", "Search"),
+    ("web-ui", "Web UI"),
+    ("agent-integration", "Agent integration"),
+    ("quality", "Quality"),
+];
+
+// --- helpers ---------------------------------------------------------------
+
+/// Insert a ticket row with `status` and `theme` under test; returns the
+/// raw result so callers can assert success or constraint failure.
+fn try_insert_ticket(
+    store: &Store,
+    id: &str,
+    theme: Option<&str>,
+    status: &str,
+) -> rusqlite::Result<usize> {
+    let conn = store.conn();
+    conn.execute(
+        "INSERT INTO tickets (id, num, title, status, theme, release, created_at, \
+         modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
+         VALUES (?1, 1, 'A title', ?2, ?3, NULL, '2026-08-24T00:00:00Z', \
+         '2026-08-24T00:00:00Z', NULL, 'dhash', 'shash', 'rev1', 'body', '', NULL)",
+        params![id, status, theme],
+    )
+}
+
+/// Insert a valid ticket (panics on failure — for the success paths).
+fn insert_ticket(store: &Store, id: &str, theme: Option<&str>) {
+    try_insert_ticket(store, id, theme, "todo")
+        .unwrap_or_else(|e| panic!("inserting valid ticket {id} failed: {e}"));
+}
+
+fn try_insert_comment(
+    store: &Store,
+    id: &str,
+    ticket: &str,
+    target: &str,
+    status: &str,
+) -> rusqlite::Result<usize> {
+    store.conn().execute(
+        "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+         src_text, text, status) VALUES (?1, ?2, '2026-08-24T00:00:00Z', ?3, 'rev1', 'L1-C1', \
+         'L2-C1', 'quoted text', 'comment body', ?4)",
+        params![id, ticket, target, status],
+    )
+}
+
+fn try_insert_question(
+    store: &Store,
+    id: &str,
+    ticket: &str,
+    status: &str,
+) -> rusqlite::Result<usize> {
+    store.conn().execute(
+        "INSERT INTO questions (id, ticket, date, status, question) \
+         VALUES (?1, ?2, '2026-08-24T00:00:00Z', ?3, 'A or B?')",
+        params![id, ticket, status],
+    )
+}
+
+/// `SELECT count(*)` shorthand.
+fn count(store: &Store, table: &str) -> i64 {
+    store
+        .conn()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), (), |row| {
+            row.get(0)
+        })
+        .unwrap_or_else(|e| panic!("counting {table}: {e}"))
+}
+
+// --- open / migrations / seeds ---------------------------------------------
+
+#[test]
+fn open_is_idempotent_and_seeds_exactly_once() {
+    let tmp = tempdir().unwrap();
+    // Two simultaneously live connections (CLI + server shape, SPEC §10).
+    let first = Store::open(tmp.path()).unwrap();
+    assert_eq!(first.schema_version().unwrap(), 1);
+    {
+        let second = Store::open(tmp.path()).unwrap();
+        assert_eq!(second.schema_version().unwrap(), 1);
+    }
+    // Seeds ran once, not per open: exactly 3 counters at 0, 9 themes.
+    let counters = first.list_counters().unwrap();
+    assert_eq!(counters.len(), 3, "duplicate counter seeds: {counters:?}");
+    assert!(counters.iter().all(|c| c.value == 0), "{counters:?}");
+    assert_eq!(counters[0].name, "comment");
+    assert_eq!(counters[1].name, "question");
+    assert_eq!(counters[2].name, "ticket");
+    assert_eq!(count(&first, "themes"), 9);
+}
+
+#[test]
+fn open_migrates_an_empty_database_file_and_bumps_user_version() {
+    let tmp = tempdir().unwrap();
+    let ticket_dir = tmp.path().join(".ticket");
+    fs::create_dir_all(&ticket_dir).unwrap();
+    let db_path = ticket_dir.join("ticket.db");
+    // A 0-byte file is a valid, brand-new SQLite database.
+    fs::write(&db_path, b"").unwrap();
+    {
+        let raw = Connection::open(&db_path).unwrap();
+        let before: i64 = raw
+            .query_row("PRAGMA user_version", (), |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 0, "empty database must start at user_version 0");
+    }
+    let store = Store::open(tmp.path()).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        1,
+        "version must bump 0 → 1"
+    );
+    // Migration ran to completion (schema + seeds), not just the bump.
+    assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
+    assert!(store.get_theme("core").unwrap().is_some());
+}
+
+#[test]
+fn migration_target_matches_the_storage_schema_version_constant() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        STORAGE_SCHEMA_VERSION,
+        "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
+    );
+    assert_eq!(STORAGE_SCHEMA_VERSION, 1);
+}
+
+#[test]
+fn seeds_default_themes_with_human_readable_names() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    assert_eq!(count(&store, "themes"), EXPECTED_THEMES.len() as i64);
+    for (slug, name) in EXPECTED_THEMES {
+        let theme = store
+            .get_theme(slug)
+            .unwrap_or_else(|e| panic!("get_theme({slug}): {e}"))
+            .unwrap_or_else(|| panic!("theme {slug} not seeded"));
+        assert_eq!(
+            theme,
+            Theme {
+                slug: slug.to_string(),
+                name: name.to_string(),
+                description: None,
+                color: None
+            }
+        );
+        assert!(!theme.name.is_empty());
+    }
+    assert!(store.get_theme("no-such-theme").unwrap().is_none());
+}
+
+#[test]
+fn open_reports_an_actionable_error_when_the_directory_cannot_be_created() {
+    let tmp = tempdir().unwrap();
+    // A regular file where a directory is needed makes create_dir_all fail.
+    let blocker = tmp.path().join("blocker");
+    fs::write(&blocker, b"").unwrap();
+    let err = Store::open(&blocker).unwrap_err();
+    assert_eq!(err.kind, ticket::error::ErrorKind::Storage);
+    assert!(
+        err.message.contains("cannot create ticket directory"),
+        "message not actionable: {}",
+        err.message
+    );
+}
+
+// --- constraint enforcement ------------------------------------------------
+
+#[test]
+fn foreign_keys_reject_rows_referencing_missing_entities() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    // `storage` is a seeded theme; the ticket exists only later in the test.
+    assert!(
+        try_insert_ticket(&store, "TCK-0001", Some("no-such-theme"), "todo").is_err(),
+        "ticket with unknown theme slug must be rejected"
+    );
+    insert_ticket(&store, "TCK-0001", Some("storage"));
+
+    // Comments / questions must reference an existing ticket.
+    assert!(try_insert_comment(&store, "c-000001", "TCK-9999", "desc", "open").is_err());
+    assert!(try_insert_question(&store, "q-000001", "TCK-9999", "open").is_err());
+    // Link edges: a missing endpoint fails in either position.
+    assert!(store
+        .conn()
+        .execute(
+            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-9999')",
+            ()
+        )
+        .is_err());
+    assert!(store
+        .conn()
+        .execute(
+            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-9999', 'TCK-0001')",
+            ()
+        )
+        .is_err());
+    assert!(store
+        .conn()
+        .execute(
+            "INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-9999')",
+            ()
+        )
+        .is_err());
+    // Positive controls: everything valid goes through (proves the failures
+    // above are FK enforcement, not a broken setup).
+    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "open").is_ok());
+    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "open").is_ok());
+    insert_ticket(&store, "TCK-0002", None);
+    assert!(store
+        .conn()
+        .execute(
+            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-0002')",
+            ()
+        )
+        .is_ok());
+    assert!(store
+        .conn()
+        .execute(
+            "INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-0002')",
+            ()
+        )
+        .is_ok());
+}
+
+#[test]
+fn check_constraints_reject_invalid_enum_values() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    insert_ticket(&store, "TCK-0001", None);
+
+    // Ticket status outside the six allowed values.
+    assert!(try_insert_ticket(&store, "TCK-0002", None, "bogus").is_err());
+    assert!(
+        try_insert_ticket(&store, "TCK-0002", None, "Doing").is_err(),
+        "case-sensitive"
+    );
+    assert!(try_insert_ticket(&store, "TCK-0002", None, "todo").is_ok());
+
+    // Comment target outside {desc, spec}, and bad comment status.
+    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "title", "open").is_err());
+    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "bogus").is_err());
+    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "spec", "open").is_ok());
+
+    // Question status outside {open, answered, resolved}.
+    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "closed").is_err());
+    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "answered").is_ok());
+}
+
+// --- concurrency -----------------------------------------------------------
+
+#[test]
+fn concurrent_id_allocation_produces_no_duplicates() {
+    let tmp = tempdir().unwrap();
+    Store::open(tmp.path()).unwrap(); // create + seed before racing
+    let root_a = tmp.path().to_path_buf();
+    let root_b = tmp.path().to_path_buf();
+
+    let allocate = |root: std::path::PathBuf| {
+        thread::spawn(move || {
+            // Separate connection, as a second process would have.
+            let store = Store::open(&root).unwrap();
+            let mut ids = Vec::with_capacity(50);
+            for _ in 0..50 {
+                ids.push(store.next_id(CounterKind::Ticket).unwrap());
+            }
+            ids
+        })
+    };
+    let (a, b) = (allocate(root_a), allocate(root_b));
+    let mut ids = a.join().unwrap();
+    ids.extend(b.join().unwrap());
+
+    assert_eq!(ids.len(), 100);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 100, "duplicate IDs allocated: {ids:?}");
+    // SPEC §4.1: counter is monotonic from 1 — the 100 allocations are
+    // exactly 1..=100, proving both no-duplicates and no-lost updates.
+    assert_eq!(ids, (1..=100).collect::<Vec<_>>());
+}
+
+#[test]
+fn next_id_starts_at_one_and_counters_are_independent() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    assert_eq!(store.next_id(CounterKind::Ticket).unwrap(), 1);
+    assert_eq!(store.next_id(CounterKind::Ticket).unwrap(), 2);
+    assert_eq!(store.next_id(CounterKind::Comment).unwrap(), 1);
+    assert_eq!(store.next_id(CounterKind::Question).unwrap(), 1);
+    assert_eq!(store.next_id(CounterKind::Ticket).unwrap(), 3);
+}
+
+// --- SQLite build capabilities ---------------------------------------------
+
+#[test]
+fn bundled_sqlite_build_has_fts5() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "CREATE VIRTUAL TABLE fts_probe USING fts5(content); \
+             INSERT INTO fts_probe (content) VALUES ('hello searchable world'); \
+             INSERT INTO fts_probe (content) VALUES ('unrelated');",
+        )
+        .unwrap_or_else(|e| panic!("FTS5 unavailable in the bundled build: {e}"));
+    let hits: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM fts_probe WHERE fts_probe MATCH 'searchable'",
+            (),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+}
+
+#[test]
+fn wal_sidecars_live_beside_the_db_and_journals_never_leak() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    {
+        let store = Store::open(&root).unwrap();
+        store.next_id(CounterKind::Ticket).unwrap(); // force a write
+        let mode: String = store
+            .conn()
+            .query_row("PRAGMA journal_mode", (), |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let ticket_dir = root.join(".ticket");
+        assert!(ticket_dir.join("ticket.db").exists());
+        assert!(
+            ticket_dir.join("ticket.db-wal").exists(),
+            "WAL sidecar must sit next to the DB while connected"
+        );
+    } // dropping the last connection checkpoints and removes the -wal file
+
+    // Project root holds nothing but `.ticket/`; no db artifact lands
+    // outside it and no rollback-journal file exists anywhere.
+    let mut root_entries: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    root_entries.sort();
+    assert_eq!(root_entries, vec![".ticket".to_string()]);
+    for entry in fs::read_dir(root.join(".ticket")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("ticket.db"),
+            "unexpected file in .ticket/: {name}"
+        );
+        assert!(!name.contains("-journal"), "leaked journal file: {name}");
+    }
+}
+
+// --- typed row mapping / serialization --------------------------------------
+
+#[test]
+fn ticket_rows_map_fully_onto_the_typed_struct() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO tickets (id, num, title, status, theme, release, created_at, \
+             modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+             deleted_at) VALUES ('TCK-0042', 42, 'Implement the smurf', 'doing', 'storage', 1, \
+             '2026-08-24T10:00:00Z', '2026-08-24T12:30:00Z', NULL, 'd1', 's1', 'r9', \
+             'The zorglub needs a smurf because…', '## Plan', NULL)",
+            (),
+        )
+        .unwrap();
+    let t = store.get_ticket("TCK-0042").unwrap().expect("row exists");
+    assert_eq!(
+        t,
+        Ticket {
+            id: "TCK-0042".to_string(),
+            num: 42,
+            title: "Implement the smurf".to_string(),
+            status: "doing".to_string(),
+            theme: Some("storage".to_string()),
+            release: Some(1),
+            created_at: "2026-08-24T10:00:00Z".to_string(),
+            modified_at: "2026-08-24T12:30:00Z".to_string(),
+            closed_at: None,
+            desc_hash: "d1".to_string(),
+            spec_hash: "s1".to_string(),
+            revision: "r9".to_string(),
+            description: "The zorglub needs a smurf because…".to_string(),
+            spec: "## Plan".to_string(),
+            deleted_at: None,
+        }
+    );
+    // Serialize (the later `--json` payloads ride on this).
+    let json = serde_json::to_value(&t).unwrap();
+    assert_eq!(json["id"], "TCK-0042");
+    assert_eq!(json["num"], 42);
+    assert_eq!(json["theme"], "storage");
+    assert_eq!(json["closed_at"], serde_json::Value::Null);
+    assert!(store.get_ticket("TCK-9999").unwrap().is_none());
+}
+
+#[test]
+fn every_model_struct_serializes_with_its_spec_fields() {
+    // The remaining entities have no query helpers yet (their tickets own
+    // CRUD); pin that each serializes under its SPEC §4 field names so the
+    // `--json` surface can build on them unchanged.
+    let comment = Comment {
+        id: "c-000123".into(),
+        ticket: "TCK-0042".into(),
+        date: "2026-08-24T12:00:00Z".into(),
+        target: "spec".into(),
+        target_revision: "a1b2c3d".into(),
+        from_lc: "L3-C1".into(),
+        to_lc: "L6-C270".into(),
+        src_text: "The cat jumps on the table".into(),
+        text: "This contradicts TCK-0007.".into(),
+        status: "open".into(),
+        drifted: false,
+        deleted_at: None,
+    };
+    let question = Question {
+        id: "q-000045".into(),
+        ticket: "TCK-0042".into(),
+        date: "2026-08-24T12:00:00Z".into(),
+        status: "open".into(),
+        question: "Regenerate on every write?".into(),
+        answer_date: None,
+        answer_text: None,
+    };
+    let suggestion = Suggestion {
+        question: "q-000045".into(),
+        idx: 0,
+        text: "Every write".into(),
+        approved: true,
+    };
+    let block = BlockLink {
+        blocker: "TCK-0031".into(),
+        blocked: "TCK-0042".into(),
+    };
+    let related = RelatedLink {
+        a: "TCK-0007".into(),
+        b: "TCK-0042".into(),
+    };
+    let mirror = MirrorState {
+        path: "docs/tasks/TCK-0042-Implement_the_smurf/ticket.md".into(),
+        hash: "deadbeef".into(),
+        generated_at: "2026-08-24T12:30:00Z".into(),
+        ticket_revision: "r9".into(),
+    };
+    let counter = Counter {
+        name: "ticket".into(),
+        value: 42,
+    };
+
+    let v = serde_json::to_value(&comment).unwrap();
+    assert_eq!(v["target_revision"], "a1b2c3d");
+    assert_eq!(v["from_lc"], "L3-C1");
+    assert_eq!(v["drifted"], false);
+    let v = serde_json::to_value(&question).unwrap();
+    assert_eq!(v["answer_date"], serde_json::Value::Null);
+    let v = serde_json::to_value(&suggestion).unwrap();
+    assert_eq!(v["approved"], true);
+    let v = serde_json::to_value(&block).unwrap();
+    assert_eq!(v["blocker"], "TCK-0031");
+    let v = serde_json::to_value(&related).unwrap();
+    assert_eq!(v["b"], "TCK-0042");
+    let v = serde_json::to_value(&mirror).unwrap();
+    assert_eq!(v["ticket_revision"], "r9");
+    let v = serde_json::to_value(&counter).unwrap();
+    assert_eq!(v["value"], 42);
+    // Theme serialization is covered by get_theme round-trips above.
+}

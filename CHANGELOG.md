@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0002 — SQLite storage layer and schema v1.** rusqlite (bundled SQLite with
+  FTS5, test-verified); `Store::open` with WAL + foreign_keys + 5s busy_timeout;
+  schema v1 DDL per SPEC §4 with forward-only `user_version` migrations; seeds
+  (counters + 9 default themes); typed row structs; `now_utc()` clock helper;
+  race-free ID allocation primitive. `ticket version` now reports storage schema 1.
+  53 tests total.
 - **TCK-0001 — Rust workspace and CLI scaffold.** Cargo workspace (`crates/ticket`,
   edition 2021, MSRV 1.85); complete SPEC §6 command tree as stubs with frozen help
   text (`not-implemented` errors name each landing ticket); global `--json` /

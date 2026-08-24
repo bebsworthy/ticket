@@ -7,7 +7,14 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow = "1.0"
+# `clock`+`std` only: we never render Local() times, and `now_utc()` is the
+# single clock helper (CONVENTIONS).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+# `bundled` compiles SQLite from source (first build takes a few minutes);
+# the bundled build enables FTS5/JSON1 by default (libsqlite3-sys build.rs) —
+# verified by a runtime test in tests/store.rs.
+rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
@@ -18,3 +25,4 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+tempfile = "3"

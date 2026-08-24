@@ -1,0 +1,167 @@
+//! Schema v1 DDL (verbatim from the TCK-0002 spec) and the forward-only
+//! migration runner keyed on `PRAGMA user_version`.
+//!
+//! Rules (SPEC §5.1, CONVENTIONS): migrations are append-only — a shipped
+//! entry is never edited or reordered, and destructive DDL (`DROP`,
+//! `ALTER … DROP`) is forbidden. New steps get appended to
+//! [`migrations`] and `STORAGE_SCHEMA_VERSION` is bumped to match.
+
+use rusqlite::Connection;
+
+use crate::consts::STORAGE_SCHEMA_VERSION;
+use crate::error::{ErrorKind, TicketError};
+
+use super::seeds;
+
+/// Schema v1: all nine tables from the TCK-0002 spec, verbatim (including
+/// the partial index `WHERE deleted_at IS NULL` and every CHECK/FK
+/// constraint). `tickets` forward-references `themes(slug)` — SQLite
+/// resolves foreign keys at DML time, so the table order is spec-exact and
+/// safe inside one batch.
+const SCHEMA_V1_DDL: &str = r#"
+CREATE TABLE tickets (
+  id TEXT PRIMARY KEY,             -- 'TCK-0042'
+  num INTEGER NOT NULL,            -- 42, per-project counter
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('idea','backlog','todo','doing','done','canceled')),
+  theme TEXT REFERENCES themes(slug),
+  release INTEGER,
+  created_at TEXT NOT NULL,        -- ISO-8601 UTC, stored as text
+  modified_at TEXT NOT NULL,
+  closed_at TEXT,
+  desc_hash TEXT NOT NULL,
+  spec_hash TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT
+);
+CREATE INDEX idx_tickets_status ON tickets(status) WHERE deleted_at IS NULL;
+
+CREATE TABLE themes (
+  slug TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT,
+  color TEXT
+);
+
+CREATE TABLE blocks (              -- one edge, blocker blocks 'blocked'
+  blocker TEXT NOT NULL REFERENCES tickets(id),
+  blocked TEXT NOT NULL REFERENCES tickets(id),
+  PRIMARY KEY (blocker, blocked)
+);
+CREATE TABLE related (             -- normalized: a < b
+  a TEXT NOT NULL REFERENCES tickets(id),
+  b TEXT NOT NULL REFERENCES tickets(id),
+  PRIMARY KEY (a, b)
+);
+
+CREATE TABLE comments (
+  id TEXT PRIMARY KEY,             -- 'c-000123'
+  ticket TEXT NOT NULL REFERENCES tickets(id),
+  date TEXT NOT NULL,
+  target TEXT NOT NULL CHECK (target IN ('desc','spec')),
+  target_revision TEXT NOT NULL,   -- desc_hash/spec_hash at comment time
+  from_lc TEXT NOT NULL, to_lc TEXT NOT NULL,   -- 'L3-C1'
+  src_text TEXT NOT NULL,
+  text TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','closed')),
+  drifted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT
+);
+
+CREATE TABLE questions (
+  id TEXT PRIMARY KEY,             -- 'q-000045'
+  ticket TEXT NOT NULL REFERENCES tickets(id),
+  date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','answered','resolved')),
+  question TEXT NOT NULL,
+  answer_date TEXT,
+  answer_text TEXT
+);
+CREATE TABLE suggestions (
+  question TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  approved INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (question, idx)
+);
+
+CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+-- names: 'ticket', 'comment', 'question' (global per project, zero-padded at render)
+
+CREATE TABLE mirror_state (
+  path TEXT PRIMARY KEY,           -- relative to project root, e.g. 'docs/tasks/TCK-0042-…/ticket.md'
+  hash TEXT NOT NULL,              -- sha256 hex of last generated content
+  generated_at TEXT NOT NULL,
+  ticket_revision TEXT NOT NULL    -- ticket.revision when generated
+);
+"#;
+
+/// One migration step: apply `sql`, then run `post_fn` (seeds, backfills) —
+/// both inside the same transaction that bumps `PRAGMA user_version` to
+/// `version`.
+pub(crate) struct Migration {
+    /// Target `PRAGMA user_version` once this step has applied.
+    pub(crate) version: u32,
+    /// DDL/DML batch (append-only; never destructive).
+    pub(crate) sql: &'static str,
+    /// Optional post-migration hook, run inside the same transaction.
+    pub(crate) post_fn: Option<fn(&Connection) -> rusqlite::Result<()>>,
+}
+
+/// The ordered migration chain. The last entry's `version` must equal
+/// [`STORAGE_SCHEMA_VERSION`] — enforced at runtime by [`migrate`] and
+/// pinned by the integration tests.
+pub(crate) fn migrations() -> &'static [Migration] {
+    &[Migration {
+        version: 1,
+        sql: SCHEMA_V1_DDL,
+        post_fn: Some(seeds::seed_v1),
+    }]
+}
+
+/// Apply every migration whose version is above the database's
+/// `PRAGMA user_version`, one transaction per step (DDL + seeds + version
+/// bump commit together or not at all). Idempotent: an up-to-date database
+/// is left untouched. Fails cleanly if the database ends on a version this
+/// build does not expect (e.g. created by a newer release).
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
+    let mut current = user_version(conn)?;
+    for step in migrations() {
+        if step.version <= current {
+            continue;
+        }
+        let tx = conn.transaction()?;
+        tx.execute_batch(step.sql)?;
+        if let Some(post) = step.post_fn {
+            post(&tx)?;
+        }
+        tx.pragma_update(None, "user_version", i64::from(step.version))?;
+        tx.commit()?;
+        current = step.version;
+    }
+    if current != STORAGE_SCHEMA_VERSION {
+        return Err(TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "database schema version ({current}) does not match this build's storage \
+                 schema version ({STORAGE_SCHEMA_VERSION}); the database was created by a \
+                 different release of ticket — run the matching binary before touching it"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Read `PRAGMA user_version` (0 on a fresh/empty database).
+pub(crate) fn user_version(conn: &Connection) -> Result<u32, TicketError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    u32::try_from(version).map_err(|_| {
+        TicketError::new(
+            ErrorKind::Storage,
+            format!("PRAGMA user_version is out of range: {version}"),
+        )
+    })
+}

@@ -1,3 +1,268 @@
-//! SQLite storage layer: schema, migrations, queries (SPEC §5.1). All SQL
-//! lives here; migrations are append-only. Lands with TCK-0002; empty
-//! placeholder in the TCK-0001 scaffold.
+//! SQLite storage layer: connection management, schema migrations, and the
+//! typed query surface (SPEC §5.1/§10, TCK-0002). All product SQL lives
+//! inside `src/store/` (CONVENTIONS) — no other module touches rusqlite.
+//!
+//! Concurrency model (SPEC §10): WAL journaling plus a 5s busy timeout lets
+//! CLI processes and (later) the server coexist on one database, and every
+//! ID allocation runs inside `BEGIN IMMEDIATE` so counters are race-free
+//! across threads and processes. One connection per process; the server may
+//! add a pool later, serializing writes through a mutex.
+
+mod schema;
+mod seeds;
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{params, Connection, Row};
+
+use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
+use crate::error::{ErrorKind, TicketError};
+use crate::model::{Counter, Theme, Ticket};
+
+/// The ID-allocation counters held in the `counters` table (SPEC §4.1:
+/// per-project, monotonic, zero-padded only at render time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterKind {
+    /// Ticket numbers: `TCK-0042` ← counter 42.
+    Ticket,
+    /// Comment numbers: `c-000123` ← counter 123.
+    Comment,
+    /// Question numbers: `q-000045` ← counter 45.
+    Question,
+}
+
+impl CounterKind {
+    /// Every counter kind, in seed order.
+    pub const ALL: [CounterKind; 3] = [
+        CounterKind::Ticket,
+        CounterKind::Comment,
+        CounterKind::Question,
+    ];
+
+    /// The `counters.name` value for this kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CounterKind::Ticket => "ticket",
+            CounterKind::Comment => "comment",
+            CounterKind::Question => "question",
+        }
+    }
+}
+
+/// A long-lived handle to `<project>/.ticket/ticket.db` (one connection per
+/// process, SPEC §10). Opening creates the `.ticket/` directory and applies
+/// pending migrations.
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Open (creating if needed) `<project_root>/.ticket/ticket.db` and
+    /// apply pending migrations. PRAGMAs set on every open: WAL journal
+    /// mode, `foreign_keys=ON`, and a 5s busy timeout (SPEC §10).
+    pub fn open(project_root: impl AsRef<Path>) -> Result<Store, TicketError> {
+        let root = project_root.as_ref();
+        let ticket_dir = root.join(TICKET_DIR_NAME);
+        std::fs::create_dir_all(&ticket_dir).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Storage,
+                format!(
+                    "cannot create ticket directory {}: {err} — check that the parent path \
+                     exists and is writable",
+                    ticket_dir.display()
+                ),
+            )
+        })?;
+        let db_path = ticket_dir.join(TICKET_DB_FILE);
+        let mut conn = Connection::open(&db_path).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Storage,
+                format!(
+                    "cannot open database {}: {err} — the file may be corrupt, unreadable, \
+                     or locked by another process",
+                    db_path.display()
+                ),
+            )
+        })?;
+
+        // The busy timeout must be armed before WAL is set: the mode switch
+        // itself may have to wait on competing connections.
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(TicketError::new(
+                ErrorKind::Storage,
+                format!(
+                    "failed to enable WAL journal mode on {} (got {mode:?})",
+                    db_path.display()
+                ),
+            ));
+        }
+        conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", (), |row| row.get(0))?;
+        if fk_on != 1 {
+            return Err(TicketError::new(
+                ErrorKind::Storage,
+                format!(
+                    "failed to enable foreign key enforcement on {}",
+                    db_path.display()
+                ),
+            ));
+        }
+
+        schema::migrate(&mut conn)?;
+        Ok(Store { conn })
+    }
+
+    /// The current database schema level (`PRAGMA user_version`); equals
+    /// [`crate::consts::STORAGE_SCHEMA_VERSION`] after a successful open.
+    pub fn schema_version(&self) -> Result<u32, TicketError> {
+        schema::user_version(&self.conn)
+    }
+
+    /// Raw access to the underlying connection. Product code goes through
+    /// typed methods (all SQL stays in `src/store/`); this escape hatch
+    /// exists for the storage-layer's own tests and later store-internal
+    /// modules.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Allocate the next number for `kind` (SPEC §4.1: counters are
+    /// per-project, monotonic from 1, never reused). The read-increment
+    /// pair runs inside `BEGIN IMMEDIATE`, so allocations from concurrent
+    /// threads/processes serialize through SQLite and can never duplicate
+    /// or interleave (SPEC §10). This is the primitive TCK-0004 builds
+    /// `TCK-0001`-style IDs on; shortcode prefixing and zero-padding are
+    /// render-time concerns, not storage ones.
+    pub fn next_id(&self, kind: CounterKind) -> Result<i64, TicketError> {
+        self.conn.execute("BEGIN IMMEDIATE", ())?;
+        match self.allocate(kind) {
+            Ok(allocated) => {
+                self.conn.execute("COMMIT", ())?;
+                Ok(allocated)
+            }
+            Err(err) => {
+                // Best-effort rollback so the connection is reusable; the
+                // allocation error is the meaningful one to report.
+                let _ = self.conn.execute("ROLLBACK", ());
+                Err(err)
+            }
+        }
+    }
+
+    /// Read-increment one counter, inside the caller's `BEGIN IMMEDIATE`
+    /// transaction. Returns the newly allocated number (old value + 1).
+    fn allocate(&self, kind: CounterKind) -> Result<i64, TicketError> {
+        let name = kind.as_str();
+        let current: i64 = match self.conn.query_row(
+            "SELECT value FROM counters WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        ) {
+            Ok(value) => value,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(TicketError::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "counter '{name}' is not seeded — the database was likely created or \
+                         modified by an incompatible version of ticket"
+                    ),
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let allocated = current + 1;
+        let changed = self.conn.execute(
+            "UPDATE counters SET value = ?1 WHERE name = ?2",
+            params![allocated, name],
+        )?;
+        if changed != 1 {
+            return Err(TicketError::new(
+                ErrorKind::Storage,
+                format!("counter row '{name}' vanished mid-transaction"),
+            ));
+        }
+        Ok(allocated)
+    }
+
+    /// Fetch one ticket row, mapped to [`Ticket`]. `Ok(None)` when the id
+    /// does not exist. (Full CRUD lands in TCK-0004.)
+    pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, num, title, status, theme, release, created_at, modified_at, \
+             closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at \
+             FROM tickets WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query([id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(map_ticket(row)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Fetch one theme by slug, mapped to [`Theme`]. `Ok(None)` when the
+    /// slug does not exist. (The theme registry lands in TCK-0008.)
+    pub fn get_theme(&self, slug: &str) -> Result<Option<Theme>, TicketError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT slug, name, description, color FROM themes WHERE slug = ?1")?;
+        let mut rows = stmt.query([slug])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(Theme {
+                slug: row.get("slug")?,
+                name: row.get("name")?,
+                description: row.get("description")?,
+                color: row.get("color")?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// All counter rows, ordered by name (used to verify seeds; ID
+    /// allocation goes through [`Store::next_id`]).
+    pub fn list_counters(&self) -> Result<Vec<Counter>, TicketError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, value FROM counters ORDER BY name")?;
+        let counters = stmt
+            .query_map((), |row| {
+                Ok(Counter {
+                    name: row.get("name")?,
+                    value: row.get("value")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(counters)
+    }
+}
+
+/// Map a `tickets` row onto [`Ticket`] (column names are looked up, so the
+/// mapping fails loudly if the SELECT and the struct drift apart).
+fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
+    Ok(Ticket {
+        id: row.get("id")?,
+        num: row.get("num")?,
+        title: row.get("title")?,
+        status: row.get("status")?,
+        theme: row.get("theme")?,
+        release: row.get("release")?,
+        created_at: row.get("created_at")?,
+        modified_at: row.get("modified_at")?,
+        closed_at: row.get("closed_at")?,
+        desc_hash: row.get("desc_hash")?,
+        spec_hash: row.get("spec_hash")?,
+        revision: row.get("revision")?,
+        description: row.get("description")?,
+        spec: row.get("spec")?,
+        deleted_at: row.get("deleted_at")?,
+    })
+}
+
+impl From<rusqlite::Error> for TicketError {
+    fn from(err: rusqlite::Error) -> Self {
+        TicketError::new(ErrorKind::Storage, format!("sqlite error: {err}"))
+    }
+}

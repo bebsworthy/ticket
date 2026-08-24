@@ -1,12 +1,12 @@
 ---
 id: TCK-0002
 title: SQLite storage layer and schema v1
-status: todo
+status: done
 theme: storage
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-24T17:48:21Z
+closed: 2026-08-24T17:48:21Z
 blocks: [TCK-0003, TCK-0004]
 related: []
 ---

@@ -8,9 +8,11 @@
 //!
 //! The TCK-0001 scaffold freezes the CLI surface (see `cli`): every command
 //! except `version` is a not-implemented stub naming the ticket that will
-//! implement it. Placeholder modules stay empty until their ticket lands.
+//! implement it. Placeholder modules stay empty until their ticket lands;
+//! `store` and `model` gained their real contents with TCK-0002.
 
 pub mod cli;
+pub mod clock;
 pub mod consts;
 pub mod envelope;
 pub mod error;
