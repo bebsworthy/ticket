@@ -1,0 +1,24 @@
+//! Ticket — a deliberately simple task tracker for personal, single-user
+//! projects, optimized as the primary tracking interface for LLM coding
+//! agents (see `docs/SPEC.md`).
+//!
+//! One binary, one embedded SQLite database per project, a git-friendly
+//! markdown mirror, a markdown-native CLI with a `--json` escape hatch, and
+//! a built-in agent↔human question loop.
+//!
+//! The TCK-0001 scaffold freezes the CLI surface (see `cli`): every command
+//! except `version` is a not-implemented stub naming the ticket that will
+//! implement it. Placeholder modules stay empty until their ticket lands.
+
+pub mod cli;
+pub mod consts;
+pub mod envelope;
+pub mod error;
+pub mod mirror;
+pub mod model;
+pub mod render;
+pub mod server;
+pub mod skill;
+pub mod store;
+pub mod sync;
+pub mod tty;

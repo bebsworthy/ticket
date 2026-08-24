@@ -1,0 +1,97 @@
+//! Markdown/JSON dual rendering of command results (SPEC §6).
+//!
+//! Markdown is the default output; `--json` wraps payloads in the envelope
+//! `{"ok":true,"data":…}` / `{"ok":false,"error":{"code","message","details"}}`.
+//! The full markdown contract (stable section order, always-visible ID, lean
+//! tables) is formalized in TCK-0009 (`MD_FMT_VERSION`); until then the
+//! markdown mode renders simple human-readable output.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::error::TicketError;
+
+/// A command's result: `markdown` for the default mode, `data` for `--json`.
+#[derive(Debug, Clone)]
+pub struct Output {
+    /// Human/agent-facing markdown body, without trailing newline
+    /// ([`emit`] adds it).
+    pub markdown: String,
+    /// Structured payload for the JSON envelope.
+    pub data: Value,
+}
+
+impl Output {
+    /// Build an output pair from a markdown body and a JSON payload.
+    pub fn new(markdown: impl Into<String>, data: Value) -> Self {
+        Self {
+            markdown: markdown.into(),
+            data,
+        }
+    }
+}
+
+// Envelope key order (`ok` first) is fixed by these structs, independent of
+// serde_json's default alphabetical `Value` map ordering.
+#[derive(Serialize)]
+struct SuccessEnvelope<'a> {
+    ok: bool,
+    data: &'a Value,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    ok: bool,
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    code: &'a str,
+    message: &'a str,
+    details: &'a Value,
+}
+
+/// Serialize `{"ok":true,"data":…}`.
+pub fn success_json(data: &Value) -> String {
+    // Cannot fail: `Value` serializes infallibly (string keys, no NaNs); the
+    // fallback only satisfies the compiler without a panic path.
+    serde_json::to_string(&SuccessEnvelope { ok: true, data })
+        .unwrap_or_else(|_| r#"{"ok":true,"data":null}"#.to_string())
+}
+
+/// Serialize `{"ok":false,"error":{"code","message","details"}}`.
+pub fn error_json(err: &TicketError) -> String {
+    let body = ErrorBody {
+        code: err.kind.code(),
+        message: &err.message,
+        details: &err.details,
+    };
+    serde_json::to_string(&ErrorEnvelope {
+        ok: false,
+        error: body,
+    })
+    .unwrap_or_else(|_| {
+        r#"{"ok":false,"error":{"code":"","message":"","details":null}}"#.to_string()
+    })
+}
+
+/// Emit a success: markdown to stdout (default) or the JSON envelope to
+/// stdout (`--json`).
+pub fn emit(out: &Output, json: bool) {
+    if json {
+        println!("{}", success_json(&out.data));
+    } else {
+        println!("{}", out.markdown);
+    }
+}
+
+/// Emit a failure: the JSON envelope on **stdout** (`--json` — agents parse
+/// one stream) or `error: …` on **stderr** (markdown mode).
+pub fn emit_error(err: &TicketError, json: bool) {
+    if json {
+        println!("{}", error_json(err));
+    } else {
+        eprintln!("error: {err}");
+    }
+}

@@ -1,0 +1,484 @@
+//! SPEC §6 contract test: every command and flag in the ratified command
+//! tree parses (in-process, no binaries spawned). Parse failures here mean
+//! the CLI surface drifted from the spec.
+
+use clap::Parser;
+use ticket::cli::{
+    try_parse_task_target, Cli, Commands, CommentCommand, LinkCommand, ProjectCommand,
+    QuestionCommand, SkillCommand, SpecCommand, TaskCommand, TaskIdCommand, TaskTarget,
+    ThemeCommand,
+};
+
+fn parse(args: &[&str]) -> Cli {
+    Cli::try_parse_from(std::iter::once("ticket").chain(args.iter().copied()))
+        .expect("SPEC §6 command must parse")
+}
+
+fn owned(tokens: &[&str]) -> Vec<String> {
+    tokens.iter().map(|s| s.to_string()).collect()
+}
+
+/// Stage-two parse of captured `task <ID> …` tokens.
+fn parse_task(tokens: &[&str]) -> TaskTarget {
+    try_parse_task_target(&owned(tokens)).expect("stage-two `task <ID> …` must parse")
+}
+
+#[test]
+fn init_parses_with_all_flags() {
+    let cli = parse(&[
+        "init",
+        "PRJ",
+        "--path",
+        "/tmp/proj",
+        "--task-dir",
+        "docs/tasks",
+        "--force-register",
+    ]);
+    let Commands::Init {
+        shortcode,
+        path,
+        task_dir,
+        force_register,
+    } = &cli.command
+    else {
+        panic!("expected init");
+    };
+    assert_eq!(shortcode, "PRJ");
+    assert_eq!(path.as_deref(), Some("/tmp/proj"));
+    assert_eq!(task_dir.as_deref(), Some("docs/tasks"));
+    assert!(force_register);
+}
+
+#[test]
+fn serve_parses_with_all_flags() {
+    let cli = parse(&["serve", "--port", "7879", "--no-open"]);
+    let Commands::Serve { port, no_open } = &cli.command else {
+        panic!("expected serve");
+    };
+    assert_eq!(*port, 7879);
+    assert!(no_open);
+    // Default port from SPEC §7.
+    assert!(matches!(
+        parse(&["serve"]).command,
+        Commands::Serve { port: 7878, .. }
+    ));
+}
+
+#[test]
+fn project_subcommands_parse() {
+    assert!(matches!(
+        parse(&["project", "list"]).command,
+        Commands::Project {
+            command: ProjectCommand::List
+        }
+    ));
+    assert!(matches!(
+        parse(&["project", "show"]).command,
+        Commands::Project {
+            command: ProjectCommand::Show
+        }
+    ));
+    assert!(matches!(
+        parse(&["project", "register"]).command,
+        Commands::Project {
+            command: ProjectCommand::Register
+        }
+    ));
+    assert!(matches!(
+        parse(&["project", "unregister"]).command,
+        Commands::Project {
+            command: ProjectCommand::Unregister
+        }
+    ));
+}
+
+#[test]
+fn task_new_parses_with_all_flags() {
+    let cli = parse(&[
+        "task",
+        "new",
+        "Implement the smurf",
+        "--status",
+        "backlog",
+        "--theme",
+        "ux",
+        "--release",
+        "2",
+    ]);
+    let Commands::Task {
+        command:
+            TaskCommand::New {
+                title,
+                status,
+                theme,
+                release,
+            },
+    } = &cli.command
+    else {
+        panic!("expected task new");
+    };
+    assert_eq!(title, "Implement the smurf");
+    assert_eq!(status.as_deref(), Some("backlog"));
+    assert_eq!(theme.as_deref(), Some("ux"));
+    assert_eq!(*release, Some(2));
+}
+
+#[test]
+fn task_alias_t_works() {
+    // SPEC §3: the task command has a `t` alias.
+    assert!(matches!(
+        parse(&["t", "new", "Title"]).command,
+        Commands::Task {
+            command: TaskCommand::New { .. }
+        }
+    ));
+}
+
+#[test]
+fn bare_task_id_parses_as_show() {
+    let cli = parse(&["task", "PRJ-0042"]);
+    let Commands::Task {
+        command: TaskCommand::Other(tokens),
+    } = &cli.command
+    else {
+        panic!("expected external capture");
+    };
+    let target = parse_task(&tokens.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(target.id, "PRJ-0042");
+    assert!(target.command.is_none()); // bare `task <ID>` = show (SPEC §6)
+}
+
+#[test]
+fn task_id_crud_commands_parse() {
+    for tokens in [
+        vec!["PRJ-0001", "update"],
+        vec!["PRJ-0001", "edit"],
+        vec!["PRJ-0001", "move", "doing"],
+        vec!["PRJ-0001", "delete"],
+        vec!["PRJ-0001", "delete", "--purge"],
+    ] {
+        let target = parse_task(&tokens);
+        assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
+    }
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "move", "done"]).command,
+        Some(TaskIdCommand::Move { ref status }) if status == "done"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "delete", "--purge"]).command,
+        Some(TaskIdCommand::Delete { purge: true })
+    ));
+}
+
+#[test]
+fn task_id_desc_and_spec_commands_parse() {
+    for tokens in [
+        vec!["PRJ-0001", "desc"],
+        vec!["PRJ-0001", "desc", "get"],
+        vec!["PRJ-0001", "desc", "set"],
+        vec!["PRJ-0001", "spec"],
+        vec!["PRJ-0001", "spec", "get"],
+        vec!["PRJ-0001", "spec", "set"],
+        vec!["PRJ-0001", "spec", "append"],
+    ] {
+        let target = parse_task(&tokens);
+        assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
+    }
+    // `desc` with no subcommand defaults to `get`.
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "desc"]).command,
+        Some(TaskIdCommand::Desc { command: None })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "spec", "append"]).command,
+        Some(TaskIdCommand::Spec {
+            command: Some(SpecCommand::Append)
+        })
+    ));
+}
+
+#[test]
+fn task_id_comment_commands_parse() {
+    assert!(matches!(
+        parse_task(&[
+            "PRJ-0001", "comment", "add", "--target", "spec", "--from", "L3-C1", "--to",
+            "L6-C270", "--stdin-text"
+        ])
+        .command,
+        Some(TaskIdCommand::Comment {
+            command: CommentCommand::Add {
+                ref target,
+                ref from,
+                ref to,
+                stdin_text: true
+            }
+        }) if target == "spec" && from == "L3-C1" && to == "L6-C270"
+    ));
+
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "comment", "list", "--target", "desc", "--status", "open"])
+            .command,
+        Some(TaskIdCommand::Comment {
+            command: CommentCommand::List {
+                target: Some(ref t),
+                status: Some(ref s)
+            }
+        }) if t == "desc" && s == "open"
+    ));
+
+    for sub in ["close", "reopen", "edit", "remove"] {
+        assert!(
+            matches!(
+                parse_task(&["PRJ-0001", "comment", sub, "c-000123"]).command,
+                Some(TaskIdCommand::Comment { .. })
+            ),
+            "comment {sub} must parse"
+        );
+    }
+}
+
+#[test]
+fn task_id_question_commands_parse() {
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "add"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Add
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "list", "--status", "open"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::List {
+                status: Some(ref s)
+            }
+        }) if s == "open"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "answer", "q-000045", "--text", "Do A."]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Answer { ref qid, ref text }
+        }) if qid == "q-000045" && text == "Do A."
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "approve", "q-000045", "--suggestion", "2"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Approve {
+                ref qid,
+                suggestion: 2
+            }
+        }) if qid == "q-000045"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "resolve", "q-000045"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Resolve { ref qid }
+        }) if qid == "q-000045"
+    ));
+}
+
+#[test]
+fn task_id_link_commands_parse() {
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "link", "add", "blocked-by", "PRJ-0031"]).command,
+        Some(TaskIdCommand::Link {
+            command: LinkCommand::Add {
+                ref kind,
+                ref other_id
+            }
+        }) if kind == "blocked-by" && other_id == "PRJ-0031"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "link", "remove", "related", "PRJ-0007"]).command,
+        Some(TaskIdCommand::Link {
+            command: LinkCommand::Remove {
+                ref kind,
+                ref other_id
+            }
+        }) if kind == "related" && other_id == "PRJ-0007"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "links"]).command,
+        Some(TaskIdCommand::Links)
+    ));
+}
+
+#[test]
+fn list_parses_with_all_flags() {
+    let cli = parse(&[
+        "list",
+        "--status",
+        "todo",
+        "--status",
+        "doing",
+        "--theme",
+        "ux",
+        "--release",
+        "2",
+        "--open",
+        "--limit",
+        "10",
+    ]);
+    let Commands::List {
+        status,
+        theme,
+        release,
+        open,
+        closed,
+        limit,
+    } = &cli.command
+    else {
+        panic!("expected list");
+    };
+    assert_eq!(status, &["todo", "doing"]);
+    assert_eq!(theme, &["ux"]);
+    assert_eq!(*release, Some(2));
+    assert!(open);
+    assert!(!closed);
+    assert_eq!(*limit, Some(10));
+
+    assert!(matches!(
+        parse(&["list", "--closed"]).command,
+        Commands::List { closed: true, .. }
+    ));
+}
+
+#[test]
+fn search_and_similar_parse() {
+    let cli = parse(&["search", "smurf zorglub", "--scope", "all"]);
+    let Commands::Search { query, scope } = &cli.command else {
+        panic!("expected search");
+    };
+    assert_eq!(query, "smurf zorglub");
+    assert_eq!(scope.as_deref(), Some("all"));
+
+    let cli = parse(&["similar", "PRJ-0042"]);
+    let Commands::Similar { id } = &cli.command else {
+        panic!("expected similar");
+    };
+    assert_eq!(id, "PRJ-0042");
+}
+
+#[test]
+fn theme_subcommands_parse() {
+    assert!(matches!(
+        parse(&["theme", "list"]).command,
+        Commands::Theme {
+            command: ThemeCommand::List
+        }
+    ));
+    assert!(matches!(
+        parse(&["theme", "add", "ux", "User experience"]).command,
+        Commands::Theme {
+            command: ThemeCommand::Add {
+                ref slug,
+                ref name
+            }
+        } if slug == "ux" && name == "User experience"
+    ));
+    assert!(matches!(
+        parse(&["theme", "rename", "ux", "User experience v2"]).command,
+        Commands::Theme {
+            command: ThemeCommand::Rename {
+                ref slug,
+                ref new_name
+            }
+        } if slug == "ux" && new_name == "User experience v2"
+    ));
+    assert!(matches!(
+        parse(&["theme", "delete", "ux"]).command,
+        Commands::Theme {
+            command: ThemeCommand::Delete { ref slug }
+        } if slug == "ux"
+    ));
+}
+
+#[test]
+fn sync_and_skill_parse() {
+    let cli = parse(&[
+        "sync",
+        "--keep-file",
+        "docs/tasks/x/ticket.md",
+        "--keep-db",
+        "docs/tasks/x/ticket.md",
+    ]);
+    let Commands::Sync { keep_file, keep_db } = &cli.command else {
+        panic!("expected sync");
+    };
+    assert_eq!(keep_file.as_deref(), Some("docs/tasks/x/ticket.md"));
+    assert_eq!(keep_db.as_deref(), Some("docs/tasks/x/ticket.md"));
+
+    let cli = parse(&[
+        "skill",
+        "install",
+        "--agent",
+        "zcode",
+        "--instructions",
+        "both",
+    ]);
+    let Commands::Skill { command } = &cli.command else {
+        panic!("expected skill");
+    };
+    let SkillCommand::Install {
+        agent,
+        instructions,
+    } = command;
+    assert_eq!(agent.as_deref(), Some("zcode"));
+    assert_eq!(instructions.as_deref(), Some("both"));
+}
+
+#[test]
+fn version_parses() {
+    assert!(matches!(parse(&["version"]).command, Commands::Version));
+}
+
+#[test]
+fn global_flags_work_at_root_and_leaf_positions() {
+    // Root position (before the subcommand).
+    let cli = parse(&["--json", "--project", "PRJ", "list"]);
+    assert!(cli.json);
+    assert_eq!(cli.project.as_deref(), Some("PRJ"));
+
+    // Leaf position on a root-tree command.
+    let cli = parse(&["list", "--json", "--project", "PRJ"]);
+    assert!(cli.json);
+    assert_eq!(cli.project.as_deref(), Some("PRJ"));
+
+    // Post-ID position on `task <ID> …` — swallowed by the external capture
+    // at stage one, recovered by the stage-two re-parse (journal Run 1).
+    let cli = parse(&[
+        "task",
+        "PRJ-0001",
+        "question",
+        "add",
+        "--json",
+        "--project",
+        "PRJ",
+    ]);
+    assert!(!cli.json, "stage one must not see post-ID flags");
+    let Commands::Task {
+        command: TaskCommand::Other(tokens),
+    } = &cli.command
+    else {
+        panic!("expected external capture");
+    };
+    let target = parse_task(&tokens.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(target.id, "PRJ-0001");
+    assert!(target.json);
+    assert_eq!(target.project.as_deref(), Some("PRJ"));
+}
+
+#[test]
+fn ticket_project_env_is_honored() {
+    // This is the only test that mutates the process environment; the other
+    // tests never assert an absent `project` so they cannot race with it.
+    std::env::set_var("TICKET_PROJECT", "FROM_ENV");
+    let cli = parse(&["list"]);
+    std::env::remove_var("TICKET_PROJECT");
+    assert_eq!(cli.project.as_deref(), Some("FROM_ENV"));
+
+    // An explicit --project beats the environment.
+    std::env::set_var("TICKET_PROJECT", "FROM_ENV");
+    let cli = parse(&["list", "--project", "EXPLICIT"]);
+    std::env::remove_var("TICKET_PROJECT");
+    assert_eq!(cli.project.as_deref(), Some("EXPLICIT"));
+}

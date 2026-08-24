@@ -47,4 +47,29 @@ here (through the journal + reviewer curation), never in someone's memory.**
 
 ## Discovered gotchas
 
-(none yet — milestone reviewers move journal discoveries into this section)
+(from TCK-0001 research, journal Run 1 — verified on this machine)
+
+- `~/.cargo/bin` is **not** on non-interactive shell PATH — every brief/script
+  must `export PATH="$HOME/.cargo/bin:$PATH"` before cargo gates.
+- **Clippy gate form:** `cargo clippy -D warnings` fails on cargo 1.95 (`-D`
+  rejected before `--`). The correct gate everywhere (justfile, CI, briefs):
+  `cargo clippy --all-targets -- -D warnings`.
+- `cargo new` defaults to `edition = "2024"` — the workspace must set
+  `edition = "2021"` explicitly.
+- **Commit `Cargo.lock`** (single-binary workspace): pinning clap exactly is
+  what actually freezes `--help` output.
+- Toolchain: rustup stable = 1.95.0 (clippy + rustfmt installed); MSRV policy
+  = 1.85 (`rust-version` in Cargo.toml), raised only when a dependency bump
+  requires it, recorded as a deviation.
+- clap 4: global flags need `global = true` on the root; `task <ID> …` needs
+  `external_subcommand` capture + two-stage re-parse (post-ID flags are
+  swallowed otherwise); do NOT set `args_conflicts_with_subcommands`; keep
+  `wrap_help` disabled for byte-stable help; clap exits **2** on unknown
+  command/flag (overloads our "needs attention" 2 — documented, accepted).
+- `tracing-subscriber` needs `default-features = false, features =
+  ["env-filter", "fmt"]` (env-filter alone lacks `fmt()`); init via
+  `EnvFilter::from_default_env()` → silent unless `RUST_LOG` set.
+- No `rustfmt.toml` — `cargo fmt --check` is clean by default with edition 2021.
+- Test hygiene: **zsh does not word-split unquoted `$var`** — probe loops must
+  pass explicit argv (`ticket task $tokens` sends `"desc get"` as ONE token and
+  can fake a parse result).

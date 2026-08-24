@@ -1,0 +1,523 @@
+//! The clap derive tree mirroring SPEC §6 exactly — the CLI contract frozen
+//! by TCK-0001. Help text is agent-facing (agents read `--help` to learn the
+//! surface): wording is derived from SPEC §6, review once, then freeze.
+//!
+//! Verified clap 4.6 patterns (journal Run 1):
+//! - `--json` / `--project` declared once on the root with `global = true`
+//!   (works before subcommands and on leaf commands).
+//! - `task <ID> …` = named subcommands (`new`) + `external_subcommand`
+//!   capture and a **two-stage re-parse** ([`try_parse_task_target`]),
+//!   because post-ID global flags are swallowed by the capture.
+//! - `propagate_version = true`, `disable_help_subcommand = true`
+//!   (`ticket help` errors; use `--help`).
+//! - Do NOT set `args_conflicts_with_subcommands` (breaks
+//!   `ticket --json task …`); keep `wrap_help` disabled (byte-stable help).
+
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+
+/// Global flags threaded through dispatch (spec: `CliContext`).
+///
+/// Project resolution — walk up from CWD to the nearest `.ticket/`,
+/// `--project`/`TICKET_PROJECT` override, registry lookup (SPEC §5.3) — is
+/// resolved on demand and lands in TCK-0003.
+#[derive(Debug, Clone)]
+pub struct CliContext {
+    /// `--json`: emit the JSON envelope instead of markdown.
+    pub json: bool,
+    /// `--project <CODE>` / `TICKET_PROJECT` override, if given.
+    pub project: Option<String>,
+}
+
+impl From<&Cli> for CliContext {
+    fn from(cli: &Cli) -> Self {
+        Self {
+            json: cli.json,
+            project: cli.project.clone(),
+        }
+    }
+}
+
+/// Ticket — a deliberately simple task tracker for personal projects,
+/// optimized for LLM coding agents.
+#[derive(Debug, Parser)]
+#[command(
+    name = "ticket",
+    version,
+    about = "Deliberately simple task tracker for personal projects, optimized for LLM coding agents",
+    propagate_version = true,
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    /// Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+    #[arg(
+        long,
+        value_name = "CODE",
+        global = true,
+        env = "TICKET_PROJECT",
+        hide_env_values = true
+    )]
+    pub project: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+/// The ratified command tree (SPEC §6). Variant order = help order.
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Initialize a Ticket project: create `.ticket/` (config + database),
+    /// create the task directory, register the project (SPEC §8)
+    Init {
+        /// Project shortcode (`[A-Z][A-Z0-9-]{1,9}`, e.g. PRJ)
+        shortcode: String,
+        /// Project root directory
+        #[arg(long, value_name = "DIR")]
+        path: Option<String>,
+        /// Task directory relative to the project root (default: docs/tasks)
+        #[arg(long, value_name = "DIR")]
+        task_dir: Option<String>,
+        /// Re-register in the global registry even if already initialized
+        #[arg(long)]
+        force_register: bool,
+    },
+
+    /// Serve the local web UI (127.0.0.1 only, no auth — SPEC §7)
+    Serve {
+        /// Port to bind
+        #[arg(long, value_name = "N", default_value_t = 7878)]
+        port: u16,
+        /// Do not open the browser
+        #[arg(long)]
+        no_open: bool,
+    },
+
+    /// Manage the global project registry (SPEC §5.3)
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+
+    /// Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
+    ///
+    /// Use `task new <title>` to create. `task <ID> <command>` operates on
+    /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
+    /// (SPEC §6): update · edit · move <status> · delete [--purge] ·
+    /// desc [get|set] · spec [get|set|append] ·
+    /// comment add|list|close|reopen|edit|remove ·
+    /// question add|list|answer|approve|resolve · link add|remove · links
+    #[command(alias = "t")]
+    Task {
+        #[command(subcommand)]
+        command: TaskCommand,
+    },
+
+    /// List tickets, filtered by status, theme, release, or open/closed
+    List {
+        /// Filter by status (repeatable: idea|backlog|todo|doing|done|canceled)
+        #[arg(long, value_name = "STATUS")]
+        status: Vec<String>,
+        /// Filter by theme slug (repeatable)
+        #[arg(long, value_name = "THEME")]
+        theme: Vec<String>,
+        /// Filter by target application release
+        #[arg(long, value_name = "N")]
+        release: Option<u32>,
+        /// Only open tickets (idea, backlog, todo, doing)
+        #[arg(long, conflicts_with = "closed")]
+        open: bool,
+        /// Only closed tickets (done, canceled)
+        #[arg(long)]
+        closed: bool,
+        /// Maximum number of tickets to print
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+
+    /// Full-text search across tickets (FTS5)
+    Search {
+        /// Search query
+        query: String,
+        /// Where to search
+        #[arg(long, value_name = "title|desc|spec|comments|questions|all")]
+        scope: Option<String>,
+    },
+
+    /// Tickets similar to <ID> (embedding similarity, M4)
+    Similar {
+        /// Ticket ID (e.g. PRJ-0042)
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+
+    /// Manage the theme registry (SPEC §4.5)
+    Theme {
+        #[command(subcommand)]
+        command: ThemeCommand,
+    },
+
+    /// Audit the markdown mirror: safe auto-imports, list conflicts
+    /// (SPEC §5.2.1); exit code non-zero while conflicts remain
+    Sync {
+        /// Resolve a conflicted file by keeping the file version
+        #[arg(long, value_name = "PATH")]
+        keep_file: Option<String>,
+        /// Resolve a conflicted file by keeping the database version
+        #[arg(long, value_name = "PATH")]
+        keep_db: Option<String>,
+    },
+
+    /// Install the Ticket skill for coding agents (SPEC §9)
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
+
+    /// Print version information (CLI semver, storage schema, markdown format)
+    Version,
+}
+
+/// `ticket project …` subcommands (SPEC §6).
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// List registered projects
+    List,
+    /// Show the resolved project (or a registered one)
+    Show,
+    /// Register the current project (re-register on a fresh machine)
+    Register,
+    /// Remove a project from the registry
+    Unregister,
+}
+
+/// `ticket theme …` subcommands (SPEC §6). Argument shapes beyond
+/// `list|add|rename|delete` are finalized by TCK-0008.
+#[derive(Debug, Subcommand)]
+pub enum ThemeCommand {
+    /// List themes
+    List,
+    /// Add a theme
+    Add {
+        /// Theme slug (tickets reference this; rename-safe)
+        slug: String,
+        /// Human-readable theme name
+        name: String,
+    },
+    /// Rename a theme
+    Rename {
+        /// Existing theme slug
+        slug: String,
+        /// New theme name
+        new_name: String,
+    },
+    /// Delete a theme (blocked while tickets reference it)
+    Delete {
+        /// Theme slug
+        slug: String,
+    },
+}
+
+/// `ticket skill …` subcommands (SPEC §6).
+#[derive(Debug, Subcommand)]
+pub enum SkillCommand {
+    /// Install the skill and usage instructions (idempotent, local only)
+    Install {
+        /// Target agent
+        #[arg(long, value_name = "zcode|claude|cursor|all")]
+        agent: Option<String>,
+        /// Where to append usage instructions
+        #[arg(long, value_name = "agents|claude|both|none")]
+        instructions: Option<String>,
+    },
+}
+
+/// Stage one of `ticket task …`: the named `new` subcommand plus the
+/// `external_subcommand` capture that grabs `["<ID>", …]` for the
+/// two-stage re-parse (see [`try_parse_task_target`]).
+#[derive(Debug, Subcommand)]
+pub enum TaskCommand {
+    /// Create a new ticket; prints the new ID
+    New {
+        /// Ticket title (one line)
+        title: String,
+        /// Initial status (default: todo)
+        #[arg(long, value_name = "S")]
+        status: Option<String>,
+        /// Theme slug
+        #[arg(long, value_name = "T")]
+        theme: Option<String>,
+        /// Target application release
+        #[arg(long, value_name = "N")]
+        release: Option<u32>,
+    },
+
+    /// `ticket task <ID> …` — operate on an existing ticket
+    #[command(external_subcommand)]
+    Other(Vec<String>),
+}
+
+// Stage-two parser for `ticket task <ID> …` (implementation note, kept out
+// of the clap-visible doc comment below so `--help` states the user-facing
+// contract only): re-parses the tokens captured by `TaskCommand::Other` —
+// the ID as a positional, the per-ticket subcommand tree, and copies of the
+// root global flags. Post-ID flags (`task PRJ-0001 question add --json
+// --project PRJ`) are swallowed by the external capture and only resurface
+// here (journal Run 1, verified).
+//
+// Usage-line wiring (TCK-0001 finding 3): `bin_name = "ticket task <ID>"`
+// carries the ID into every nested usage line — clap derives depth-3 usage
+// (`ticket task <ID> desc get`) from the depth-2 `bin_name`, which would
+// otherwise drop the ID. `subcommand_negates_reqs` stops clap re-appending
+// the required `<ID>` to depth-2 usage names (the bin_name already carries
+// it; without this, depth-2 would read `ticket task <ID> <ID> update`), and
+// `override_usage` pins the top-level line, which would otherwise double
+// the `<ID>` too. No effect on parsing: `bin_name` only feeds help/usage
+// strings, and stage two always receives the ID (stage one's external
+// capture requires at least one token).
+/// Operate on an existing ticket by ID (`ticket task <ID> …`)
+///
+/// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
+/// update · edit · move <status> · delete [--purge] · desc [get|set] ·
+/// spec [get|set|append] · comment add|list|close|reopen|edit|remove ·
+/// question add|list|answer|approve|resolve · link add|remove · links
+#[derive(Debug, Parser)]
+#[command(
+    name = "task",
+    bin_name = "ticket task <ID>",
+    override_usage = "ticket task [OPTIONS] <ID> [COMMAND]",
+    subcommand_negates_reqs = true,
+    disable_help_subcommand = true
+)]
+pub struct TaskTarget {
+    /// Ticket ID (e.g. PRJ-0042); bare `task <ID>` shows the ticket
+    pub id: String,
+
+    #[command(subcommand)]
+    pub command: Option<TaskIdCommand>,
+
+    // Copies of the root global flags (post-ID flags are swallowed by the
+    // stage-one external capture — see the struct-level comment above).
+    // Help text matches the root declarations word for word.
+    /// Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+    #[arg(
+        long,
+        value_name = "CODE",
+        global = true,
+        env = "TICKET_PROJECT",
+        hide_env_values = true
+    )]
+    pub project: Option<String>,
+}
+
+/// Per-ticket commands (`ticket task <ID> …`, SPEC §6).
+#[derive(Debug, Subcommand)]
+pub enum TaskIdCommand {
+    /// Merge a JSON patch from stdin into the ticket (fields incl. status)
+    Update,
+    /// Open the description in $EDITOR (humans)
+    Edit,
+    /// Set the status (convenience for `update {"status": …}`)
+    Move {
+        /// New status (idea|backlog|todo|doing|done|canceled)
+        status: String,
+    },
+    /// Soft-delete the ticket
+    Delete {
+        /// Hard-delete the ticket and its tombstone (typed confirmation)
+        #[arg(long)]
+        purge: bool,
+    },
+
+    /// Description markdown (`get` is the default)
+    Desc {
+        #[command(subcommand)]
+        command: Option<DescCommand>,
+    },
+    /// Technical spec markdown (`get` is the default)
+    Spec {
+        #[command(subcommand)]
+        command: Option<SpecCommand>,
+    },
+
+    /// Anchored comments on the description or spec (SPEC §4.2)
+    Comment {
+        #[command(subcommand)]
+        command: CommentCommand,
+    },
+    /// Agent↔human question loop (SPEC §4.3)
+    Question {
+        #[command(subcommand)]
+        command: QuestionCommand,
+    },
+    /// Links to other tickets (SPEC §4.4)
+    Link {
+        #[command(subcommand)]
+        command: LinkCommand,
+    },
+    /// List all links of the ticket
+    Links,
+}
+
+/// `ticket task <ID> desc …` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum DescCommand {
+    /// Print the raw description markdown (default)
+    Get,
+    /// Replace the description from stdin
+    Set,
+}
+
+/// `ticket task <ID> spec …` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SpecCommand {
+    /// Print the raw spec markdown (default)
+    Get,
+    /// Replace the spec from stdin
+    Set,
+    /// Append to the spec from stdin
+    Append,
+}
+
+/// `ticket task <ID> comment …` subcommands (SPEC §4.2).
+#[derive(Debug, Subcommand)]
+pub enum CommentCommand {
+    /// Add an anchored comment (comment text arrives on stdin)
+    Add {
+        /// Document the comment anchors to
+        #[arg(long, value_name = "desc|spec")]
+        target: String,
+        /// Span start (line-char position in the current document revision)
+        #[arg(long, value_name = "L3-C1")]
+        from: String,
+        /// Span end (line-char position in the current document revision)
+        #[arg(long, value_name = "L6-C270")]
+        to: String,
+        /// Read the comment text from stdin
+        #[arg(long)]
+        stdin_text: bool,
+    },
+    /// List comments
+    List {
+        /// Only comments on this document
+        #[arg(long, value_name = "desc|spec")]
+        target: Option<String>,
+        /// Only comments in this state
+        #[arg(long, value_name = "open|closed")]
+        status: Option<String>,
+    },
+    /// Close a comment
+    Close {
+        /// Comment ID (e.g. c-000123)
+        cid: String,
+    },
+    /// Reopen a closed comment
+    Reopen {
+        /// Comment ID
+        cid: String,
+    },
+    /// Edit a comment (new text arrives on stdin)
+    Edit {
+        /// Comment ID
+        cid: String,
+    },
+    /// Remove a comment
+    Remove {
+        /// Comment ID
+        cid: String,
+    },
+}
+
+/// `ticket task <ID> question …` subcommands (SPEC §4.3).
+#[derive(Debug, Subcommand)]
+pub enum QuestionCommand {
+    /// Add questions (JSONL batch from stdin)
+    Add,
+    /// List questions
+    List {
+        /// Only questions in this state (open|answered|resolved)
+        #[arg(long, value_name = "open")]
+        status: Option<String>,
+    },
+    /// Answer a question with free-form text
+    Answer {
+        /// Question ID (e.g. q-000045)
+        qid: String,
+        /// The answer text
+        #[arg(long, value_name = "TEXT")]
+        text: String,
+    },
+    /// Approve suggestion N (marks the question answered)
+    Approve {
+        /// Question ID
+        qid: String,
+        /// Index of the suggestion to approve (1-based)
+        #[arg(long, value_name = "N")]
+        suggestion: usize,
+    },
+    /// Mark a question resolved (agent confirms it acted on the answer)
+    Resolve {
+        /// Question ID
+        qid: String,
+    },
+}
+
+/// `ticket task <ID> link …` subcommands (SPEC §4.4).
+#[derive(Debug, Subcommand)]
+pub enum LinkCommand {
+    /// Add a link to another ticket
+    Add {
+        /// Link kind
+        #[arg(value_name = "blocks|blocked-by|related")]
+        kind: String,
+        /// The other ticket's ID (e.g. PRJ-0031)
+        #[arg(value_name = "OTHER-ID")]
+        other_id: String,
+    },
+    /// Remove a link to another ticket
+    Remove {
+        /// Link kind
+        #[arg(value_name = "blocks|blocked-by|related")]
+        kind: String,
+        /// The other ticket's ID
+        #[arg(value_name = "OTHER-ID")]
+        other_id: String,
+    },
+}
+
+/// Two-stage parse: re-parse the tokens captured by [`TaskCommand::Other`].
+///
+/// On failure the clap error is rendered and the process exits 2, exactly
+/// like a stage-one parse failure (accepted overloading of the "needs
+/// attention" exit code — see `TicketError::exit_code`).
+pub fn parse_task_target(tokens: &[String]) -> TaskTarget {
+    try_parse_task_target(tokens).unwrap_or_else(|err| {
+        let mut cmd = TaskTarget::command();
+        err.format(&mut cmd).exit()
+    })
+}
+
+/// Fallible twin of [`parse_task_target`] (used by tests).
+pub fn try_parse_task_target(tokens: &[String]) -> Result<TaskTarget, clap::Error> {
+    let cmd = TaskTarget::command();
+    let argv = std::iter::once("ticket task".to_string()).chain(tokens.iter().cloned());
+    let matches = cmd.try_get_matches_from(argv)?;
+    TaskTarget::from_arg_matches(&matches)
+}
+
+/// Install the tracing subscriber: logs to stderr, silent unless `RUST_LOG`
+/// is set (`EnvFilter::from_default_env()` enables nothing by default —
+/// journal Run 1). Call first in `main`.
+pub fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .try_init();
+}
