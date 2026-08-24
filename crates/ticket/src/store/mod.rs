@@ -22,8 +22,8 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
 pub use tickets::{
-    format_ticket_id, invalid_status, DeletedFilter, NewTicket, PurgeReport, TicketCounts,
-    TicketFilter, TicketLinks, TicketPatch,
+    format_ticket_id, invalid_status, ContentTarget, DeletedFilter, NewTicket, PurgeReport,
+    TicketCounts, TicketFilter, TicketLinks, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another

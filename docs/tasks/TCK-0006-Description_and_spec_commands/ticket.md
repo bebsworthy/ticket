@@ -1,12 +1,12 @@
 ---
 id: TCK-0006
 title: Description and spec commands
-status: todo
+status: done
 theme: cli
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-24T20:58:23Z
+closed: 2026-08-24T20:58:23Z
 blocks: []
 related: []
 ---

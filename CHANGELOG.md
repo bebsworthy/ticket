@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0006 — Description and spec commands.** `task <ID> desc|spec get/set/append`
+  live: stdin-driven markdown bodies (byte-exact get round-trips after
+  canonicalization), `--allow-empty`, append with blank-line separation (fences
+  safe), spec-exact one-line write summaries (`spec: 12 → 31 lines · hash
+  4f2a→9c11 · rev …`), JSON envelopes, soft-delete write refusal. Spec §6 tree
+  updated (0.3.2). 182 tests total.
 - **TCK-0005 — Document hashes and revisions.** Single-source canonicalization
   (CRLF/CR → LF, BOM strip, one trailing newline) and hashing: `doc_hash`
   (sha256, 16-hex) per document, composite `revision` over doc hashes + identity

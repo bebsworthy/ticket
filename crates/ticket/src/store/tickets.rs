@@ -127,6 +127,32 @@ pub struct PurgeReport {
     pub links: usize,
 }
 
+/// Which markdown body a content write targets (`desc`/`spec` commands,
+/// TCK-0006; the same namespace comment anchors use, SPEC §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentTarget {
+    Desc,
+    Spec,
+}
+
+impl ContentTarget {
+    /// The command/JSON spelling (`desc` | `spec`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContentTarget::Desc => "desc",
+            ContentTarget::Spec => "spec",
+        }
+    }
+
+    /// The document of `ticket` this target names.
+    pub fn document(self, ticket: &Ticket) -> &str {
+        match self {
+            ContentTarget::Desc => &ticket.description,
+            ContentTarget::Spec => &ticket.spec,
+        }
+    }
+}
+
 /// `<SHORTCODE>-<number>` with the number zero-padded to 4 below 10000 and
 /// plain digits at/above (SPEC §4.1: `{:0>4}` is a *minimum* width, so one
 /// format call covers both).
@@ -171,21 +197,44 @@ impl Store {
         finish_tx(conn, result)
     }
 
-    /// Replace the description (the `edit` $EDITOR path; `desc set` joins in
-    /// TCK-0006). The document is stored **canonicalized** (TCK-0005): the
-    /// database, the hash input, and the future mirror file hold the same
-    /// bytes. Bumps `modified_at` (strictly monotonic) and recomputes the
-    /// hash columns via the single helper — content changed → `desc_hash`
-    /// and `revision` change, `spec_hash` reproduces itself. Writing a
-    /// description that is canonically identical to the stored one (e.g. the
-    /// editor only changed line endings or the trailing newline) performs no
-    /// write at all.
+    /// Replace the description — the `edit` $EDITOR path; thin wrapper over
+    /// the shared [`Store::set_ticket_content`] (TCK-0006).
     pub fn set_ticket_description(
         &self,
         id: &str,
         description: &str,
     ) -> Result<(Ticket, Ticket), TicketError> {
-        let canonical = canonicalize_document(description);
+        self.set_ticket_content(id, ContentTarget::Desc, description)
+    }
+
+    /// The ONE content write path for `desc`/`spec` (TCK-0006 spec:
+    /// "shared content-write path, no duplicated logic"): canonicalize →
+    /// refuse soft-deleted → canonical-equality no-op → recompute via the
+    /// single hash helper → bump `modified_at` (strictly monotonic) →
+    /// persist. The document is stored **canonicalized** (TCK-0005): the
+    /// database, the hash input, and the future mirror file hold the same
+    /// bytes. Content changed → that document's hash and `revision` change;
+    /// the other document's hash reproduces itself. Writing a document
+    /// canonically identical to the stored one performs no write at all.
+    /// Append composition (existing + blank line + new) happens at the
+    /// command layer, which calls this with the joined text.
+    pub fn set_ticket_content(
+        &self,
+        id: &str,
+        target: ContentTarget,
+        content: &str,
+    ) -> Result<(Ticket, Ticket), TicketError> {
+        let canonical = canonicalize_document(content);
+        let update_sql = match target {
+            ContentTarget::Desc => {
+                "UPDATE tickets SET description = ?1, modified_at = ?2, \
+                 desc_hash = ?3, spec_hash = ?4, revision = ?5 WHERE id = ?6"
+            }
+            ContentTarget::Spec => {
+                "UPDATE tickets SET spec = ?1, modified_at = ?2, \
+                 desc_hash = ?3, spec_hash = ?4, revision = ?5 WHERE id = ?6"
+            }
+        };
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -193,18 +242,20 @@ impl Store {
             if old.deleted_at.is_some() {
                 return Err(deleted_mutation_error(id, &old));
             }
-            if canonical == old.description {
+            if canonical == target.document(&old) {
                 return Ok((old.clone(), old));
             }
             let mut next = old.clone();
-            next.description = canonical;
+            match target {
+                ContentTarget::Desc => next.description = canonical,
+                ContentTarget::Spec => next.spec = canonical,
+            }
             next.modified_at = monotonic_after(&old.modified_at, &now_utc());
             recompute_hashes(&mut next);
             conn.execute(
-                "UPDATE tickets SET description = ?1, modified_at = ?2, desc_hash = ?3, \
-                 spec_hash = ?4, revision = ?5 WHERE id = ?6",
+                update_sql,
                 params![
-                    next.description,
+                    target.document(&next),
                     next.modified_at,
                     next.desc_hash,
                     next.spec_hash,

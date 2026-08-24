@@ -7,10 +7,14 @@ use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
 
-use ticket::cli::{self, Cli, CliContext, Commands, TaskCommand, TaskIdCommand};
+use ticket::cli::{
+    self, Cli, CliContext, Commands, DescCommand, SpecCommand, TaskCommand, TaskIdCommand,
+};
 use ticket::consts::{MD_FMT_VERSION, STORAGE_SCHEMA_VERSION};
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
+use ticket::store::ContentTarget;
+use ticket::task::{cmd_content, ContentOp};
 
 fn main() -> ExitCode {
     cli::init_tracing();
@@ -29,10 +33,11 @@ fn main() -> ExitCode {
 }
 
 /// Dispatch every command. Implemented: `version` (TCK-0001), `init` and
-/// `project list|show|register|unregister` (TCK-0003), and `task new|show|
-/// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle);
-/// everything else returns a not-implemented stub naming the ticket that
-/// will implement it (spec: "Stubs").
+/// `project list|show|register|unregister` (TCK-0003), `task new|show|
+/// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
+/// and `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
+/// commands); everything else returns a not-implemented stub naming the
+/// ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -92,8 +97,26 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                 Some(TaskIdCommand::Link { .. }) | Some(TaskIdCommand::Links) => stub("TCK-0007"),
                 Some(TaskIdCommand::Comment { .. }) => stub("TCK-0013"),
                 Some(TaskIdCommand::Question { .. }) => stub("TCK-0015"),
-                Some(TaskIdCommand::Desc { .. }) | Some(TaskIdCommand::Spec { .. }) => {
-                    stub("TCK-0006")
+                // Content commands (TCK-0006): bare `desc`/`spec` = get.
+                Some(TaskIdCommand::Desc { command }) => {
+                    let (op, allow_empty) = match command {
+                        None | Some(DescCommand::Get) => (ContentOp::Get, false),
+                        Some(DescCommand::Set { allow_empty }) => (ContentOp::Set, *allow_empty),
+                        Some(DescCommand::Append { allow_empty }) => {
+                            (ContentOp::Append, *allow_empty)
+                        }
+                    };
+                    cmd_content(&target.id, ContentTarget::Desc, op, allow_empty, ctx)
+                }
+                Some(TaskIdCommand::Spec { command }) => {
+                    let (op, allow_empty) = match command {
+                        None | Some(SpecCommand::Get) => (ContentOp::Get, false),
+                        Some(SpecCommand::Set { allow_empty }) => (ContentOp::Set, *allow_empty),
+                        Some(SpecCommand::Append { allow_empty }) => {
+                            (ContentOp::Append, *allow_empty)
+                        }
+                    };
+                    cmd_content(&target.id, ContentTarget::Spec, op, allow_empty, ctx)
                 }
             }
         }

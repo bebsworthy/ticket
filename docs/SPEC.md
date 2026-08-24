@@ -278,6 +278,7 @@ ticket task <ID> delete [--purge]    # soft delete; --purge behind typed confirm
 
 ticket task <ID> desc [get]          # raw description markdown
 ticket task <ID> desc set            # replace from stdin
+ticket task <ID> desc append         # append from stdin
 ticket task <ID> spec [get]
 ticket task <ID> spec set            # replace from stdin
 ticket task <ID> spec append         # append from stdin
@@ -392,6 +393,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.3.2 (2026-08-24, TCK-0006):** §6 tree: `desc append` added (symmetric with `spec append`; both bodies are stdin channels). `--allow-empty` documented for set/append.
 - **0.3.1 (2026-08-24, TCK-0005):** §4.1 prose aligned with the byte-exact revision formula: adding a comment changes neither the document hashes nor `revision` (comments live outside the ticket row; anchors pin the document hash). Formula unchanged.
 - **0.3 (2026-08-24):** Round-2 answers folded in; question log emptied. Question lifecycle ratified (§4.3: `open → answered → resolved`, free-form answers, agent-side resolution). Mirror interpretation confirmed: comments never appear in mirror files; `questions.md` is a generated read-only view.
 - **0.2 (2026-08-24):** Round-1 answers folded in. Rust stack; DB-authoritative with auto-importing mirror; daemon-less CLI; `version` → `release` (target app release); author-blind model; free-form status transitions; last-write-wins v1; directory auto-rename on title change (`git mv` in repos); `ticket.md` rename with comments kept out of the mirror (pending [Q-034]); SPA web UI with R&D spike for anchored commenting; marketplace & distribution postponed; init refuses the home directory; milestones ratified.

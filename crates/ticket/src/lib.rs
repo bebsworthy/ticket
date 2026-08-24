@@ -15,6 +15,7 @@
 
 pub mod cli;
 pub mod clock;
+pub mod comments;
 pub mod consts;
 pub mod envelope;
 pub mod error;

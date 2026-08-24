@@ -4,7 +4,7 @@
 
 use clap::Parser;
 use ticket::cli::{
-    try_parse_task_target, Cli, Commands, CommentCommand, LinkCommand, ProjectCommand,
+    try_parse_task_target, Cli, Commands, CommentCommand, DescCommand, LinkCommand, ProjectCommand,
     QuestionCommand, SkillCommand, SpecCommand, TaskCommand, TaskIdCommand, TaskTarget,
     ThemeCommand,
 };
@@ -203,10 +203,16 @@ fn task_id_desc_and_spec_commands_parse() {
         vec!["PRJ-0001", "desc"],
         vec!["PRJ-0001", "desc", "get"],
         vec!["PRJ-0001", "desc", "set"],
+        vec!["PRJ-0001", "desc", "append"],
         vec!["PRJ-0001", "spec"],
         vec!["PRJ-0001", "spec", "get"],
         vec!["PRJ-0001", "spec", "set"],
         vec!["PRJ-0001", "spec", "append"],
+        // --allow-empty on every writing form (TCK-0006).
+        vec!["PRJ-0001", "desc", "set", "--allow-empty"],
+        vec!["PRJ-0001", "desc", "append", "--allow-empty"],
+        vec!["PRJ-0001", "spec", "set", "--allow-empty"],
+        vec!["PRJ-0001", "spec", "append", "--allow-empty"],
     ] {
         let target = parse_task(&tokens);
         assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
@@ -217,9 +223,33 @@ fn task_id_desc_and_spec_commands_parse() {
         Some(TaskIdCommand::Desc { command: None })
     ));
     assert!(matches!(
+        parse_task(&["PRJ-0001", "desc", "get"]).command,
+        Some(TaskIdCommand::Desc {
+            command: Some(DescCommand::Get)
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "desc", "append"]).command,
+        Some(TaskIdCommand::Desc {
+            command: Some(DescCommand::Append { allow_empty: false })
+        })
+    ));
+    assert!(matches!(
         parse_task(&["PRJ-0001", "spec", "append"]).command,
         Some(TaskIdCommand::Spec {
-            command: Some(SpecCommand::Append)
+            command: Some(SpecCommand::Append { allow_empty: false })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "spec", "set", "--allow-empty"]).command,
+        Some(TaskIdCommand::Spec {
+            command: Some(SpecCommand::Set { allow_empty: true })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "desc", "set", "--allow-empty"]).command,
+        Some(TaskIdCommand::Desc {
+            command: Some(DescCommand::Set { allow_empty: true })
         })
     ));
 }

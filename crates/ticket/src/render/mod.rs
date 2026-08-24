@@ -8,7 +8,7 @@
 //! the versioned contract; `MD_FMT_VERSION` stays 0 until then).
 
 use crate::model::{Ticket, TicketStatus};
-use crate::store::{TicketCounts, TicketLinks};
+use crate::store::{ContentTarget, TicketCounts, TicketLinks};
 
 /// Render one ticket for `task new`/`update`/`move`/`edit`/`restore`/`show`
 /// markdown output: heading with ID + title + status, one metadata line,
@@ -139,6 +139,60 @@ pub fn tombstone(ticket: &Ticket) -> String {
         ticket.modified_at,
         ticket.deleted_at.as_deref().unwrap_or("(none)")
     )
+}
+
+/// The one-line content-write summary (TCK-0006 spec, format frozen):
+///
+/// ```text
+/// spec: 12 → 31 lines · hash 4f2a→9c11 · rev 77bd0231→e0f5aa42
+/// ```
+///
+/// Line counts are of the old/new canonical documents (their `\n` count —
+/// canonical docs end in exactly one); the document hash prefixes are the
+/// first 4 hex chars, the revision prefixes the first 8. Note the asymmetry:
+/// the line counts use a spaced unicode `→`, the hash/rev pairs an unspaced
+/// one — both deliberate parts of the frozen format (TCK-0004's `changed:`
+/// lines keep their ASCII `->`; different outputs, both frozen). Content
+/// commands print this line ONLY (no full ticket render) — the TCK-0006
+/// spec's carve-out from the "mutations print the updated entity" rule.
+pub fn content_summary(target: ContentTarget, old: &Ticket, new: &Ticket) -> String {
+    let (old_doc, new_doc, old_hash, new_hash) = match target {
+        ContentTarget::Desc => (
+            old.description.as_str(),
+            new.description.as_str(),
+            old.desc_hash.as_str(),
+            new.desc_hash.as_str(),
+        ),
+        ContentTarget::Spec => (
+            old.spec.as_str(),
+            new.spec.as_str(),
+            old.spec_hash.as_str(),
+            new.spec_hash.as_str(),
+        ),
+    };
+    format!(
+        "{}: {} → {} lines · hash {}→{} · rev {}→{}",
+        target.as_str(),
+        canonical_line_count(old_doc),
+        canonical_line_count(new_doc),
+        prefix(old_hash, 4),
+        prefix(new_hash, 4),
+        prefix(&old.revision, 8),
+        prefix(&new.revision, 8),
+    )
+}
+
+/// Line count of a canonical document: its `\n` characters (a canonical
+/// doc is either empty — 0 lines — or ends in exactly one `\n`). Shared by
+/// the summary line and the JSON payload of content writes.
+pub fn canonical_line_count(doc: &str) -> usize {
+    doc.bytes().filter(|byte| *byte == b'\n').count()
+}
+
+/// First `n` chars of a hash prefix (hashes are 16-char ASCII hex; the
+/// bounded take only guards synthetic/test values).
+fn prefix(hash: &str, n: usize) -> &str {
+    &hash[..hash.len().min(n)]
 }
 
 /// The DELETED banner shown above a deleted ticket's render (`show` works

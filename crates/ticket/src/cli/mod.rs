@@ -382,24 +382,44 @@ pub enum TaskIdCommand {
     Links,
 }
 
-/// `ticket task <ID> desc …` subcommands.
+/// `ticket task <ID> desc …` subcommands (TCK-0006). `append` is the
+/// ticket-level refinement of SPEC §6's tree (which lists it for `spec`
+/// only) — description and spec are the same kind of body, both grow.
 #[derive(Debug, Subcommand)]
 pub enum DescCommand {
     /// Print the raw description markdown (default)
     Get,
-    /// Replace the description from stdin
-    Set,
+    /// Replace the description from stdin (prints the one-line summary)
+    Set {
+        /// Store the empty document without the empty-input guard
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Append to the description from stdin (one blank line between blocks)
+    Append {
+        /// Allow empty input (appending nothing is then a no-op)
+        #[arg(long)]
+        allow_empty: bool,
+    },
 }
 
-/// `ticket task <ID> spec …` subcommands.
+/// `ticket task <ID> spec …` subcommands (TCK-0006, SPEC §6).
 #[derive(Debug, Subcommand)]
 pub enum SpecCommand {
     /// Print the raw spec markdown (default)
     Get,
-    /// Replace the spec from stdin
-    Set,
-    /// Append to the spec from stdin
-    Append,
+    /// Replace the spec from stdin (prints the one-line summary)
+    Set {
+        /// Store the empty document without the empty-input guard
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Append to the spec from stdin (one blank line between blocks)
+    Append {
+        /// Allow empty input (appending nothing is then a no-op)
+        #[arg(long)]
+        allow_empty: bool,
+    },
 }
 
 /// `ticket task <ID> comment …` subcommands (SPEC §4.2).

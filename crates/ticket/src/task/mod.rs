@@ -1,14 +1,17 @@
-//! `ticket task …` command implementations (TCK-0004): `new`, show (bare
-//! `task <ID>`), `update` (stdin JSON merge-patch), `move`, `edit`
+//! `ticket task …` command implementations (TCK-0004/0006): `new`, show
+//! (bare `task <ID>`), `update` (stdin JSON merge-patch), `move`, `edit`
 //! (TTY-gated `$EDITOR`), `delete` (soft / `--purge` behind typed
-//! confirmation) and `restore`.
+//! confirmation), `restore`, and the content commands `desc`/`spec`
+//! `[get] / set / append` (markdown bodies over stdin — SPEC §6).
 //!
 //! Every handler exists as a `cmd_*` wrapper resolving the real process
 //! environment and a `*_with` core with everything injected (the form tests
 //! drive). Markdown is the provisional render from `ticket::render`
-//! (formalized in TCK-0009); every mutation prints the updated ticket plus
-//! `changed: field: old -> new` lines. Mirror regeneration is a no-op seam
-//! until TCK-0010.
+//! (formalized in TCK-0009); every ticket-field mutation prints the updated
+//! ticket plus `changed: field: old -> new` lines, while content writes
+//! print their one-line summary ONLY (TCK-0006 spec's carve-out). Mirror
+//! regeneration and comment re-anchoring are no-op seams until TCK-0010 /
+//! TCK-0014.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,11 +21,12 @@ use serde_json::{json, Map, Value};
 use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
+use crate::hashes::canonicalize_document;
 use crate::mirror;
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
-use crate::store::{invalid_status, NewTicket, TicketLinks, TicketPatch};
+use crate::store::{invalid_status, ContentTarget, NewTicket, TicketLinks, TicketPatch};
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
 /// the desc/spec commands, TCK-0006).
@@ -277,6 +281,196 @@ fn edit_temp_path(id: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     std::env::temp_dir().join(format!("ticket-{safe_id}-{nanos}.md"))
+}
+
+// --- content: desc / spec (TCK-0006) --------------------------------------------
+
+/// Which content operation `desc`/`spec` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentOp {
+    Get,
+    Set,
+    Append,
+}
+
+impl ContentOp {
+    /// The command spelling (`get` | `set` | `append`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContentOp::Get => "get",
+            ContentOp::Set => "set",
+            ContentOp::Append => "append",
+        }
+    }
+}
+
+/// `task <ID> desc|spec [get|set|append] [--allow-empty]` (env wrapper).
+/// Stdin is read for set/append only — `get` never touches stdin.
+pub fn cmd_content(
+    id: &str,
+    target: ContentTarget,
+    op: ContentOp,
+    allow_empty: bool,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let raw = if op == ContentOp::Get {
+        Vec::new()
+    } else {
+        read_stdin_bytes()?
+    };
+    let mut resolved = resolve(ctx)?;
+    content_with(&mut resolved, id, target, op, raw.as_slice(), allow_empty)
+}
+
+/// The shared content core (TCK-0006 spec: one path, desc/spec differ only
+/// in target). Get prints the stored canonical bytes verbatim (a raw
+/// channel — no banner, works on deleted tickets); set/append read `input`
+/// to EOF, canonicalize, and write through [`Store::set_ticket_content`]
+/// (hashes + revision + monotonic `modified_at` recompute there), then hit
+/// the mirror and re-anchor seams and print the one-line summary.
+pub fn content_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    target: ContentTarget,
+    op: ContentOp,
+    mut input: impl Read,
+    allow_empty: bool,
+) -> Result<Output, TicketError> {
+    match op {
+        ContentOp::Get => {
+            let ticket = require(resolved, id)?;
+            let content = target.document(&ticket).to_string();
+            let hash = match target {
+                ContentTarget::Desc => ticket.desc_hash.clone(),
+                ContentTarget::Spec => ticket.spec_hash.clone(),
+            };
+            Ok(Output::raw(
+                content.clone(),
+                json!({ "target": target.as_str(), "hash": hash, "content": content }),
+            ))
+        }
+        ContentOp::Set | ContentOp::Append => {
+            let mut raw = Vec::new();
+            input.read_to_end(&mut raw).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read the document from stdin: {err}"),
+                )
+            })?;
+            let text = String::from_utf8(raw)
+                .map_err(|err| utf8_input_error(target, op, &err.utf8_error()))?;
+            let addition = canonicalize_document(&text);
+            // The empty-input guard: input that canonicalizes to "" (empty
+            // or whitespace-only) is almost certainly a piping mistake — the
+            // same stance `update` takes for an empty patch.
+            if addition.is_empty() && !allow_empty {
+                return Err(empty_input_error(id, target, op));
+            }
+            let (old, new) = if op == ContentOp::Set {
+                resolved.store.set_ticket_content(id, target, &addition)?
+            } else {
+                let current = require(resolved, id)?;
+                let existing = canonicalize_document(target.document(&current));
+                // Exactly one blank line between blocks: the canonical
+                // existing doc already ends in one `\n`, so a single added
+                // `\n` separates; the store re-canonicalizes the join
+                // (appending an empty block folds back to a no-op). Append
+                // on an empty document is a plain set.
+                let joined = if existing.is_empty() {
+                    addition
+                } else {
+                    format!("{existing}\n{addition}")
+                };
+                resolved.store.set_ticket_content(id, target, &joined)?
+            };
+            mirror::regenerate_ticket(resolved, id)?;
+            // TCK-0014 seam (no-op until re-anchoring lands): content writes
+            // are what move document hashes, so anchors re-anchor here.
+            crate::comments::re_anchor(resolved, id, target)?;
+            let summary = render::content_summary(target, &old, &new);
+            Ok(Output::new(
+                summary,
+                json!({
+                    "target": target.as_str(),
+                    "op": op.as_str(),
+                    "old_lines": render::canonical_line_count(target.document(&old)),
+                    "new_lines": render::canonical_line_count(target.document(&new)),
+                    "old_hash": content_hash(target, &old),
+                    "new_hash": content_hash(target, &new),
+                    "old_revision": old.revision,
+                    "new_revision": new.revision,
+                }),
+            ))
+        }
+    }
+}
+
+/// The document hash column `target` names on `ticket`.
+fn content_hash(target: ContentTarget, ticket: &Ticket) -> &str {
+    match target {
+        ContentTarget::Desc => ticket.desc_hash.as_str(),
+        ContentTarget::Spec => ticket.spec_hash.as_str(),
+    }
+}
+
+/// Raw stdin bytes for a content write (set/append read to EOF; markdown may
+/// be any valid UTF-8, validated after reading).
+fn read_stdin_bytes() -> Result<Vec<u8>, TicketError> {
+    let mut buf = Vec::new();
+    std::io::stdin().read_to_end(&mut buf).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read the document from stdin: {err}"),
+        )
+    })?;
+    Ok(buf)
+}
+
+/// Empty stdin (or input that canonicalizes to empty) without
+/// `--allow-empty`: Invalid, with the hint (TCK-0006 spec).
+fn empty_input_error(id: &str, target: ContentTarget, op: ContentOp) -> TicketError {
+    let deliberate = if op == ContentOp::Set {
+        "store the empty document deliberately"
+    } else {
+        "append nothing (a no-op)"
+    };
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "empty input on stdin for {} {} — pipe the markdown over stdin \
+             (e.g. `ticket task {id} {} {} < doc.md`), or pass --allow-empty to {}",
+            target.as_str(),
+            op.as_str(),
+            target.as_str(),
+            op.as_str(),
+            deliberate,
+        ),
+    )
+}
+
+/// Non-UTF-8 stdin: Invalid, naming the encoding and the first invalid byte
+/// offset (TCK-0006 spec — markdown bodies are text; binary input is a user
+/// mistake).
+fn utf8_input_error(
+    target: ContentTarget,
+    op: ContentOp,
+    err: &std::str::Utf8Error,
+) -> TicketError {
+    let offset = err.valid_up_to();
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "{} {} input is not valid UTF-8 (first invalid byte at offset {offset}) — \
+             markdown bodies are text; check what you piped",
+            target.as_str(),
+            op.as_str(),
+        ),
+    )
+    .with_details(json!({
+        "target": target.as_str(),
+        "op": op.as_str(),
+        "utf8_error_offset": offset,
+    }))
 }
 
 // --- delete / restore ----------------------------------------------------------

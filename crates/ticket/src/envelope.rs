@@ -19,6 +19,11 @@ pub struct Output {
     pub markdown: String,
     /// Structured payload for the JSON envelope.
     pub data: Value,
+    /// Raw-byte channel (TCK-0006 `desc get`/`spec get`): emit writes
+    /// `markdown` exactly as stored — no trailing newline is added or
+    /// stripped — so `spec get > file` round-trips the canonical bytes.
+    /// JSON mode ignores this and emits the envelope as usual.
+    pub raw: bool,
 }
 
 impl Output {
@@ -27,6 +32,17 @@ impl Output {
         Self {
             markdown: markdown.into(),
             data,
+            raw: false,
+        }
+    }
+
+    /// Build a raw output pair: the markdown body is emitted byte-exactly
+    /// (see the [`Output::raw`] field docs).
+    pub fn raw(markdown: impl Into<String>, data: Value) -> Self {
+        Self {
+            markdown: markdown.into(),
+            data,
+            raw: true,
         }
     }
 }
@@ -94,7 +110,13 @@ pub fn emit(out: &Output, json: bool) {
     };
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    let _ = writeln!(lock, "{line}");
+    if out.raw && !json {
+        // Byte-exact channel (`desc get`/`spec get`): stored bytes out, no
+        // newline bookkeeping (canonical docs already end in exactly one).
+        let _ = write!(lock, "{line}");
+    } else {
+        let _ = writeln!(lock, "{line}");
+    }
     let _ = lock.flush();
 }
 
