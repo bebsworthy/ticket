@@ -8,7 +8,12 @@
 //! the versioned contract; `MD_FMT_VERSION` stays 0 until then).
 
 use crate::model::{Ticket, TicketStatus};
-use crate::store::{ContentTarget, TicketCounts, TicketLinks};
+use crate::store::{ContentTarget, LinkEntries, TicketCounts, TicketLinks};
+
+/// How many characters of a target's title the `links` view shows inline
+/// before truncating to `…` (TCK-0007 spec shows an ellipsis; the width is
+/// this ticket's pick — deterministic, char-boundary safe).
+const LINKS_TITLE_WIDTH: usize = 40;
 
 /// Render one ticket for `task new`/`update`/`move`/`edit`/`restore`/`show`
 /// markdown output: heading with ID + title + status, one metadata line,
@@ -210,4 +215,51 @@ pub fn status_tag(status: &str) -> String {
     TicketStatus::parse(status)
         .map(|s| s.as_str().to_uppercase().replace('-', " "))
         .unwrap_or_else(|| status.to_uppercase())
+}
+
+/// The `task <ID> links` view (TCK-0007 spec, shape spec-exact):
+///
+/// ```text
+/// # TCK-0010 · links
+///
+/// blocks:      TCK-0011 (Drift detection…), TCK-0017 (Mirror auto-import)
+/// blocked-by:  TCK-0005 (Document hashes…)
+/// related:     TCK-0017 (Mirror auto-import)
+/// ```
+///
+/// Titles sit inline (agents don't re-fetch); labels align at column 14.
+/// Empty lists render `-` (the show line's convention). Titles longer than
+/// [`LINKS_TITLE_WIDTH`] chars are cut at a char boundary, right-trimmed,
+/// and end in `…`. Provisional like every render here — TCK-0009 re-pins.
+pub fn links_view(id: &str, entries: &LinkEntries) -> String {
+    let line = |label: &str, list: &[crate::store::LinkEntry]| {
+        let label = format!("{label:<12} ");
+        if list.is_empty() {
+            return format!("{label}-");
+        }
+        let items = list
+            .iter()
+            .map(|entry| format!("{} ({})", entry.id, links_title(&entry.title)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{label}{items}")
+    };
+    format!(
+        "# {id} · links\n\n{}\n{}\n{}",
+        line("blocks:", &entries.blocks),
+        line("blocked-by:", &entries.blocked_by),
+        line("related:", &entries.related),
+    )
+}
+
+/// One inline title for the `links` view, truncated at
+/// [`LINKS_TITLE_WIDTH`] chars (char boundary, trailing whitespace trimmed
+/// before the ellipsis — titles are single-line by validation, so no other
+/// normalization is needed).
+fn links_title(title: &str) -> String {
+    if title.chars().count() <= LINKS_TITLE_WIDTH {
+        return title.to_string();
+    }
+    let cut: String = title.chars().take(LINKS_TITLE_WIDTH).collect();
+    format!("{}…", cut.trim_end())
 }

@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0007 — Links between tickets.** `task <ID> link add|remove
+  blocks|blocked-by|related <OTHER-ID>` and the `links` view (titles inline,
+  JSON arrays): blocks stored once with `blocked-by` as sugar, related normalized
+  under the lower ID, full validation (self/duplicate/cross-project/tombstoned),
+  DFS cycle detection with a spec-exact warning line (never an error), purge
+  cascades, and byte-stable mutation feedback. Link ops never touch the ticket
+  row. 219 tests total.
 - **TCK-0006 — Description and spec commands.** `task <ID> desc|spec get/set/append`
   live: stdin-driven markdown bodies (byte-exact get round-trips after
   canonicalization), `--allow-empty`, append with blank-line separation (fences

@@ -625,7 +625,8 @@ fn update_ticket_tx(
 }
 
 /// Fetch a ticket inside a transaction, mapping absence to NotFound.
-fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
+/// (Shared with the links module — TCK-0007.)
+pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
          desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
@@ -642,8 +643,12 @@ fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
 }
 
 /// COMMIT on Ok, best-effort ROLLBACK on Err (shared transaction epilogue;
-/// the same shape `next_id` already uses).
-fn finish_tx<T>(conn: &Connection, result: Result<T, TicketError>) -> Result<T, TicketError> {
+/// the same shape `next_id` already uses). Shared with the links module
+/// (TCK-0007).
+pub(super) fn finish_tx<T>(
+    conn: &Connection,
+    result: Result<T, TicketError>,
+) -> Result<T, TicketError> {
     match result {
         Ok(value) => {
             conn.execute("COMMIT", ())?;

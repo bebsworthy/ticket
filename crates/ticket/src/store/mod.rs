@@ -8,6 +8,7 @@
 //! across threads and processes. One connection per process; the server may
 //! add a pool later, serializing writes through a mutex.
 
+mod links;
 mod schema;
 mod seeds;
 mod tickets;
@@ -21,6 +22,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
+pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use tickets::{
     format_ticket_id, invalid_status, ContentTarget, DeletedFilter, NewTicket, PurgeReport,
     TicketCounts, TicketFilter, TicketLinks, TicketPatch,

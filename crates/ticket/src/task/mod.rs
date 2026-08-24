@@ -1,17 +1,19 @@
-//! `ticket task …` command implementations (TCK-0004/0006): `new`, show
-//! (bare `task <ID>`), `update` (stdin JSON merge-patch), `move`, `edit`
-//! (TTY-gated `$EDITOR`), `delete` (soft / `--purge` behind typed
-//! confirmation), `restore`, and the content commands `desc`/`spec`
-//! `[get] / set / append` (markdown bodies over stdin — SPEC §6).
+//! `ticket task …` command implementations (TCK-0004/0006/0007): `new`,
+//! show (bare `task <ID>`), `update` (stdin JSON merge-patch), `move`,
+//! `edit` (TTY-gated `$EDITOR`), `delete` (soft / `--purge` behind typed
+//! confirmation), `restore`, the content commands `desc`/`spec`
+//! `[get] / set / append` (markdown bodies over stdin — SPEC §6), and the
+//! link commands `link add|remove <kind> <OTHER-ID>` + `links` (SPEC §4.4).
 //!
 //! Every handler exists as a `cmd_*` wrapper resolving the real process
 //! environment and a `*_with` core with everything injected (the form tests
 //! drive). Markdown is the provisional render from `ticket::render`
 //! (formalized in TCK-0009); every ticket-field mutation prints the updated
 //! ticket plus `changed: field: old -> new` lines, while content writes
-//! print their one-line summary ONLY (TCK-0006 spec's carve-out). Mirror
-//! regeneration and comment re-anchoring are no-op seams until TCK-0010 /
-//! TCK-0014.
+//! and link mutations print their one-line summary ONLY (the TCK-0006
+//! carve-out, extended to links by TCK-0007 — links never touch the ticket
+//! row, so there is no updated entity to print). Mirror regeneration and
+//! comment re-anchoring are no-op seams until TCK-0010 / TCK-0014.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,7 +28,10 @@ use crate::mirror;
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
-use crate::store::{invalid_status, ContentTarget, NewTicket, TicketLinks, TicketPatch};
+use crate::store::{
+    invalid_link_kind, invalid_status, ContentTarget, LinkEntry, LinkKind, NewTicket, TicketLinks,
+    TicketPatch,
+};
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
 /// the desc/spec commands, TCK-0006).
@@ -601,6 +606,124 @@ pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, 
     let ticket = resolved.store.restore_ticket(id)?;
     mirror::regenerate_ticket(resolved, id)?;
     mutation_output(resolved, &before, &ticket)
+}
+
+// --- links (TCK-0007) ------------------------------------------------------------
+
+/// Which link operation `link …` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAction {
+    Add,
+    Remove,
+}
+
+impl LinkAction {
+    /// The command spelling (`add` | `remove`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkAction::Add => "add",
+            LinkAction::Remove => "remove",
+        }
+    }
+
+    /// The markdown summary verb (`link added: …`).
+    pub fn verb(self) -> &'static str {
+        match self {
+            LinkAction::Add => "added",
+            LinkAction::Remove => "removed",
+        }
+    }
+}
+
+/// `task <ID> link add|remove <kind> <OTHER-ID>` (env wrapper).
+pub fn cmd_link(
+    id: &str,
+    action: LinkAction,
+    kind: &str,
+    other: &str,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let kind = LinkKind::parse(kind).ok_or_else(|| invalid_link_kind(kind))?;
+    let mut resolved = resolve(ctx)?;
+    link_with(&mut resolved, id, action, kind, other)
+}
+
+/// The shared link mutation core. One deterministic summary line naming the
+/// **stored** edge (`link added: TCK-0001 blocks TCK-0002` — so the two
+/// sugar spellings of one edge print identical output), plus the spec-exact
+/// cycle warning when the add closed a `blocks` cycle:
+/// `⚠ blocks cycle detected: TCK-0001 → TCK-0004 → TCK-0001`. JSON wraps
+/// `{action, from, kind, to, cycle?}` — `from`/`to`/`kind` are the stored
+/// edge (`kind` is never `blocked-by`: that spelling is derived sugar),
+/// and `cycle` appears only when a cycle was detected. Link ops never
+/// touch the ticket row (TCK-0005 invariance), so there is no updated
+/// ticket to print — the summary line is the whole output.
+pub fn link_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    action: LinkAction,
+    kind: LinkKind,
+    other: &str,
+) -> Result<Output, TicketError> {
+    require(resolved, id)?;
+    let change = match action {
+        LinkAction::Add => resolved.store.link_add(id, kind, other)?,
+        LinkAction::Remove => resolved.store.link_remove(id, kind, other)?,
+    };
+    // A link edge changes both endpoints' future mirror frontmatter
+    // (`blocks:` on the blocker, `related:` on both) — regenerate the seam
+    // for each side (no-op until TCK-0010).
+    mirror::regenerate_ticket(resolved, &change.from)?;
+    mirror::regenerate_ticket(resolved, &change.to)?;
+
+    let mut markdown = format!(
+        "link {}: {} {} {}",
+        action.verb(),
+        change.from,
+        change.kind.as_str(),
+        change.to
+    );
+    let mut data = json!({
+        "action": action.as_str(),
+        "from": change.from,
+        "kind": change.kind.as_str(),
+        "to": change.to,
+    });
+    if let Some(cycle) = &change.cycle {
+        markdown.push_str(&format!("\n⚠ blocks cycle detected: {}", cycle.join(" → ")));
+        data["cycle"] = json!(cycle);
+    }
+    Ok(Output::new(markdown, data))
+}
+
+/// `task <ID> links` (env wrapper).
+pub fn cmd_links(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    links_with(&mut resolved, id)
+}
+
+/// The `links` view: the spec-exact markdown (`# TCK-0010 · links` plus the
+/// three aligned `blocks:`/`blocked-by:`/`related:` lines, titles inline),
+/// or three arrays of `{id, title}` under `--json` (full titles — JSON is
+/// the machine channel; truncation is a markdown-display concern only).
+pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let ticket = require(resolved, id)?;
+    let entries = resolved.store.ticket_link_entries(id)?;
+    let list = |items: &[LinkEntry]| {
+        json!(items
+            .iter()
+            .map(|entry| json!({ "id": entry.id, "title": entry.title }))
+            .collect::<Vec<_>>())
+    };
+    Ok(Output::new(
+        render::links_view(&ticket.id, &entries),
+        json!({
+            "id": ticket.id,
+            "blocks": list(&entries.blocks),
+            "blocked_by": list(&entries.blocked_by),
+            "related": list(&entries.related),
+        }),
+    ))
 }
 
 // --- shared helpers ------------------------------------------------------------

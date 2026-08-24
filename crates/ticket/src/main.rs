@@ -8,13 +8,14 @@ use serde::Serialize;
 use serde_json::Value;
 
 use ticket::cli::{
-    self, Cli, CliContext, Commands, DescCommand, SpecCommand, TaskCommand, TaskIdCommand,
+    self, Cli, CliContext, Commands, DescCommand, LinkCommand, SpecCommand, TaskCommand,
+    TaskIdCommand,
 };
 use ticket::consts::{MD_FMT_VERSION, STORAGE_SCHEMA_VERSION};
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
 use ticket::store::ContentTarget;
-use ticket::task::{cmd_content, ContentOp};
+use ticket::task::{cmd_content, cmd_link, cmd_links, ContentOp, LinkAction};
 
 fn main() -> ExitCode {
     cli::init_tracing();
@@ -35,9 +36,10 @@ fn main() -> ExitCode {
 /// Dispatch every command. Implemented: `version` (TCK-0001), `init` and
 /// `project list|show|register|unregister` (TCK-0003), `task new|show|
 /// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
-/// and `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
-/// commands); everything else returns a not-implemented stub naming the
-/// ticket that will implement it (spec: "Stubs").
+/// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
+/// commands), and `task <ID> link add|remove …` + `links` (TCK-0007); every
+/// remaining command returns a not-implemented stub naming the ticket that
+/// will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -94,7 +96,16 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
                 }
                 Some(TaskIdCommand::Restore) => ticket::task::cmd_restore(&target.id, ctx),
-                Some(TaskIdCommand::Link { .. }) | Some(TaskIdCommand::Links) => stub("TCK-0007"),
+                // Link commands (TCK-0007, SPEC §4.4).
+                Some(TaskIdCommand::Link { command }) => match command {
+                    LinkCommand::Add { kind, other_id } => {
+                        cmd_link(&target.id, LinkAction::Add, kind, other_id, ctx)
+                    }
+                    LinkCommand::Remove { kind, other_id } => {
+                        cmd_link(&target.id, LinkAction::Remove, kind, other_id, ctx)
+                    }
+                },
+                Some(TaskIdCommand::Links) => cmd_links(&target.id, ctx),
                 Some(TaskIdCommand::Comment { .. }) => stub("TCK-0013"),
                 Some(TaskIdCommand::Question { .. }) => stub("TCK-0015"),
                 // Content commands (TCK-0006): bare `desc`/`spec` = get.
