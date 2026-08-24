@@ -1,0 +1,397 @@
+# Ticket — Specification
+
+- **Version:** 0.3
+- **Date:** 2026-08-24
+- **Status:** All questions resolved and integrated; the question log is empty. Everything unmarked is decided.
+
+---
+
+## 1. Purpose
+
+Ticket is a deliberately simple task tracker for **personal, single-user projects**, optimized as the primary tracking interface for **LLM coding agents**, with a human-friendly web UI as the review/approval surface.
+
+Two tensions drive every design decision:
+
+1. **Trackers are too heavy** for personal projects (users, roles, sprints, epics, workflows).
+2. **No tracker is too chaotic** — status lives in chat scrollback and the agent's memory, which does not survive sessions.
+
+Ticket's answer: one binary, one embedded database per project, a git-friendly markdown mirror of everything, a CLI that speaks markdown natively, and a built-in question/answer loop between agent and human.
+
+### Non-goals
+
+- Multi-user / teams / permissions; authorship tracking (the model is author-blind)
+- Sprints, epics, subtask hierarchies, roadmap management (the `release` field is a plain targeting number, not a managed entity)
+- Notifications, calendars, SLAs
+- Importers from other trackers (JSON export only in v1)
+- Skill marketplace and binary distribution channels — postponed
+- Auth beyond localhost binding
+
+---
+
+## 2. Product shape
+
+```
+┌─────────────────────────── one machine ───────────────────────────┐
+│                                                                   │
+│  agent (ZCode/Claude/…)          human                            │
+│     │  skill: how to use CLI        │  browser                    │
+│     ▼                               ▼                             │
+│  ┌─────────────┐   HTTP    ┌────────────────────────┐             │
+│  │ ticket CLI  │──────────▶│ ticket serve (optional)│─▶ Web SPA   │
+│  └──────┬──────┘  (JSON)   │  Rust · axum · SSE     │  (embedded) │
+│         │ direct SQLite (WAL)                             │       │
+│         ▼                                                  │       │
+│   <project>/.ticket/ticket.db ─────────────────────────────┘       │
+│         │  mirror sync engine (generate ⇄ auto-import)            │
+│         ▼                                                          │
+│   <project>/docs/tasks/PRJ-0001-…/{ticket.md,spec.md,questions.md}│
+│                                                                    │
+│  ~/.config/ticket/projects.toml   (multi-project registry)         │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+**Decided architectural stances:**
+
+1. **Database authoritative; markdown mirror is a synchronized projection** — with hand-edits re-imported automatically when there is no conflict (§5.2.1).
+2. **Daemon-less core** — the CLI opens SQLite directly (WAL handles multi-process concurrency); `ticket serve` exists only to host the web UI.
+3. **Rust, single binary** — no runtime dependencies on the user's machine.
+4. **Web UI is an SPA** embedded in the binary; the JS toolchain is build-time only.
+
+### 2.1 Technology choices
+
+- **Language:** Rust. **CLI:** clap. **Database:** rusqlite with bundled SQLite, FTS5 enabled. **Config/registry:** serde + toml. **Hashing:** sha2. **Server:** axum + tower-http, SPA assets embedded via rust-embed. **Embeddings (M4, optional feature):** a local runner (fastembed-class); downloadable, never a hard dependency.
+- **Frontend:** React or Svelte (final call at M3 kickoff); built ahead of time, embedded into the binary.
+
+---
+
+## 3. Concepts & terminology
+
+| Term | Meaning |
+|---|---|
+| **Project** | One codebase/repository. Identified by a shortcode (e.g. `PRJ`). Independent DB and markdown tree. |
+| **Ticket** | The unit of work. Called *task* in the CLI (`ticket task …`), with a `t` alias. |
+| **Theme** | A cross-cutting concern a ticket relates to (e.g. "User experience", "Technical debt"). Managed registry (§4.5). |
+| **Release** | The target application release a ticket belongs to (`1, 2, 3, …`). Plain per-ticket integer, not a managed entity. |
+| **Open / Closed** | Status groups: `Idea, Backlog, Todo, Doing` = Open; `Done, Canceled` = Closed. |
+| **Question** | A question raised (typically by the agent), answered/approved by the human through the web UI. Lifecycle: §4.3. |
+| **Comment** | A remark anchored to a span of a ticket's description or spec. |
+
+---
+
+## 4. Data model
+
+### 4.1 Ticket
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | `<SHORTCODE>-<number>`, e.g. `PRJ-0042`. Per-project monotonic counter from 1, zero-padded to 4, never reused. Shortcode charset `[A-Z][A-Z0-9-]{1,9}`. |
+| `title` | string | One line. |
+| `status` | enum | `idea` \| `backlog` \| `todo` \| `doing` \| `done` \| `canceled`. Transitions are free-form. |
+| `theme` | ref \| null | Slug into the theme registry. |
+| `release` | integer \| null | Target application release. Formerly `version` in the concept. |
+| `created_at` | datetime | ISO-8601 UTC. Set once. |
+| `modified_at` | datetime | Updated on every write. |
+| `closed_at` | datetime \| null | Auto-set on entering a Closed status; cleared on reopen. |
+| `revision` | string | Composite hash (see below). |
+| `desc_hash` / `spec_hash` | string | Content hashes of description and spec. Comment anchors reference these. Adding a comment changes `revision` but not the document hashes. |
+| `description` | markdown | High-level *what & why*. |
+| `spec` | markdown | Technical implementation plan. Owned mostly by the agent. |
+| `comments` | Comment[] | §4.2. |
+| `questions` | Question[] | §4.3. |
+| `links` | Link[] | §4.4. |
+| `deleted_at` | datetime \| null | Soft delete; tombstones retained. |
+
+`revision` = hash(`desc_hash`, `spec_hash`, metadata fields).
+
+### 4.2 Comment
+
+```jsonc
+{
+  "id": "c-000123",
+  "date": "2026-08-24T12:00:00Z",
+  "target": "spec",               // "desc" | "spec"
+  "target_revision": "a1b2c3d",   // document hash (desc_hash/spec_hash) at comment time
+  "from": "L3-C1",                // line-char start in that revision
+  "to":   "L6-C270",              // line-char end in that revision
+  "src_text": "The cat jumps on the table",  // quoted anchor text
+  "text": "This contradicts the constraint in PRJ-0007.",
+  "status": "open"                // "open" | "closed"
+}
+```
+
+- **Author-blind by design** (single-user assumption) — there is no author field on comments or questions.
+- **Anchoring:** `from/to` + `src_text` are recorded against the document hash at comment time. When the document changes, positions are re-anchored by exact-then-fuzzy match of `src_text`; line/char offsets are hints, not truth. If re-anchoring fails, the comment is flagged `drifted` (still readable, no highlight). Date-based anchoring is rejected.
+- Comments live in the DB only; they are rendered by the CLI (`task show`) and the web UI, never written into the mirror files.
+
+### 4.3 Question
+
+```jsonc
+{
+  "id": "q-000045",
+  "date": "2026-08-24T12:00:00Z",
+  "status": "open",               // "open" | "answered" | "resolved"
+  "question": "Should the markdown mirror be regenerated on every write or debounced?",
+  "suggestions": [
+    { "text": "Every write — simpler, always consistent", "approved": true  },
+    { "text": "Debounced 500ms",                              "approved": false }
+  ],
+  "answer": {                     // free-form human answer
+    "date": "2026-08-24T14:10:00Z",
+    "text": "Every write. Consistency beats performance here."
+  }
+}
+```
+
+Lifecycle: `open` → (human approves ≥1 suggestion **or** writes `answer`) → `answered` → (agent confirms it acted on it) → `resolved`.
+
+### 4.4 Links
+
+| Kind | Semantics | Storage |
+|---|---|---|
+| `blocks` | This ticket blocks the other. | Stored once, on the *blocking* ticket; the inverse is derived. |
+| `blocked_by` | Inverse of `blocks`. | Derived on read. |
+| `related` | Loose association. | Symmetric; stored once under the lower id. |
+
+Cycles in `blocks` are permitted but produce a warning in output.
+
+### 4.5 Theme
+
+Registry per project: `{ slug, name, description?, color? }`. Tickets reference by slug (rename-safe). Deleting a theme is blocked while tickets reference it.
+
+---
+
+## 5. Storage
+
+### 5.1 `.ticket/` (authoritative)
+
+```
+<project>/.ticket/
+  config.toml      # shortcode, project name, task_dir, schema version, created_at
+  ticket.db        # SQLite (WAL mode): tickets, comments, questions, links,
+                   # themes, counters, FTS index, mirror file hashes,
+                   # (optional, M4) embeddings
+```
+
+`config.toml`:
+
+```toml
+shortcode  = "PRJ"
+name       = "Ticket"
+task_dir   = "docs/tasks"     # relative to project path; must resolve inside it
+version    = 1                # storage schema version
+created_at = "2026-08-24T16:30:00Z"
+```
+
+### 5.2 Markdown mirror (projection)
+
+```
+<task_dir>/
+  PRJ-0042-Implement_the_smurf_in_the_zorglub/
+    ticket.md       # metadata (frontmatter) + description     — hand-editable, imported
+    spec.md         # spec                                       — hand-editable, imported
+    questions.md    # generated Q&A view, not imported
+```
+
+- Comments are **never** written to the mirror (DB/JSON only).
+- Directory name = `<ID>-<title_slug>`; **the directory is renamed when the title changes** — via `git mv` when the project is a git repo, plain rename otherwise. The ID remains the stable identity for all references and links.
+- `ticket.md` layout:
+
+```markdown
+---
+id: PRJ-0042
+title: Implement the smurf in the zorglub
+status: doing
+theme: user-experience
+release: 2
+created: 2026-08-24T10:00:00Z
+modified: 2026-08-24T12:30:00Z
+closed:
+revision: a1b2c3d
+blocks: [PRJ-0031]
+related: [PRJ-0007]
+---
+
+# Description
+
+The zorglub needs a smurf because …
+```
+
+- Mirror writes are atomic (temp file + rename) so git never observes partial states.
+
+### 5.2.1 Mirror sync engine
+
+Direction: **DB → files** on every write; **files → DB** on detected hand-edits. Policy: *auto-import if no conflict; ask to resolve if conflict.*
+
+1. The DB stores the content hash of every generated file (`mirror_state`).
+2. Before regenerating a file (and on `ticket sync`):
+   - file hash == stored hash → no hand edit; regenerate freely.
+   - file hash != stored hash → hand edit detected:
+     - **DB unchanged** since that file was last generated → **auto-import**: parse `ticket.md` (frontmatter + description) or `spec.md` (spec body), apply to DB, regenerate.
+     - **DB also changed** → **conflict**: never auto-decide. Report both versions; resolve with `ticket sync --keep-file <path>` / `--keep-db <path>` (non-interactive) or an interactive picker when on a TTY.
+3. A file that fails to parse is treated as a conflict, never silently overwritten.
+4. `ticket sync` with no arguments: audit all projects/tickets — perform safe auto-imports, list conflicts. Exit code is non-zero while conflicts remain (agents can detect); `--json` supported.
+
+Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, and `spec.md` body. Everything else (comments, questions, ids, counters) is DB-owned.
+
+### 5.3 Project registry
+
+`~/.config/ticket/projects.toml`:
+
+```toml
+[[project]]
+shortcode = "PRJ"
+path      = "/Users/boyd/wip/ticket"
+task_dir  = "/Users/boyd/wip/ticket/docs/tasks"
+registered_at = "2026-08-24T16:30:00Z"
+```
+
+- Shortcodes are globally unique in the registry.
+- `task_dir` must resolve inside `<path>`.
+- **Project resolution:** walk up from CWD to the nearest `.ticket/`; `--project <code>` or `TICKET_PROJECT` env override.
+
+---
+
+## 6. CLI
+
+General rules:
+
+- Output: **markdown by default**, JSON with `--json` (envelope `{"ok":bool,"data":…,"error":…}`).
+- The markdown format is a **versioned contract**: stable section order, always-visible ID, lean tables; agents may parse it, so it must not churn between releases.
+- Every subcommand has full `--help`. Bulky payloads (JSON patches, markdown bodies, JSONL batches) go through stdin so shell-quoting never fights the payload.
+- Mutations print the updated entity (or a diff summary) so an agent can verify.
+- Writes are last-write-wins in v1 (single-user, low contention); no optimistic locking.
+
+Command tree (ratified):
+
+```
+ticket init <shortcode> [--path DIR] [--task-dir DIR] [--force-register]
+ticket serve [--port N] [--no-open]
+
+ticket project list|show|register|unregister
+
+ticket task new <title> [--status S] [--theme T] [--release N] [--json]   # prints new ID
+ticket task <ID>                                              # show (desc+meta+links+comments)
+ticket task <ID> update              # merge JSON patch from stdin → fields incl. status
+ticket task <ID> edit                # $EDITOR on description (humans)
+ticket task <ID> move <status>       # convenience for update {"status": …}
+ticket task <ID> delete [--purge]    # soft delete; --purge behind typed confirmation
+
+ticket task <ID> desc [get]          # raw description markdown
+ticket task <ID> desc set            # replace from stdin
+ticket task <ID> spec [get]
+ticket task <ID> spec set            # replace from stdin
+ticket task <ID> spec append         # append from stdin
+
+ticket task <ID> comment add --target desc|spec --from L3-C1 --to L6-C270 --stdin-text
+ticket task <ID> comment list [--target …] [--status open|closed]
+ticket task <ID> comment close|reopen|edit|remove <cid>
+
+ticket task <ID> question add            # JSONL from stdin (batch)
+ticket task <ID> question list [--status open]
+ticket task <ID> question answer <qid> --text …
+ticket task <ID> question approve <qid> --suggestion N
+ticket task <ID> question resolve <qid>
+
+ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
+ticket task <ID> links
+
+ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N]
+ticket search <query> [--scope title|desc|spec|comments|questions|all]   # FTS
+ticket similar <ID>                      # M4, embedding similarity
+
+ticket theme list|add|rename|delete <…>
+
+ticket sync [--keep-file PATH] [--keep-db PATH]     # §5.2.1
+ticket skill install [--agent zcode|claude|cursor|all] [--instructions agents|claude|both|none]
+ticket version
+```
+
+Agent loop example (concept, mapped):
+
+```
+ticket task PRJ-1234
+ticket task PRJ-1234 update            <<< {"status":"Doing"}
+ticket task PRJ-1234 spec set          <<< <markdown>
+ticket task PRJ-1234 question add      <<< {"question":"You want A or B?","suggestions":[{"text":"A"},{"text":"B"}]}
+ticket task PRJ-1234 question list --status open
+ticket task PRJ-1234 question resolve q-000045
+```
+
+### Markdown output sketch
+
+```
+# PRJ-0042 · Implement the smurf in the zorglub      [DOING]
+
+theme: user-experience · release: 2 · created 2026-08-24 · modified 2026-08-24 12:30
+blocks: PRJ-0031 · related: PRJ-0007
+open questions: 2 (q-000045, q-000049) · open comments: 1
+
+## Description
+…
+```
+
+---
+
+## 7. Server & web UI
+
+`ticket serve`: Rust (axum) serving the embedded SPA and a JSON API over the same SQLite DB. Binds `127.0.0.1` only (default port 7878, `--port` to change); no auth in v1. Live updates via SSE with auto-refresh fallback.
+
+- **Project switcher** (from registry).
+- **Kanban** — drag-and-drop between the six statuses, grouped Open/Closed; cards show ID + title + theme + open-question badge. No WIP limits.
+- **Ticket editor** — description & spec markdown editing with live preview.
+- **Anchored comments** — select text on the *rendered* markdown to comment; the selection maps back to a source span + `src_text` and is stored as a Comment (§4.2). **Mechanism is provisional: an R&D spike at the start of M3 must evaluate leveraging an existing markdown editor with comment/anchor support** (e.g. Tiptap, Milkdown, BlockNote, Vditor / ProseMirror-family) before custom-building. Spike deliverable: a short ADR in `docs/`.
+- **Q&A panel** — read questions, approve suggestions, write free answers (§4.3 lifecycle).
+- **Link management**, **theme CRUD**.
+
+---
+
+## 8. Init & idempotency
+
+`ticket init <shortcode> [--path ./] [--task-dir ./docs/tasks]`
+
+1. If `<path>` resolves to the user's home directory → **fail** (guards against accidental `ticket init ~`).
+2. If `<path>/.ticket` does not exist → create `.ticket/{config.toml,ticket.db}`, create `task_dir` if missing, register in the global registry.
+3. If `<path>/.ticket` exists **and** its `shortcode` + `task_dir` match the request → no-op (ensure the registry entry exists — the "re-register on a fresh machine" path). Exit 0.
+4. If `<path>/.ticket` exists with a **different** shortcode, or the requested `task_dir` differs from the configured one, or the shortcode is already registered to another path → **fail** with a precise explanation. Never mutate, never delete.
+
+`ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--skill`, `--instructions`, `--yes`) for non-interactive use; a hint exit code surfaces "skill not installed".
+
+---
+
+## 9. Skill / agent integration
+
+The shipped skill teaches the agent: the command tree, the markdown-first output convention, the question loop etiquette (ask via `question add`, don't stall waiting; resolve after acting), the sync/conflict semantics of hand-edited mirrors, and the `--json` escape hatch for programmatic use.
+
+---
+
+## 10. Concurrency & integrity
+
+- SQLite WAL; all writers (CLI processes, server) coordinate through the DB.
+- **Last-write-wins** in v1; optimistic locking (`expect_revision`) is a documented v2 candidate if multi-agent contention proves real.
+- ID counters allocated inside the insert transaction (no reuse even on crash).
+- Mirror integrity: per-file hashes in `mirror_state`, atomic writes, the sync engine (§5.2.1); `ticket sync` repairs a mirror interrupted by a crash.
+
+---
+
+## 11. Milestones (ratified M1→M4)
+
+1. **M1 — Core:** Rust skeleton (clap + rusqlite + serde), `init` (+registry, home-dir refusal), task CRUD (all fields incl. `release`), desc/spec, links, themes, ID allocation, markdown/JSON output contract, soft delete, **one-way mirror generation + drift detection (warn-only)**, local `skill install`.
+2. **M2 — Dialogue & sync:** comments with anchoring + re-anchoring, questions (full §4.3 lifecycle), FTS search, **mirror auto-import + conflict resolution** (completes the §5.2.1 policy).
+3. **M3 — Web UI:** `serve` (axum, embedded SPA, SSE), kanban DnD, ticket editors, **anchored-comment R&D spike first**, Q&A panel, themes, links.
+4. **M4 — Smarts:** similarity via optional local embeddings, polish. (Marketplace and distribution postponed.)
+
+---
+
+## 12. Risks
+
+- **Round-trip is on the critical path:** auto-import of hand-edits (the chosen policy) means the frontmatter/desc/spec parser must be robust. Mitigations: narrow importable surface, per-file hashes, parse-failure = conflict, explicit conflict flow.
+- **Anchor drift:** re-anchoring is best-effort; `drifted` must be a first-class, visible state, not an error.
+- **SPA toolchain** adds a build pipeline (accepted decision) — kept dev-time only; users get one binary.
+
+---
+
+## Changelog
+
+- **0.3 (2026-08-24):** Round-2 answers folded in; question log emptied. Question lifecycle ratified (§4.3: `open → answered → resolved`, free-form answers, agent-side resolution). Mirror interpretation confirmed: comments never appear in mirror files; `questions.md` is a generated read-only view.
+- **0.2 (2026-08-24):** Round-1 answers folded in. Rust stack; DB-authoritative with auto-importing mirror; daemon-less CLI; `version` → `release` (target app release); author-blind model; free-form status transitions; last-write-wins v1; directory auto-rename on title change (`git mv` in repos); `ticket.md` rename with comments kept out of the mirror (pending [Q-034]); SPA web UI with R&D spike for anchored commenting; marketplace & distribution postponed; init refuses the home directory; milestones ratified.
+- **0.1 (2026-08-24):** Initial draft from the concept.

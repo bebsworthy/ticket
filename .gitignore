@@ -1,0 +1,24 @@
+# Rust / build artifacts
+/target
+**/*.rs.bk
+
+# SPA (M3)
+spa/node_modules/
+spa/dist/
+node_modules/
+
+# Ticket runtime data (dogfood cutover creates this; DB is not source)
+/.ticket/*.db*
+!/.ticket/.gitkeep
+
+# OS / editor noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Coverage / fuzz artifacts (M4)
+coverage/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/target/
