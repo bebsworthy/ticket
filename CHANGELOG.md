@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0008 — Theme registry.** `theme list|add|rename|delete` live (final CLI
+  surface): spec-exact slug derivation with collision suggestions, immutable
+  slugs (rename touches display fields only — reference-safe by construction),
+  delete guard listing referrer IDs (tombstoned tickets block), `#rrggbb` color
+  validation, and the mandated stable-identity help sentence. 257 tests total.
 - **TCK-0007 — Links between tickets.** `task <ID> link add|remove
   blocks|blocked-by|related <OTHER-ID>` and the `links` view (titles inline,
   JSON arrays): blocks stored once with `blocked-by` as sugar, related normalized

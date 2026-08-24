@@ -1,7 +1,7 @@
 # Autonomous Execution State
 
-updated: 2026-08-24T21:20:44Z
-current: TCK-0008
+updated: 2026-08-24T22:12:32Z
+current: TCK-0009
 phase: P0
 attempts: {implement: 0, fix: 0}
 cutover: pending
@@ -20,6 +20,7 @@ blocked: none
 | TCK-0005 | PASS (journal Run 2; 154/0 tests, gates clean; independent shasum/python cross-checks) | 0 | feat(TCK-0005) | canonicalization + doc_hash/revision byte-contract live; sentinel removed; SPEC 0.3.1 (§4.1 comment/revision wording) |
 | TCK-0006 | PASS (journal Run 2; 182/0 tests, gates clean; byte-exact round-trips, summary line spec-exact) | 0 | feat(TCK-0006) | desc/spec get/set/append live; Output::raw verbatim channel; re-anchor seam; SPEC 0.3.2 (§6 desc append) |
 | TCK-0007 | PASS (journal Run 2; 219/0 tests, gates clean; cycle hexdump-verified, 200-node stress) | 0 | feat(TCK-0007) | link add/remove/links live; sugar equivalence byte-identical; DFS cycle warning; row invariance pinned |
+| TCK-0008 | PASS (journal Run 2; 257/0 tests ×4, gates clean; worktree baseline help byte-diff) | 0 | feat(TCK-0008) | theme list/add/rename/delete live (final surface); delete guard: tombstones block (prose+FK win); forward note: rare init config race → TCK-0031 |
 
 ## Deviations
 
@@ -32,3 +33,4 @@ blocked: none
 | TCK-0005 | top-level `hashes` module (outside TCK-0001 layout sketch); spec sketch compile fixes (as_deref/unwrap_or_else/b"\x1f") with hashed bytes identical; canonical-equality no-op on content writes; leading-only BOM strip; newline-only docs → ""; no migration for sentinel rows (self-heal on next write) | hashing is cross-cutting (store/mirror/anchors) and single-source; sketch didn't compile as written; mirrors update no-op semantics; mid-doc BOM is content (ZWSP) not a stream signature; idempotent pinned reading; only test data at sentinel | **yes** — SPEC §4.1 line-96 reworded + Changelog 0.3.1 (verifier-adjudicated: formula is the design, prose was the outlier) |
 | TCK-0006 | JSON write envelope {target,op,old/new lines+hashes+revisions} full 16-char values; `desc append` beyond §6 tree; `--allow-empty` also on append; canonical-empty guard (newline/BOM-only errors); get-on-deleted no banner; `Output::raw` envelope channel; no-op write prints summary; top-level `comments.rs` re-anchor seam | spec silent on JSON writes (pre-authorized in journal); symmetric bodies; uniform guard; canonicalization defines emptiness; byte-exact channel wins over banner; verbatim get requires raw channel; honest feedback; mirror-seam pattern | **yes** — SPEC §6 tree gained `desc append` + Changelog 0.3.2 (verifier adjudicated) |
 | TCK-0007 | stored-edge output naming (sugar spellings byte-identical); JSON stored-kind + cycle-omitted; summary-only output; DFS warns only when the NEW edge closes a cycle + lexicographic rotation; 40-char markdown title truncation (JSON full); cross-project → Invalid; tombstone REMOVE allowed (ADD refused); duplicate → Conflict / missing remove → NotFound; blocked-by/blocked_by channel asymmetry; `-` empty lists; new provisional golden | one canonical edge summary is the only way to equivalence; nothing to render (no row change); spec says DFS "from the new edge's head" — new-edge participation is the sound reading, verified by probes; spec example shows truncated titles; foreign shortcode = project mix-up not missing row; removal is cleanup, guards sit under insertion; error taxonomy; each channel follows its own convention; show-line convention | no (all 11 adjudicated ACCEPT by verifier Run 2) |
+| TCK-0008 | final theme CLI surface replaces TCK-0001 placeholders; delete guard = all-rows `WHERE theme=?` (tombstones block; spec SQL sketch's `deleted_at IS NULL` overridden); unicode no-transliteration fold; derived >32 errors; color case-folded lowercase; output shapes (summaries, 5-col table, changed: lines); tickets render slugs (rename leaves show byte-identical) | this ticket's spec is authoritative (placeholders were explicit); prose + acceptance + FK enforcement under `PRAGMA foreign_keys=ON` make tombstones-block the only implementable semantics; spec derivation has no transliteration; no silent truncation; #rrggbb is the lowercase convention; deterministic shapes; render contract is TCK-0009's | no (all adjudicated ACCEPT by verifier Run 2; SQL sketch corrected in code docs, not SPEC — illustrative block) |

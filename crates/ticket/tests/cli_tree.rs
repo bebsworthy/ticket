@@ -417,36 +417,102 @@ fn search_and_similar_parse() {
 
 #[test]
 fn theme_subcommands_parse() {
+    // TCK-0008 final surface: `add <name> [--slug] [--description]
+    // [--color]`, `rename <slug> [--name] [--description] [--color]`,
+    // `delete <slug>`, `list`.
     assert!(matches!(
         parse(&["theme", "list"]).command,
         Commands::Theme {
             command: ThemeCommand::List
         }
     ));
-    assert!(matches!(
-        parse(&["theme", "add", "ux", "User experience"]).command,
-        Commands::Theme {
-            command: ThemeCommand::Add {
-                ref slug,
-                ref name
-            }
-        } if slug == "ux" && name == "User experience"
-    ));
-    assert!(matches!(
-        parse(&["theme", "rename", "ux", "User experience v2"]).command,
-        Commands::Theme {
-            command: ThemeCommand::Rename {
-                ref slug,
-                ref new_name
-            }
-        } if slug == "ux" && new_name == "User experience v2"
-    ));
+    let cli = parse(&["theme", "add", "User experience"]);
+    let Commands::Theme {
+        command: ThemeCommand::Add { name, slug, .. },
+    } = &cli.command
+    else {
+        panic!("expected theme add");
+    };
+    assert_eq!(name, "User experience");
+    assert_eq!(slug, &None);
+    let cli = parse(&[
+        "theme",
+        "add",
+        "User experience",
+        "--slug",
+        "ux",
+        "--description",
+        "Look and feel",
+        "--color",
+        "#a1b2c3",
+    ]);
+    let Commands::Theme {
+        command:
+            ThemeCommand::Add {
+                name,
+                slug,
+                description,
+                color,
+            },
+    } = &cli.command
+    else {
+        panic!("expected theme add with flags");
+    };
+    assert_eq!(name, "User experience");
+    assert_eq!(slug.as_deref(), Some("ux"));
+    assert_eq!(description.as_deref(), Some("Look and feel"));
+    assert_eq!(color.as_deref(), Some("#a1b2c3"));
+
+    let cli = parse(&["theme", "rename", "ux"]);
+    let Commands::Theme {
+        command: ThemeCommand::Rename { slug, .. },
+    } = &cli.command
+    else {
+        panic!("expected theme rename");
+    };
+    assert_eq!(slug, "ux");
+    let cli = parse(&[
+        "theme",
+        "rename",
+        "ux",
+        "--name",
+        "User experience v2",
+        "--description",
+        "All surfaces",
+        "--color",
+        "#000000",
+    ]);
+    let Commands::Theme {
+        command:
+            ThemeCommand::Rename {
+                slug,
+                name,
+                description,
+                color,
+            },
+    } = &cli.command
+    else {
+        panic!("expected theme rename with flags");
+    };
+    assert_eq!(slug, "ux");
+    assert_eq!(name.as_deref(), Some("User experience v2"));
+    assert_eq!(description.as_deref(), Some("All surfaces"));
+    assert_eq!(color.as_deref(), Some("#000000"));
+
     assert!(matches!(
         parse(&["theme", "delete", "ux"]).command,
         Commands::Theme {
             command: ThemeCommand::Delete { ref slug }
         } if slug == "ux"
     ));
+
+    // The TCK-0001 provisional shapes are gone (this ticket owns the
+    // surface change): `add <slug> <name>` and `rename <slug> <new-name>`
+    // no longer parse (two positionals).
+    assert!(Cli::try_parse_from(["ticket", "theme", "add", "ux", "User experience"]).is_err());
+    assert!(
+        Cli::try_parse_from(["ticket", "theme", "rename", "ux", "User experience v2"]).is_err()
+    );
 }
 
 #[test]

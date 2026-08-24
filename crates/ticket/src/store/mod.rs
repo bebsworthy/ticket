@@ -11,6 +11,7 @@
 mod links;
 mod schema;
 mod seeds;
+mod themes;
 mod tickets;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
     format_ticket_id, invalid_status, ContentTarget, DeletedFilter, NewTicket, PurgeReport,
     TicketCounts, TicketFilter, TicketLinks, TicketPatch,
@@ -209,7 +211,8 @@ impl Store {
     }
 
     /// Fetch one theme by slug, mapped to [`Theme`]. `Ok(None)` when the
-    /// slug does not exist. (The theme registry lands in TCK-0008.)
+    /// slug does not exist. (The registry CRUD itself lives in
+    /// [`Store::theme_add`] and friends — TCK-0008.)
     pub fn get_theme(&self, slug: &str) -> Result<Option<Theme>, TicketError> {
         let mut stmt = self
             .conn

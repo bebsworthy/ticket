@@ -10,8 +10,9 @@
 //! except `version` is a not-implemented stub naming the ticket that will
 //! implement it. Placeholder modules stay empty until their ticket lands;
 //! `store` and `model` gained their real contents with TCK-0002, `project`
-//! (init, registry, resolution) became live with TCK-0003, and `task`
-//! (ticket CRUD + lifecycle) with TCK-0004.
+//! (init, registry, resolution) became live with TCK-0003, `task` (ticket
+//! CRUD + lifecycle) with TCK-0004, and `theme` (the theme registry) with
+//! TCK-0008.
 
 pub mod cli;
 pub mod clock;
@@ -29,4 +30,5 @@ pub mod skill;
 pub mod store;
 pub mod sync;
 pub mod task;
+pub mod theme;
 pub mod tty;

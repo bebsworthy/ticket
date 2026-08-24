@@ -37,7 +37,8 @@ fn main() -> ExitCode {
 /// `project list|show|register|unregister` (TCK-0003), `task new|show|
 /// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
-/// commands), and `task <ID> link add|remove …` + `links` (TCK-0007); every
+/// commands), `task <ID> link add|remove …` + `links` (TCK-0007), and
+/// `theme list|add|rename|delete` (TCK-0008, the theme registry); every
 /// remaining command returns a not-implemented stub naming the ticket that
 /// will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
@@ -59,7 +60,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::List { .. } => stub("TCK-0009"),
         Commands::Search { .. } => stub("TCK-0016"),
         Commands::Similar { .. } => stub("TCK-0030"),
-        Commands::Theme { .. } => stub("TCK-0008"),
+        Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
         Commands::Sync { .. } => stub("TCK-0011"),
         Commands::Skill { .. } => stub("TCK-0012"),
         Commands::Version => Ok(version_output()),

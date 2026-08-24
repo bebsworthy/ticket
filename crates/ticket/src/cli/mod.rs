@@ -203,27 +203,52 @@ pub enum ProjectCommand {
     },
 }
 
-/// `ticket theme …` subcommands (SPEC §6). Argument shapes beyond
-/// `list|add|rename|delete` are finalized by TCK-0008.
+/// `ticket theme …` subcommands (SPEC §6). The TCK-0008 final surface
+/// (replacing TCK-0001's explicit placeholders `add <slug> <name>` /
+/// `rename <slug> <new-name>` — this ticket owns the change, logged in its
+/// journal): `add <name> [--slug] [--description] [--color]`,
+/// `rename <slug> [--name] [--description] [--color]`, `delete <slug>`.
 #[derive(Debug, Subcommand)]
 pub enum ThemeCommand {
-    /// List themes
+    /// List themes (markdown table: slug, name, description, color, #tickets)
     List,
-    /// Add a theme
+    /// Add a theme; the slug is derived from the name unless --slug is given
     Add {
-        /// Theme slug (tickets reference this; rename-safe)
-        slug: String,
-        /// Human-readable theme name
+        /// Human-readable theme name (single line)
         name: String,
+        /// Explicit slug (default: derived from the name; [a-z0-9-], max 32)
+        #[arg(long, value_name = "SLUG")]
+        slug: Option<String>,
+        /// Theme description
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+        /// Theme color #rrggbb (case-insensitive hex; consumed by the web UI)
+        #[arg(long, value_name = "COLOR")]
+        color: Option<String>,
     },
-    /// Rename a theme
+    /// Change a theme's display fields (name, description, color)
+    ///
+    /// The slug is the stable identity and never changes: to "rename the
+    /// slug", add a new theme and update the tickets referencing the old
+    /// one (`ticket task <ID> update` with {"theme": "new-slug"}).
     Rename {
         /// Existing theme slug
         slug: String,
-        /// New theme name
-        new_name: String,
+        /// New display name (the slug stays)
+        #[arg(long, value_name = "TEXT")]
+        name: Option<String>,
+        /// New description (empty string clears it)
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+        /// New color #rrggbb (empty string clears it)
+        #[arg(long, value_name = "COLOR")]
+        color: Option<String>,
     },
     /// Delete a theme (blocked while tickets reference it)
+    ///
+    /// Deletion is recoverable only by re-adding the theme with the same
+    /// slug (`ticket theme add <name> --slug <slug>`); ticket references
+    /// must be gone first (they block the delete).
     Delete {
         /// Theme slug
         slug: String,
