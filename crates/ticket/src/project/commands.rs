@@ -1,0 +1,634 @@
+//! Command implementations for `ticket init` and `ticket project …`
+//! (SPEC §8, §5.3, §6; TCK-0003 spec decision table implemented literally).
+//!
+//! Every handler exists in two forms: a `cmd_*` wrapper resolving the real
+//! process environment (home, CWD, default registry) used by the binary,
+//! and a `*_with` core with everything injected — the form the tests drive
+//! (tempdir "home", tempdir registry, explicit CWD; the real home registry
+//! is never touched). Markdown here is the provisional simple formatting;
+//! the stable markdown contract is TCK-0009's.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::cli::{CliContext, ProjectCommand};
+use crate::clock::now_utc;
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::project::config::{
+    absolutize, config_path, database_path, expand_tilde, read_config, resolve_project_path,
+    task_dir_inside_root, validate_shortcode, validate_task_dir_rel, write_config_new,
+    ProjectConfig, DEFAULT_TASK_DIR,
+};
+use crate::project::registry::{summarize_entries, Registry, RegistryEntry};
+use crate::project::resolution::{resolve, ResolvedProject};
+use crate::store::Store;
+
+// --- init --------------------------------------------------------------------
+
+/// `ticket init <shortcode> [--path] [--task-dir] [--force-register]` —
+/// environment wrapper (home, CWD, default registry) around [`init_with`].
+pub fn cmd_init(
+    shortcode: &str,
+    path: Option<&str>,
+    task_dir: Option<&str>,
+    force_register: bool,
+) -> Result<Output, TicketError> {
+    let (home, cwd) = env_paths()?;
+    let mut registry = Registry::load_default()?;
+    init_with(
+        shortcode,
+        path,
+        task_dir,
+        force_register,
+        &home,
+        &cwd,
+        &mut registry,
+    )
+}
+
+/// Home + CWD pair (shared by the environment wrappers).
+fn env_paths() -> Result<(PathBuf, PathBuf), TicketError> {
+    let home = crate::project::home_dir()?;
+    let cwd = std::env::current_dir().map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot determine the current directory: {err}"),
+        )
+    })?;
+    Ok((home, cwd))
+}
+
+/// The init decision table (TCK-0003 spec, literally):
+///
+/// ```text
+/// validate shortcode → resolve --path (default '.') → canonicalize
+/// if path == home_dir()                     → Err(Invalid, "refusing …")
+/// read  <path>/.ticket/config.toml if present
+///   ├─ absent:  validate shortcode charset + task_dir inside path
+///   │           create .ticket/, write config.toml, Store::open (creates schema),
+///   │           create task_dir (mkdir -p), register → ok
+///   ├─ present & shortcode+task_dir match   → ensure registered → ok
+///   └─ present & mismatch                   → Err(Conflict, existing vs request)
+/// registry shortcode bound to another path  → Err(Conflict)
+/// ```
+///
+/// Ordering guarantees: the shortcode charset and the registry conflicts
+/// are checked **before** anything is created (acceptance: failures mutate
+/// nothing beyond the `--path` directory itself, which must exist to be
+/// canonicalized); the config write is create-only; `task_dir` is only
+/// compared when `--task-dir` was explicitly passed (an omitted flag means
+/// "no opinion", otherwise a plain re-run against a project with a custom
+/// task_dir would spuriously conflict).
+///
+/// Same-directory races converge instead of erroring (verifier Run 2
+/// finding 2): when the create-only config write loses to a concurrent
+/// init, the winner's config is re-read and judged by the same
+/// "config present" rules — a matching request takes the SPEC §8 rule-3
+/// no-op so **both** processes exit 0; only a genuine mismatch conflicts
+/// (and only that outcome keeps the "delete .ticket/" advice, which would
+/// destroy the winner's valid init if followed after a lost race).
+pub fn init_with(
+    shortcode: &str,
+    path: Option<&str>,
+    task_dir: Option<&str>,
+    force_register: bool,
+    home: &Path,
+    cwd: &Path,
+    registry: &mut Registry,
+) -> Result<Output, TicketError> {
+    validate_shortcode(shortcode)?;
+    let root = resolve_project_path(path, home, cwd)?;
+
+    match read_config(&root)? {
+        // ── absent config: fresh init ────────────────────────────────────
+        None => {
+            let task_dir_rel = task_dir.unwrap_or(DEFAULT_TASK_DIR);
+            validate_task_dir_rel(task_dir_rel)?;
+            let abs_task_dir = task_dir_inside_root(&root, task_dir_rel)?;
+
+            // Registry conflicts first — nothing below runs on failure
+            // (SPEC §8 rule 4: fail precisely, mutate nothing).
+            if let Some(entry) = registry.find(shortcode) {
+                if entry.path != root {
+                    return Err(shortcode_bound_elsewhere(shortcode, &root, entry));
+                }
+            }
+            if let Some(entry) = registry.find_by_task_dir(&abs_task_dir) {
+                if entry.path != root {
+                    return Err(task_dir_owned_elsewhere(&abs_task_dir, entry));
+                }
+            }
+
+            // Create: schema first (Store::open), then the task dir, then
+            // the config, then the registry entry — a failure at any step
+            // leaves a state a plain re-run recovers from.
+            let store = Store::open(&root)?;
+            let schema = store.schema_version()?;
+            std::fs::create_dir_all(&abs_task_dir).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!(
+                        "cannot create the task directory {}: {err}",
+                        abs_task_dir.display()
+                    ),
+                )
+            })?;
+            let config = ProjectConfig::new(shortcode, task_dir_rel, &root);
+            if let Err(err) = write_config_new(&root, &config) {
+                if err.kind != ErrorKind::Conflict {
+                    return Err(err);
+                }
+                // Lost a same-directory race: a concurrent init wrote its
+                // config between our initial read (absent) and this
+                // create-only write. Re-read the winner's config and
+                // converge on the "config present" rules — match → rule-3
+                // no-op (both processes exit 0), real mismatch → Conflict.
+                // (`write_config_new`'s Conflict kind is exclusively the
+                // AlreadyExists outcome.)
+                return match read_config(&root)? {
+                    Some(existing) => init_on_existing_config(
+                        shortcode,
+                        task_dir,
+                        force_register,
+                        &root,
+                        existing,
+                        registry,
+                    ),
+                    None => Err(err),
+                };
+            }
+            registry.upsert(RegistryEntry {
+                shortcode: shortcode.to_string(),
+                path: root.clone(),
+                task_dir: abs_task_dir.clone(),
+                registered_at: now_utc(),
+            });
+            registry.save()?;
+
+            let data = InitData {
+                shortcode: shortcode.to_string(),
+                config: config_path(&root),
+                database: database_path(&root),
+                registry: registry.path().to_path_buf(),
+                path: root,
+                task_dir: abs_task_dir,
+                created: true,
+                registered: true,
+                schema,
+            };
+            Ok(Output::new(
+                format!(
+                    "initialized project {} at {}\nconfig: {}\ndatabase: {} (schema \
+                     {schema})\ntask_dir: {}\nregistered: {}",
+                    data.shortcode,
+                    data.path.display(),
+                    data.config.display(),
+                    data.database.display(),
+                    data.task_dir.display(),
+                    data.registry.display()
+                ),
+                serde_json::to_value(&data).unwrap_or(Value::Null),
+            ))
+        }
+
+        // ── present config: match or conflict ───────────────────────────
+        Some(config) => {
+            init_on_existing_config(shortcode, task_dir, force_register, &root, config, registry)
+        }
+    }
+}
+
+/// The "config present" half of the init decision table (SPEC §8 rules
+/// 3–4): a request matching the config's shortcode (+ the explicitly
+/// passed `--task-dir`, if any) is a no-op that ensures the registry entry
+/// exists — the fresh-machine re-register path; a real mismatch is a
+/// Conflict with the existing-vs-requested details. This is also the
+/// convergence point for a lost same-directory init race (see
+/// [`init_with`]): the loser re-reads the winner's config and lands here,
+/// so matching racers both exit 0.
+fn init_on_existing_config(
+    shortcode: &str,
+    task_dir: Option<&str>,
+    force_register: bool,
+    root: &Path,
+    config: ProjectConfig,
+    registry: &mut Registry,
+) -> Result<Output, TicketError> {
+    if config.shortcode != shortcode {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{} is already initialized with shortcode {:?}; refusing to \
+                         reinitialize as {:?} — delete .ticket/ manually if that is \
+                         really intended",
+                config_path(root).display(),
+                config.shortcode,
+                shortcode
+            ),
+        )
+        .with_details(json!({
+            "path": root,
+            "existing_shortcode": config.shortcode,
+            "requested_shortcode": shortcode,
+        })));
+    }
+    if let Some(requested) = task_dir {
+        if requested != config.task_dir {
+            return Err(TicketError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "project {} at {} uses task_dir {:?}; refusing to change it \
+                             to {:?}",
+                    config.shortcode,
+                    root.display(),
+                    config.task_dir,
+                    requested
+                ),
+            )
+            .with_details(json!({
+                "path": root,
+                "existing_task_dir": config.task_dir,
+                "requested_task_dir": requested,
+            })));
+        }
+    }
+    // The config's own task_dir must still resolve inside the root
+    // (a hand-edited escape is invalid, SPEC §5.3/Q-032).
+    let abs_task_dir = task_dir_inside_root(root, &config.task_dir)?;
+
+    // Match: ensure the registry entry exists (the fresh-machine
+    // re-register path); a bound-elsewhere entry still conflicts.
+    let (registered, refreshed) = match registry.find(shortcode) {
+        Some(entry) if entry.path == root => {
+            if force_register {
+                registry.upsert(RegistryEntry {
+                    shortcode: shortcode.to_string(),
+                    path: root.to_path_buf(),
+                    task_dir: abs_task_dir.clone(),
+                    registered_at: now_utc(),
+                });
+                registry.save()?;
+                (false, true)
+            } else {
+                (false, false)
+            }
+        }
+        Some(entry) => return Err(shortcode_bound_elsewhere(shortcode, root, entry)),
+        None => {
+            registry.upsert(RegistryEntry {
+                shortcode: shortcode.to_string(),
+                path: root.to_path_buf(),
+                task_dir: abs_task_dir.clone(),
+                registered_at: now_utc(),
+            });
+            registry.save()?;
+            (true, false)
+        }
+    };
+
+    let data = InitData {
+        shortcode: shortcode.to_string(),
+        config: config_path(root),
+        database: database_path(root),
+        registry: registry.path().to_path_buf(),
+        path: root.to_path_buf(),
+        task_dir: abs_task_dir,
+        created: false,
+        registered,
+        schema: config.version,
+    };
+    let registry_line = if registered {
+        format!("registered: {}", data.registry.display())
+    } else if refreshed {
+        format!("registry entry refreshed: {}", data.registry.display())
+    } else {
+        format!("registry entry present: {}", data.registry.display())
+    };
+    Ok(Output::new(
+        format!(
+            "project {} already initialized at {} (config unchanged)\ntask_dir: \
+                     {}\n{registry_line}",
+            data.shortcode,
+            data.path.display(),
+            data.task_dir.display()
+        ),
+        serde_json::to_value(&data).unwrap_or(Value::Null),
+    ))
+}
+
+/// "registry shortcode bound to another path" (last line of the decision
+/// table) as a standalone error with both paths in the details.
+fn shortcode_bound_elsewhere(
+    shortcode: &str,
+    requested: &Path,
+    entry: &RegistryEntry,
+) -> TicketError {
+    TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "shortcode {shortcode:?} is already registered to another path: {} \
+             (requested {})",
+            entry.path.display(),
+            requested.display()
+        ),
+    )
+    .with_details(json!({
+        "shortcode": shortcode,
+        "registered_path": entry.path,
+        "requested_path": requested,
+    }))
+}
+
+fn task_dir_owned_elsewhere(abs_task_dir: &Path, entry: &RegistryEntry) -> TicketError {
+    TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "task_dir {} is already registered to project {} ({})",
+            abs_task_dir.display(),
+            entry.shortcode,
+            entry.path.display()
+        ),
+    )
+}
+
+/// Field order fixes the JSON key order (same pattern as `version`).
+#[derive(Serialize)]
+struct InitData {
+    shortcode: String,
+    path: PathBuf,
+    task_dir: PathBuf,
+    config: PathBuf,
+    database: PathBuf,
+    registry: PathBuf,
+    created: bool,
+    registered: bool,
+    schema: u32,
+}
+
+// --- project subcommands ------------------------------------------------------
+
+/// `ticket project list|show|register|unregister` dispatch. `ctx` carries
+/// the `--project`/`TICKET_PROJECT` override used by `show`.
+pub fn cmd_project(command: &ProjectCommand, ctx: &CliContext) -> Result<Output, TicketError> {
+    match command {
+        ProjectCommand::List => list_with(&Registry::load_default()?),
+        ProjectCommand::Show => {
+            let resolved = resolve(ctx)?;
+            show_resolved(&resolved)
+        }
+        ProjectCommand::Register { path } => {
+            let (home, cwd) = env_paths()?;
+            let mut registry = Registry::load_default()?;
+            register_with(path.as_deref(), &home, &cwd, &mut registry)
+        }
+        ProjectCommand::Unregister { shortcode } => {
+            let mut registry = Registry::load_default()?;
+            unregister_with(shortcode, &mut registry)
+        }
+    }
+}
+
+/// One row of `project list` output.
+struct ListRow {
+    json: Value,
+    shortcode: String,
+    path: String,
+    tickets: Option<i64>,
+}
+
+/// `project list` — markdown table (shortcode, path, #tickets) / JSON rows.
+/// Ticket counts read each project's database when present; `null`/`-`
+/// when the database is missing or unopenable (e.g. a stale entry). Counts
+/// stay 0 until ticket CRUD lands (TCK-0004) — the column is wired now so
+/// the table shape does not churn later.
+pub fn list_with(registry: &Registry) -> Result<Output, TicketError> {
+    let rows: Vec<ListRow> = registry
+        .entries()
+        .iter()
+        .map(|entry| {
+            let tickets = if database_path(&entry.path).exists() {
+                Store::open(&entry.path)
+                    .ok()
+                    .and_then(|store| store.ticket_count().ok())
+            } else {
+                None
+            };
+            ListRow {
+                json: json!({
+                    "shortcode": entry.shortcode,
+                    "path": entry.path,
+                    "task_dir": entry.task_dir,
+                    "registered_at": entry.registered_at,
+                    "tickets": tickets,
+                }),
+                shortcode: entry.shortcode.clone(),
+                path: entry.path.display().to_string(),
+                tickets,
+            }
+        })
+        .collect();
+
+    let markdown = if rows.is_empty() {
+        "no projects registered — run `ticket init <shortcode>` in a project directory".to_string()
+    } else {
+        let mut table = String::from("| shortcode | path | tickets |\n| --- | --- | --- |");
+        for row in &rows {
+            let count = row
+                .tickets
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            table.push_str(&format!("\n| {} | {} | {count} |", row.shortcode, row.path));
+        }
+        table
+    };
+    let data: Vec<Value> = rows.into_iter().map(|row| row.json).collect();
+    Ok(Output::new(markdown, Value::Array(data)))
+}
+
+/// `project show` — the resolved project: config + counts (SPEC §6).
+fn show_resolved(resolved: &ResolvedProject) -> Result<Output, TicketError> {
+    let config = match read_config(&resolved.root)? {
+        Some(config) => config,
+        None => {
+            return Err(TicketError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "the project at {} lost its {} while it was being shown",
+                    resolved.root.display(),
+                    config_path(&resolved.root).display()
+                ),
+            ))
+        }
+    };
+    let registry = Registry::load_default()?;
+    let registered_at = registry
+        .find(&resolved.shortcode)
+        .map(|entry| entry.registered_at.clone());
+    let tickets = resolved.store.ticket_count()?;
+    let themes = resolved.store.theme_count()?;
+    let schema = resolved.store.schema_version()?;
+
+    #[derive(Serialize)]
+    struct ShowData {
+        shortcode: String,
+        name: String,
+        path: PathBuf,
+        task_dir: PathBuf,
+        schema: u32,
+        tickets: i64,
+        themes: i64,
+        registered_at: Option<String>,
+    }
+    let data = ShowData {
+        shortcode: resolved.shortcode.clone(),
+        name: config.name,
+        path: resolved.root.clone(),
+        task_dir: resolved.task_dir.clone(),
+        schema,
+        tickets,
+        themes,
+        registered_at: registered_at.clone(),
+    };
+    let registered_line = registered_at
+        .map(|at| format!("registered: {at}"))
+        .unwrap_or_else(|| "registered: no (run `ticket project register <path>`)".to_string());
+    let markdown = format!(
+        "# {} · {}\nname: {}\ntask_dir: {}\nschema: {schema}\ntickets: {tickets}\nthemes: \
+         {themes}\n{registered_line}",
+        data.shortcode,
+        data.path.display(),
+        data.name,
+        data.task_dir.display()
+    );
+    Ok(Output::new(
+        markdown,
+        serde_json::to_value(&data).unwrap_or(Value::Null),
+    ))
+}
+
+/// `project register [path]` — adopt an existing `.ticket` after validating
+/// its config (SPEC §5.3). Never creates project files; a missing config
+/// points at `ticket init`.
+pub fn register_with(
+    path: Option<&str>,
+    home: &Path,
+    cwd: &Path,
+    registry: &mut Registry,
+) -> Result<Output, TicketError> {
+    let root = resolve_existing_path(path, home, cwd)?;
+    let config = read_config(&root)?.ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::NotFound,
+            format!(
+                "no {} found — run `ticket init <shortcode> --path {}` first",
+                config_path(&root).display(),
+                root.display()
+            ),
+        )
+    })?;
+    validate_shortcode(&config.shortcode)?;
+    validate_task_dir_rel(&config.task_dir)?;
+    let abs_task_dir = task_dir_inside_root(&root, &config.task_dir)?;
+
+    if let Some(entry) = registry.find(&config.shortcode) {
+        if entry.path != root {
+            return Err(shortcode_bound_elsewhere(&config.shortcode, &root, entry));
+        }
+    }
+    if let Some(entry) = registry.find_by_task_dir(&abs_task_dir) {
+        if entry.path != root {
+            return Err(task_dir_owned_elsewhere(&abs_task_dir, entry));
+        }
+    }
+
+    let shortcode = config.shortcode.clone();
+    registry.upsert(RegistryEntry {
+        shortcode: shortcode.clone(),
+        path: root.clone(),
+        task_dir: abs_task_dir.clone(),
+        registered_at: now_utc(),
+    });
+    registry.save()?;
+    Ok(Output::new(
+        format!(
+            "registered project {shortcode} → {}\ntask_dir: {}\nregistry: {}",
+            root.display(),
+            abs_task_dir.display(),
+            registry.path().display()
+        ),
+        json!({
+            "shortcode": shortcode,
+            "path": root,
+            "task_dir": abs_task_dir,
+            "registry": registry.path(),
+        }),
+    ))
+}
+
+/// Like [`resolve_project_path`] but for adopting an existing project:
+/// the path must already exist (register never creates directories);
+/// `~` is still expanded and the result canonicalized.
+fn resolve_existing_path(
+    path: Option<&str>,
+    home: &Path,
+    cwd: &Path,
+) -> Result<PathBuf, TicketError> {
+    let raw = path.unwrap_or(".");
+    let absolute = absolutize(expand_tilde(raw, home), cwd);
+    if !absolute.exists() {
+        return Err(TicketError::new(
+            ErrorKind::NotFound,
+            format!(
+                "no such directory: {} — register adopts an existing .ticket; run \
+                 `ticket init <shortcode> --path {}` to create one",
+                absolute.display(),
+                absolute.display()
+            ),
+        ));
+    }
+    absolute.canonicalize().map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot resolve {}: {err}", absolute.display()),
+        )
+    })
+}
+
+/// `project unregister <TCK>` — removes the registry entry only; project
+/// files on disk are never touched (SPEC §5.3).
+pub fn unregister_with(shortcode: &str, registry: &mut Registry) -> Result<Output, TicketError> {
+    let entry = registry
+        .find(shortcode)
+        .ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "project {shortcode:?} is not registered; registered projects: {}",
+                    summarize_entries(registry.entries())
+                ),
+            )
+            .with_details(json!({
+                "requested": shortcode,
+                "registered": registry.entries(),
+            }))
+        })?
+        .clone();
+    registry.remove(shortcode);
+    registry.save()?;
+    Ok(Output::new(
+        format!(
+            "unregistered project {} (files at {} untouched)",
+            entry.shortcode,
+            entry.path.display()
+        ),
+        json!({
+            "shortcode": entry.shortcode,
+            "path": entry.path,
+            "task_dir": entry.task_dir,
+            "registry": registry.path(),
+        }),
+    ))
+}

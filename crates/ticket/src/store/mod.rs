@@ -14,11 +14,17 @@ mod seeds;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, ErrorCode, Row};
 
 use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
+
+/// How many times [`enable_wal`] retries the WAL switch while another
+/// process holds the database, and how long it waits between attempts
+/// (bounded worst case: 10 × 50 ms).
+const WAL_SWITCH_ATTEMPTS: u32 = 10;
+const WAL_SWITCH_BACKOFF: Duration = Duration::from_millis(50);
 
 /// The ID-allocation counters held in the `counters` table (SPEC §4.1:
 /// per-project, monotonic, zero-padded only at render time).
@@ -90,16 +96,7 @@ impl Store {
         // The busy timeout must be armed before WAL is set: the mode switch
         // itself may have to wait on competing connections.
         conn.busy_timeout(Duration::from_millis(5000))?;
-        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(TicketError::new(
-                ErrorKind::Storage,
-                format!(
-                    "failed to enable WAL journal mode on {} (got {mode:?})",
-                    db_path.display()
-                ),
-            ));
-        }
+        enable_wal(&conn, &db_path)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", (), |row| row.get(0))?;
         if fk_on != 1 {
@@ -221,6 +218,25 @@ impl Store {
         }
     }
 
+    /// Count live (non-deleted) tickets. Used by `project list`/`show`
+    /// (TCK-0003); stays 0 until ticket CRUD lands (TCK-0004).
+    pub fn ticket_count(&self) -> Result<i64, TicketError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets WHERE deleted_at IS NULL",
+            (),
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// Count themes in the registry (used by `project show`).
+    pub fn theme_count(&self) -> Result<i64, TicketError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM themes", (), |row| row.get(0))?;
+        Ok(count)
+    }
+
     /// All counter rows, ordered by name (used to verify seeds; ID
     /// allocation goes through [`Store::next_id`]).
     pub fn list_counters(&self) -> Result<Vec<Counter>, TicketError> {
@@ -237,6 +253,45 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(counters)
     }
+}
+
+/// Switch the database to WAL journal mode, retrying briefly on
+/// `SQLITE_BUSY`: the mode change takes an exclusive lock and — documented
+/// SQLite behavior — **does not invoke the busy handler** when changing
+/// into WAL mode, so two processes racing the first open of a fresh
+/// database used to fail here (TCK-0002 verifier Run 2 finding 1). The
+/// winner's conversion finishes in milliseconds; the loser's next attempt
+/// sees `wal` and proceeds. Complements the in-transaction migration
+/// re-check in [`schema::migrate`].
+fn enable_wal(conn: &Connection, db_path: &Path) -> Result<(), TicketError> {
+    let mut last_busy: Option<rusqlite::ffi::Error> = None;
+    for _ in 0..WAL_SWITCH_ATTEMPTS {
+        match conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(mode) => {
+                return Err(TicketError::new(
+                    ErrorKind::Storage,
+                    format!(
+                        "failed to enable WAL journal mode on {} (got {mode:?})",
+                        db_path.display()
+                    ),
+                ));
+            }
+            Err(rusqlite::Error::SqliteFailure(err, _)) if err.code == ErrorCode::DatabaseBusy => {
+                last_busy = Some(err);
+                std::thread::sleep(WAL_SWITCH_BACKOFF);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(TicketError::new(
+        ErrorKind::Storage,
+        format!(
+            "database {} stayed locked by another process while enabling WAL \
+             (last error: {last_busy:?}) — retry once the other process has finished",
+            db_path.display()
+        ),
+    ))
 }
 
 /// Map a `tickets` row onto [`Ticket`] (column names are looked up, so the

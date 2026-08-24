@@ -6,7 +6,7 @@
 //! `ALTER … DROP`) is forbidden. New steps get appended to
 //! [`migrations`] and `STORAGE_SCHEMA_VERSION` is bumped to match.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::consts::STORAGE_SCHEMA_VERSION;
 use crate::error::{ErrorKind, TicketError};
@@ -127,13 +127,29 @@ pub(crate) fn migrations() -> &'static [Migration] {
 /// bump commit together or not at all). Idempotent: an up-to-date database
 /// is left untouched. Fails cleanly if the database ends on a version this
 /// build does not expect (e.g. created by a newer release).
+///
+/// Each step's transaction is `BEGIN IMMEDIATE` and re-reads
+/// `user_version` **inside** it: two processes racing the first open of a
+/// not-yet-migrated database serialize on SQLite's write lock; the loser
+/// then sees the winner's committed `user_version`, skips the DDL, and both
+/// opens succeed (TCK-0002 verifier Run 2 finding 1, fixed here — the
+/// outside read alone let the loser error with "table … already exists").
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
     let mut current = user_version(conn)?;
     for step in migrations() {
         if step.version <= current {
             continue;
         }
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Re-check under the write lock: a concurrent opener may have
+        // committed this very step between the outside read and now.
+        let inside = user_version(&tx)?;
+        if step.version <= inside {
+            // Nothing to do — commit the empty transaction and move on.
+            tx.commit()?;
+            current = inside;
+            continue;
+        }
         tx.execute_batch(step.sql)?;
         if let Some(post) = step.post_fn {
             post(&tx)?;

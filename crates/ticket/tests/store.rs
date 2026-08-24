@@ -313,6 +313,40 @@ fn concurrent_id_allocation_produces_no_duplicates() {
     assert_eq!(ids, (1..=100).collect::<Vec<_>>());
 }
 
+/// TCK-0002 verifier Run 2 finding 1 (fixed in TCK-0003): two processes
+/// racing the FIRST open of a not-yet-migrated database must both succeed.
+/// The barrier aligns both threads on the pre-migration window; several
+/// rounds over fresh roots keep the race actually exercised, not incidental.
+#[test]
+fn concurrent_first_open_both_succeed() {
+    use std::sync::{Arc, Barrier};
+
+    for round in 0..3 {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let barrier = Arc::clone(&barrier);
+            let root = root.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait(); // both hit Store::open on an unmigrated DB
+                Store::open(&root)
+            }));
+        }
+        for (i, handle) in handles.into_iter().enumerate() {
+            handle
+                .join()
+                .unwrap_or_else(|_| panic!("round {round}: opener {i} panicked"))
+                .unwrap_or_else(|err| panic!("round {round}: racing opener {i} failed: {err}"));
+        }
+        // Exactly one migration ran: version 1, seeds present exactly once.
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 1, "round {round}");
+        assert_eq!(store.list_counters().unwrap().len(), 3, "round {round}");
+    }
+}
+
 #[test]
 fn next_id_starts_at_one_and_counters_are_independent() {
     let tmp = tempdir().unwrap();

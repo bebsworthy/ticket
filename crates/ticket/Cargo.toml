@@ -11,6 +11,9 @@ anyhow = "1.0"
 # single clock helper (CONVENTIONS).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+# Registry writer serialization (TCK-0003): advisory flock-style exclusive
+# lock beside `projects.toml` — safe on MSRV 1.85, no raw FFI in our code.
+fs2 = "0.4"
 # `bundled` compiles SQLite from source (first build takes a few minutes);
 # the bundled build enables FTS5/JSON1 by default (libsqlite3-sys build.rs) —
 # verified by a runtime test in tests/store.rs.

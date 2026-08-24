@@ -1,12 +1,12 @@
 ---
 id: TCK-0003
 title: Init, project registry and resolution
-status: todo
+status: done
 theme: core
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-24T18:41:08Z
+closed: 2026-08-24T18:41:08Z
 blocks: [TCK-0004, TCK-0008, TCK-0012]
 related: []
 ---

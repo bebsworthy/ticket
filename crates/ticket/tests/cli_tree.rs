@@ -78,18 +78,30 @@ fn project_subcommands_parse() {
             command: ProjectCommand::Show
         }
     ));
+    // `register` takes an optional DIR (default: current directory).
     assert!(matches!(
         parse(&["project", "register"]).command,
         Commands::Project {
-            command: ProjectCommand::Register
+            command: ProjectCommand::Register { path: None }
         }
     ));
-    assert!(matches!(
-        parse(&["project", "unregister"]).command,
-        Commands::Project {
-            command: ProjectCommand::Unregister
-        }
-    ));
+    let cli = parse(&["project", "register", "/tmp/proj"]);
+    let Commands::Project {
+        command: ProjectCommand::Register { path },
+    } = &cli.command
+    else {
+        panic!("expected project register");
+    };
+    assert_eq!(path.as_deref(), Some("/tmp/proj"));
+    // `unregister` takes the shortcode (TCK-0003 spec: `project unregister <TCK>`).
+    let cli = parse(&["project", "unregister", "TCK"]);
+    let Commands::Project {
+        command: ProjectCommand::Unregister { shortcode },
+    } = &cli.command
+    else {
+        panic!("expected project unregister");
+    };
+    assert_eq!(shortcode, "TCK");
 }
 
 #[test]

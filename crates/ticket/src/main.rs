@@ -28,14 +28,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// Dispatch every command. `version` is the only implemented command in the
-/// TCK-0001 scaffold; everything else returns a not-implemented stub naming
-/// the ticket that will implement it (spec: "Stubs").
+/// Dispatch every command. Implemented: `version` (TCK-0001) plus `init`
+/// and `project list|show|register|unregister` (TCK-0003, the first live
+/// project lifecycle commands); everything else returns a not-implemented
+/// stub naming the ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
-        Commands::Init { .. } => stub("TCK-0003"),
+        Commands::Init {
+            shortcode,
+            path,
+            task_dir,
+            force_register,
+        } => ticket::project::commands::cmd_init(
+            shortcode,
+            path.as_deref(),
+            task_dir.as_deref(),
+            *force_register,
+        ),
         Commands::Serve { .. } => stub("TCK-0019"),
-        Commands::Project { .. } => stub("TCK-0003"),
+        Commands::Project { command } => ticket::project::commands::cmd_project(command, ctx),
         Commands::Task { command } => run_task(command, ctx),
         Commands::List { .. } => stub("TCK-0009"),
         Commands::Search { .. } => stub("TCK-0016"),

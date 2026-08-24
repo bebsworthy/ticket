@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0003 — Init, project registry and resolution.** `ticket init <shortcode>`
+  with the full idempotency rules (home-dir refusal, create-only config, mismatch
+  conflicts, fresh-machine re-register); global registry at
+  `~/.config/ticket/projects.toml` (flock-serialized, concurrent-init safe);
+  project resolution (`--project`/`TICKET_PROJECT` → registry → CWD walk-up) with
+  candidate-listing errors; `project list|show|register|unregister` live.
+  Concurrent first-open store race fixed (immediate migrations + WAL-switch retry).
+  91 tests total.
 - **TCK-0002 — SQLite storage layer and schema v1.** rusqlite (bundled SQLite with
   FTS5, test-verified); `Store::open` with WAL + foreign_keys + 5s busy_timeout;
   schema v1 DDL per SPEC §4 with forward-only `user_version` migrations; seeds

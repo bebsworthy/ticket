@@ -17,9 +17,10 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 /// Global flags threaded through dispatch (spec: `CliContext`).
 ///
-/// Project resolution — walk up from CWD to the nearest `.ticket/`,
-/// `--project`/`TICKET_PROJECT` override, registry lookup (SPEC §5.3) — is
-/// resolved on demand and lands in TCK-0003.
+/// Project resolution — `--project`/`TICKET_PROJECT` (this field; the clap
+/// env hook already folds the environment into it, so it is the single
+/// source) → registry lookup, else walk up from CWD to the nearest
+/// `.ticket/` (SPEC §5.3) — lives in `ticket::project::resolution`.
 #[derive(Debug, Clone)]
 pub struct CliContext {
     /// `--json`: emit the JSON envelope instead of markdown.
@@ -180,17 +181,26 @@ pub enum Commands {
     Version,
 }
 
-/// `ticket project …` subcommands (SPEC §6).
+/// `ticket project …` subcommands (SPEC §6). Argument shapes are
+/// TCK-0003's: `register [DIR]` adopts the project at DIR (default: the
+/// current directory), `unregister <SHORTCODE>` drops a registry entry.
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
-    /// List registered projects
+    /// List registered projects (markdown table: shortcode, path, #tickets)
     List,
-    /// Show the resolved project (or a registered one)
+    /// Show the resolved project: config + counts
     Show,
     /// Register the current project (re-register on a fresh machine)
-    Register,
-    /// Remove a project from the registry
-    Unregister,
+    Register {
+        /// Project root directory (default: current directory)
+        #[arg(value_name = "DIR")]
+        path: Option<String>,
+    },
+    /// Remove a project from the registry (files on disk untouched)
+    Unregister {
+        /// Shortcode of the registry entry to remove
+        shortcode: String,
+    },
 }
 
 /// `ticket theme …` subcommands (SPEC §6). Argument shapes beyond
