@@ -9,6 +9,7 @@
 //! add a pool later, serializing writes through a mutex.
 
 mod links;
+mod mirror_state;
 mod schema;
 mod seeds;
 mod themes;

@@ -547,8 +547,25 @@ pub fn delete_with(
                 ));
             }
         }
+        // Capture the linked endpoints BEFORE the store cascade deletes the
+        // edges: those survivors' frontmatter still names the purged id, and
+        // the purge must leave no mirror reference to a nonexistent ticket
+        // (the link ops regenerate both endpoints; purge owes the same).
+        let linked = resolved.store.ticket_links(id)?;
         let report = resolved.store.purge_ticket(id)?;
         mirror::purge_ticket(resolved, id)?;
+        let mut survivors: Vec<String> = linked
+            .blocks
+            .iter()
+            .chain(&linked.blocked_by)
+            .chain(&linked.related)
+            .cloned()
+            .collect();
+        survivors.sort();
+        survivors.dedup();
+        for survivor in &survivors {
+            mirror::regenerate_ticket(resolved, survivor)?;
+        }
         return Ok(Output::new(
             format!(
                 "purged {} (removed {} comments, {} questions, {} suggestions, {} links)",

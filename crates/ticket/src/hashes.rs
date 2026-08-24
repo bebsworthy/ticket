@@ -141,6 +141,20 @@ pub fn revision_only_refresh(ticket: &mut Ticket) {
     ticket.revision = revision;
 }
 
+/// Integrity fingerprint of the exact bytes of one **mirror file** (SPEC
+/// §5.2.1 step 1, TCK-0010): sha256 of the raw file bytes, lowercase hex,
+/// all 64 chars. Deliberately a different value from [`doc_hash`]:
+/// `doc_hash` hashes *canonicalized document content* and truncates to 16
+/// chars (anchor bookkeeping); `file_hash` fingerprints the *whole file*
+/// (frontmatter + body) at full width so drift detection (TCK-0011)
+/// compares disk bytes against what was generated, with no collision
+/// budget shared with the anchor namespace.
+pub fn file_hash(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex(&hasher.finalize())
+}
+
 /// Lowercase hex of a digest.
 fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()

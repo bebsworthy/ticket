@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0010 — Mirror generation (one-way).** Every ticket mutation now projects
+  to `<task_dir>/<ID>-<Title_Slug>/` as three files: `ticket.md` (SPEC §5.2
+  frontmatter, byte-authoritative), `spec.md` (verbatim), `questions.md`
+  (generated view). Atomic writes (0644), full-sha256 `mirror_state` bookkeeping,
+  auto-rename on title change (`git mv` in repos, plain rename otherwise,
+  collision disambiguation), purge removes the dir AND refreshes linked
+  survivors' mirrors. YAML-safe scalar quoting (parser-pinned round-trips).
+  301 tests total.
 - **TCK-0009 — Markdown output contract and list.** The agent-facing markdown
   contract is frozen at `MD_FMT_VERSION` 1: `task show` renders the spec layout
   (status-bracket header, date-only headers, 40-char truncated inline titles,
