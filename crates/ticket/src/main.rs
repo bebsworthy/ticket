@@ -50,13 +50,15 @@ fn main() -> ExitCode {
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
 /// commands), `task <ID> link add|remove …` + `links` (TCK-0007),
 /// `theme list|add|rename|delete` (TCK-0008, the theme registry), `list`
-/// (TCK-0009, the frozen markdown table + filters), `sync` as the warn-only
-/// drift audit (TCK-0011 — conflict flags land with TCK-0018),
-/// `skill install|uninstall` (TCK-0012, the local agent skill), `task
-/// <ID> question add|list|answer|approve|resolve` (TCK-0015, the §4.3
-/// lifecycle), and `search` over FTS5 with `sync --reindex` as its repair
-/// hammer (TCK-0016); every remaining command returns a not-implemented
-/// stub naming the ticket that will implement it (spec: "Stubs").
+/// (TCK-0009, the frozen markdown table + filters), `sync` as the mirror
+/// convergence engine — warn-only audit in TCK-0011, files→DB
+/// auto-import and no-row adoption since TCK-0017 (conflict RESOLUTION
+/// flags land with TCK-0018), `skill install|uninstall` (TCK-0012, the
+/// local agent skill), `task <ID> question add|list|answer|approve|
+/// resolve` (TCK-0015, the §4.3 lifecycle), and `search` over FTS5 with
+/// `sync --reindex` as its repair hammer (TCK-0016); every remaining
+/// command returns a not-implemented stub naming the ticket that will
+/// implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {

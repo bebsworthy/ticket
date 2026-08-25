@@ -37,8 +37,8 @@ pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind}
 pub use questions::{format_question_id, NewQuestion, QuestionFilter, QuestionView};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
-    format_ticket_id, invalid_status, ContentTarget, ContentWrite, DeletedFilter, ListedTicket,
-    NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketPatch,
+    format_ticket_id, invalid_status, AdoptTicket, ContentTarget, ContentWrite, DeletedFilter,
+    ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another

@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0017 — Mirror auto-import.** The files→DB half of sync: a hand-edited
+  `ticket.md`/`spec.md` whose ticket hasn't changed since the file was generated is
+  parsed (strict known-keys frontmatter, line/col errors) and imported through the
+  normal mutation pipeline — hashes, revision, FTS, and comment re-anchoring all
+  run; both-sides-changed and unparsable files become byte-preserved conflicts
+  (exit 2) awaiting TCK-0018. `ticket sync` also ADOPTS hand-authored no-row
+  directories (parse → validate → create preserving id/timestamps, counter
+  floored, FTS indexed) — the dogfood-cutover path. Mutating commands import
+  drifted files before proceeding (`note: imported:`); control-character titles
+  are rejected at every write boundary. 534 tests total.
 - **TCK-0016 — Full-text search (FTS5).** `ticket search <query>` over SQLite
   FTS5 (storage schema v2; existing projects migrate + backfill on open):
   title/desc/spec/comments/questions searchable, bm25 ranking with a title

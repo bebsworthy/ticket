@@ -1,0 +1,863 @@
+//! The files→DB half of the sync engine (TCK-0017, SPEC §5.2.1 steps 1–3,
+//! Q-003): the strict parsers for hand-edited mirror files, the
+//! import/conflict decision, diff-and-apply through the normal mutation
+//! helpers, and the no-row adoption branch.
+//!
+//! ## Parsers
+//!
+//! [`parse_ticket_md`] canonicalizes newlines first (TCK-0005 rules — a
+//! CRLF file from another editor parses identically), scans the `---`
+//! frontmatter strictly (must start with `---\n`, must close with `\n---\n`;
+//! EOF before the close is a parse error), parses the frontmatter with
+//! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
+//! rendered set (`id, title, status, theme, release, created, modified,
+//! closed, revision, blocks, related, deleted`); an unknown key is an error
+//! naming the line, because silently dropping a human edit is the one
+//! failure this engine must never make — and requires the frontmatter `id`
+//! to match the directory's id (catches moved files). The body's
+//! description is the content after the first exact `# Description` H1, or
+//! the whole body when the heading is absent (tolerant read).
+//! [`parse_spec_md`] canonicalizes and returns the entire bytes as the
+//! spec. `questions.md` is never parsed or imported (Q-034).
+//!
+//! ## Decision (replaces TCK-0011's warn-only skip)
+//!
+//! The drift guard classifies first (see [`super::classify_mirror_file`]):
+//! a file whose bytes match any recorded hash is CLEAN — that check runs
+//! before everything else, which is what heals the crash window
+//! (`mirror_state.ticket_revision` commits in the same transaction as the
+//! DB mutation, *before* the file write; after a crash in between the file
+//! still matches the recorded hash and the ordinary regenerate wins). A
+//! present file matching no recorded hash is a hand edit:
+//!
+//! - any recorded `ticket_revision` equals the current ticket revision →
+//!   the DB is untouched since generation → **IMPORT**: parse → validate →
+//!   apply the field-by-field diff via the normal mutation helpers
+//!   ([`Store::update_ticket`], [`Store::set_ticket_content`]) so hashes,
+//!   revision, FTS and comment re-anchoring all run; the caller's
+//!   regeneration then lands the canonical bytes.
+//! - no row matches the current revision → **CONFLICT**: both sides
+//!   changed; the record `{path, file_hash, db_rev}` defers to TCK-0018's
+//!   resolution flags and the file is never touched.
+//! - parse/validation failure → **CONFLICT** with the precise message
+//!   (line/column from serde_yaml); the file's bytes are preserved.
+//!
+//! ## Apply rules
+//!
+//! Import applies **only diffs** (field-by-field compare parsed vs DB) —
+//! unchanged fields are untouched, which also protects against parser
+//! normalization noise. `blocks`/`related` are read-only in v1 (no link
+//! mutations from import; SPEC §5.2.1 narrow surface) and `revision`/
+//! `deleted` frontmatter keys are never trusted as data (recomputed /
+//! ignored). Imported mutations set `modified_at = now` like any other
+//! write.
+//!
+//! ## Adoption (no-row directories)
+//!
+//! A task-dir entry with a `ticket.md`, no ticket row and no
+//! `mirror_state` rows is **adopted** by `ticket sync` (the plan §8
+//! cutover path — it must work when the whole backlog is hand-authored):
+//! parse + validate, create the ticket through the normal create pipeline
+//! shape ([`Store::adopt_ticket`]) but preserving the file's identity —
+//! id from the frontmatter (which must match the directory and the
+//! project's shortcode), `created`/`modified`/`closed` from the frontmatter
+//! (NOT now), counter floored to the adopted number — then a forced full
+//! regeneration (the one-time canonicalization diff, possibly a directory
+//! rename onto the canonical slug, is expected). Invalid anything →
+//! conflict, file preserved.
+
+use serde::Deserialize;
+
+use crate::error::{ErrorKind, TicketError};
+use crate::hashes::{canonicalize_document, file_hash};
+use crate::model::{MirrorState, Ticket, TicketStatus};
+use crate::project::resolution::ResolvedProject;
+use crate::render::canonical_line_count;
+use crate::store::{AdoptTicket, ContentTarget, TicketPatch};
+
+// --- reports -----------------------------------------------------------------------
+
+/// One successfully imported file (the `RegenReport`/sync report unit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportNote {
+    /// Project-root-relative path of the imported file (final location —
+    /// post-rename when the import itself retitled the ticket).
+    pub path: String,
+    /// Changed FRONTMATTER fields (`title`, `status`, `theme`, `release`);
+    /// document changes ride [`ImportNote::desc_lines`]/`spec_lines`.
+    pub fields: Vec<String>,
+    /// `(old, new)` line counts when the description changed.
+    pub desc_lines: Option<(usize, usize)>,
+    /// `(old, new)` line counts when the spec changed.
+    pub spec_lines: Option<(usize, usize)>,
+    /// Comments re-anchored by an imported description change (0 = none
+    /// considered; the fuzzy subset is `reanchor_fuzzy`).
+    pub reanchored: usize,
+    pub reanchor_fuzzy: usize,
+}
+
+impl ImportNote {
+    /// The report line (spec Output section):
+    /// `imported: docs/tasks/TCK-0042-…/ticket.md · title, status changed · desc 120→96 lines`
+    pub fn markdown_line(&self) -> String {
+        format!("imported: {}", self.line_body())
+    }
+
+    /// The same line without the `imported: ` prefix — the segment the
+    /// `ticket sync` report appends after its own `imported: <n>` label.
+    pub fn line_body(&self) -> String {
+        let mut line = self.path.clone();
+        if !self.fields.is_empty() {
+            line.push_str(&format!(" · {} changed", self.fields.join(", ")));
+        }
+        if let Some((old, new)) = self.desc_lines {
+            line.push_str(&format!(" · desc {old}→{new} lines"));
+        }
+        if let Some((old, new)) = self.spec_lines {
+            line.push_str(&format!(" · spec {old}→{new} lines"));
+        }
+        if self.reanchored > 0 {
+            line.push_str(&format!(
+                " · comments: {} re-anchored ({} fuzzy)",
+                self.reanchored, self.reanchor_fuzzy
+            ));
+        }
+        line
+    }
+
+    /// The `--json` object of this note.
+    pub fn json(&self) -> serde_json::Value {
+        let mut value = serde_json::json!({ "path": self.path, "fields": self.fields });
+        if let Some((old, new)) = self.desc_lines {
+            value["desc_old_lines"] = old.into();
+            value["desc_new_lines"] = new.into();
+        }
+        if let Some((old, new)) = self.spec_lines {
+            value["spec_old_lines"] = old.into();
+            value["spec_new_lines"] = new.into();
+        }
+        if self.reanchored > 0 {
+            value["reanchored"] = self.reanchored.into();
+            value["reanchor_fuzzy"] = self.reanchor_fuzzy.into();
+        }
+        value
+    }
+}
+
+/// One un-importable drift (the TCK-0018 inbox entry): both sides changed,
+/// unparsable/invalid file, a deleted-with-recorded-hash file, or a
+/// `questions.md` edit (never imported, Q-034).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictRecord {
+    /// Project-root-relative path of the conflicted file (final location).
+    pub path: String,
+    /// sha256 of the file's current bytes — the RECORDED hash when the file
+    /// is absent (the deleted-with-recorded-hash case).
+    pub file_hash: String,
+    /// The ticket's current `revision` (the DB side of the conflict).
+    pub db_rev: String,
+    /// Why the file was not imported (self-describing, one line).
+    pub reason: String,
+}
+
+impl ConflictRecord {
+    /// The `--json` object of this record.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path,
+            "file_hash": self.file_hash,
+            "db_rev": self.db_rev,
+            "reason": self.reason,
+        })
+    }
+}
+
+/// The needs-attention warning line for one conflict (rides the same
+/// stderr/`data.warnings`/exit-2 channel the TCK-0011 drift warning used).
+pub fn conflict_warning(record: &ConflictRecord) -> String {
+    format!(
+        "mirror conflict: {} · {} · file preserved, not imported (resolution lands in TCK-0018)",
+        record.path, record.reason
+    )
+}
+
+/// One adopted hand-authored directory (the `ticket sync` report unit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptionNote {
+    /// The `ticket.md` that was adopted (its path at adoption time — before
+    /// the canonicalization rename, which the report of the same run shows
+    /// as ordinary written files).
+    pub path: String,
+    /// The adopted ticket id.
+    pub id: String,
+}
+
+// --- parsers -----------------------------------------------------------------------
+
+/// A parsed `ticket.md`: the strict frontmatter plus the description body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTicketMd {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub theme: Option<String>,
+    pub release: Option<i64>,
+    pub created: Option<String>,
+    pub modified: Option<String>,
+    pub closed: Option<String>,
+    /// Parsed for strictness, never trusted as data (recomputed on write).
+    pub revision: Option<String>,
+    /// Read-only in v1: parsed for strictness, never applied as links.
+    pub blocks: Vec<String>,
+    pub related: Vec<String>,
+    /// Parsed for strictness, never trusted as data — tombstones are
+    /// database state, not file state; a hand-added `deleted:` line is
+    /// ignored and regeneration renders the true row.
+    pub deleted: Option<String>,
+    /// The description: content after the first exact `# Description` H1,
+    /// or the whole body when absent. NOT yet canonicalized.
+    pub description: String,
+}
+
+/// The serde shape of the frontmatter. `deny_unknown_fields` is the
+/// strictness guard: every rendered key is known, anything else a human
+/// added must be an explicit error (serde_yaml names the line), never a
+/// silent drop. Field order matches the rendered order so the "expected
+/// one of …" message reads like the file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFrontmatter {
+    id: String,
+    title: String,
+    status: String,
+    theme: Option<String>,
+    release: Option<i64>,
+    created: Option<String>,
+    modified: Option<String>,
+    closed: Option<String>,
+    revision: Option<String>,
+    blocks: Option<Vec<String>>,
+    related: Option<Vec<String>>,
+    deleted: Option<String>,
+}
+
+/// Parse `ticket.md` bytes (SPEC §5.2.1 import surface). `dir_id` is the
+/// id the directory name carries; the frontmatter `id` must equal it.
+pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, TicketError> {
+    let text = utf8_or_conflict(bytes, "ticket.md")?;
+    let text = canonicalize_newlines(&text);
+    let (frontmatter, body) = split_frontmatter(&text)?;
+    // A leading newline offsets serde_yaml's line numbers so an error's
+    // "at line N" names the line IN THE FILE (the frontmatter begins on
+    // file line 2, right after the opening `---`); an empty first line is
+    // valid YAML whitespace.
+    let raw: RawFrontmatter = serde_yaml::from_str(&format!("\n{frontmatter}")).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("ticket.md frontmatter is not valid YAML: {err}"),
+        )
+    })?;
+    if raw.id != dir_id {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "frontmatter id {} does not match its directory id {dir_id} — a moved or \
+                 misnamed file",
+                raw.id
+            ),
+        ));
+    }
+    Ok(ParsedTicketMd {
+        id: raw.id,
+        title: raw.title,
+        status: raw.status,
+        theme: raw.theme,
+        release: raw.release,
+        created: raw.created,
+        modified: raw.modified,
+        closed: raw.closed,
+        revision: raw.revision,
+        blocks: raw.blocks.unwrap_or_default(),
+        related: raw.related.unwrap_or_default(),
+        deleted: raw.deleted,
+        description: description_of(body),
+    })
+}
+
+/// Parse `spec.md` bytes: the entire file is the spec, canonicalized (the
+/// same normalization every store write applies, so only real content
+/// differences ever diff).
+pub fn parse_spec_md(bytes: &[u8]) -> Result<String, TicketError> {
+    let text = utf8_or_conflict(bytes, "spec.md")?;
+    Ok(canonicalize_document(&text))
+}
+
+/// Decode file bytes as UTF-8 or produce the precise conflict error.
+fn utf8_or_conflict(bytes: &[u8], name: &str) -> Result<String, TicketError> {
+    String::from_utf8(bytes.to_vec()).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "{name} is not valid UTF-8 (first invalid byte at offset {}) — markdown \
+                 files are text; check what wrote the file",
+                err.utf8_error().valid_up_to()
+            ),
+        )
+    })
+}
+
+/// Newline canonicalization for whole-file parsing (TCK-0005 rules, minus
+/// the document trailing-newline rule — the scanner must see the file's
+/// real end): `\r\n` and lone `\r` become `\n`, a leading BOM is stripped.
+fn canonicalize_newlines(text: &str) -> String {
+    let unified = if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.to_string()
+    };
+    unified
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&unified)
+        .to_string()
+}
+
+/// Split `---\n … \n---\n <body>` strictly: the file must start with the
+/// opening delimiter and contain the closing `\n---\n`; EOF before the
+/// close is the "unterminated frontmatter" parse error.
+fn split_frontmatter(text: &str) -> Result<(&str, &str), TicketError> {
+    let after_open = text.strip_prefix("---\n").ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            "ticket.md frontmatter must start with a '---' line (strict scan)",
+        )
+    })?;
+    match after_open.find("\n---\n") {
+        Some(end) => {
+            let frontmatter = &after_open[..end];
+            Ok((frontmatter, &after_open[end + "\n---\n".len()..]))
+        }
+        None => Err(TicketError::new(
+            ErrorKind::Invalid,
+            "ticket.md frontmatter is unterminated: no closing '---' line before end of file",
+        )),
+    }
+}
+
+/// The description of a post-frontmatter body: the content after the first
+/// line that is exactly `# Description` (exact H1, first occurrence), with
+/// the renderer's single blank separator line skipped — `---\n\n#
+/// Description\n\n<desc>` therefore round-trips byte-exactly, while a
+/// desc that itself starts with a blank line survives too (only ONE
+/// newline is stripped). Absent heading → the whole body (tolerant read).
+fn description_of(body: &str) -> String {
+    let mut rest = body;
+    loop {
+        if rest.is_empty() {
+            return String::new();
+        }
+        let (line, remainder) = match rest.split_once('\n') {
+            Some((line, remainder)) => (line, remainder),
+            None => (rest, ""),
+        };
+        if line == "# Description" {
+            return remainder
+                .strip_prefix('\n')
+                .unwrap_or(remainder)
+                .to_string();
+        }
+        if remainder.is_empty() {
+            return rest.to_string();
+        }
+        rest = remainder;
+    }
+}
+
+// --- decision + apply (the guard's import arm) -------------------------------------
+
+/// What attempting one drifted file produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ImportOutcome {
+    /// The hand edit was imported; the caller's regeneration lands the
+    /// canonical bytes.
+    Imported(ImportNote),
+    /// Not imported; recorded for TCK-0018. The file was not touched.
+    Conflict(ConflictRecord),
+}
+
+/// Attempt the import of one PRESENT, hash-changed mirror file (the caller
+/// has already classified it Drifted and confirmed it exists; `questions.md`
+/// never reaches here). Order of the decision (each step's failure mode is
+/// its conflict reason):
+///
+/// 1. parse + validate FIRST — an unparsable or invalid file reports its
+///    precise error no matter what the bookkeeping says, because it can
+///    never import until a human fixes it (this also makes single-op
+///    output stable: the pre-op import pass and the post-op regeneration
+///    report the same reason for the same broken file);
+/// 2. no row naming the file → conflict (nothing to compare against);
+/// 3. DB moved since any recorded generation → conflict ("both sides
+///    changed") — a parseable edit is still not imported on a stale basis.
+///    `base_revision` is the ticket's revision at the START of the
+///    regeneration pass: a row recording it also authorizes the import,
+///    because the only movement since then was this pass's own imports of
+///    sibling files (importing `ticket.md` bumps the revision; without
+///    this, a joint hand edit of `ticket.md` + `spec.md` would permanently
+///    conflict the second file — it can never re-record state while
+///    blocked);
+/// 4. otherwise apply the diff through the normal mutation helpers.
+pub(crate) fn import_drifted_file(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    states: &[MirrorState],
+    rel_dir: &str,
+    name: &str,
+    base_revision: &str,
+) -> Result<ImportOutcome, TicketError> {
+    let rel_path = format!("{rel_dir}/{name}");
+    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read the mirror file {rel_path}: {err}"),
+        )
+    })?;
+    let hash_now = file_hash(&bytes);
+    let record = |reason: String| {
+        ImportOutcome::Conflict(ConflictRecord {
+            path: rel_path.clone(),
+            file_hash: hash_now.clone(),
+            db_rev: ticket.revision.clone(),
+            reason,
+        })
+    };
+
+    let suffix = format!("/{name}");
+    let rows: Vec<&MirrorState> = states
+        .iter()
+        .filter(|s| s.path.ends_with(&suffix))
+        .collect();
+
+    // Parse + validate before every state comparison (see the doc comment):
+    // the precise error of a file that can never import outranks any
+    // bookkeeping verdict about it.
+    match name {
+        "ticket.md" => {
+            let parsed = match parse_ticket_md(&bytes, &ticket.id) {
+                Ok(parsed) => parsed,
+                Err(err) => return Ok(record(err.message)),
+            };
+            if TicketStatus::parse(&parsed.status).is_none() {
+                let err = crate::store::invalid_status(&parsed.status);
+                return Ok(record(err.message));
+            }
+            if rows.is_empty() {
+                return Ok(record(
+                    "no recorded generation state for this file — nothing to compare against"
+                        .to_string(),
+                ));
+            }
+            if !db_side_is_clean(&rows, ticket, base_revision) {
+                return Ok(record(format!(
+                    "both sides changed since the last generation (database revision {})",
+                    ticket.revision
+                )));
+            }
+            apply_ticket_md(resolved, ticket, parsed, &rel_path, hash_now)
+        }
+        "spec.md" => {
+            let new_spec = match parse_spec_md(&bytes) {
+                Ok(spec) => spec,
+                Err(err) => return Ok(record(err.message)),
+            };
+            if rows.is_empty() {
+                return Ok(record(
+                    "no recorded generation state for this file — nothing to compare against"
+                        .to_string(),
+                ));
+            }
+            if !db_side_is_clean(&rows, ticket, base_revision) {
+                return Ok(record(format!(
+                    "both sides changed since the last generation (database revision {})",
+                    ticket.revision
+                )));
+            }
+            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now)
+        }
+        // The caller filters; anything else is a programming slip.
+        other => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("{other} is not an importable mirror file"),
+        )),
+    }
+}
+
+/// The DB side of the import decision: has the ticket moved since this
+/// file was last generated? A row whose `ticket_revision` is the ticket's
+/// CURRENT revision means the DB is untouched since that generation;
+/// `base_revision` (the pass-start revision) is accepted too, because the
+/// only movement it can hide is an import of a SIBLING file earlier in
+/// the same pass — the DB change the file itself asked for, which must
+/// not strand a joint hand edit (see the decision order note above).
+fn db_side_is_clean(rows: &[&MirrorState], ticket: &Ticket, base_revision: &str) -> bool {
+    rows.iter()
+        .any(|row| row.ticket_revision == ticket.revision || row.ticket_revision == base_revision)
+}
+
+/// Apply a parsed `ticket.md`: field-by-field frontmatter diff through
+/// [`Store::update_ticket`], then the description through
+/// [`Store::set_ticket_content`] (hashes/revision/FTS/re-anchoring all run
+/// inside those). `status` is parsed here (the patch speaks the enum);
+/// title/theme validation is the store's (mapped to a conflict).
+fn apply_ticket_md(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    parsed: ParsedTicketMd,
+    rel_path: &str,
+    hash_now: String,
+) -> Result<ImportOutcome, TicketError> {
+    let conflict = |reason: String| {
+        ImportOutcome::Conflict(ConflictRecord {
+            path: rel_path.to_string(),
+            file_hash: hash_now.clone(),
+            db_rev: ticket.revision.clone(),
+            reason,
+        })
+    };
+
+    let status = match TicketStatus::parse(&parsed.status) {
+        Some(status) => status,
+        None => {
+            let err = crate::store::invalid_status(&parsed.status);
+            return Ok(conflict(err.message));
+        }
+    };
+
+    let mut fields: Vec<&str> = Vec::new();
+    let mut patch = TicketPatch::default();
+    if parsed.title != ticket.title {
+        patch.title = Some(parsed.title.clone());
+        fields.push("title");
+    }
+    if status.as_str() != ticket.status {
+        patch.status = Some(status);
+        fields.push("status");
+    }
+    if parsed.theme != ticket.theme {
+        patch.theme = Some(parsed.theme.clone());
+        fields.push("theme");
+    }
+    if parsed.release != ticket.release {
+        patch.release = Some(parsed.release);
+        fields.push("release");
+    }
+    if !patch.is_empty() {
+        if let Err(err) = resolved.store.update_ticket(&ticket.id, &patch) {
+            return map_store_error(err, conflict);
+        }
+    }
+
+    let mut note = ImportNote {
+        path: rel_path.to_string(),
+        fields: fields.into_iter().map(str::to_string).collect(),
+        desc_lines: None,
+        spec_lines: None,
+        reanchored: 0,
+        reanchor_fuzzy: 0,
+    };
+    let new_desc = canonicalize_document(&parsed.description);
+    if new_desc != ticket.description {
+        match resolved
+            .store
+            .set_ticket_content(&ticket.id, ContentTarget::Desc, &new_desc)
+        {
+            Ok(write) => {
+                note.desc_lines = Some((
+                    canonical_line_count(&ticket.description),
+                    canonical_line_count(&write.new.description),
+                ));
+                note.reanchored = write.reanchor.reanchored();
+                note.reanchor_fuzzy = write.reanchor.fuzzy;
+            }
+            Err(err) => return map_store_error(err, conflict),
+        }
+    }
+    Ok(ImportOutcome::Imported(note))
+}
+
+/// Apply a parsed `spec.md` (content-only import).
+fn apply_spec_md(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    new_spec: String,
+    rel_path: &str,
+    hash_now: String,
+) -> Result<ImportOutcome, TicketError> {
+    let conflict = |reason: String| {
+        ImportOutcome::Conflict(ConflictRecord {
+            path: rel_path.to_string(),
+            file_hash: hash_now.clone(),
+            db_rev: ticket.revision.clone(),
+            reason,
+        })
+    };
+    let mut note = ImportNote {
+        path: rel_path.to_string(),
+        fields: Vec::new(),
+        desc_lines: None,
+        spec_lines: None,
+        reanchored: 0,
+        reanchor_fuzzy: 0,
+    };
+    if new_spec != ticket.spec {
+        match resolved
+            .store
+            .set_ticket_content(&ticket.id, ContentTarget::Spec, &new_spec)
+        {
+            Ok(write) => {
+                note.spec_lines = Some((
+                    canonical_line_count(&ticket.spec),
+                    canonical_line_count(&write.new.spec),
+                ));
+                note.reanchored = write.reanchor.reanchored();
+                note.reanchor_fuzzy = write.reanchor.fuzzy;
+            }
+            Err(err) => return map_store_error(err, conflict),
+        }
+    }
+    Ok(ImportOutcome::Imported(note))
+}
+
+/// Store rejections while importing are conflicts (invalid theme, a
+/// control-character title, mutating a tombstone, …) — the file is
+/// preserved and TCK-0018 resolves. Operational failures propagate.
+fn map_store_error(
+    err: TicketError,
+    conflict: impl FnOnce(String) -> ImportOutcome,
+) -> Result<ImportOutcome, TicketError> {
+    match err.kind {
+        ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => Ok(conflict(err.message)),
+        ErrorKind::Storage | ErrorKind::Io | ErrorKind::NotImplemented => Err(err),
+    }
+}
+
+// --- static conflicts (sync path) --------------------------------------------------
+
+/// The conflict reasons for drifted files that no import attempt covers —
+/// the `ticket sync` walk calls this for tickets it does NOT regenerate
+/// (no present drifted `ticket.md`/`spec.md`): a hand-edited
+/// `questions.md` (never imported, Q-034) and files deleted while their
+/// hash is recorded (never resurrected — TCK-0018 owns resolution).
+pub(crate) fn static_conflicts(
+    resolved: &ResolvedProject,
+    mirror: &super::TicketMirror,
+    ticket: &Ticket,
+) -> Result<Vec<ConflictRecord>, TicketError> {
+    let Some(rel_dir) = &mirror.rel_dir else {
+        return Ok(Vec::new());
+    };
+    let mut records = Vec::new();
+    for name in super::MIRROR_FILES {
+        if super::classify_mirror_file(resolved, mirror, name)? != super::FileAudit::Drifted {
+            continue;
+        }
+        let rel_path = format!("{rel_dir}/{name}");
+        let abs = resolved.root.join(&rel_path);
+        if !abs.exists() {
+            records.push(ConflictRecord {
+                path: rel_path,
+                file_hash: recorded_hash(mirror, name),
+                db_rev: ticket.revision.clone(),
+                reason: "deleted while its generated hash is recorded — never resurrected \
+                         (TCK-0018 owns the resolution)"
+                    .to_string(),
+            });
+            continue;
+        }
+        let hash_now = file_hash(&std::fs::read(&abs).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the mirror file {rel_path}: {err}"),
+            )
+        })?);
+        let reason = if name == "questions.md" {
+            "questions.md is a generated read-only view — edits are never imported (Q-034)"
+        } else {
+            // Unreachable in the sync flow (those tickets regenerate, whose
+            // guard attempts the import); kept for direct callers.
+            "file changed on disk with no matching import attempt in this pass"
+        };
+        records.push(ConflictRecord {
+            path: rel_path,
+            file_hash: hash_now,
+            db_rev: ticket.revision.clone(),
+            reason: reason.to_string(),
+        });
+    }
+    Ok(records)
+}
+
+/// The recorded hash of one file name (any row — they describe the same
+/// generated bytes), or the empty string when none exists.
+pub(crate) fn recorded_hash(mirror: &super::TicketMirror, name: &str) -> String {
+    let suffix = format!("/{name}");
+    mirror
+        .states
+        .iter()
+        .find(|state| state.path.ends_with(&suffix))
+        .map(|state| state.hash.clone())
+        .unwrap_or_default()
+}
+
+// --- adoption (no-row directories) --------------------------------------------------
+
+/// What attempting one no-row directory produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AdoptOutcome {
+    Adopted(AdoptionNote),
+    Conflict(ConflictRecord),
+}
+
+/// Attempt to adopt one hand-authored directory (no ticket row, no
+/// `mirror_state` rows, contains `ticket.md`): parse + validate, create
+/// the row preserving the file's identity, then force a full regeneration
+/// (the caller passes the force flag; the canonicalization diff — and
+/// possibly a directory rename onto the canonical slug — is expected).
+/// Invalid anything → conflict, every file preserved.
+pub(crate) fn adopt_dir(
+    resolved: &ResolvedProject,
+    rel_task: &str,
+    dir_name: &str,
+    dir_id: &str,
+) -> Result<AdoptOutcome, TicketError> {
+    let rel_dir = format!("{rel_task}/{dir_name}");
+    let rel_path = format!("{rel_dir}/ticket.md");
+    let abs_dir = resolved.root.join(&rel_dir);
+    let bytes = std::fs::read(abs_dir.join("ticket.md"))
+        .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read {rel_path}: {err}")))?;
+    let hash_now = file_hash(&bytes);
+    let conflict = |reason: String| {
+        AdoptOutcome::Conflict(ConflictRecord {
+            path: rel_path.clone(),
+            file_hash: hash_now.clone(),
+            db_rev: String::new(),
+            reason,
+        })
+    };
+
+    let parsed = match parse_ticket_md(&bytes, dir_id) {
+        Ok(parsed) => parsed,
+        Err(err) => return Ok(conflict(err.message)),
+    };
+
+    // Identity: the id must belong to THIS project (shortcode prefix and
+    // the counter's zero-padded shape), so adoption can never plant a
+    // foreign or malformed id.
+    let Some(num) = id_number(&resolved.shortcode, dir_id) else {
+        return Ok(conflict(format!(
+            "id {dir_id} does not belong to project {} — expected the {}-<number> shape",
+            resolved.shortcode, resolved.shortcode
+        )));
+    };
+    let status = match TicketStatus::parse(&parsed.status) {
+        Some(status) => status,
+        None => {
+            let err = crate::store::invalid_status(&parsed.status);
+            return Ok(conflict(err.message));
+        }
+    };
+
+    // Timestamps: preserved verbatim from the frontmatter, so they must be
+    // well-formed (the canonical second-precision UTC format — everything
+    // downstream, `monotonic_after` included, leans on it).
+    let timestamp = |field: &str, value: &Option<String>| -> Result<String, String> {
+        match value {
+            Some(value) => {
+                if chrono::NaiveDateTime::parse_from_str(value, crate::clock::TS_FORMAT).is_ok() {
+                    Ok(value.clone())
+                } else {
+                    Err(format!(
+                        "{field} timestamp {value:?} is not in the canonical format \
+                         2026-08-24T18:00:00Z"
+                    ))
+                }
+            }
+            None => Err(format!(
+                "{field} is required for adoption (the file's identity is \
+                                 preserved, not re-stamped)"
+            )),
+        }
+    };
+    let created_at = match timestamp("created", &parsed.created) {
+        Ok(value) => value,
+        Err(reason) => return Ok(conflict(reason)),
+    };
+    let modified_at = match timestamp("modified", &parsed.modified) {
+        Ok(value) => value,
+        Err(reason) => return Ok(conflict(reason)),
+    };
+    let closed_at = match &parsed.closed {
+        Some(value) => match timestamp("closed", &parsed.closed) {
+            Ok(_) => Some(value.clone()),
+            Err(reason) => return Ok(conflict(reason)),
+        },
+        None => None,
+    };
+
+    // The spec rides along when the directory carries one.
+    let spec = match std::fs::read(abs_dir.join("spec.md")) {
+        Ok(bytes) => match parse_spec_md(&bytes) {
+            Ok(spec) => spec,
+            Err(err) => return Ok(conflict(err.message)),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read {rel_dir}/spec.md: {err}"),
+            ))
+        }
+    };
+
+    // Create through the normal pipeline shape (validation, hashes, FTS in
+    // one transaction) preserving the file's identity.
+    let input = AdoptTicket {
+        id: dir_id.to_string(),
+        num,
+        title: parsed.title,
+        status,
+        theme: parsed.theme,
+        release: parsed.release,
+        created_at,
+        modified_at,
+        closed_at,
+        description: canonicalize_document(&parsed.description),
+        spec,
+    };
+    let adopted = match resolved.store.adopt_ticket(input) {
+        Ok(ticket) => ticket,
+        Err(err) => match err.kind {
+            ErrorKind::Invalid | ErrorKind::Conflict => return Ok(conflict(err.message)),
+            _ => return Err(err),
+        },
+    };
+    // Full canonical regeneration (forced — the guard has no recorded
+    // state to consult for a just-adopted directory; overwriting the hand
+    // bytes with the render of the just-adopted content IS the expected
+    // one-time canonicalization).
+    super::regenerate_ticket_forced(resolved, &adopted.id)?;
+    Ok(AdoptOutcome::Adopted(AdoptionNote {
+        path: rel_path,
+        id: adopted.id,
+    }))
+}
+
+/// The ticket number an id carries for `shortcode`, when it has exactly the
+/// `format_ticket_id` shape (`<shortcode>-` + the zero-padded number):
+/// `TCK-0042` → 42; `TCK-42`, `OTHER-0042`, `TCK-0042x` → `None`.
+fn id_number(shortcode: &str, id: &str) -> Option<i64> {
+    let digits = id.strip_prefix(shortcode)?.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let num: i64 = digits.parse().ok()?;
+    (crate::store::format_ticket_id(shortcode, num) == id).then_some(num)
+}

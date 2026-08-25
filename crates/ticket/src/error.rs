@@ -97,13 +97,16 @@ impl TicketError {
     ///
     /// Exit-code contract: `0` success (never an error) · `1` operational
     /// error — every `TicketError` kind maps here by default · `2` "needs
-    /// attention" (mirror drift, unresolved sync conflicts — SPEC §5.2.1/§8).
-    /// The first 2-raising path landed with TCK-0004: `task <ID> edit`
-    /// outside a TTY (via [`TicketError::needs_attention`]); drift follows
-    /// in TCK-0011, sync conflicts in TCK-0018. A missing agent skill is
-    /// deliberately NOT an exit-2 path: TCK-0012 ships it as a stderr hint
-    /// on `ticket init` (exit 0, carried by the `Output::hints` channel —
-    /// stderr-only, never in the JSON envelope, exit-neutral).
+    /// attention" (mirror conflicts, unresolved sync conflicts — SPEC
+    /// §5.2.1/§8). The first 2-raising path landed with TCK-0004: `task
+    /// <ID> edit` outside a TTY (via [`TicketError::needs_attention`]);
+    /// mirror drift followed in TCK-0011, files→DB import in TCK-0017
+    /// (imports themselves are exit-neutral — only what could NOT be
+    /// imported raises 2); conflict RESOLUTION (`--keep-file`/`--keep-db`)
+    /// lands in TCK-0018. A missing agent skill is deliberately NOT an
+    /// exit-2 path: TCK-0012 ships it as a stderr hint on `ticket init`
+    /// (exit 0, carried by the `Output::hints` channel — stderr-only,
+    /// never in the JSON envelope, exit-neutral).
     ///
     /// NOTE: clap itself already exits **2** on unknown commands/flags and
     /// argument-parse errors. That overloads the "needs attention" code; it

@@ -176,16 +176,19 @@ pub enum Commands {
         command: ThemeCommand,
     },
 
-    /// Audit the markdown mirror (warn-only, TCK-0011): every ticket's
-    /// files are clean / drifted / missing, plus extra directories whose
-    /// id matches no ticket. Exit 2 while drift, missing or extra remain
-    /// (SPEC §5.2.1); auto-import and conflict flags land with TCK-0018.
+    /// Sync the markdown mirror (TCK-0011/0017): hand-edited ticket.md or
+    /// spec.md files whose database side has not moved are auto-imported,
+    /// hand-authored directories with no ticket row are adopted, and what
+    /// remains is reported — conflicts (both sides changed, unparsable
+    /// files, questions.md edits, deleted files), missing files and extra
+    /// directories. Exit 2 while conflicts/missing/extra remain; imports
+    /// and adoptions exit 0. Conflict resolution flags land with TCK-0018.
     Sync {
-        /// Include soft-deleted (tombstoned) tickets in the audit
+        /// Include soft-deleted (tombstoned) tickets in the sync
         #[arg(long)]
         all: bool,
         /// Create ONLY missing files/directories (never overwrites a
-        /// hand-edited file; drifted files stay untouched until TCK-0018)
+        /// hand-edited file; conflicts stay untouched until TCK-0018)
         #[arg(long)]
         repair: bool,
         /// Rebuild the full-text search index from the database before the

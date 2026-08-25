@@ -366,14 +366,18 @@ fn sync_reindex_rebuilds_a_wiped_index() {
     assert_eq!(envelope["data"]["reindexed"], 1);
 }
 
-/// The logged semantics: --reindex is a pure DB write, so mirror drift can
-/// never block it — but the audit verdict (exit 2 while drift remains) is
-/// untouched: the drift warning and the rebuilt index land together.
+/// The logged semantics: --reindex is a pure DB write, so mirror conflicts
+/// can never block it — but the audit verdict (exit 2 while conflict
+/// remains) is untouched: the conflict report and the rebuilt index land
+/// together. (Since TCK-0017 a hand-edited ticket.md would simply be
+/// imported — the drift that still exits 2 is a questions.md edit, which
+/// is never imported, Q-034.)
 #[test]
-fn sync_reindex_runs_under_drift_but_still_exits_2() {
+fn sync_reindex_runs_under_conflict_but_still_exits_2() {
     let (registry, project) = sandbox();
     let id = new_ticket(&registry, &project, "Zorglub under drift");
-    // Hand-edit the mirror file (drift the audit will find).
+    // Hand-edit the generated questions.md view (drift the audit finds and
+    // the importer must refuse).
     let task_dir = project.path().join("docs/tasks");
     let dir = std::fs::read_dir(&task_dir)
         .unwrap()
@@ -386,10 +390,7 @@ fn sync_reindex_runs_under_drift_but_still_exits_2() {
         })
         .unwrap()
         .path();
-    let mirror = dir.join("ticket.md");
-    let mut body = std::fs::read_to_string(&mirror).unwrap();
-    body.push_str("\nhand edit\n");
-    std::fs::write(&mirror, body).unwrap();
+    std::fs::write(dir.join("questions.md"), "<!-- hand edit -->\n").unwrap();
 
     db(&project).execute("DELETE FROM fts", ()).unwrap();
     ticket(&registry)
@@ -397,10 +398,10 @@ fn sync_reindex_runs_under_drift_but_still_exits_2() {
         .args(["sync", "--reindex"])
         .assert()
         .code(2)
-        .stdout(contains("drifted:  1"))
+        .stdout(contains("conflict: 1"))
         .stdout(contains("reindexed: 1 tickets (fts rebuilt)"));
 
-    // The index WAS rebuilt despite the drift exit.
+    // The index WAS rebuilt despite the conflict exit.
     ticket(&registry)
         .current_dir(project.path())
         .args(["search", "zorglub"])

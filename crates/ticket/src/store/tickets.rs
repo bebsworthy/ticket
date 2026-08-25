@@ -63,6 +63,28 @@ pub struct NewTicket {
     pub release: Option<i64>,
 }
 
+/// Input for [`Store::adopt_ticket`] (TCK-0017 mirror adoption): a ticket
+/// created FROM a hand-authored mirror directory, preserving the file's
+/// identity — the id (and its number) come from the directory/frontmatter,
+/// and the timestamps come from the frontmatter instead of `now`. The
+/// caller (mirror::import) has already validated the shapes; the store
+/// re-runs the same validations as [`Store::create_ticket`] so no path
+/// around them exists.
+#[derive(Debug, Clone)]
+pub struct AdoptTicket {
+    pub id: String,
+    pub num: i64,
+    pub title: String,
+    pub status: TicketStatus,
+    pub theme: Option<String>,
+    pub release: Option<i64>,
+    pub created_at: String,
+    pub modified_at: String,
+    pub closed_at: Option<String>,
+    pub description: String,
+    pub spec: String,
+}
+
 /// A merge-patch over the updatable ticket fields (TCK-0004 update): each
 /// entry is the *new* value; `Some(None)` on an optional field means "clear"
 /// (JSON `null`); `None` on the outer level means "key absent, keep".
@@ -210,6 +232,24 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = create_ticket_tx(conn, shortcode, input, &now);
+        finish_tx(conn, result)
+    }
+
+    /// Adopt a ticket from a hand-authored mirror directory (TCK-0017):
+    /// same transactional shape as [`Store::create_ticket`] — validation,
+    /// hash computation, INSERT and FTS indexing in one `BEGIN IMMEDIATE` —
+    /// but the row PRESERVES the file's identity: the id/number are taken
+    /// as given (the caller guarantees the `<shortcode>-<number>` shape and
+    /// that no row exists; the transaction re-checks existence), and the
+    /// timestamps are the frontmatter's, not `now`. The ticket counter is
+    /// floored to the adopted number (`counter = max(counter, num)`), so
+    /// the next `task new` never reuses or undercuts an adopted id — gaps
+    /// below the floor are expected and permanent, exactly like purge gaps.
+    pub fn adopt_ticket(&self, input: AdoptTicket) -> Result<Ticket, TicketError> {
+        validate_title(&input.title)?;
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = adopt_ticket_tx(conn, input);
         finish_tx(conn, result)
     }
 
@@ -660,6 +700,88 @@ fn create_ticket_tx(
     require_ticket(conn, &id)
 }
 
+/// The adoption INSERT, inside the caller's `BEGIN IMMEDIATE` (TCK-0017).
+/// Mirrors [`create_ticket_tx`] step for step — theme validation, hash
+/// computation, FTS indexing — with identity taken from the input instead
+/// of allocated, and the counter floored instead of incremented.
+fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, TicketError> {
+    if let Some(theme) = &input.theme {
+        validate_theme(conn, theme)?;
+    }
+    // The counter floor: the adopted number becomes the high-water mark
+    // (MAX keeps a larger existing counter untouched — adopting TCK-0005
+    // into a project already at 42 must not go backwards).
+    conn.execute(
+        "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
+        (),
+    )?;
+    conn.execute(
+        "UPDATE counters SET value = MAX(value, ?1) WHERE name = 'ticket'",
+        params![input.num],
+    )?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1)",
+        params![input.id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "ticket id {} already exists — adoption never reuses or overwrites a live id",
+                input.id
+            ),
+        ));
+    }
+    // Hashes via the single write-path helper (TCK-0005); documents arrive
+    // already canonicalized from the parser, and recompute_hashes is
+    // idempotent over canonical input.
+    let mut draft = Ticket {
+        id: input.id.clone(),
+        num: input.num,
+        title: input.title,
+        status: input.status.as_str().to_string(),
+        theme: input.theme,
+        release: input.release,
+        created_at: input.created_at,
+        modified_at: input.modified_at,
+        closed_at: input.closed_at,
+        desc_hash: String::new(),
+        spec_hash: String::new(),
+        revision: String::new(),
+        description: input.description,
+        spec: input.spec,
+        deleted_at: None,
+    };
+    recompute_hashes(&mut draft);
+    conn.execute(
+        "INSERT INTO tickets (id, num, title, status, theme, release, created_at, modified_at, \
+         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
+        params![
+            draft.id,
+            draft.num,
+            draft.title,
+            draft.status,
+            draft.theme,
+            draft.release,
+            draft.created_at,
+            draft.modified_at,
+            draft.closed_at,
+            draft.desc_hash,
+            draft.spec_hash,
+            draft.revision,
+            draft.description,
+            draft.spec
+        ],
+    )?;
+    // TCK-0016: adopted tickets are searchable immediately — the index row
+    // lands in the same transaction, through the same helper as every
+    // other write path (no fixture-bypass raw inserts).
+    super::fts::reindex_ticket_in_tx(conn, &draft.id)?;
+    require_ticket(conn, &draft.id)
+}
+
 /// The patch application, inside the caller's `BEGIN IMMEDIATE`.
 fn update_ticket_tx(
     conn: &Connection,
@@ -792,6 +914,12 @@ pub(super) fn finish_tx<T>(
 // --- validation --------------------------------------------------------------
 
 /// Titles are one non-empty line (SPEC §4.1). Whitespace-only is empty.
+/// Control characters are rejected (TCK-0010 forward note, fixed at the
+/// TCK-0017 import boundary): a `U+0001` in a title cannot round-trip
+/// through the markdown mirror's YAML frontmatter — the renderer would
+/// emit bytes no YAML reader parses — so the write path refuses it up
+/// front (the mirror importer maps the rejection to a conflict and
+/// preserves the file).
 fn validate_title(title: &str) -> Result<(), TicketError> {
     if title.trim().is_empty() {
         return Err(TicketError::new(
@@ -803,6 +931,16 @@ fn validate_title(title: &str) -> Result<(), TicketError> {
         return Err(TicketError::new(
             ErrorKind::Invalid,
             "title must be a single line (no newline characters)",
+        ));
+    }
+    if let Some((index, ch)) = title.char_indices().find(|(_, ch)| ch.is_control()) {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "title contains a control character (U+{:04X} at char {index}) — titles must \
+                 round-trip through the markdown mirror's YAML frontmatter",
+                u32::from(ch)
+            ),
         ));
     }
     Ok(())

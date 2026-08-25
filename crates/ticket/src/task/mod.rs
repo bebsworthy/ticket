@@ -16,11 +16,12 @@
 //! ONLY (the TCK-0006 carve-out, extended to links by TCK-0007 — links
 //! never touch the ticket row, so there is no updated entity to print).
 //! Every mutation also regenerates the ticket's mirror (TCK-0010) through
-//! the TCK-0011 pre-write drift guard: hand-edited mirror files are left
-//! untouched, the guard's warnings ride the output's needs-attention
-//! channel (stderr in markdown mode, `data.warnings` in JSON, exit 2),
-//! and the committed DB write is never rolled back. Comment re-anchoring
-//! is a no-op seam until TCK-0014.
+//! the pre-write guard (TCK-0011/0017): a hand-edited `ticket.md`/`spec.md`
+//! whose database side has not moved is IMPORTED first (the `imported: …`
+//! line rides stderr / `data.notes`, exit-neutral); anything the guard
+//! cannot import is a conflict whose warning rides the output's
+//! needs-attention channel (stderr in markdown mode, `data.warnings` in
+//! JSON, exit 2), and the committed DB write is never rolled back.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,20 +47,52 @@ const PATCH_FIELDS: [&str; 4] = ["title", "status", "theme", "release"];
 
 // --- new -----------------------------------------------------------------------
 
-/// Fold regeneration reports into the output's needs-attention channel
-/// (TCK-0011): one spec-exact [`mirror::drift_warning`] per file the
-/// pre-write guard skipped, in order, deduplicated (link ops regenerate
-/// two endpoints, purge every survivor — the command reports the union).
-/// The DB mutation is already committed in every case; these warnings
-/// only say the *file* side needs a human (exit 2). Shared with the
+/// Fold regeneration reports into the output's needs-attention channel:
+/// one [`mirror::conflict_warning`] per file the pre-write guard could
+/// not import, in order, deduplicated (link ops regenerate two endpoints,
+/// purge every survivor — the command reports the union). The DB mutation
+/// is already committed in every case; these warnings only say the *file*
+/// side needs a human (exit 2, resolution in TCK-0018). Shared with the
 /// questions module (TCK-0015's questions-only seam).
 pub(crate) fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
+    // Dedup by (ticket id, file name), keeping the LAST record: the same
+    // file can conflict twice in one command — the pre-op import pass
+    // records it, and the post-op regeneration re-records it (possibly
+    // under a renamed directory, which is the path worth reporting).
+    let mut ordered: Vec<&mirror::ConflictRecord> = Vec::new();
+    for record in reports.iter().flat_map(|report| report.conflicts.iter()) {
+        match ordered
+            .iter()
+            .position(|other| conflict_key(other) == conflict_key(record))
+        {
+            Some(index) => ordered[index] = record,
+            None => ordered.push(record),
+        }
+    }
+    ordered.into_iter().map(mirror::conflict_warning).collect()
+}
+
+/// `<task dir>/<ID>-<slug>/<file>` → `(<ID>, <file>)`: the stable identity
+/// of one conflicted mirror file across directory renames.
+fn conflict_key(record: &mirror::ConflictRecord) -> (String, String) {
+    let mut parts = record.path.rsplit('/');
+    let file = parts.next().unwrap_or_default().to_string();
+    let dir = parts.next().unwrap_or_default();
+    let id = crate::sync::ticket_dir_id(dir).unwrap_or_else(|| dir.to_string());
+    (id, file)
+}
+
+/// Fold regeneration reports into the output's notes channel (TCK-0017):
+/// one `imported: …` line per hand edit the guard imported — exit-neutral
+/// (an import is a success), stderr in markdown mode, `data.notes` in JSON
+/// mode.
+pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     reports
         .iter()
-        .flat_map(|report| report.drifted.iter())
-        .map(|path| mirror::drift_warning(path))
-        .filter(|warning| seen.insert(warning.clone()))
+        .flat_map(|report| report.imported.iter())
+        .map(|note| note.markdown_line())
+        .filter(|line| seen.insert(line.clone()))
         .collect()
 }
 
@@ -106,7 +139,8 @@ pub fn new_with(
         ),
         json!({ "id": ticket.id, "ticket": ticket }),
     )
-    .with_warnings(drift_warnings(&[report])))
+    .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+    .with_notes(import_notes(&[report])))
 }
 
 // --- show ----------------------------------------------------------------------
@@ -187,9 +221,15 @@ pub fn update_with(
         .read_to_string(&mut raw)
         .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read the patch: {err}")))?;
     let patch = parse_patch(&raw)?;
+    // TCK-0017 single-op path: import drifted files BEFORE the patch
+    // commits (the import decision needs the pre-mutation revision).
+    let mut report = mirror::import_pass(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
-    let report = mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    mutation_output(resolved, &old, &new).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
+    })
 }
 
 /// `task <ID> move <status>` (env wrapper) = `update {"status": …}`.
@@ -209,9 +249,13 @@ pub fn move_with(
         status: Some(status),
         ..TicketPatch::default()
     };
+    let mut report = mirror::import_pass(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
-    let report = mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    mutation_output(resolved, &old, &new).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
+    })
 }
 
 // --- edit ----------------------------------------------------------------------
@@ -252,6 +296,10 @@ pub fn edit_with(
             ),
         )
     })?;
+    // TCK-0017 single-op path: import drifted files BEFORE seeding the
+    // editor buffer (the human edits the imported description, not the
+    // stale one) — and the unchanged branch below still reports it.
+    let mut report = mirror::import_pass(resolved, id)?;
     let old = require(resolved, id)?;
 
     let path = edit_temp_path(id);
@@ -273,12 +321,13 @@ pub fn edit_with(
     let new_description = result?;
 
     if new_description == old.description {
-        return mutation_output(resolved, &old, &old).map(|out| {
-            Output::new(
-                format!("{}\n\ndescription unchanged", out.markdown),
-                out.data,
-            )
-        });
+        let out = mutation_output(resolved, &old, &old)?;
+        return Ok(Output::new(
+            format!("{}\n\ndescription unchanged", out.markdown),
+            out.data,
+        )
+        .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+        .with_notes(import_notes(std::slice::from_ref(&report))));
     }
     // The edit rides the same store path as `desc set` (TCK-0006), so the
     // description's comments re-anchor inside its transaction too (TCK-0014)
@@ -286,9 +335,15 @@ pub fn edit_with(
     let write = resolved
         .store
         .set_ticket_description(id, &new_description)?;
-    let report = mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &write.old, &write.new)
-        .map(|out| out.with_warnings(drift_warnings(&[report])))
+    let post = mirror::regenerate_ticket(resolved, id)?;
+    // The post-op pass owns the final report; only the pre-pass's imports
+    // (and the editor's own notes) ride along.
+    report.conflicts = post.conflicts;
+    report.written = post.written;
+    mutation_output(resolved, &write.old, &write.new).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
+    })
 }
 
 /// Invoke `$EDITOR` (which may carry arguments, e.g. `code -w`) on `file`
@@ -416,6 +471,11 @@ pub fn content_with(
             if addition.is_empty() && !allow_empty {
                 return Err(empty_input_error(id, target, op));
             }
+            // TCK-0017 single-op path: import drifted files BEFORE the
+            // content write commits (the import decision needs the
+            // pre-mutation revision — and an append joins onto the
+            // imported document, not the stale one).
+            let pre_report = mirror::import_pass(resolved, id)?;
             let write = if op == ContentOp::Set {
                 resolved.store.set_ticket_content(id, target, &addition)?
             } else {
@@ -434,7 +494,8 @@ pub fn content_with(
                 resolved.store.set_ticket_content(id, target, &joined)?
             };
             let (old, new, reanchor) = (write.old, write.new, write.reanchor);
-            let report = mirror::regenerate_ticket(resolved, id)?;
+            let mut report = mirror::regenerate_ticket(resolved, id)?;
+            report.imported.extend(pre_report.imported);
             // (TCK-0014 moved re-anchoring INTO the store transaction above —
             // the old post-commit seam call is gone; the report rides the
             // write result.)
@@ -460,7 +521,9 @@ pub fn content_with(
                     "drifted": reanchor.drifted,
                 });
             }
-            Ok(Output::new(summary, data).with_warnings(drift_warnings(&[report])))
+            Ok(Output::new(summary, data)
+                .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+                .with_notes(import_notes(&[report])))
         }
     }
 }
@@ -632,12 +695,15 @@ pub fn delete_with(
                 },
             }),
         )
-        .with_warnings(drift_warnings(&[regen])));
+        .with_warnings(drift_warnings(std::slice::from_ref(&regen)))
+        .with_notes(import_notes(&[regen])));
     }
 
     let before = require(resolved, id)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let ticket = resolved.store.soft_delete_ticket(id)?;
-    let report = mirror::regenerate_ticket(resolved, id)?;
+    let mut report = mirror::regenerate_ticket(resolved, id)?;
+    report.imported.extend(pre.imported);
     let changed = render::changed_entries(&before, &ticket);
     debug_assert!(
         !changed.is_empty(),
@@ -651,7 +717,8 @@ pub fn delete_with(
         ),
         json!({ "ticket": ticket, "changed": changed }),
     )
-    .with_warnings(drift_warnings(&[report])))
+    .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+    .with_notes(import_notes(&[report])))
 }
 
 /// Confirmation must equal `purge <ID>` exactly (a trailing newline/CR from
@@ -678,10 +745,14 @@ pub fn cmd_restore(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// delete/restore never touch other columns.
 pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
     let before = require(resolved, id)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let ticket = resolved.store.restore_ticket(id)?;
-    let report = mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &before, &ticket)
-        .map(|out| out.with_warnings(drift_warnings(&[report])))
+    let mut report = mirror::regenerate_ticket(resolved, id)?;
+    report.imported.extend(pre.imported);
+    mutation_output(resolved, &before, &ticket).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
+    })
 }
 
 // --- links (TCK-0007) ------------------------------------------------------------
@@ -742,17 +813,23 @@ pub fn link_with(
     other: &str,
 ) -> Result<Output, TicketError> {
     require(resolved, id)?;
+    // TCK-0017 single-op path: import BOTH endpoints' drifted files first
+    // (the import decision needs the pre-mutation revision — and a link
+    // edge changes both endpoints' future mirror frontmatter anyway).
+    let mut regen = mirror::import_pass(resolved, id)?;
+    regen.merge(&mirror::import_pass(resolved, other)?);
     let change = match action {
         LinkAction::Add => resolved.store.link_add(id, kind, other)?,
         LinkAction::Remove => resolved.store.link_remove(id, kind, other)?,
     };
-    // A link edge changes both endpoints' future mirror frontmatter
-    // (`blocks:` on the blocker, `related:` on both) — regenerate the seam
-    // for each side and fold BOTH reports: drift on either endpoint's
-    // file warns and exits 2 (the DB edge itself stays committed).
-    let mut regen = mirror::RegenReport::default();
+    // Regenerate the seam for each side and fold BOTH reports: a conflict
+    // on either endpoint's file warns and exits 2 (the DB edge itself
+    // stays committed).
+    let pre_imports = std::mem::take(&mut regen.imported);
+    regen = mirror::RegenReport::default();
     regen.merge(&mirror::regenerate_ticket(resolved, &change.from)?);
     regen.merge(&mirror::regenerate_ticket(resolved, &change.to)?);
+    regen.imported = pre_imports;
 
     let mut markdown = format!(
         "link {}: {} {} {}",
@@ -771,7 +848,9 @@ pub fn link_with(
         markdown.push_str(&format!("\n⚠ blocks cycle detected: {}", cycle.join(" → ")));
         data["cycle"] = json!(cycle);
     }
-    Ok(Output::new(markdown, data).with_warnings(drift_warnings(&[regen])))
+    Ok(Output::new(markdown, data)
+        .with_warnings(drift_warnings(std::slice::from_ref(&regen)))
+        .with_notes(import_notes(&[regen])))
 }
 
 /// `task <ID> links` (env wrapper).

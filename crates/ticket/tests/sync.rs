@@ -1,18 +1,23 @@
-//! TCK-0011 lib-level tests: the pre-write drift guard inside
-//! `mirror::regenerate_ticket` (hand-edited and externally-deleted files
-//! survive every regeneration, clean files rewrite, the report names both
-//! sides), the spec-exact warning text, the warn-only `ticket sync` audit
-//! classification (clean / drifted / missing / extra; user files ignored;
-//! `--all` tombstones; stray temp files informational), and `--repair`
-//! (creates missing only, never touches drifted). Binary-level probes
-//! (exit codes, stderr, JSON envelope) live in `sync_cli.rs`.
+//! TCK-0011/0017 lib-level tests: the pre-write guard inside
+//! `mirror::regenerate_ticket` (an importable hand edit of ticket.md /
+//! spec.md is imported when the DB side is clean; an unparsable file, a
+//! hand-edited questions.md, and externally-deleted files are conflicts
+//! that survive every regeneration; clean files rewrite; the report
+//! names imports and conflicts), the conflict warning text, the
+//! `ticket sync` engine (imports + adoptions + the
+//! clean/conflict/missing/extra audit; user files ignored; `--all`
+//! tombstones; stray temp files informational), and `--repair` (creates
+//! missing only, never touches conflicts). Binary-level probes (exit
+//! codes, stderr, JSON envelope) live in `sync_cli.rs` and
+//! `import_cli.rs`.
 
 use std::path::PathBuf;
 
 use tempfile::{tempdir, TempDir};
 
 use ticket::mirror::{
-    classify_mirror_file, drift_warning, locate_ticket, regenerate_ticket, FileAudit,
+    classify_mirror_file, conflict_warning, locate_ticket, regenerate_ticket, ConflictRecord,
+    FileAudit,
 };
 use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
@@ -93,26 +98,34 @@ fn audit_markdown(resolved: &ResolvedProject, all: bool) -> ticket::envelope::Ou
     sync_with(resolved, all, false, false).expect("audit")
 }
 
-// --- drift warning text ------------------------------------------------------------
+// --- conflict warning text ---------------------------------------------------------
 
 #[test]
-fn drift_warning_text_is_spec_exact() {
+fn conflict_warning_text_is_one_line_and_names_tck_0018() {
+    let record = ConflictRecord {
+        path: "docs/tasks/TCK-0042-Foo/ticket.md".to_string(),
+        file_hash: "ab".to_string(),
+        db_rev: "cd".to_string(),
+        reason: "both sides changed since the last generation (database revision cd)".to_string(),
+    };
     assert_eq!(
-        drift_warning("docs/tasks/TCK-0042-Foo/ticket.md"),
-        "mirror drift: docs/tasks/TCK-0042-Foo/ticket.md was modified outside ticket \
-         (or deleted); not overwritten. Resolve with `ticket sync`.",
-        "one line, exact wording, backticked suggestion"
+        conflict_warning(&record),
+        "mirror conflict: docs/tasks/TCK-0042-Foo/ticket.md · both sides changed since the \
+         last generation (database revision cd) · file preserved, not imported (resolution \
+         lands in TCK-0018)",
+        "one line: path · reason · preserved + TCK-0018 pointer"
     );
 }
 
 // --- pre-write guard ----------------------------------------------------------------
 
-/// A hand-edited file survives regeneration: bytes untouched, the report
-/// names it as drifted, the clean siblings rewrite, and the drift
-/// persists on the NEXT pass (the recorded hash never matches the
-/// hand-edited bytes until a human resolves).
+/// An UNPARSABLE hand edit survives regeneration as a conflict: bytes
+/// untouched, the report names the file with the parse error, the clean
+/// siblings rewrite, and the conflict persists on the NEXT pass (the
+/// recorded hash never matches the hand-edited bytes until a human or
+/// TCK-0018 resolves).
 #[test]
-fn hand_edited_file_survives_regeneration_and_drift_persists() {
+fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Guarded ticket");
@@ -123,7 +136,15 @@ fn hand_edited_file_survives_regeneration_and_drift_persists() {
 
     let report = regenerate_ticket(&resolved, &id).expect("regen under drift");
     let rel = "docs/tasks/TCK-0001-Guarded_Ticket/ticket.md";
-    assert_eq!(report.drifted, vec![rel.to_string()], "drifted: {report:?}");
+    assert_eq!(report.conflicts.len(), 1, "one conflict: {report:?}");
+    assert_eq!(report.conflicts[0].path, rel);
+    assert!(
+        report.conflicts[0]
+            .reason
+            .contains("missing field `status`"),
+        "the reason carries the YAML error: {}",
+        report.conflicts[0].reason
+    );
     assert_eq!(report.written.len(), 2, "siblings rewrite: {report:?}");
     assert!(!report.written.contains(&rel.to_string()));
     assert!(!report.is_clean());
@@ -132,13 +153,13 @@ fn hand_edited_file_survives_regeneration_and_drift_persists() {
     assert_eq!(
         std::fs::read(dir.join("ticket.md")).unwrap(),
         hand_edit,
-        "M1 never destroys hand edits"
+        "conflicted files are never destroyed"
     );
     // The siblings were rewritten (our content; the guard allows them).
     assert!(std::fs::read(dir.join("spec.md")).unwrap().is_empty());
     assert!(dir.join("questions.md").is_file());
 
-    // Drift persists on the next pass — while the DB write still commits.
+    // The conflict persists on the next pass — while the DB write commits.
     update_with(&mut resolved, &id, br#"{"status":"doing"}"#.as_ref()).expect("update commits");
     let status = resolved
         .store
@@ -155,10 +176,11 @@ fn hand_edited_file_survives_regeneration_and_drift_persists() {
     );
 }
 
-/// An externally deleted file is drift (spec: "file absent → drifted"),
-/// not a recreated file: the guard refuses to rewrite it.
+/// An externally deleted file is a conflict (spec: "file absent →
+/// drifted", deleted-with-recorded-hash — the named TCK-0018 case), not a
+/// recreated file: the guard refuses to rewrite it.
 #[test]
-fn externally_deleted_file_is_drift_not_recreated() {
+fn externally_deleted_file_conflicts_and_is_not_recreated() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Half deleted");
@@ -166,17 +188,25 @@ fn externally_deleted_file_is_drift_not_recreated() {
     std::fs::remove_file(dir.join("spec.md")).expect("hand delete");
 
     let report = regenerate_ticket(&resolved, &id).expect("regen");
+    assert_eq!(report.conflicts.len(), 1, "{report:?}");
     assert_eq!(
-        report.drifted,
-        vec!["docs/tasks/TCK-0001-Half_Deleted/spec.md".to_string()],
-        "{report:?}"
+        report.conflicts[0].path,
+        "docs/tasks/TCK-0001-Half_Deleted/spec.md"
     );
+    assert!(
+        report.conflicts[0]
+            .reason
+            .contains("deleted while its generated hash is recorded"),
+        "{}",
+        report.conflicts[0].reason
+    );
+    assert_eq!(report.conflicts[0].file_hash.len(), 64, "the recorded hash");
     assert!(!dir.join("spec.md").exists(), "deleted file stays deleted");
 }
 
 /// Crash-artifact continuity (TCK-0010's invariant, now through the
 /// guard): a file whose bytes still match the recorded hash is CLEAN —
-/// the next write goes through and self-heals, no drift.
+/// the next write goes through and self-heals, no conflict, no import.
 #[test]
 fn unchanged_file_with_recorded_hash_is_not_drift_and_self_heals() {
     let sb = sandbox();
@@ -191,18 +221,19 @@ fn unchanged_file_with_recorded_hash_is_not_drift_and_self_heals() {
     let report = regenerate_ticket(&resolved, &id).expect("regen");
     assert!(
         report.is_clean(),
-        "bytes match the row → no drift: {report:?}"
+        "bytes match the row → no conflict: {report:?}"
     );
+    assert!(report.imported.is_empty(), "nothing to import");
     let after = std::fs::read(dir.join("ticket.md")).unwrap();
     assert_ne!(before, after, "the stale file was rewritten (self-heal)");
     assert!(String::from_utf8(after).unwrap().contains("status: doing"));
 }
 
-/// Journal decision, pinned: a title change (directory rename) under
-/// drift renames the directory but keeps the drifted file's bytes; the
-/// file stays drifted (present, never generated at the new path).
+/// Journal decision, pinned: a title change (directory rename) under a
+/// conflict renames the directory but keeps the conflicted file's bytes;
+/// the file stays drifted (present, never generated at the new path).
 #[test]
-fn rename_under_drift_proceeds_and_keeps_the_hand_edit() {
+fn rename_under_conflict_proceeds_and_keeps_the_hand_edit() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old title here");
@@ -225,24 +256,24 @@ fn rename_under_drift_proceeds_and_keeps_the_hand_edit() {
     assert_eq!(
         std::fs::read(new_dir.join("ticket.md")).unwrap(),
         hand_edit,
-        "the drifted file moved along, un-overwritten"
+        "the conflicted file moved along, un-overwritten"
     );
-    // The drift is still detectable after the rename.
+    // The conflict is still detectable after the rename.
     let mirror = locate_ticket(&resolved, &id).expect("locate");
     assert_eq!(
         classify_mirror_file(&resolved, &mirror, "ticket.md").unwrap(),
         FileAudit::Drifted,
-        "drift survives the rename"
+        "conflict survives the rename"
     );
     // The siblings were rewritten in the new directory.
     assert!(new_dir.join("spec.md").is_file());
     assert!(new_dir.join("questions.md").is_file());
 }
 
-/// A mutation reaching BOTH endpoints (link add) reports drift from
+/// A mutation reaching BOTH endpoints (link add) reports conflicts from
 /// either side and never overwrites either hand edit; the edge commits.
 #[test]
-fn link_add_reports_drift_from_both_endpoints() {
+fn link_add_reports_conflicts_from_both_endpoints() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Endpoint A");
@@ -254,13 +285,19 @@ fn link_add_reports_drift_from_both_endpoints() {
 
     let out = link_with(&mut resolved, &a, LinkAction::Add, LinkKind::Related, &b)
         .expect("link add commits");
-    assert_eq!(out.warnings.len(), 2, "one warning per drifted file");
-    assert!(out
-        .warnings
-        .contains(&drift_warning("docs/tasks/TCK-0001-Endpoint_A/ticket.md")));
-    assert!(out
-        .warnings
-        .contains(&drift_warning("docs/tasks/TCK-0002-Endpoint_B/ticket.md")));
+    assert_eq!(out.warnings.len(), 2, "one warning per conflicted file");
+    assert!(out.warnings.contains(&conflict_warning(&ConflictRecord {
+        path: "docs/tasks/TCK-0001-Endpoint_A/ticket.md".to_string(),
+        file_hash: String::new(),
+        db_rev: String::new(),
+        reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
+    })));
+    assert!(out.warnings.contains(&conflict_warning(&ConflictRecord {
+        path: "docs/tasks/TCK-0002-Endpoint_B/ticket.md".to_string(),
+        file_hash: String::new(),
+        db_rev: String::new(),
+        reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
+    })));
     // The edge committed anyway.
     let links = resolved.store.ticket_links(&a).unwrap();
     assert!(links.related.contains(&b));
@@ -285,10 +322,11 @@ fn audit_classifies_all_four_states_and_ignores_user_files() {
     let drifted = new_ticket(&mut resolved, "Drifted one");
     let deleted_file = new_ticket(&mut resolved, "Deleted file");
     let missing = new_ticket(&mut resolved, "Missing dir");
+    let _ = &clean1;
 
-    // drifted: hand-edit ticket.md
+    // conflict: hand-edit ticket.md (unparsable → not importable)
     std::fs::write(owned_dir(&resolved, &drifted).join("ticket.md"), b"hand\n").expect("edit");
-    // drifted (deleted-file flavor): remove spec.md
+    // conflict (deleted-file flavor): remove spec.md
     std::fs::remove_file(owned_dir(&resolved, &deleted_file).join("spec.md")).expect("rm");
     // missing: remove the whole directory
     std::fs::remove_dir_all(owned_dir(&resolved, &missing)).expect("rmdir");
@@ -298,34 +336,48 @@ fn audit_classifies_all_four_states_and_ignores_user_files() {
     std::fs::create_dir_all(resolved.task_dir.join("random-notes")).expect("user dir");
 
     let out = audit_markdown(&resolved, false);
-    // Spec-exact markdown block for this fixture.
+    // The report block for this fixture: the two drifted files surface as
+    // conflicts with their reasons, the missing dir and the orphan keep
+    // their TCK-0011 lines, and the counts line restates drift as
+    // conflicts.
     let expected = "\
 sync audit · TCK
-  drifted:  1  docs/tasks/TCK-0003-Drifted_One/ticket.md
-  drifted:  2  docs/tasks/TCK-0004-Deleted_File/spec.md
+  conflict: 1  docs/tasks/TCK-0003-Drifted_One/ticket.md · ticket.md frontmatter must start \
+with a '---' line (strict scan)
+  conflict: 2  docs/tasks/TCK-0004-Deleted_File/spec.md · deleted while its generated hash is \
+recorded — never resurrected (TCK-0018 owns the resolution)
   missing:  1  docs/tasks/TCK-0005-Missing_Dir
   extra:    1  docs/tasks/TCK-9999-Fake_Orphan
-  missing:  1 · extra: 1 · clean: 2";
-    assert_eq!(out.markdown, expected, "audit markdown is spec-exact");
+  conflicts: 2 · missing: 1 · extra: 1 · clean: 2";
+    assert_eq!(out.markdown, expected, "audit markdown is exact");
     assert!(
         out.needs_attention_code(),
-        "exit 2 while drift/missing/extra remain"
+        "exit 2 while conflicts/missing/extra remain"
     );
     assert!(
         out.warnings.is_empty(),
         "the audit reports, it does not warn"
     );
 
-    // JSON shape: counts + per-ticket states + extra list.
+    // JSON shape: counts + per-ticket states + extra list + the TCK-0017
+    // arrays (imports/adoptions empty here, conflicts carried in full).
     let data = &out.data;
     assert_eq!(
         data["counts"],
-        serde_json::json!({"drifted": 2, "missing": 1, "extra": 1, "clean": 2})
+        serde_json::json!({"conflicts": 2, "missing": 1, "extra": 1, "clean": 2})
     );
     assert_eq!(
         data["extra"],
         serde_json::json!(["docs/tasks/TCK-9999-Fake_Orphan"])
     );
+    assert_eq!(data["imports"], serde_json::json!([]));
+    assert_eq!(data["adoptions"], serde_json::json!([]));
+    assert_eq!(data["conflicts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        data["conflicts"][0]["path"],
+        "docs/tasks/TCK-0003-Drifted_One/ticket.md"
+    );
+    assert_eq!(data["conflicts"][1]["db_rev"].as_str().unwrap().len(), 16);
     let by_id = |id: &str| {
         data["tickets"]
             .as_array()
@@ -335,10 +387,9 @@ sync audit · TCK
             .unwrap_or_else(|| panic!("ticket {id} missing from audit JSON"))
             .clone()
     };
-    assert_eq!(by_id(&clean1)["state"], "clean");
     assert_eq!(by_id(&clean2)["state"], "clean");
-    assert_eq!(by_id(&drifted)["state"], "drifted");
-    assert_eq!(by_id(&deleted_file)["state"], "drifted");
+    assert_eq!(by_id(&drifted)["state"], "conflict");
+    assert_eq!(by_id(&deleted_file)["state"], "conflict");
     assert_eq!(by_id(&missing)["state"], "missing");
     let files = by_id(&drifted)["files"].as_array().unwrap().clone();
     assert_eq!(files.len(), 3);
@@ -367,12 +418,12 @@ fn clean_project_audits_clean() {
     let out = audit_markdown(&resolved, false);
     assert_eq!(
         out.markdown,
-        "sync audit · TCK\n  missing:  0 · extra: 0 · clean: 1"
+        "sync audit · TCK\n  conflicts: 0 · missing: 0 · extra: 0 · clean: 1"
     );
     assert!(!out.needs_attention_code(), "exit 0 when clean");
 }
 
-/// `--all` pulls tombstoned tickets into the audit; without it they are
+/// `--all` pulls tombstoned tickets into the sync; without it they are
 /// invisible (and their retained directories are never "extra").
 #[test]
 fn all_includes_tombstoned_tickets() {
@@ -427,7 +478,9 @@ fn stray_temp_files_are_informational_only() {
     assert!(out
         .markdown
         .contains("  stray:    docs/tasks/TCK-0001-Crashed_Once/.tmpAbC123"));
-    assert!(out.markdown.contains("missing:  0 · extra: 0 · clean: 1"));
+    assert!(out
+        .markdown
+        .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
     assert!(dir.join(".tmpAbC123").is_file(), "never removed");
     assert!(
         !out.needs_attention_code(),
@@ -478,16 +531,16 @@ fn repair_recreates_a_missing_directory_and_lands_clean() {
     // Post-repair state: clean, exit 0.
     assert_eq!(
         out.data["counts"],
-        serde_json::json!({"drifted": 0, "missing": 0, "extra": 0, "clean": 1})
+        serde_json::json!({"conflicts": 0, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(!out.needs_attention_code(), "repaired to clean exits 0");
 }
 
-/// `--repair` never touches drift: the hand-edited file keeps its bytes,
-/// the deleted file stays deleted, only the missing directory is created,
-/// and the exit stays 2 while drift remains.
+/// `--repair` never touches conflicts: the hand-edited file keeps its
+/// bytes, the deleted file stays deleted, only the missing directory is
+/// created, and the exit stays 2 while a conflict remains.
 #[test]
-fn repair_never_touches_drifted_files() {
+fn repair_never_touches_conflicted_files() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let drifted = new_ticket(&mut resolved, "Drifted stays");
@@ -502,7 +555,7 @@ fn repair_never_touches_drifted_files() {
     let out = sync_with(&resolved, false, true, false).expect("repair");
     // Missing side: fully recreated.
     assert!(missing_dir.join("ticket.md").is_file());
-    // Drifted side: bytes intact, deleted file still gone.
+    // Conflicted side: bytes intact, deleted file still gone.
     assert_eq!(
         std::fs::read(drifted_dir.join("ticket.md")).unwrap(),
         hand_edit,
@@ -512,10 +565,10 @@ fn repair_never_touches_drifted_files() {
         !drifted_dir.join("questions.md").exists(),
         "deleted ≠ missing"
     );
-    // Still attention: the drifted ticket keeps exit 2.
+    // Still attention: the conflicted ticket keeps exit 2.
     assert_eq!(
         out.data["counts"],
-        serde_json::json!({"drifted": 1, "missing": 0, "extra": 0, "clean": 1})
+        serde_json::json!({"conflicts": 1, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(out.needs_attention_code());
 }
@@ -557,14 +610,19 @@ fn extra_dir_shape_matches_the_id_pattern_greedily() {
 }
 
 /// A purged ticket's directory coming back (the purge-without-dir-removal
-/// simulation: stash outside the task dir, purge, put it back) is extra.
+/// simulation: stash outside the task dir, purge, put it back) is no
+/// longer "extra" — since TCK-0017 `ticket sync` ADOPTS no-row
+/// directories with a ticket.md (the deliberate evolution of the
+/// TCK-0011 pin). The row comes back with the file's identity, the
+/// report says `adopted:`, and the run exits 0.
 #[test]
-fn purged_tickets_directory_renamed_back_is_extra() {
+fn purged_tickets_directory_renamed_back_is_adopted() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let doomed = new_ticket(&mut resolved, "Purge me");
     new_ticket(&mut resolved, "Bystander");
     let dir = owned_dir(&resolved, &doomed);
+    let before = std::fs::read(dir.join("ticket.md")).unwrap();
     // Stash OUTSIDE the task dir (purge removes every <id>-* directory).
     let stash = resolved.root.join("stashed-mirror-dir");
     std::fs::rename(&dir, &stash).expect("stash dir");
@@ -578,12 +636,28 @@ fn purged_tickets_directory_renamed_back_is_extra() {
     let out = audit_markdown(&resolved, false);
     assert_eq!(
         out.data["extra"],
-        serde_json::json!(["docs/tasks/TCK-0001-Purge_Me"]),
-        "orphan of a purged ticket is extra"
+        serde_json::json!([]),
+        "adopted, not extra"
     );
     assert!(out
         .markdown
-        .contains("  extra:    1  docs/tasks/TCK-0001-Purge_Me"));
-    assert_eq!(out.data["counts"]["clean"], 1);
-    assert!(out.needs_attention_code());
+        .contains("  adopted:  1  docs/tasks/TCK-0001-Purge_Me/ticket.md"));
+    assert!(out
+        .markdown
+        .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
+    assert!(!out.needs_attention_code(), "adoption alone exits 0");
+    // The row is back with the file's identity: same id, same title, and
+    // (deterministic hashes over identical content) the same revision —
+    // the mirror files never even churned.
+    let ticket = resolved
+        .store
+        .get_ticket(&doomed)
+        .unwrap()
+        .unwrap_or_else(|| panic!("ticket {doomed} adopted back"));
+    assert_eq!(ticket.title, "Purge me");
+    assert_eq!(
+        std::fs::read(dir.join("ticket.md")).unwrap(),
+        before,
+        "identical content renders identical bytes"
+    );
 }

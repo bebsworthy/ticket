@@ -15,12 +15,13 @@ use crate::error::TicketError;
 ///
 /// ## Needs-attention channel (TCK-0011)
 ///
-/// A successful operation can still need attention: mirror drift detected
-/// during a mutation (the DB write committed; a hand-edited file was NOT
-/// overwritten), or a `ticket sync` audit that found drift/missing/extra.
-/// That travels as [`Output::warnings`] (one spec-exact line per drifted
-/// file) and/or [`Output::attention`], and [`Output::needs_attention`]
-/// drives the process exit code 2 ("needs attention", CONVENTIONS):
+/// A successful operation can still need attention: a mirror conflict
+/// detected during a mutation (the DB write committed; a hand-edited file
+/// was NOT imported), or a `ticket sync` audit that found
+/// conflicts/missing/extra. That travels as [`Output::warnings`] (one
+/// spec-exact line per conflicted file) and/or [`Output::attention`], and
+/// [`Output::needs_attention`] drives the process exit code 2 ("needs
+/// attention", CONVENTIONS):
 ///
 /// - markdown mode: warnings print to **stderr** (the command's own
 ///   output still prints to stdout untouched);
@@ -29,7 +30,16 @@ use crate::error::TicketError;
 ///   ride inside `data` as a `"warnings": [...]` array (inserted only
 ///   when non-empty, so drift-free payloads stay byte-identical);
 /// - exit code 2 in both modes. This ok:true + warnings + exit 2 shape
-///   is the pinned contract for mutated-but-drifted operations.
+///   is the pinned contract for mutated-but-conflicted operations.
+///
+/// ## Notes channel (TCK-0017)
+///
+/// [`Output::notes`] carries the OTHER file-side outcome of a mutation:
+/// hand edits the pre-write guard **imported** (`imported: <path> · …`).
+/// An import is a success, not an attention demand — notes never affect
+/// the exit code. Markdown mode prints them to stderr as `note: …` (the
+/// command's own stdout stays untouched); `--json` merges them into
+/// `data` as a `"notes": [...]` array, only when non-empty.
 #[derive(Debug, Clone)]
 pub struct Output {
     /// Human/agent-facing markdown body, without trailing newline
@@ -45,6 +55,10 @@ pub struct Output {
     /// Needs-attention lines (spec-exact mirror-drift warnings): stderr in
     /// markdown mode, `data.warnings` in JSON mode, exit code 2 either way.
     pub warnings: Vec<String>,
+    /// Import notes (TCK-0017, exit-neutral): `imported: …` lines — stderr
+    /// as `note: …` in markdown mode, `data.notes` in JSON mode. See the
+    /// struct docs.
+    pub notes: Vec<String>,
     /// Exit-code-2 marker for outputs whose report itself is the
     /// attention (the `ticket sync` audit: counts in `data`, no warning
     /// lines — the audit output *is* the list).
@@ -65,6 +79,7 @@ impl Output {
             data,
             raw: false,
             warnings: Vec::new(),
+            notes: Vec::new(),
             attention: false,
             hints: Vec::new(),
         }
@@ -78,6 +93,7 @@ impl Output {
             data,
             raw: true,
             warnings: Vec::new(),
+            notes: Vec::new(),
             attention: false,
             hints: Vec::new(),
         }
@@ -87,6 +103,12 @@ impl Output {
     /// struct docs for how they are rendered and exit-coded).
     pub fn with_warnings(mut self, warnings: Vec<String>) -> Self {
         self.warnings = warnings;
+        self
+    }
+
+    /// Attach import notes (TCK-0017; exit-neutral — see [`Output::notes`]).
+    pub fn with_notes(mut self, notes: Vec<String>) -> Self {
+        self.notes = notes;
         self
     }
 
@@ -171,6 +193,14 @@ pub fn error_json(err: &TicketError) -> String {
 pub fn emit(out: &Output, json: bool) {
     use std::io::Write;
     if !json {
+        // Import notes first (they explain what the guard did for the
+        // files), then the attention-demanding conflict warnings.
+        for note in &out.notes {
+            let stderr = std::io::stderr();
+            let mut lock = stderr.lock();
+            let _ = writeln!(lock, "note: {note}");
+            let _ = lock.flush();
+        }
         for warning in &out.warnings {
             let stderr = std::io::stderr();
             let mut lock = stderr.lock();
@@ -187,11 +217,15 @@ pub fn emit(out: &Output, json: bool) {
         let _ = writeln!(lock, "hint: {hint}");
         let _ = lock.flush();
     }
-    let data = if json && !out.warnings.is_empty() {
-        merge_warnings(&out.data, &out.warnings)
-    } else {
-        out.data.clone()
-    };
+    let mut data = out.data.clone();
+    if json {
+        if !out.warnings.is_empty() {
+            data = merge_warnings(&data, &out.warnings);
+        }
+        if !out.notes.is_empty() {
+            data = merge_notes(&data, &out.notes);
+        }
+    }
     let line = if json {
         success_json(&data)
     } else {
@@ -212,13 +246,25 @@ pub fn emit(out: &Output, json: bool) {
 /// `data` with a `warnings` array merged in (objects gain the key;
 /// non-object payloads are wrapped so the warnings can never be lost).
 fn merge_warnings(data: &Value, warnings: &[String]) -> Value {
+    merge_channel(data, "warnings", warnings)
+}
+
+/// `data` with a `notes` array merged in — the same shape contract as
+/// [`merge_warnings`] (TCK-0017 import notes).
+fn merge_notes(data: &Value, notes: &[String]) -> Value {
+    merge_channel(data, "notes", notes)
+}
+
+/// `data` with one string-array channel merged in (objects gain the key;
+/// non-object payloads are wrapped so the channel can never be lost).
+fn merge_channel(data: &Value, key: &str, lines: &[String]) -> Value {
     match data {
         Value::Object(map) => {
             let mut merged = map.clone();
-            merged.insert("warnings".to_string(), json!(warnings));
+            merged.insert(key.to_string(), json!(lines));
             Value::Object(merged)
         }
-        other => json!({ "data": other, "warnings": warnings }),
+        other => json!({ "data": other, key: lines }),
     }
 }
 

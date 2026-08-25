@@ -1,9 +1,11 @@
-//! TCK-0011 tests through the real binary: the hand-edit survival probes
-//! (every mutation commits to the DB, leaves the file bytes untouched,
-//! prints the spec-exact warning on stderr and exits 2 — JSON mode keeps
-//! the ok:true envelope with a `warnings` array), the audit report bytes
-//! and exit codes (0 clean / 2 drift / 1 for the M2 conflict flags),
-//! `--repair` behavior, extra-directory detection, and rename-under-drift.
+//! TCK-0011/0017 tests through the real binary: the conflict survival
+//! probes (an UNPARSABLE hand edit means every mutation commits to the DB,
+//! leaves the file bytes untouched, prints the conflict warning on stderr
+//! and exits 2 — JSON mode keeps the ok:true envelope with a `warnings`
+//! array; importable hand edits are covered in `import_cli.rs`), the sync
+//! report bytes and exit codes (0 imports/adoptions only / 2 conflicts,
+//! missing or extra / 1 for the TCK-0018 conflict flags), `--repair`
+//! behavior, extra-directory detection, and rename-under-conflict.
 
 use assert_cmd::Command;
 use predicates::str::contains;
@@ -83,14 +85,18 @@ fn ticket_column(project: &TempDir, id: &str, column: &str) -> String {
         .unwrap()
 }
 
-/// The spec-exact warning for a file, with the `warning: ` prefix the
-/// markdown emitter adds.
-fn warning_line(rel_path: &str) -> String {
+/// The conflict warning for a file + reason, with the `warning: ` prefix
+/// the markdown emitter adds.
+fn warning_line(rel_path: &str, reason: &str) -> String {
     format!(
-        "warning: mirror drift: {rel_path} was modified outside ticket (or deleted); not \
-         overwritten. Resolve with `ticket sync`."
+        "warning: mirror conflict: {rel_path} · {reason} · file preserved, not imported \
+         (resolution lands in TCK-0018)"
     )
 }
+
+/// The reason an unparsable hand edit carries (the strict frontmatter
+/// scan's message).
+const NO_FRONTMATTER: &str = "ticket.md frontmatter must start with a '---' line (strict scan)";
 
 // --- hand-edit survival probes ---------------------------------------------------
 
@@ -108,6 +114,11 @@ fn assert_drift_survival(
     db_before: &str,
     db_after: &str,
 ) {
+    // The hand edit is missing title/status — parse fails, so the import
+    // refuses and the file survives every mutation as a conflict (the
+    // serde_yaml location suffix names the frontmatter start).
+    let reason = "ticket.md frontmatter is not valid YAML: missing field `title` at line 2 \
+                  column 1";
     let rel = format!("docs/tasks/{id}-Hand_Edited/ticket.md");
     let file = owned_dir(project, id).join("ticket.md");
     let hand_edit = b"---\nid: hand\n---\n\nHAND EDIT, DO NOT TOUCH\n";
@@ -123,7 +134,7 @@ fn assert_drift_survival(
     }
     cmd.assert()
         .code(2)
-        .stderr(contains(warning_line(&rel)))
+        .stderr(contains(warning_line(&rel, reason)))
         .stdout(contains(id)); // the mutation's own output still prints
 
     assert_eq!(
@@ -173,9 +184,11 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
         .write_stdin("Fresh description.\n")
         .assert()
         .code(2)
-        .stderr(contains(warning_line(&format!(
-            "docs/tasks/{id}-Hand_Edited/ticket.md"
-        ))));
+        .stderr(contains(warning_line(
+            &format!("docs/tasks/{id}-Hand_Edited/ticket.md"),
+            "ticket.md frontmatter is not valid YAML: missing field `title` at line 2 \
+             column 1",
+        )));
     let desc: String = db(&project)
         .query_row(
             "SELECT description FROM tickets WHERE id = ?1",
@@ -198,9 +211,11 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
         .args(["task", &id, "link", "add", "related", &other])
         .assert()
         .code(2)
-        .stderr(contains(warning_line(&format!(
-            "docs/tasks/{id}-Hand_Edited/ticket.md"
-        ))))
+        .stderr(contains(warning_line(
+            &format!("docs/tasks/{id}-Hand_Edited/ticket.md"),
+            "ticket.md frontmatter is not valid YAML: missing field `title` at line 2 \
+             column 1",
+        )))
         .stdout(contains("link added"));
     let related: i64 = db(&project)
         .query_row("SELECT COUNT(*) FROM related", [], |row| row.get(0))
@@ -249,10 +264,10 @@ fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
     assert_eq!(warnings.len(), 1);
     assert_eq!(
         warnings[0],
-        serde_json::json!(
-            "mirror drift: docs/tasks/TCK-0001-Json_Drift/ticket.md was modified outside \
-             ticket (or deleted); not overwritten. Resolve with `ticket sync`."
-        )
+        serde_json::json!(format!(
+            "mirror conflict: docs/tasks/TCK-0001-Json_Drift/ticket.md · {NO_FRONTMATTER} · \
+             file preserved, not imported (resolution lands in TCK-0018)"
+        ))
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"hand edited");
 }
@@ -266,18 +281,20 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
     let dir = owned_dir(&project, &id);
     std::fs::remove_file(dir.join("spec.md")).expect("delete spec.md");
 
-    // Audit: the absent file is drifted (spec: "file absent → drifted").
+    // Audit: the absent file is a conflict (spec: "file absent → drifted";
+    // deleted-with-recorded-hash is the named TCK-0018 case).
     ticket(&registry)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(2)
         .stdout(contains(
-            "  drifted:  1  docs/tasks/TCK-0001-File_Deleted/spec.md",
+            "  conflict: 1  docs/tasks/TCK-0001-File_Deleted/spec.md · deleted while its \
+             generated hash is recorded",
         ))
-        .stdout(contains("missing:  0 · extra: 0 · clean: 0"));
+        .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 0"));
 
-    // Mutation guard: the deletion is drift for writes too; siblings fine.
+    // Mutation guard: the deletion conflicts for writes too; siblings fine.
     ticket(&registry)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
@@ -285,9 +302,11 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
         .code(2)
         .stderr(contains(warning_line(
             "docs/tasks/TCK-0001-File_Deleted/spec.md",
+            "deleted while its generated hash is recorded — never resurrected (TCK-0018 owns \
+             the resolution)",
         )))
         .stdout(contains("doing"));
-    assert!(!dir.join("spec.md").exists(), "stays deleted in M1");
+    assert!(!dir.join("spec.md").exists(), "stays deleted");
     assert!(dir.join("ticket.md").is_file());
 
     // And --repair does NOT resurrect it (deleted ≠ missing).
@@ -296,7 +315,10 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
         .args(["sync", "--repair"])
         .assert()
         .code(2);
-    assert!(!dir.join("spec.md").exists(), "repair never touches drift");
+    assert!(
+        !dir.join("spec.md").exists(),
+        "repair never touches conflicts"
+    );
 }
 
 #[test]
@@ -312,7 +334,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
         .assert()
         .code(2)
         .stdout(contains("  missing:  1  docs/tasks/TCK-0001-Dir_Deleted"))
-        .stdout(contains("missing:  1 · extra: 0 · clean: 0"));
+        .stdout(contains("conflicts: 0 · missing: 1 · extra: 0 · clean: 0"));
 
     // Repair recreates the whole directory and lands CLEAN → exit 0.
     ticket(&registry)
@@ -323,7 +345,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
         .stdout(contains(
             "  repaired: 3 (missing files/directories created)",
         ))
-        .stdout(contains("missing:  0 · extra: 0 · clean: 1"));
+        .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
     for name in ["ticket.md", "spec.md", "questions.md"] {
         assert!(dir.join(name).is_file(), "{name} recreated");
     }
@@ -336,7 +358,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
         .args(["sync"])
         .assert()
         .code(0)
-        .stdout("sync audit · TCK\n  missing:  0 · extra: 0 · clean: 1\n");
+        .stdout("sync audit · TCK\n  conflicts: 0 · missing: 0 · extra: 0 · clean: 1\n");
 }
 
 /// Repair with drift present: missing directory recreated, drifted file's
@@ -357,15 +379,15 @@ fn repair_fixes_missing_but_leaves_drift_standing() {
         .args(["sync", "--repair"])
         .assert()
         .code(2)
-        .stdout(contains(
-            "  drifted:  1  docs/tasks/TCK-0001-Drifted_Stays/ticket.md",
-        ))
-        .stdout(contains("missing:  0 · extra: 0 · clean: 1"));
+        .stdout(contains(format!(
+            "  conflict: 1  docs/tasks/TCK-0001-Drifted_Stays/ticket.md · {NO_FRONTMATTER}"
+        )))
+        .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 1"));
     assert!(missing_dir.join("ticket.md").is_file(), "missing recreated");
     assert_eq!(
         std::fs::read(drifted_dir.join("ticket.md")).unwrap(),
         hand_edit,
-        "drift untouched by repair"
+        "conflict untouched by repair"
     );
 }
 
@@ -402,13 +424,24 @@ fn extra_dirs_are_flagged_and_user_files_ignored() {
         .stdout
         .clone();
     let text = String::from_utf8(output).unwrap();
+    // TCK-0017 evolution: the purge-orphan carries a ticket.md and has no
+    // row — sync ADOPTS it (row recreated with the file's identity);
+    // the ticket.md-less fake stays extra, keeping the run at exit 2.
     let expected = "\
 sync audit · TCK
-  extra:    1  docs/tasks/TCK-0002-Purge_Me
-  extra:    2  docs/tasks/TCK-9999-Fake
-  missing:  0 · extra: 2 · clean: 1
+  adopted:  1  docs/tasks/TCK-0002-Purge_Me/ticket.md
+  extra:    1  docs/tasks/TCK-9999-Fake
+  conflicts: 0 · missing: 0 · extra: 1 · clean: 2
 ";
-    assert_eq!(text, expected, "byte-exact audit block");
+    assert_eq!(text, expected, "byte-exact sync block");
+    let title: String = db(&project)
+        .query_row(
+            "SELECT title FROM tickets WHERE id = 'TCK-0002'",
+            (),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Purge me", "the orphan was adopted back");
     assert!(task_dir(&project).join("README.md").is_file());
     assert!(task_dir(&project).join("my-notes").is_dir());
     // Repair never removes extras either.
@@ -437,14 +470,14 @@ fn tombstones_audit_only_with_all() {
         .args(["sync"])
         .assert()
         .code(0)
-        .stdout("sync audit · TCK\n  missing:  0 · extra: 0 · clean: 1\n");
+        .stdout("sync audit · TCK\n  conflicts: 0 · missing: 0 · extra: 0 · clean: 1\n");
     ticket(&registry)
         .current_dir(project.path())
         .args(["sync", "--all"])
         .assert()
         .code(2)
         .stdout(contains("  missing:  1  docs/tasks/TCK-0002-Dead_Ticket"))
-        .stdout(contains("missing:  1 · extra: 0 · clean: 1"));
+        .stdout(contains("conflicts: 0 · missing: 1 · extra: 0 · clean: 1"));
 }
 
 // --- JSON audit + stray temp files + conflict flags ---------------------------------
@@ -466,8 +499,9 @@ fn sync_json_carries_the_audit_payload() {
     let envelope: serde_json::Value = serde_json::from_slice(&output).expect("envelope");
     assert_eq!(envelope["ok"], serde_json::Value::Bool(true), "audit ok");
     let data = &envelope["data"];
-    assert_eq!(data["counts"]["drifted"], 1);
+    assert_eq!(data["counts"]["conflicts"], 1);
     assert_eq!(data["counts"]["clean"], 0);
+    assert_eq!(data["tickets"][0]["state"], "conflict");
     let files = data["tickets"][0]["files"].as_array().unwrap().clone();
     assert_eq!(files[0]["state"], "drifted");
     assert_eq!(
@@ -475,6 +509,22 @@ fn sync_json_carries_the_audit_payload() {
         "docs/tasks/TCK-0001-Json_Audited/ticket.md"
     );
     assert_eq!(files[1]["state"], "clean");
+    // The TCK-0017 arrays: the unparsable hand edit is a conflict record
+    // with the precise reason; no imports or adoptions happened.
+    assert_eq!(data["imports"].as_array().unwrap().len(), 0);
+    assert_eq!(data["adoptions"].as_array().unwrap().len(), 0);
+    let conflicts = data["conflicts"].as_array().unwrap().clone();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        conflicts[0]["path"],
+        "docs/tasks/TCK-0001-Json_Audited/ticket.md"
+    );
+    assert_eq!(conflicts[0]["file_hash"].as_str().unwrap().len(), 64);
+    assert_eq!(conflicts[0]["db_rev"].as_str().unwrap().len(), 16);
+    assert!(conflicts[0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("must start with a '---' line"));
     assert!(data.get("warnings").is_none(), "audit reports, not warns");
 }
 
@@ -494,7 +544,7 @@ fn stray_temp_files_are_reported_but_never_removed() {
             "  stray:    docs/tasks/TCK-0001-Crashed_Once/.tmpXyZ9 (temp file from an \
              interrupted run; not removed)",
         ))
-        .stdout(contains("missing:  0 · extra: 0 · clean: 1"));
+        .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
     assert!(dir.join(".tmpXyZ9").is_file(), "M1 never removes it");
 }
 
@@ -545,6 +595,7 @@ fn title_change_under_drift_renames_but_preserves_the_hand_edit() {
         .code(2)
         .stderr(contains(warning_line(
             "docs/tasks/TCK-0001-New_Title_Here/ticket.md",
+            NO_FRONTMATTER,
         )))
         .stdout(contains("New title here")); // the update's own output
 
@@ -553,16 +604,16 @@ fn title_change_under_drift_renames_but_preserves_the_hand_edit() {
     assert_eq!(
         std::fs::read(new_dir.join("ticket.md")).unwrap(),
         b"hand edited\n",
-        "the drifted file moved along, un-overwritten"
+        "the conflicted file moved along, un-overwritten"
     );
     assert!(new_dir.join("spec.md").is_file(), "siblings rewritten");
-    // The audit still sees the drift at the new path.
+    // The audit still sees the conflict at the new path.
     ticket(&registry)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(2)
-        .stdout(contains(
-            "  drifted:  1  docs/tasks/TCK-0001-New_Title_Here/ticket.md",
-        ));
+        .stdout(contains(format!(
+            "  conflict: 1  docs/tasks/TCK-0001-New_Title_Here/ticket.md · {NO_FRONTMATTER}"
+        )));
 }

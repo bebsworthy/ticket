@@ -23,6 +23,12 @@ tempfile = "3"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Runtime since TCK-0017: the STRICT frontmatter reader of the mirror
+# auto-import (`mirror::import`) — the same YAML family the renderer's
+# quoting was round-trip-pinned against in TCK-0010, so writer and reader
+# stay one dialect (promotion logged in the TCK-0017 journal). Crate-declared
+# MSRV is below the workspace's 1.85.
+serde_yaml = "0.9"
 # Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
 # count windows. Crate-declared MSRV 1.56 — below the workspace's 1.85.
 strsim = "0.11"
@@ -34,8 +40,3 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
-# DEV-only (TCK-0010 fix, verifier finding 2): pins the mirror frontmatter
-# round-trip with a REAL YAML parser — the crate family TCK-0017's importer
-# will use, so the corpus test asserts the actual import surface. Not a
-# runtime dependency (the renderer stays hand-rolled for byte stability).
-serde_yaml = "0.9"

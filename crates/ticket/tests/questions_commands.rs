@@ -530,8 +530,8 @@ fn hand_edited_questions_md_warns_skips_and_exits_2_but_db_commits() {
     assert_eq!(
         out.warnings[0],
         format!(
-            "mirror drift: {rel} was modified outside ticket (or deleted); not overwritten. \
-             Resolve with `ticket sync`."
+            "mirror conflict: {rel} · questions.md is a generated read-only view — edits are \
+             never imported (Q-034) · file preserved, not imported (resolution lands in TCK-0018)"
         )
     );
     assert!(out.needs_attention_code(), "exit 2");
