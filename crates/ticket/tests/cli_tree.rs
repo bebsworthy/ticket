@@ -553,6 +553,9 @@ fn sync_and_skill_parse() {
     };
     assert!(*all && *repair);
 
+    // TCK-0012: `--yes` accepts defaults (never prompts); the flag surface
+    // is `--agent zcode|claude|cursor|all`, `--instructions
+    // agents|claude|both|none`.
     let cli = parse(&[
         "skill",
         "install",
@@ -560,6 +563,7 @@ fn sync_and_skill_parse() {
         "zcode",
         "--instructions",
         "both",
+        "--yes",
     ]);
     let Commands::Skill { command } = &cli.command else {
         panic!("expected skill");
@@ -567,9 +571,30 @@ fn sync_and_skill_parse() {
     let SkillCommand::Install {
         agent,
         instructions,
-    } = command;
+        yes,
+    } = command
+    else {
+        panic!("expected skill install");
+    };
     assert_eq!(agent.as_deref(), Some("zcode"));
     assert_eq!(instructions.as_deref(), Some("both"));
+    assert!(*yes);
+    assert!(matches!(
+        parse(&["skill", "install"]).command,
+        Commands::Skill {
+            command: SkillCommand::Install {
+                agent: None,
+                instructions: None,
+                yes: false
+            }
+        }
+    ));
+    assert!(matches!(
+        parse(&["skill", "uninstall"]).command,
+        Commands::Skill {
+            command: SkillCommand::Uninstall
+        }
+    ));
 }
 
 #[test]

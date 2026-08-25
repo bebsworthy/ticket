@@ -8,13 +8,14 @@ use serde::Serialize;
 use serde_json::Value;
 
 use ticket::cli::{
-    self, Cli, CliContext, Commands, DescCommand, LinkCommand, SpecCommand, TaskCommand,
-    TaskIdCommand,
+    self, Cli, CliContext, Commands, DescCommand, LinkCommand, SkillCommand, SpecCommand,
+    TaskCommand, TaskIdCommand,
 };
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
 use ticket::render::MD_FMT_VERSION;
+use ticket::skill::InstallOptions;
 use ticket::store::ContentTarget;
 use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAction, ListQuery};
 
@@ -47,11 +48,12 @@ fn main() -> ExitCode {
 /// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
 /// commands), `task <ID> link add|remove …` + `links` (TCK-0007),
-/// `theme list|add|rename|delete` (TCK-0008, the theme registry), and
-/// `list` (TCK-0009, the frozen markdown table + filters); `sync` is the
-/// warn-only drift audit (TCK-0011 — conflict flags land with TCK-0018);
-/// every remaining command returns a not-implemented stub naming the
-/// ticket that will implement it (spec: "Stubs").
+/// `theme list|add|rename|delete` (TCK-0008, the theme registry), `list`
+/// (TCK-0009, the frozen markdown table + filters), `sync` as the warn-only
+/// drift audit (TCK-0011 — conflict flags land with TCK-0018), and
+/// `skill install|uninstall` (TCK-0012, the local agent skill); every
+/// remaining command returns a not-implemented stub naming the ticket that
+/// will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -97,7 +99,18 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             all,
             repair,
         } => ticket::sync::cmd_sync(keep_file.as_deref(), keep_db.as_deref(), *all, *repair, ctx),
-        Commands::Skill { .. } => stub("TCK-0012"),
+        Commands::Skill { command } => match command {
+            SkillCommand::Install {
+                agent,
+                instructions,
+                yes,
+            } => ticket::skill::cmd_install(&InstallOptions {
+                agent: agent.clone(),
+                instructions: instructions.clone(),
+                yes: *yes,
+            }),
+            SkillCommand::Uninstall => ticket::skill::cmd_uninstall(),
+        },
         Commands::Version => Ok(version_output()),
     }
 }

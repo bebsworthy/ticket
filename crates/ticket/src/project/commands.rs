@@ -30,6 +30,8 @@ use crate::store::Store;
 
 /// `ticket init <shortcode> [--path] [--task-dir] [--force-register]` —
 /// environment wrapper (home, CWD, default registry) around [`init_with`].
+/// On success it also runs the TCK-0012 skill hint (see
+/// [`with_skill_hint`]).
 pub fn cmd_init(
     shortcode: &str,
     path: Option<&str>,
@@ -47,6 +49,26 @@ pub fn cmd_init(
         &cwd,
         &mut registry,
     )
+    .map(|out| with_skill_hint(out, path, &home, &cwd))
+}
+
+/// TCK-0012: after a successful init, when no instruction block exists at
+/// the project root, append the spec hint
+/// `hint: agent skill not installed — run \`ticket skill install\`` to
+/// stderr. The exit code stays **0** — the coherent low-noise reading
+/// (journal pointers): the hint is advice, not an error, so it rides the
+/// [`Output::hints`] channel (stderr in both modes, no exit-code effect),
+/// NOT the TCK-0011 warnings channel (which forces exit 2). Wired into
+/// `init` only; wider wiring would be noise on every command.
+fn with_skill_hint(out: Output, path: Option<&str>, home: &Path, cwd: &Path) -> Output {
+    // Post-success the path resolved once already; a resolution failure
+    // here can only be an environment race — never fail the init over a hint.
+    match resolve_project_path(path, home, cwd) {
+        Ok(root) if !crate::skill::skill_installed(&root) => {
+            out.with_hint("agent skill not installed — run `ticket skill install`")
+        }
+        _ => out,
+    }
 }
 
 /// Home + CWD pair (shared by the environment wrappers).

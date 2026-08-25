@@ -268,18 +268,28 @@ pub enum ThemeCommand {
     },
 }
 
-/// `ticket skill …` subcommands (SPEC §6).
+/// `ticket skill …` subcommands (SPEC §6; TCK-0012).
 #[derive(Debug, Subcommand)]
 pub enum SkillCommand {
-    /// Install the skill and usage instructions (idempotent, local only)
+    /// Install the skill and usage instructions (idempotent, local only).
+    /// Prompts only on a TTY and only for missing decisions; non-TTY runs
+    /// use detection defaults and print the choices they made.
     Install {
-        /// Target agent
+        /// Target agent (default: detected — .claude/ → claude, .cursor/ →
+        /// cursor, else zcode)
         #[arg(long, value_name = "zcode|claude|cursor|all")]
         agent: Option<String>,
-        /// Where to append usage instructions
+        /// Where to append the usage block (default: the agent's pairing —
+        /// zcode/cursor → AGENTS.md, claude → CLAUDE.md, all → both)
         #[arg(long, value_name = "agents|claude|both|none")]
         instructions: Option<String>,
+        /// Accept all defaults; never prompt (non-interactive runs)
+        #[arg(long)]
+        yes: bool,
     },
+    /// Remove the managed usage block from AGENTS.md / CLAUDE.md (skill
+    /// files are left in place; the report lists them)
+    Uninstall,
 }
 
 /// Stage one of `ticket task …`: the named `new` subcommand plus the
@@ -584,6 +594,39 @@ pub fn try_parse_task_target(tokens: &[String]) -> Result<TaskTarget, clap::Erro
     let argv = std::iter::once("ticket task".to_string()).chain(tokens.iter().cloned());
     let matches = cmd.try_get_matches_from(argv)?;
     TaskTarget::from_arg_matches(&matches)
+}
+
+/// Every command path in the live CLI tree, in-process from the built clap
+/// tree (nothing shells out): `"ticket"`, then every subcommand node spelled
+/// from the root, with the two-stage `task <ID> …` surface inserted under
+/// `"ticket task <ID>"` (the external capture keeps no named children at
+/// stage one; stage two owns them). The TCK-0012 sync test pins the embedded
+/// SKILL.md's command list against this — the clap tree is the single
+/// source, the test enforces the sync.
+pub fn live_command_paths() -> Vec<String> {
+    let mut out = vec!["ticket".to_string()];
+    walk_subcommands(&Cli::command(), "ticket", &mut out);
+    out
+}
+
+/// Recurse one level of `cmd`'s subcommands under `prefix`.
+fn walk_subcommands(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+    for sub in cmd.get_subcommands() {
+        let path = format!("{} {}", prefix, sub.get_name());
+        out.push(path.clone());
+        walk_subcommands(sub, &path, out);
+    }
+    // The `task` command's second half is invisible to `get_subcommands()`
+    // (clap keeps the external capture out of the named tree — probed in
+    // TCK-0012): the `<ID>` + per-ticket commands live in the stage-two
+    // [`TaskTarget`] parser, so splice them in here. This mirrors dispatch:
+    // `ticket task <ID> update` reaches the same tree via
+    // [`parse_task_target`].
+    if prefix == "ticket task" {
+        let path = "ticket task <ID>".to_string();
+        out.push(path.clone());
+        walk_subcommands(&TaskTarget::command(), &path, out);
+    }
 }
 
 /// Install the tracing subscriber: logs to stderr, silent unless `RUST_LOG`

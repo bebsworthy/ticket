@@ -74,9 +74,9 @@ impl TicketError {
     }
 
     /// Mark this error "needs attention" (SPEC §8): the process exits **2**
-    /// so agents distinguish "a human must act" (set a TTY, install the
-    /// skill, resolve a sync conflict) from ordinary operational errors.
-    /// The JSON envelope still carries the error's own `kind` code.
+    /// so agents distinguish "a human must act" (set a TTY, resolve a sync
+    /// conflict) from ordinary operational errors. The JSON envelope still
+    /// carries the error's own `kind` code.
     pub fn needs_attention(mut self) -> Self {
         self.exit_code_override = Some(2);
         self
@@ -97,11 +97,13 @@ impl TicketError {
     ///
     /// Exit-code contract: `0` success (never an error) · `1` operational
     /// error — every `TicketError` kind maps here by default · `2` "needs
-    /// attention" (mirror drift, skill-not-installed, unresolved sync
-    /// conflicts — SPEC §5.2.1/§8). The first 2-raising path landed with
-    /// TCK-0004: `task <ID> edit` outside a TTY (via
-    /// [`TicketError::needs_attention`]); drift follows in TCK-0011,
-    /// skill-not-installed in TCK-0012, sync conflicts in TCK-0018.
+    /// attention" (mirror drift, unresolved sync conflicts — SPEC §5.2.1/§8).
+    /// The first 2-raising path landed with TCK-0004: `task <ID> edit`
+    /// outside a TTY (via [`TicketError::needs_attention`]); drift follows
+    /// in TCK-0011, sync conflicts in TCK-0018. A missing agent skill is
+    /// deliberately NOT an exit-2 path: TCK-0012 ships it as a stderr hint
+    /// on `ticket init` (exit 0, carried by the `Output::hints` channel —
+    /// stderr-only, never in the JSON envelope, exit-neutral).
     ///
     /// NOTE: clap itself already exits **2** on unknown commands/flags and
     /// argument-parse errors. That overloads the "needs attention" code; it

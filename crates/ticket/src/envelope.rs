@@ -49,6 +49,12 @@ pub struct Output {
     /// attention (the `ticket sync` audit: counts in `data`, no warning
     /// lines — the audit output *is* the list).
     pub attention: bool,
+    /// Advisory hint lines (TCK-0012): printed to **stderr** in both modes
+    /// (`hint: …`), never merged into the JSON payload, never affecting the
+    /// exit code — unlike [`Output::warnings`], a hint is advice, not an
+    /// attention demand. First user: `ticket init` pointing at
+    /// `ticket skill install` when no instruction block exists.
+    pub hints: Vec<String>,
 }
 
 impl Output {
@@ -60,6 +66,7 @@ impl Output {
             raw: false,
             warnings: Vec::new(),
             attention: false,
+            hints: Vec::new(),
         }
     }
 
@@ -72,6 +79,7 @@ impl Output {
             raw: true,
             warnings: Vec::new(),
             attention: false,
+            hints: Vec::new(),
         }
     }
 
@@ -86,6 +94,13 @@ impl Output {
     /// report body carries the detail — `ticket sync`).
     pub fn needs_attention(mut self) -> Self {
         self.attention = true;
+        self
+    }
+
+    /// Attach an advisory hint line (stderr in both modes, exit code
+    /// untouched — see the [`Output::hints`] field docs).
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hints.push(hint.into());
         self
     }
 
@@ -162,6 +177,15 @@ pub fn emit(out: &Output, json: bool) {
             let _ = writeln!(lock, "warning: {warning}");
             let _ = lock.flush();
         }
+    }
+    // Hints (TCK-0012) are stderr-only advice in BOTH modes — they never
+    // touch the JSON payload (stdout stays parseable) and never the exit
+    // code (that is what separates them from warnings).
+    for hint in &out.hints {
+        let stderr = std::io::stderr();
+        let mut lock = stderr.lock();
+        let _ = writeln!(lock, "hint: {hint}");
+        let _ = lock.flush();
     }
     let data = if json && !out.warnings.is_empty() {
         merge_warnings(&out.data, &out.warnings)

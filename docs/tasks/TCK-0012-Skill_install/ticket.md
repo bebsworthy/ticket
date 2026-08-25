@@ -1,12 +1,12 @@
 ---
 id: TCK-0012
 title: Skill install (local)
-status: todo
+status: done
 theme: agent-integration
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-25T00:42:15Z
+closed: 2026-08-25T00:42:15Z
 blocks: []
 related: []
 ---

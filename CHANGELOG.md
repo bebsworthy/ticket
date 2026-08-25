@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0012 — Skill install (local).** `ticket skill install` / `uninstall`:
+  agent-facing SKILL.md embedded in the binary and installed for zcode
+  (`~/.agents/skills/`), claude (`.claude/skills/`), or cursor (`.cursor/skills/`);
+  spec-verbatim delimited usage block managed inside `AGENTS.md`/`CLAUDE.md`
+  (idempotent, byte-preserving outside the block); TTY-gated prompts with `--yes`,
+  non-TTY heuristic defaults, `--json` report; `ticket init` hints when the skill
+  is absent; sync test keeps SKILL.md's command list honest against the CLI.
+  356 tests total. **M1 complete.**
 - **TCK-0011 — Drift detection and sync audit (warn-only).** Hand-edited mirror
   files are never overwritten: every mutation compares on-disk hashes against
   `mirror_state`, skips drifted files with a spec-exact warning, commits the DB
