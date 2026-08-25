@@ -1,0 +1,5 @@
+shortcode = "TCK"
+name = "ticket"
+task_dir = "docs/tasks"
+version = 2
+created_at = "2026-08-25T13:42:35Z"

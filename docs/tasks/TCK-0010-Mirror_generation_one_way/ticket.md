@@ -1,12 +1,13 @@
 ---
 id: TCK-0010
-title: Mirror generation (one-way)
+title: 'Mirror generation (one-way)'
 status: done
 theme: mirror-sync
 release: 1
 created: 2026-08-24T18:00:00Z
 modified: 2026-08-24T23:37:10Z
 closed: 2026-08-24T23:37:10Z
+revision: 4eb914e2ad766d29
 blocks: [TCK-0011, TCK-0017]
 related: [TCK-0017]
 ---
