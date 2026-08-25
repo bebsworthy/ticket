@@ -242,3 +242,23 @@ SKILL.md/README/CHANGELOG/SPEC alignment, CONVENTIONS curation, M3 brief
 adjustments) are in the tree with the suite green at 562/0. M3
 (TCK-0019..0028) is unblocked; the one M3-kickoff product call (SPA
 framework) already has its decision vehicle in the TCK-0022 ADR.
+
+## Outcome — PASS (2026-08-25T16:00:00Z)
+
+- M2 releasable; M3 (TCK-0019..0028) unblocked. Commit a97faf1
+  (hardening + docs; 562/0 gates).
+- Hardening: `imported:` note now reports drifted comments uniformly with
+  the frozen content summary (was dropping `, K drifted`).
+- Docs brought current in-gate: SKILL.md mirror/conflict loop (live flow),
+  README M2 status + workflow, CHANGELOG M2-complete heading, SPEC header
+  0.3.3, CONVENTIONS M2 curation (+ foreign-tool fixture shape for
+  both-sides conflicts).
+- M3 brief adjustments recorded (0019 API rides *_with cores + SPA checks
+  join §10 gates + node check at P0; 0020 parity harness + 409
+  details.commands = 0018 strings; 0021 data_version dedicated read
+  connection; 0022 ADR owns React-vs-Svelte + UTF-16 surrogate anchor
+  mapping; 0023 rust-embed + verbatim conflict rendering + sanitization;
+  0024-0028 shared-cores closed_at, canonical round-trips, anchor
+  cross-check vs TCK-0013, TCK-0015 guard set as truth, slug parity +
+  delete-guard 409). No dependency-order issues. No QUESTIONS.md additions.
+- STATE: G2 done → current TCK-0019/P0.

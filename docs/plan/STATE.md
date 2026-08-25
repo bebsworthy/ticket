@@ -1,11 +1,11 @@
 # Autonomous Execution State
 
-updated: 2026-08-25T15:25:00Z
-current: GATE-2
+updated: 2026-08-25T16:00:00Z
+current: TCK-0019
 phase: P0
 attempts: {implement: 0, fix: 0}
 cutover: done (post-TCK-0017 chore commit, 2026-08-25; 31/31 adopted, links 38/38, second sync clean)
-gates: {G1: done, G2: pending, G3: pending, G4: pending}
+gates: {G1: done, G2: done, G3: pending, G4: pending}
 blocked: none
 
 ## History
@@ -32,6 +32,8 @@ blocked: none
 | TCK-0016 | PASS (journal Runs 2+4; 492/0 tests, gates clean; v1→v2 migration+backfill walk, mutation matrix, tokenizer/composition/cap probes) | 1 (column-filter composition blocker + bare-NOT + quadratic OR → fallback rule, NOT translation, measured 32-term cap) | feat(TCK-0016) | search live: FTS5 schema v2 (backfilled), app-side in-tx reindex on every write, bm25 title-boost, «» snippets, sync --reindex hammer; forward: import/keep-db must reindex adopted rows (TCK-0017/0018) |
 | TCK-0017 | PASS (journal Run 2; 534/0 tests, gates+MSRV clean; mini-cutover simulation 8/8 adopted, import/conflict matrix, zero silent overwrites) | 0 (continuation fixed interrupted dispatch's joint-edit permanent-conflict bug pre-verification) | feat(TCK-0017) | auto-import live: strict parsers, drift→import/conflict replaces warn-only skip, no-row ADOPTION (cutover path), notes channel, control-char title rejection at all write boundaries, serde_yaml → runtime dep; runbook: links re-created post-cutover (adoption discards blocks/related) |
 | TCK-0018 | PASS (journal Run 2; 561/0 tests, gates+MSRV clean; three-way matrix × both resolutions, 7 safety invariants, pty picker f/d/s, poison-hook order proof) | 0 | feat(TCK-0018) | conflict resolution live: --keep-file/--keep-db with path forms + globs, lost+found archive-before-overwrite, TTY picker (similar diff, less -R), full sync flow 0/2/1, stale informational; deps dialoguer+similar; M2 COMPLETE → GATE-2 |
+| CUTOVER | done (journal TCK-0017 §Cutover; 31/31 adopted zero conflicts, 38/38 links via CLI, canonicalization diff committed, second sync clean) | — | chore(cutover) | plan §8 executed post-TCK-0017; docs/tasks is generated output from here on; status moves via CLI only |
+| GATE-2 | PASS (journal Run 1; E2E M2 lifecycle on built binary, dogfood read-only audit clean, docs sweep, §10 checklist; 562/0 after in-gate hardening) | — | chore(GATE-2) | M2 releasable; hardening: imported-note drift uniformity; SKILL/README/CHANGELOG/SPEC-header/CONVENTIONS brought current; M3 brief adjustments recorded in journal |
 
 ## Deviations
 
