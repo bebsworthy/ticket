@@ -39,6 +39,17 @@ describe("request: envelope unwrapping", () => {
     expect(init.body).toBe(JSON.stringify({ title: "x" }));
   });
 
+  it("a STRING body is already wire JSON — sent verbatim (taskUpdate's stdin shape)", async () => {
+    fetchMock.mockResolvedValue(ok({}));
+    const patch = JSON.stringify({ status: "doing" });
+    await request("PATCH", "/api/tasks/TCK-0001", patch);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    // NOT double-encoded: the server parses the body as the merge-patch
+    // object itself (crates/ticket tests/api.rs pins this shape).
+    expect(init.body).toBe(patch);
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+  });
+
   it("injects X-Ticket-Project from the active project context", async () => {
     setActiveProject("TCK");
     fetchMock.mockResolvedValue(ok({}));

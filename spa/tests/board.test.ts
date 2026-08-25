@@ -1,0 +1,418 @@
+// The interactive board (TCK-0024) over jsdom: badges from per-card
+// `task show` fetches, the closed-group collapse + localStorage toggle,
+// the kebab menu's keyboard move path, the optimistic move machine
+// (persist / 422 rollback + toast / 409 conflict commands), and the
+// filter row's URL sync. Pointer DnD itself is e2e-only (real hit
+// testing); here the menu exercises the same moveTicket core.
+
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Board from "../src/routes/Board.svelte";
+import { resetQueries } from "../src/state/queries.svelte.ts";
+import { setActiveProject } from "../src/api/project.ts";
+import type { Ticket } from "../src/api/types.ts";
+import { jsonResponse, mountInto, ok } from "./helpers.ts";
+
+// --- the mocked world ---------------------------------------------------------------
+
+function row(id: string, status: string, title: string, theme: string | null, release: number | null): Ticket {
+  return {
+    id,
+    num: Number(id.split("-")[1]),
+    title,
+    status,
+    theme,
+    release,
+    created_at: "2026-08-24T18:00:00Z",
+    modified_at: "2026-08-24T18:00:00Z",
+    closed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : null,
+    desc_hash: "d",
+    spec_hash: "s",
+    revision: "r1",
+    description: "",
+    spec: "",
+    deleted_at: null,
+  };
+}
+
+const OPEN = [
+  row("TCK-0001", "todo", "Foundation", null, 3),
+  row("TCK-0002", "todo", "Smurf village", "web-ui", null),
+  row("TCK-0003", "doing", "Serve loop", "web-ui", 3),
+];
+const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005", "canceled", "Skill docs", null, 2)];
+
+/** Per-ticket badge facts (open questions + blocked_by). */
+const BADGES: Record<string, { open_questions: number; blocked_by: string[] }> = {
+  "TCK-0001": { open_questions: 2, blocked_by: [] },
+  "TCK-0002": { open_questions: 0, blocked_by: ["TCK-0003"] },
+  "TCK-0003": { open_questions: 0, blocked_by: [] },
+  "TCK-0004": { open_questions: 0, blocked_by: [] },
+  "TCK-0005": { open_questions: 0, blocked_by: [] },
+};
+
+const SEEDED_409 = {
+  ok: true,
+  data: {
+    ticket: row("TCK-0001", "done", "Foundation", null, 3),
+    changed: { status: "todo -> done" },
+    conflicts: [
+      {
+        path: "/tmp/hermetic-x/docs/tasks/TCK-0001-Foundation/spec.md",
+        file_hash: "9b2f",
+        db_rev: "5a1c",
+        reason: "both sides changed since the last sync point",
+        commands: {
+          keep_file: "ticket sync --keep-file /tmp/hermetic-x/docs/tasks/TCK-0001-Foundation/spec.md",
+          keep_db: "ticket sync --keep-db  TCK-0001:spec.md", // two spaces — byte-pinned
+        },
+      },
+    ],
+    counts: { conflicts: 1, missing: 0, extra: 0, clean: 3 },
+  },
+};
+
+let patchMode: "ok" | "invalid" | "conflict" = "ok";
+const patches: Array<{ id: string; body: string }> = [];
+const listCalls: string[] = [];
+// Force the list responses into a truncated window ({total, shown} rows
+// kept) — the >50/group shape the truncation hints render for.
+let listWindow: { total: number; shown: number } | null = null;
+
+function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://spa.local");
+  const path = url.pathname;
+  if (path === "/api/events") {
+    return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));
+  }
+  if (path === "/api/themes") {
+    return Promise.resolve(
+      ok([
+        { slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 2 },
+        { slug: "storage", name: "Storage", description: null, color: null, tickets: 1 },
+      ]),
+    );
+  }
+  if (path === "/api/tasks" && (init?.method ?? "GET") === "GET") {
+    listCalls.push(url.search);
+    const group = url.searchParams.getAll("status")[0];
+    const q = url.searchParams.get("q");
+    const source = [...OPEN, ...CLOSED].filter(
+      (ticket) =>
+        (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
+    );
+    const rows = q
+      ? source.filter((ticket) => !q || ticket.title.toLowerCase().includes(q.toLowerCase()))
+      : source;
+    if (listWindow) {
+      const shown = Math.min(listWindow.shown, rows.length);
+      return Promise.resolve(
+        ok({ rows: rows.slice(0, shown), total: listWindow.total, shown, truncated: true, limit: 50 }),
+      );
+    }
+    return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length, truncated: false, limit: 50 }));
+  }
+  const patchMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
+  if (patchMatch && init?.method === "PATCH") {
+    const id = patchMatch[1] as string;
+    const body = String(init.body);
+    patches.push({ id, body });
+    if (patchMode === "invalid") {
+      return Promise.resolve(
+        jsonResponse(
+          { ok: false, error: { code: "invalid", message: "invalid status \"later\": must be one of idea|backlog|todo|doing|done|canceled", details: null } },
+          422,
+        ),
+      );
+    }
+    if (patchMode === "conflict") {
+      return Promise.resolve(jsonResponse(SEEDED_409, 409));
+    }
+    const status = (JSON.parse(body) as { status: string }).status;
+    const moved = [...OPEN, ...CLOSED].find((ticket) => ticket.id === id);
+    const ticket = moved ? { ...moved, status } : null;
+    return Promise.resolve(ok({ ticket, changed: { status } }));
+  }
+  const showMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
+  if (showMatch) {
+    const id = showMatch[1] as string;
+    const ticket = [...OPEN, ...CLOSED].find((row_) => row_.id === id);
+    const badge = BADGES[id] ?? { open_questions: 0, blocked_by: [] };
+    return Promise.resolve(
+      ok({
+        ticket,
+        links: {
+          id,
+          blocks: [],
+          blocked_by: badge.blocked_by.map((other) => ({ id: other, title: other })),
+          related: [],
+        },
+        open_comments: 0,
+        open_questions: badge.open_questions,
+        open_question_ids: [],
+        open_comment_ids: [],
+        comments: [],
+        deleted: false,
+      }),
+    );
+  }
+  return Promise.resolve(ok({ unexpected: path }));
+}
+
+// --- harness -------------------------------------------------------------------------
+
+let cleanup: (() => void) | null = null;
+
+function mountBoard(code = "TCK"): HTMLElement {
+  const harness = mountInto(Board, { code });
+  cleanup = harness.destroy;
+  return harness.target;
+}
+
+/** Flush + poll until `probe` returns a truthy value (throws to retry). */
+async function settled<T>(probe: () => T): Promise<T> {
+  return vi.waitFor(
+    () => {
+      flushSync();
+      const value = probe();
+      if (!value) throw new Error("not ready");
+      return value;
+    },
+    { timeout: 2000 },
+  );
+}
+
+async function cardIn(target: HTMLElement, id: string): Promise<Element> {
+  return settled(() => target.querySelector(`[data-testid="ticket-card"][data-id="${id}"]`) as Element);
+}
+
+function columnOf(target: HTMLElement, id: string): string | null {
+  return target.querySelector(`[data-testid="ticket-card"][data-id="${id}"]`)?.closest("[data-status]")
+    ?.getAttribute("data-status") ?? null;
+}
+
+/** Poll until the assertion holds (absence waits and friends). */
+async function until(predicate: () => void): Promise<void> {
+  await vi.waitFor(
+    () => {
+      flushSync();
+      predicate();
+    },
+    { timeout: 2000 },
+  );
+}
+
+/** Open the card's kebab menu and click through to a Move-to status. */
+async function menuMove(target: HTMLElement, id: string, status: string): Promise<void> {
+  const card = await cardIn(target, id);
+  (card.querySelector('[data-testid="card-menu-button"]') as HTMLElement).click();
+  await settled(() => target.querySelector('[data-testid="card-menu"]'));
+  (target.querySelector('[data-testid="card-menu-move"]') as HTMLElement).click();
+  await settled(() => target.querySelector('[data-testid="card-menu-status"]'));
+  const item = [...target.querySelectorAll('[data-testid="card-menu-status"]')].find(
+    (button) => button.getAttribute("data-status") === status,
+  ) as HTMLElement;
+  item.click();
+}
+
+beforeEach(() => {
+  patchMode = "ok";
+  patches.length = 0;
+  listCalls.length = 0;
+  listWindow = null;
+  localStorage.clear();
+  history.replaceState(null, "", "/TCK");
+  resetQueries();
+  setActiveProject("TCK");
+  vi.stubGlobal("fetch", vi.fn(apiFetch));
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.unstubAllGlobals();
+});
+
+// --- the board ------------------------------------------------------------------------
+
+describe("Board (jsdom)", () => {
+  it("renders badges: open-question count and the blocked indicator", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const questions = target.querySelector('[data-id="TCK-0001"] [data-testid="open-questions-badge"]');
+    expect(questions?.textContent).toContain("2Q");
+    const blocked = target.querySelector('[data-id="TCK-0002"] [data-testid="blocked-indicator"]');
+    expect(blocked?.textContent).toContain("blocked");
+    expect(target.querySelector('[data-id="TCK-0002"] [data-testid="open-questions-badge"]')).toBeNull();
+    expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
+  });
+
+  it("closed group: collapsed by default, toggle persists in localStorage across remounts", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    expect(target.querySelector('[data-testid="closed-toggle"]')?.textContent).toContain("closed (2)");
+    expect(target.querySelectorAll('[data-status="done"], [data-status="canceled"]')).toHaveLength(0);
+
+    (target.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
+    await settled(() => target.querySelector('[data-status="done"]'));
+    expect(localStorage.getItem("ticket.spa.board.TCK.closedExpanded")).toBe("1");
+
+    // A fresh mount (reload) remembers the toggle.
+    cleanup?.();
+    cleanup = null;
+    const second = mountBoard();
+    await settled(() => second.querySelector('[data-status="canceled"]'));
+    (second.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
+    await until(() => {
+      expect(second.querySelector('[data-status="done"]')).toBeNull();
+    });
+    expect(localStorage.getItem("ticket.spa.board.TCK.closedExpanded")).toBe("0");
+  });
+
+  it("kebab menu move: PATCH {status}, optimistic jump, authoritative merge", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await menuMove(target, "TCK-0001", "doing");
+    await settled(() => (columnOf(target, "TCK-0001") === "doing" ? "moved" : null));
+    expect(patches).toEqual([
+      { id: "TCK-0001", body: JSON.stringify({ status: "doing" }) },
+    ]);
+    // A move to the card's CURRENT status is a no-op: the menu item is
+    // disabled and the machine refuses the redundant PATCH.
+    await menuMove(target, "TCK-0001", "doing").catch(() => undefined);
+    expect(patches).toHaveLength(1);
+  });
+
+  it("menu keyboard path: arrows move focus, Escape closes", async () => {
+    const target = mountBoard();
+    const card = await cardIn(target, "TCK-0001");
+    const kebab = card.querySelector('[data-testid="card-menu-button"]') as HTMLElement;
+    kebab.focus();
+    kebab.click();
+    const menu = (await settled(() => target.querySelector('[data-testid="card-menu"]'))) as HTMLElement;
+    const items = [...menu.querySelectorAll("[data-menu-item]")] as HTMLElement[];
+    expect(document.activeElement).toBe(items[0]);
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(items[1]);
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(document.activeElement).toBe(items[0]);
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await until(() => {
+      expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
+    });
+    expect(document.activeElement).toBe(kebab); // focus restored
+    expect(patches).toEqual([]); // Escape moved nothing
+  });
+
+  it("menu page flip keeps focus inside the menu — arrows stay live on page 2", async () => {
+    const target = mountBoard();
+    const card = await cardIn(target, "TCK-0001");
+    const kebab = card.querySelector('[data-testid="card-menu-button"]') as HTMLElement;
+    kebab.click();
+    const menu = (await settled(() => target.querySelector('[data-testid="card-menu"]'))) as HTMLElement;
+    await settled(() => (document.activeElement === target.querySelector('[data-testid="card-menu-move"]') ? menu : null));
+
+    // Flip to the Move-to page: focus must follow the flip (the focused
+    // button unmounted) — not drop to <body>, killing the menu keys.
+    (target.querySelector('[data-testid="card-menu-move"]') as HTMLElement).click();
+    await settled(() => target.querySelector('[data-testid="card-menu-back"]'));
+    await settled(() => (menu.contains(document.activeElement) ? document.activeElement : null));
+    expect(document.activeElement).toBe(target.querySelector('[data-testid="card-menu-back"]'));
+
+    // The menu's own keydown handler still works on page 2: arrows cycle
+    // (todo is disabled as the current status, so idea follows back)…
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement?.getAttribute("data-status")).toBe("idea");
+    // …and Escape closes with focus restored to the kebab.
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await until(() => {
+      expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
+    });
+    expect(document.activeElement).toBe(kebab);
+    expect(patches).toEqual([]); // navigation only — nothing moved
+  });
+
+  it("truncated group lists render a shown/total hint; untruncated render none", async () => {
+    listWindow = { total: 58, shown: 2 };
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const hint = (await settled(() => target.querySelector('[data-testid="open-truncation"]'))) as HTMLElement;
+    expect(hint.textContent).toContain("showing 2 of 58");
+    expect(hint.textContent).toContain("narrow the filters");
+    expect(target.querySelector('[data-testid="closed-truncation"]')?.textContent).toContain("showing 2 of 58");
+
+    // Without truncation ({truncated:false} responses) no hint anywhere.
+    listWindow = null;
+    cleanup?.();
+    cleanup = null;
+    resetQueries();
+    const second = mountBoard();
+    await cardIn(second, "TCK-0001");
+    expect(second.querySelector('[data-testid="open-truncation"]')).toBeNull();
+    expect(second.querySelector('[data-testid="closed-truncation"]')).toBeNull();
+  });
+
+  it("failed PATCH (422): revert + toast with the ApiError message", async () => {
+    patchMode = "invalid";
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await menuMove(target, "TCK-0001", "doing");
+    await settled(() => (columnOf(target, "TCK-0001") === "todo" ? "reverted" : null));
+    const toast = target.querySelector('[data-testid="board-toast"]');
+    expect(toast?.textContent).toContain("invalid status");
+  });
+
+  it("409 (ok:true): the move committed with conflicts -> ConflictCommands verbatim", async () => {
+    patchMode = "conflict";
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await menuMove(target, "TCK-0001", "done");
+    const box = (await settled(() => target.querySelector('[data-testid="board-conflict"]'))) as HTMLElement;
+    const lines = [...box.querySelectorAll('[data-testid="conflict-command"]')].map((el) => el.textContent);
+    expect(lines).toEqual([
+      "ticket sync --keep-file /tmp/hermetic-x/docs/tasks/TCK-0001-Foundation/spec.md",
+      "ticket sync --keep-db  TCK-0001:spec.md",
+    ]);
+    // The lists refetched for the server's truth (open + closed).
+    expect(listCalls.filter((search) => search.includes("status=open")).length).toBeGreaterThan(1);
+  });
+
+  it("text filter: 2 chars filters client-side; 3 chars goes server-side with q=", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const listFetchesBefore = listCalls.length;
+
+    const input = target.querySelector('[data-testid="filter-text"]') as HTMLInputElement;
+    input.value = "sm";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settled(() => target.querySelector('[data-id="TCK-0002"]'));
+    await until(() => {
+      expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull(); // client substring
+    });
+    expect(listCalls.length).toBe(listFetchesBefore); // no new fetch: same cache key
+
+    input.value = "smu";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settled(() => target.querySelector('[data-id="TCK-0002"]'));
+    await until(() => {
+      expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull();
+    });
+    expect(listCalls.some((search) => search.includes("q=smu"))).toBe(true);
+
+    // URL carries the shareable state.
+    expect(location.search).toBe("?q=smu");
+  });
+
+  it("theme/release filters ride both group fetches and the URL", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const theme = target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement;
+    theme.value = "web-ui";
+    theme.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => {
+      expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull(); // theme filter applied
+    });
+    expect(listCalls.some((search) => search.includes("theme=web-ui"))).toBe(true);
+    expect(location.search).toBe("?theme=web-ui");
+  });
+});

@@ -53,6 +53,14 @@ const TASKS = {
   limit: 50,
 };
 
+const CLOSED = {
+  rows: [ticket("TCK-0005", "Registry", "done"), ticket("TCK-0006", "Skill docs", "canceled")],
+  total: 2,
+  shown: 2,
+  truncated: false,
+  limit: 50,
+};
+
 function ticket(id: string, title: string, status: string) {
   return {
     id,
@@ -86,7 +94,8 @@ const DETAIL_MARKDOWN = [
 let healthFails = false;
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const path = new URL(String(input), "http://spa.local").pathname;
+  const url = new URL(String(input), "http://spa.local");
+  const path = url.pathname;
   const respond = (body: unknown, status = 200) =>
     Promise.resolve(status === 409 ? jsonResponse(body, 409) : ok(body));
   if (path === "/api/events") return Promise.resolve(sseStream());
@@ -111,7 +120,11 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null },
     ]);
   }
-  if (path === "/api/tasks") return respond(TASKS);
+  if (path === "/api/tasks") {
+    // The board (TCK-0024) fetches both status groups explicitly.
+    const group = url.searchParams.getAll("status")[0];
+    return respond(group === "closed" ? CLOSED : TASKS);
+  }
   if (path === "/api/tasks/TCK-0001") {
     return respond({
       ticket: TASKS.rows[0],
@@ -225,14 +238,25 @@ describe("App route smoke (jsdom)", () => {
     await goto("/TCK");
     const target = mountApp();
     await waitForNode('[data-testid="ticket-card"]');
+    // All four open columns always render (counts included)…
     const columns = [...target.querySelectorAll('[data-testid="board-column"]')];
     const statuses = columns.map((c) => c.getAttribute("data-status"));
-    expect(statuses).toEqual(["todo", "doing", "other"]);
+    expect(statuses).toEqual(["idea", "backlog", "todo", "doing", "other"]);
     const todo = columns.find((c) => c.getAttribute("data-status") === "todo");
     expect(todo?.querySelectorAll('[data-testid="ticket-card"]')).toHaveLength(2);
     const other = columns.find((c) => c.getAttribute("data-status") === "other");
-    expect(other?.querySelector('[data-status="waiting-for-human"]')).toBeTruthy();
-    expect(target.querySelector('[data-testid="status-badge"]')?.textContent).toContain("todo");
+    expect(other?.querySelector('[data-testid="ticket-card"][data-id="TCK-0004"]')).toBeTruthy();
+    // …the theme chip reaches the card (the fixture themes only "doing");
+    // the column carries the status.
+    const doing = columns.find((c) => c.getAttribute("data-status") === "doing");
+    expect(doing?.querySelector('[data-testid="ticket-card"] [data-testid="theme-chip"]')).toBeTruthy();
+    // The Closed group is collapsed by default with its counts.
+    const toggle = target.querySelector('[data-testid="closed-toggle"]');
+    expect(toggle?.textContent).toContain("closed (2)");
+    expect(target.querySelectorAll('[data-status="done"]')).toHaveLength(0);
+    toggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await waitForNode('[data-status="done"]');
+    expect(target.querySelector('[data-status="canceled"]')).toBeTruthy();
   });
 
   it("the switcher lists the registry projects with the route's code selected", async () => {

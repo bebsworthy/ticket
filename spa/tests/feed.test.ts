@@ -194,6 +194,59 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("question -> the ticket family AND its board badge (open-question count)", async () => {
+    const show = probe("/api/tasks/TCK-0001");
+    const badge = probe("/api/badges/TCK-0001");
+    const otherBadge = probe("/api/badges/TCK-0002");
+    const board = probe("/api/tasks");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("question", { type: "question", kind: "answer", ticket: "TCK-0001" }, 2),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(show.calls()).toBe(2);
+    expect(badge.calls()).toBe(2);
+    expect(otherBadge.calls()).toBe(1); // only THAT ticket's badge
+    expect(board.calls()).toBe(1); // counts ride badges, not the lists
+    feed.stop();
+  });
+
+  it("link -> the ticket family + badge (blocked indicators) + the board list", async () => {
+    const show = probe("/api/tasks/TCK-0001");
+    const badge = probe("/api/badges/TCK-0001");
+    const board = probe("/api/tasks");
+    const themes = probe("/api/themes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("link", { type: "link", kind: "add", ticket: "TCK-0001" }, 3),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    // Three show fetches: the exact `/api/tasks/TCK-0001` edge AND the
+    // `/api/tasks` prefix edge both match that key (prefix bleed is the
+    // map's documented behavior); badges ride their own namespace.
+    expect(show.calls()).toBe(3);
+    expect(badge.calls()).toBe(2);
+    expect(board.calls()).toBe(2);
+    expect(themes.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("task -> the lists and families, but NOT the badge entries", async () => {
+    const badge = probe("/api/badges/TCK-0001");
+    const board = probe("/api/tasks");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "move", id: "TCK-0001" }, 4),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(board.calls()).toBe(2);
+    expect(badge.calls()).toBe(1); // a status move never changes a badge
+    feed.stop();
+  });
+
   it("theme -> the themes query", async () => {
     const themes = probe("/api/themes");
     const board = probe("/api/tasks");

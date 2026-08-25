@@ -17,7 +17,12 @@
 //   - links are forced target=_blank rel=noopener (spec),
 //   - link URLs are scheme-guarded (http/https/mailto or relative);
 //     anything else (javascript:, data:, …) renders as plain text, never
-//     as a clickable anchor.
+//     as a clickable anchor,
+//   - image `src` runs through the SAME scheme guard (TCK-0024 fold-in of
+//     the TCK-0023 LOW finding): an unsafe image URL renders nothing and
+//     logs a warning — images carry no mappable text (not even the alt),
+//     so there is no inert-text fallback that would keep the selection
+//     mapping whole.
 
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -141,10 +146,19 @@ export function renderDocument(rawMarkdown: string, dom: Document): RenderResult
           break;
         }
         case "image": {
-          const el = document.createElement("img");
-          el.alt = node.alt ?? "";
-          if (node.url) el.src = node.url;
-          parent.appendChild(el);
+          const url = node.url ?? "";
+          if (safeUrl(url)) {
+            const el = document.createElement("img");
+            el.alt = node.alt ?? "";
+            el.src = url;
+            parent.appendChild(el);
+          } else {
+            // Unsafe scheme on an image src: render nothing (an <img> with
+            // a javascript:/data: URL is a script-execution channel, and
+            // image alt text is NOT a tracked leaf — emitting it as text
+            // would break the selection mapping). Reported, never silent.
+            warnings.push(`unsafe image scheme skipped: ${url}`);
+          }
           break;
         }
         case "break": {

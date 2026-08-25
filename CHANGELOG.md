@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0024 — Kanban board.** The default view: four open columns (idea /
+  backlog / todo / doing) plus a collapsed-by-default Closed group with
+  counts (localStorage toggle), cards carrying theme chip, open-question
+  count, and blocked indicator. Pointer-based drag-and-drop (no library)
+  with optimistic status moves, rollback + toast on error, conflict-command
+  rendering on 409, and a fully keyboard-accessible Move-to menu;
+  `closed_at` handling stays entirely server-side. Live updates ride SSE
+  (two tabs + a CLI move converge in ~115 ms; server restart falls back to
+  the polling banner); filters (theme/release/text with server-`q` ≥3
+  chars) sync to the URL. Fixed two real latent SPA bugs surfaced by the
+  real-browser acceptance: detached `fetch` (SSE never connected outside
+  jsdom) and double-encoded string bodies (PATCH would 422). 649 Rust +
+  99 vitest + 10 Playwright tests.
 - **TCK-0023 — SPA foundation.** The web app skeleton on Svelte 5 (per the
   ADR pair decision): typed API client with envelope unwrapping and
   `ConflictError` carrying the byte-pinned resolve commands (rendered

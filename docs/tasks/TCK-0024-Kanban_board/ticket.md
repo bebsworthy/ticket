@@ -1,13 +1,13 @@
 ---
 id: TCK-0024
 title: Kanban board
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: 4b222ff66f4de35d
+modified: 2026-08-25T23:03:58Z
+closed: 2026-08-25T23:03:58Z
+revision: 1ebae1f78010f3b7
 blocks: []
 related: []
 ---

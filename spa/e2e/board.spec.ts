@@ -1,0 +1,245 @@
+// Board e2e (TCK-0024) — the MUTATING half of the Playwright split: the
+// repo's own dogfood project stays read-only (e2e/smoke.spec.ts), while
+// everything here runs against a SPAWNED `ticket serve` on a HERMETIC
+// temp project seeded via the CLI:
+//
+//   - a throwaway $HOME (the global registry lives under
+//     ~/.config/ticket — injected so nothing touches the real one),
+//   - `ticket init` + a fixture (mixed statuses, a blocked ticket,
+//     tickets with open questions),
+//   - the built debug binary serves the BUILT dist on a second port.
+//
+// Covers: pointer drag -> persisted status (reload keeps the column),
+// mocked-422 revert + toast, the keyboard menu move, badge rendering,
+// closed-group collapse + localStorage persistence, and the two-tab SSE
+// test (two real browser contexts; a CLI subprocess `move` flips a card
+// in both within the ~1s SSE budget).
+
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
+const repoRoot = resolve(here, "..", "..");
+const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
+const bin = join(repoRoot, "target", "debug", "ticket");
+const port = Number(process.env.TICKET_E2E_FIXTURE_PORT ?? 7887);
+const base = `http://127.0.0.1:${port}`;
+
+if (!existsSync(bin)) throw new Error("board e2e needs `cargo build` first");
+if (!existsSync(join(dist, "index.html"))) throw new Error("board e2e needs `npm run build` first");
+
+test.describe.configure({ mode: "serial" });
+
+test.describe("board (spawned server, hermetic temp project)", () => {
+  let home = "";
+  let project = "";
+  let server: ChildProcess;
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    return execFileSync(bin, args, {
+      cwd: project,
+      env: { ...process.env, HOME: home },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      ...(options.input !== undefined ? { input: options.input } : {}),
+    });
+  }
+
+  test.beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "ticket-board-e2e-home-"));
+    project = join(home, "proj");
+    mkdirSync(project, { recursive: true });
+    cli(["init", "BRD", "--path", project]);
+
+    // The fixture: mixed statuses, a seeded theme, a blocked ticket, open
+    // questions — the badge surface the acceptance names. (`init` seeds
+    // the nine default themes, web-ui included — no theme setup needed.)
+    cli(["task", "new", "Kanban foundation", "--status", "todo", "--theme", "web-ui", "--release", "3"]); // BRD-0001
+    cli(["task", "new", "Smurf herder", "--status", "idea"]); // BRD-0002
+    cli(["task", "new", "Serve loop hardening", "--status", "doing"]); // BRD-0003
+    cli(["task", "new", "Old registry cleanup", "--status", "done"]); // BRD-0004
+    cli(["task", "new", "Abandoned spike", "--status", "canceled"]); // BRD-0005
+    // BRD-0001 is blocked by BRD-0003; BRD-0002 carries TWO open questions.
+    cli(["task", "BRD-0001", "link", "add", "blocked-by", "BRD-0003"]);
+    cli(
+      ["task", "BRD-0002", "question", "add"],
+      {
+        input: [
+          JSON.stringify({ question: "Who smurfs the smurfs?", suggestions: [] }),
+          JSON.stringify({ question: "Where is the village?", suggestions: [] }),
+        ].join("\n"),
+      },
+    );
+
+    server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
+      cwd: project,
+      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Drain both pipes: a full buffer would wedge the server.
+    server.stdout?.on("data", () => undefined);
+    server.stderr?.on("data", () => undefined);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        const response = await fetch(`${base}/api/health`);
+        if (response.ok) break;
+      } catch {
+        // not up yet
+      }
+      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
+      await new Promise((resolve_) => setTimeout(resolve_, 200));
+    }
+  });
+
+  test.afterAll(async () => {
+    server?.kill("SIGTERM");
+    await new Promise((resolve_) => {
+      const timer = setTimeout(resolve_, 2000);
+      server?.once("exit", () => {
+        clearTimeout(timer);
+        resolve_(null);
+      });
+    });
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  test("badges render from the fixture: blocked indicator + 2Q", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const blockedCard = page.locator('[data-id="BRD-0001"]');
+    await expect(blockedCard).toBeVisible();
+    await expect(blockedCard.locator('[data-testid="blocked-indicator"]')).toBeVisible();
+    const questions = page.locator('[data-id="BRD-0002"] [data-testid="open-questions-badge"]');
+    await expect(questions).toHaveText("2Q");
+    // The unblocked, question-free card shows neither badge.
+    await expect(page.locator('[data-id="BRD-0003"] [data-testid="blocked-indicator"]')).toHaveCount(0);
+    await expect(page.locator('[data-id="BRD-0003"] [data-testid="open-questions-badge"]')).toHaveCount(0);
+  });
+
+  test("closed group: collapsed by default, expands, persists across reload", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const toggle = page.getByTestId("closed-toggle");
+    await expect(toggle).toHaveText(/closed \(2\)/);
+    await expect(page.locator('[data-status="done"]')).toHaveCount(0);
+    await toggle.click();
+    await expect(page.locator('[data-status="done"] [data-id="BRD-0004"]')).toBeVisible();
+    await expect(page.locator('[data-status="canceled"] [data-id="BRD-0005"]')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('[data-status="done"] [data-id="BRD-0004"]')).toBeVisible();
+    // Collapse again (leaves a clean state + proves the toggle round-trips).
+    await page.getByTestId("closed-toggle").click();
+    await expect(page.locator('[data-status="done"]')).toHaveCount(0);
+    await page.evaluate(() => localStorage.clear());
+  });
+
+  test("pointer drag moves the card; the status survives reload", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const card = page.locator('[data-id="BRD-0002"]');
+    const target = page.locator('[data-status="todo"]');
+    await expect(card).toBeVisible();
+    const from = await card.boundingBox();
+    const to = await target.boundingBox();
+    if (!from || !to) throw new Error("missing card or column box");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    // Steps matter: the DnD threshold is 5px and the ghost follows the
+    // pointer via elementFromPoint — one hop per frame like a real drag.
+    await page.mouse.move(to.x + to.width / 2, to.y + 24, { steps: 12 });
+    await page.mouse.up();
+
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator('[data-status="idea"] [data-id="BRD-0002"]')).toHaveCount(0);
+  });
+
+  test("a failed PATCH (mocked 422) reverts the card and toasts the message", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    await page.route("**/api/tasks/BRD-0003", (route) =>
+      route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: false,
+          error: {
+            code: "invalid",
+            message: 'invalid status "wat": must be one of idea|backlog|todo|doing|done|canceled',
+            details: null,
+          },
+        }),
+      }),
+    );
+    const card = page.locator('[data-id="BRD-0003"]');
+    const target = page.locator('[data-status="todo"]');
+    const from = await card.boundingBox();
+    const to = await target.boundingBox();
+    if (!from || !to) throw new Error("missing card or column box");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + 24, { steps: 12 });
+    await page.mouse.up();
+
+    // Reverted: the card never left `doing`.
+    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible();
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0003"]')).toHaveCount(0);
+    await expect(page.getByTestId("board-toast")).toContainText("invalid status");
+    await page.unroute("**/api/tasks/BRD-0003");
+  });
+
+  test("keyboard menu move (no pointer): Move to… sets the status", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const menu = page.locator('[data-id="BRD-0001"] [data-testid="card-menu-button"]');
+    await menu.focus();
+    await menu.press("Enter"); // open the kebab menu (keyboard activation)
+    const move = page.getByTestId("card-menu-move");
+    await expect(move).toBeVisible();
+    await move.press("Enter"); // into the Move-to page
+    // The flip keeps focus INSIDE the menu (a11y): the back button is
+    // focused — not <body> — so arrows reach the statuses with no pointer
+    // and no Tab recovery. BRD-0001 is todo (disabled item), so two
+    // ArrowDowns land on backlog.
+    await expect(page.getByTestId("card-menu-back")).toBeFocused();
+    await page.keyboard.press("ArrowDown"); // back -> idea
+    await page.keyboard.press("ArrowDown"); // idea -> backlog
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+  });
+
+  test("two boards in two tabs + one CLI move -> both update within ~1s", async ({ page, browser }) => {
+    const context2 = await browser.newContext();
+    const page2 = await context2.newPage();
+    try {
+      await page.goto(`${base}/BRD`);
+      await page2.goto(`${base}/BRD`);
+      await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+      await expect(page2.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+
+      // A CLI subprocess moves the ticket (the SSE contract: the server
+      // pushes a `task` event; both tabs refetch their lists).
+      const started = Date.now();
+      cli(["task", "BRD-0001", "move", "doing"]);
+      const inColumn = async (target: typeof page) =>
+        (await target.locator('[data-status="doing"] [data-id="BRD-0001"]').count()) > 0;
+      await expect(async () => {
+        if (!(await inColumn(page))) throw new Error("tab 1 not updated");
+      }).toPass({ timeout: 4000 });
+      const tab1Ms = Date.now() - started;
+      await expect(async () => {
+        if (!(await inColumn(page2))) throw new Error("tab 2 not updated");
+      }).toPass({ timeout: 4000 });
+      const tab2Ms = Date.now() - started;
+      // The acceptance's ~1s budget, with slack for a loaded machine —
+      // SSE push lands in tens of ms locally; 4s is only the poll cap.
+      expect(tab1Ms, `tab 1 took ${tab1Ms}ms`).toBeLessThanOrEqual(1500);
+      expect(tab2Ms, `tab 2 took ${tab2Ms}ms`).toBeLessThanOrEqual(1500);
+    } finally {
+      await context2.close();
+    }
+  });
+});

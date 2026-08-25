@@ -1,59 +1,246 @@
 <script lang="ts">
-  // TicketCard — one board card (the interactive board is TCK-0024; this
-  // is the shell's card: title, status, theme, link to the detail route).
-  import StatusBadge from "./StatusBadge.svelte";
-  import ThemeChip from "./ThemeChip.svelte";
+  // TicketCard — one board card (TCK-0024): `ID · 2-line truncated title ·
+  // theme chip · open-question badge · blocked indicator`, a kebab menu
+  // (the keyboard/AT move path), and the pointer-DnD plumbing. The card
+  // itself is not keyboard-focusable BY DESIGN: the menu button one Tab
+  // stop away exposes Move to… / Open / Copy ID, which is the whole card
+  // surface (the spec's a11y fallback).
+  //
+  // Badges ride a per-card `task show` fetch cached under
+  // `/api/badges/<id>` (the feed's invalidation map updates those on
+  // question/link events — see events/feed.svelte.ts). Cards only mount
+  // when their group is visible (the Closed group renders collapsed), so
+  // collapsed columns cost no fetches.
+  import { untrack } from "svelte";
+  import { taskShow } from "../api/tasks.ts";
+  import { useQuery } from "../state/queries.svelte.ts";
+  import type { TaskShowData, Ticket } from "../api/types.ts";
+  import type { DragGrab } from "../lib/boardModel.ts";
   import { router } from "../lib/router.svelte.ts";
-  import type { Ticket } from "../api/types.ts";
+  import ThemeChip from "./ThemeChip.svelte";
+  import CardMenu from "./CardMenu.svelte";
 
-  let { ticket }: { ticket: Ticket } = $props();
+  let {
+    ticket,
+    onDragStart,
+    onDragMove,
+    onDragEnd,
+    onMove,
+    onCopyId,
+  }: {
+    ticket: Ticket;
+    /** Pointer DnD (Board-owned): threshold-crossing start, then moves. */
+    onDragStart: (ticket: Ticket, element: HTMLElement, grab: DragGrab) => void;
+    onDragMove: (x: number, y: number) => void;
+    onDragEnd: (cancelled: boolean) => void;
+    /** Menu "Move to…" — the keyboard path for status changes. */
+    onMove: (status: string) => void;
+    /** Menu "Copy ID" — Board owns the clipboard + toast. */
+    onCopyId: (ticket: Ticket) => void;
+  } = $props();
+
+  // The badge key captures the id ONCE (cards are keyed by id — a
+  // same-instance id change is not a supported transition); `untrack`
+  // makes the init-time capture explicit (same pattern as Detail.svelte).
+  const ticketId = untrack(() => ticket.id);
+
+  const details = useQuery<TaskShowData>(`/api/badges/${ticketId}`, () => taskShow(ticketId));
+
+  $effect(() => {
+    details.mounted = true;
+    return () => {
+      details.mounted = false;
+    };
+  });
+
+  let openQuestions = $derived(details.data?.open_questions ?? 0);
+  let blocked = $derived((details.data?.links?.blocked_by.length ?? 0) > 0);
+
+  let root: HTMLElement | undefined;
+  let press: (DragGrab & { active: boolean }) | null = null;
+  let suppressClick = false;
+
+  const DRAG_THRESHOLD_PX = 5;
 
   function open(): void {
     router.go(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
   }
+
+  // --- pointer DnD -----------------------------------------------------------------
+  // Window-level listeners (added on press, removed on release): events
+  // bubble to window with or without pointer capture, so one shape covers
+  // browsers and jsdom. A press that never crosses the threshold is a
+  // click, not a drag.
+
+  function onPointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    if ((event.target as Element).closest("[data-no-drag]")) return;
+    if (!root) return;
+    const rect = root.getBoundingClientRect();
+    press = {
+      x: event.clientX,
+      y: event.clientY,
+      offX: event.clientX - rect.left,
+      offY: event.clientY - rect.top,
+      width: rect.width,
+      active: false,
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  }
+
+  function onPointerMove(event: PointerEvent): void {
+    if (!press || !root) return;
+    if (!press.active) {
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD_PX) return;
+      press.active = true;
+      suppressClick = true;
+      onDragStart(ticket, root, press);
+    }
+    onDragMove(event.clientX, event.clientY);
+  }
+
+  function release(): void {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
+  }
+
+  function onPointerUp(): void {
+    release();
+    if (press?.active) onDragEnd(false);
+    press = null;
+  }
+
+  function onPointerCancel(): void {
+    release();
+    if (press?.active) onDragEnd(true);
+    press = null;
+  }
+
+  function onCardClick(event: MouseEvent): void {
+    if (suppressClick) {
+      // The pointerup that ended a drag is followed by a click — swallow
+      // it so dropping a card never navigates to the detail route.
+      event.preventDefault();
+      suppressClick = false;
+      return;
+    }
+    if ((event.target as Element).closest("[data-menu-root]")) return;
+    open();
+  }
+
+  // Imperative wiring (an action, not template handlers): the card root
+  // is a static container BY DESIGN — its keyboard surface is the Open
+  // button and the kebab menu, and the a11y lint agrees with that split.
+  function cardInteractions(node: HTMLElement): { destroy: () => void } {
+    root = node;
+    node.addEventListener("pointerdown", onPointerDown);
+    node.addEventListener("click", onCardClick);
+    return {
+      destroy() {
+        node.removeEventListener("pointerdown", onPointerDown);
+        node.removeEventListener("click", onCardClick);
+      },
+    };
+  }
 </script>
 
-<button class="card" type="button" data-testid="ticket-card" onclick={open}>
-  <span class="title">{ticket.title}</span>
-  <span class="meta">
-    <StatusBadge status={ticket.status} />
-    {#if ticket.theme}
-      <ThemeChip slug={ticket.theme} />
-    {/if}
-    <span class="id">{ticket.id}</span>
-  </span>
-</button>
+<div
+  class="card"
+  data-testid="ticket-card"
+  data-id={ticket.id}
+  use:cardInteractions
+>
+  <button class="open" type="button" data-testid="card-open">
+    <span class="head">
+      <span class="id">{ticket.id}</span>
+      {#if ticket.theme}
+        <ThemeChip slug={ticket.theme} />
+      {/if}
+    </span>
+    <span class="title" data-testid="card-title">{ticket.title}</span>
+    <span class="badges">
+      {#if openQuestions > 0}
+        <span class="badge questions" data-testid="open-questions-badge" title="{openQuestions} open question(s)">
+          {openQuestions}Q
+        </span>
+      {/if}
+      {#if blocked}
+        <span class="badge blocked" data-testid="blocked-indicator" title="blocked by another ticket">
+          ⛓ blocked
+        </span>
+      {/if}
+    </span>
+  </button>
+  <CardMenu currentStatus={ticket.status} onMove={onMove} onOpen={open} onCopyId={() => onCopyId(ticket)} />
+</div>
 
 <style>
   .card {
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
-    cursor: pointer;
+    cursor: grab;
     display: flex;
-    flex-direction: column;
-    font: inherit;
-    gap: var(--tk-space-2);
-    padding: var(--tk-space-3);
-    text-align: left;
+    /* the drag ghost is this element, position:fixed by Board — never
+       clipped by the board's horizontal scroll container */
+    position: relative;
+    touch-action: none; /* pointer DnD owns touch gestures on cards */
+    user-select: none;
     width: 100%;
   }
   .card:hover {
     border-color: var(--tk-accent);
   }
-  .title {
-    color: var(--tk-text);
-    font-size: var(--tk-font-size);
+  .open {
+    background: none;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    font: inherit;
+    gap: var(--tk-space-2);
+    min-width: 0;
+    padding: var(--tk-space-3);
+    text-align: left;
   }
-  .meta {
+  .head {
     align-items: center;
     color: var(--tk-text-muted);
     display: flex;
-    flex-wrap: wrap;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
   }
   .id {
     font-family: var(--tk-font-mono);
+  }
+  .title {
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    color: var(--tk-text);
+    display: -webkit-box;
+    font-size: var(--tk-font-size);
+    overflow: hidden;
+  }
+  .badges {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+  }
+  .badge.questions {
+    border: 1px solid var(--tk-status-doing);
+    border-radius: 999px;
+    color: var(--tk-status-doing);
+    line-height: 1;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+  .badge.blocked {
+    color: var(--tk-danger);
   }
 </style>

@@ -51,6 +51,8 @@ const FIXTURE = [
   "",
   "![alt text never maps](https://example.com/i.png)",
   "",
+  "![evil img](javascript:alert(1)) and ![data img](data:text/html,<script>)",
+  "",
   "1. ordered",
   "2. items",
 ].join("\n");
@@ -146,6 +148,22 @@ describe("renderDocument: sanitization by construction", () => {
     expect(result.root.querySelector("img")?.getAttribute("alt")).toBe(
       "alt text never maps",
     );
+  });
+
+  it("image src runs through the same scheme guard as links (TCK-0024 fold-in)", () => {
+    // Exactly ONE img — the safe one. The javascript:/data: images render
+    // NOTHING (no element, no injected src); each drop is warned.
+    const imgs = [...result.root.querySelectorAll("img")];
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute("src")).toBe("https://example.com/i.png");
+    const srcs = imgs.map((img) => img.getAttribute("src") ?? "");
+    expect(srcs.some((src) => src.startsWith("javascript:"))).toBe(false);
+    expect(srcs.some((src) => src.startsWith("data:"))).toBe(false);
+    expect(result.warnings.some((w) => w.includes("unsafe image scheme skipped: javascript:alert(1)"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("unsafe image scheme skipped: data:text/html,<script>"))).toBe(true);
+    // No untracked text: the unsafe images' alt labels are NOT in the DOM.
+    expect(result.root.textContent).not.toContain("evil img");
+    expect(result.root.textContent).not.toContain("data img");
   });
 });
 

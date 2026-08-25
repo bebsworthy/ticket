@@ -92,7 +92,16 @@ export async function request<T>(
     response = await fetch(path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // A string body is ALREADY wire JSON (taskUpdate's merge-patch —
+      // the CLI's stdin shape, sent verbatim; the server parses the body
+      // as the patch object itself, not as an encoded string). Everything
+      // else is JSON-encoded here.
+      body:
+        body === undefined
+          ? undefined
+          : typeof body === "string"
+            ? body
+            : JSON.stringify(body),
     });
   } catch (cause) {
     throw new ApiError(0, "network", `cannot reach the ticket server: ${String(cause)}`, null);

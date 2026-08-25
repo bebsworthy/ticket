@@ -20,7 +20,11 @@
 // Invalidation map (journal): task -> the ticket family + the board list;
 // comment/question -> the ticket family; theme -> themes; link -> the
 // ticket family + board; sync -> banner + everything visible; gap ->
-// everything visible.
+// everything visible. Board badges (TCK-0024: open-question counts +
+// blocked indicators ride per-card `task show` fetches cached under
+// `/api/badges/<id>`) add two edges: question and link events also
+// invalidate that ticket's badge entry — a status move alone never
+// changes a badge, so `task` events intentionally do NOT sweep them.
 
 import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
 
@@ -122,7 +126,12 @@ export class ProjectFeed {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: FeedOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    // `fetch.bind(window)`: the detached native called as
+    // `this.fetchImpl(...)` passes the ProjectFeed instance as `this` —
+    // an "Illegal invocation" TypeError in real browsers (jsdom's fetch
+    // is not this-sensitive, which is why only e2e caught it — a
+    // TCK-0023 latent bug, fixed here and logged).
+    this.fetchImpl = options.fetchImpl ?? fetch.bind(window);
     this.pollMs = options.pollMsDefault ?? DEFAULT_POLL_MS;
     this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
     this.onEvent = options.onEvent;
@@ -243,12 +252,20 @@ export class ProjectFeed {
       case "comment":
       case "question":
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        // Badges: open-question counts live on the card queries; comment
+        // events never touch them (comments are not questions).
+        if (event.type === "question" && event.ticket) {
+          invalidate(`/api/badges/${event.ticket}`);
+        }
         break;
       case "theme":
         invalidate("/api/themes");
         break;
       case "link":
-        if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        if (event.ticket) {
+          invalidate(`/api/tasks/${event.ticket}`);
+          invalidate(`/api/badges/${event.ticket}`); // blocked indicators
+        }
         invalidate("/api/tasks");
         break;
       case "sync":
