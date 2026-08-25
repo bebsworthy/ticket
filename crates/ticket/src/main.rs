@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use ticket::cli::CommentCommand;
 use ticket::cli::{
-    self, Cli, CliContext, Commands, DescCommand, LinkCommand, SkillCommand, SpecCommand,
-    TaskCommand, TaskIdCommand,
+    self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, SkillCommand,
+    SpecCommand, TaskCommand, TaskIdCommand,
 };
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
@@ -51,10 +51,11 @@ fn main() -> ExitCode {
 /// commands), `task <ID> link add|remove …` + `links` (TCK-0007),
 /// `theme list|add|rename|delete` (TCK-0008, the theme registry), `list`
 /// (TCK-0009, the frozen markdown table + filters), `sync` as the warn-only
-/// drift audit (TCK-0011 — conflict flags land with TCK-0018), and
-/// `skill install|uninstall` (TCK-0012, the local agent skill); every
-/// remaining command returns a not-implemented stub naming the ticket that
-/// will implement it (spec: "Stubs").
+/// drift audit (TCK-0011 — conflict flags land with TCK-0018),
+/// `skill install|uninstall` (TCK-0012, the local agent skill), and `task
+/// <ID> question add|list|answer|approve|resolve` (TCK-0015, the §4.3
+/// lifecycle); every remaining command returns a not-implemented stub
+/// naming the ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -195,7 +196,22 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                         ticket::comments::cmd_comment_remove(&target.id, cid, ctx)
                     }
                 },
-                Some(TaskIdCommand::Question { .. }) => stub("TCK-0015"),
+                // Question commands (TCK-0015, SPEC §4.3).
+                Some(TaskIdCommand::Question { command }) => match command {
+                    QuestionCommand::Add => ticket::questions::cmd_question_add(&target.id, ctx),
+                    QuestionCommand::List { status } => {
+                        ticket::questions::cmd_question_list(&target.id, status.as_deref(), ctx)
+                    }
+                    QuestionCommand::Answer { qid, text } => {
+                        ticket::questions::cmd_question_answer(&target.id, qid, Some(text), ctx)
+                    }
+                    QuestionCommand::Approve { qid, suggestion } => {
+                        ticket::questions::cmd_question_approve(&target.id, qid, *suggestion, ctx)
+                    }
+                    QuestionCommand::Resolve { qid } => {
+                        ticket::questions::cmd_question_resolve(&target.id, qid, ctx)
+                    }
+                },
                 // Content commands (TCK-0006): bare `desc`/`spec` = get.
                 Some(TaskIdCommand::Desc { command }) => {
                     let (op, allow_empty) = match command {

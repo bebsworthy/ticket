@@ -1,0 +1,372 @@
+//! Questions: the agent↔human dialogue CLI (TCK-0015, SPEC §4.3). The
+//! question SQL lives in [`crate::store`] (`store/questions.rs`); this
+//! module owns the domain rules the store cannot see:
+//!
+//! - **Batch add is parse-before-write**: ALL stdin JSONL lines are parsed
+//!   first (empty lines skipped), and the FIRST invalid line aborts with
+//!   `line N: <serde message>` **before any DB write** — batch atomicity
+//!   beats partial landing (agents re-run cheaply). Each object needs
+//!   `question` (required, non-empty) and optional `suggestions` (array of
+//!   `{text}`, each ≥1 char; unknown fields rejected). Only a fully valid
+//!   batch reaches the store's single allocation/insert transaction.
+//! - **`--suggestion N` is 1-based** (the flag's frozen help text; storage
+//!   keeps 0-based `idx` and converts at the store edge).
+//! - **Invariance (this ticket's spec, MUST hold): question ops never touch
+//!   `desc_hash`/`spec_hash`/`revision` and never write mirror files other
+//!   than `questions.md`** — the one regeneration runs through the
+//!   established mirror write path with the TCK-0011 drift guard (a
+//!   hand-edited `questions.md` warns, is skipped, and exits 2 while the
+//!   DB change stays committed). The ticket's `modified_at` DOES bump
+//!   (human-relevant activity). Pinned by tests.
+
+use std::io::Read;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::cli::CliContext;
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::mirror;
+use crate::project::resolution::{resolve, ResolvedProject};
+use crate::render;
+use crate::store::{NewQuestion, QuestionFilter, QuestionView};
+use crate::task::drift_warnings;
+
+// --- CLI wrappers (env + stdin) --------------------------------------------------
+
+/// `question add` (JSONL batch from stdin; env wrapper).
+pub fn cmd_question_add(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let raw = read_stdin("the JSONL question batch")?;
+    let mut resolved = resolve(ctx)?;
+    add_with(&mut resolved, id, &raw)
+}
+
+/// `question list [--status open|answered|resolved]` (env wrapper; `open`
+/// is the default filter).
+pub fn cmd_question_list(
+    id: &str,
+    status: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    list_with(&mut resolved, id, status)
+}
+
+/// `question answer <qid> --text …` (env wrapper). `None` reads the answer
+/// from stdin — the spec's "or stdin" channel; the frozen CLI tree makes
+/// `--text` required, so dispatch always passes `Some` today (logged in
+/// this ticket's journal for the orchestrator to adjudicate).
+pub fn cmd_question_answer(
+    id: &str,
+    qid: &str,
+    text: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let text = match text {
+        Some(text) => text.to_string(),
+        None => read_stdin("the answer text")?,
+    };
+    let mut resolved = resolve(ctx)?;
+    answer_with(&mut resolved, id, qid, &text)
+}
+
+/// `question approve <qid> --suggestion N` (env wrapper; N is 1-based).
+pub fn cmd_question_approve(
+    id: &str,
+    qid: &str,
+    suggestion: usize,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    approve_with(&mut resolved, id, qid, suggestion)
+}
+
+/// `question resolve <qid>` (env wrapper).
+pub fn cmd_question_resolve(id: &str, qid: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    resolve_with(&mut resolved, id, qid)
+}
+
+// --- cores (everything injected; the form tests drive) ---------------------------
+
+/// The `question add` core: parse the whole batch, then insert it in the
+/// store's single transaction. Output is the inserted table (id, first 60
+/// chars) plus the summary line `2 questions added → TCK-0042 has 5 open`.
+pub fn add_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    stdin: &str,
+) -> Result<Output, TicketError> {
+    let batch = parse_batch(stdin)?;
+    let inserted = resolved.store.add_questions(id, &batch)?;
+    let open = count_open(resolved, id)?;
+    let added = inserted.len();
+    let markdown = format!(
+        "{}\n\n{} question{} added → {} has {open} open",
+        render::question_inserted_table(&inserted),
+        added,
+        if added == 1 { "" } else { "s" },
+        id,
+    );
+    let report = mirror::regenerate_questions(resolved, id)?;
+    Ok(Output::new(
+        markdown,
+        json!({
+            "ticket": id,
+            "added": added,
+            "open": open,
+            "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
+        }),
+    )
+    .with_warnings(drift_warnings(&[report])))
+}
+
+/// The `question list` core (default `--status open` — the agent's
+/// checklist): heading + table in markdown, `rows`/`total`/`shown` in JSON
+/// (the comments-list envelope shape).
+pub fn list_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    status: Option<&str>,
+) -> Result<Output, TicketError> {
+    let status = parse_status(status)?;
+    let ticket = require_ticket(resolved, id)?;
+    let questions = resolved.store.list_questions(
+        id,
+        &QuestionFilter {
+            status: Some(status),
+        },
+    )?;
+    let body = if questions.is_empty() {
+        "_None._".to_string()
+    } else {
+        render::question_list_table(&questions)
+    };
+    Ok(Output::new(
+        format!(
+            "{}\n\n{body}",
+            render::question_list_heading(&ticket.id, status)
+        ),
+        json!({
+            "rows": questions.iter().map(question_json).collect::<Vec<_>>(),
+            "total": questions.len(),
+            "shown": questions.len(),
+        }),
+    ))
+}
+
+/// The `question answer` core: empty text is refused before the store;
+/// prints the updated question block.
+pub fn answer_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+    text: &str,
+) -> Result<Output, TicketError> {
+    if text.trim().is_empty() {
+        return Err(empty_answer_error(id, qid));
+    }
+    // Only the piping-artifact trailing newline is dropped (the comment
+    // commands' rule): interior newlines are the answer's content.
+    let text = text.trim_end_matches(['\n', '\r']);
+    let updated = resolved.store.answer_question(id, qid, text)?;
+    mutation_output(resolved, id, updated)
+}
+
+/// The `question approve` core: prints the updated question block.
+pub fn approve_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+    suggestion: usize,
+) -> Result<Output, TicketError> {
+    let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
+    mutation_output(resolved, id, updated)
+}
+
+/// The `question resolve` core: prints the updated question block.
+pub fn resolve_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+) -> Result<Output, TicketError> {
+    let updated = resolved.store.resolve_question(id, qid)?;
+    mutation_output(resolved, id, updated)
+}
+
+/// The shared mutation output: the updated question object as a markdown
+/// block ([`render::question_block`]) plus the SPEC §4.3 JSON view, with
+/// the questions.md regeneration warnings riding the needs-attention
+/// channel (the DB write is already committed in every case).
+fn mutation_output(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    updated: QuestionView,
+) -> Result<Output, TicketError> {
+    let report = mirror::regenerate_questions(resolved, id)?;
+    Ok(
+        Output::new(render::question_block(&updated), question_json(&updated))
+            .with_warnings(drift_warnings(&[report])),
+    )
+}
+
+// --- batch parsing ----------------------------------------------------------------
+
+/// One JSONL line of the batch, before validation (unknown fields are
+/// rejected so a typo'd key cannot silently vanish).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionInput {
+    question: String,
+    #[serde(default)]
+    suggestions: Vec<SuggestionInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuggestionInput {
+    text: String,
+}
+
+/// Parse the whole stdin batch BEFORE any DB write: empty (and
+/// whitespace-only) lines are skipped; the first invalid line aborts with
+/// `line N: <message>` (1-based physical line number). An input with no
+/// questions at all is refused — the empty-input guard, a piping mistake.
+fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
+    let mut batch = Vec::new();
+    for (index, line) in stdin.lines().enumerate() {
+        let number = index + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let input: QuestionInput =
+            serde_json::from_str(line).map_err(|err| batch_line_error(number, &err.to_string()))?;
+        if input.question.trim().is_empty() {
+            return Err(batch_line_error(number, "question must be non-empty"));
+        }
+        for (position, suggestion) in input.suggestions.iter().enumerate() {
+            if suggestion.text.trim().is_empty() {
+                return Err(batch_line_error(
+                    number,
+                    &format!("suggestions[{position}].text must be at least 1 char (non-blank)"),
+                ));
+            }
+        }
+        batch.push(NewQuestion {
+            question: input.question,
+            suggestions: input
+                .suggestions
+                .into_iter()
+                .map(|suggestion| suggestion.text)
+                .collect(),
+        });
+    }
+    if batch.is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "empty question batch — pipe one JSON object per line over stdin \
+             (`ticket task <ID> question add` reads JSONL; `{\"question\":\"…\"}` is the \
+             minimum shape)",
+        ));
+    }
+    Ok(batch)
+}
+
+/// The spec-exact batch abort: `line N: <serde message>`, kind Invalid.
+fn batch_line_error(number: usize, message: &str) -> TicketError {
+    TicketError::new(ErrorKind::Invalid, format!("line {number}: {message}"))
+}
+
+// --- helpers ----------------------------------------------------------------------
+
+/// The SPEC §4.3 JSON view of one question (the machine channel):
+/// `suggestions` as `{text, approved}` objects, `answer` as
+/// `{date, text}` or `null`.
+pub fn question_json(view: &QuestionView) -> Value {
+    json!({
+        "id": view.question.id,
+        "date": view.question.date,
+        "status": view.question.status,
+        "question": view.question.question,
+        "suggestions": view
+            .suggestions
+            .iter()
+            .map(|suggestion| {
+                json!({ "text": suggestion.text, "approved": suggestion.approved })
+            })
+            .collect::<Vec<_>>(),
+        "answer": match (&view.question.answer_date, &view.question.answer_text) {
+            (Some(date), Some(text)) => json!({ "date": date, "text": text }),
+            _ => Value::Null,
+        },
+    })
+}
+
+/// `--status open|answered|resolved` (shared parsing + error). `None`
+/// means the default `open` filter (SPEC §6's `[--status open]`).
+fn parse_status(status: Option<&str>) -> Result<&'static str, TicketError> {
+    match status.unwrap_or("open") {
+        "open" => Ok("open"),
+        "answered" => Ok("answered"),
+        "resolved" => Ok("resolved"),
+        other => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "invalid status {other:?}: must be one of open|answered|resolved \
+                     (open is the default)"
+            ),
+        )
+        .with_details(json!({
+            "status": other,
+            "valid": ["open", "answered", "resolved"],
+        }))),
+    }
+}
+
+/// The ticket's open-question count after a batch (the summary line's
+/// `has N open`).
+fn count_open(resolved: &ResolvedProject, id: &str) -> Result<i64, TicketError> {
+    Ok(resolved.store.ticket_counts(id)?.open_questions)
+}
+
+/// Empty/whitespace-only answer text: refused (the piping-mistake stance).
+fn empty_answer_error(id: &str, qid: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "empty answer text — pass a non-empty --text (`ticket task {id} question answer \
+             {qid} --text …`)"
+        ),
+    )
+}
+
+/// Read a payload fully from stdin (the JSONL batch, or the answer when no
+/// `--text` was given).
+fn read_stdin(what: &str) -> Result<String, TicketError> {
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read {what} from stdin: {err}"),
+        )
+    })?;
+    Ok(buf)
+}
+
+/// The ticket (or its NotFound error) — the command-layer twin of the store
+/// helper, naming the project like `task`'s does.
+fn require_ticket(
+    resolved: &ResolvedProject,
+    id: &str,
+) -> Result<crate::model::Ticket, TicketError> {
+    resolved.store.get_ticket(id)?.ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::NotFound,
+            format!(
+                "ticket {id} not found in project {} — check the id, or run `ticket list`",
+                resolved.shortcode
+            ),
+        )
+    })
+}

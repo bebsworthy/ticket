@@ -51,8 +51,9 @@ const PATCH_FIELDS: [&str; 4] = ["title", "status", "theme", "release"];
 /// pre-write guard skipped, in order, deduplicated (link ops regenerate
 /// two endpoints, purge every survivor — the command reports the union).
 /// The DB mutation is already committed in every case; these warnings
-/// only say the *file* side needs a human (exit 2).
-fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
+/// only say the *file* side needs a human (exit 2). Shared with the
+/// questions module (TCK-0015's questions-only seam).
+pub(crate) fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     reports
         .iter()

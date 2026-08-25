@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0015 — Questions: full lifecycle.** The agent↔human dialogue core is
+  live: `question add` (JSONL batch, all-or-nothing, `line N:` errors),
+  `list` (default open; id/question/suggestion-count table), `answer --text`,
+  `approve --suggestion N`, `resolve` — spec guards with explanatory errors
+  (resolve only from answered). `questions.md` becomes a real generated view
+  (open → answered sections, resolved collapsed; checkbox suggestions, answer
+  blockquote) riding the drift guard: hand edits warn + skip + exit 2 with
+  the DB committed. Question ops bump `modified_at` only — hashes, revision,
+  and other mirror files untouched. 456 tests total.
 - **TCK-0014 — Anchor re-anchoring engine.** Every desc/spec write now
   re-anchors that document's comments inside the content-write transaction:
   exact `src_text` match (nearest to old position, ties → lower), then fuzzy

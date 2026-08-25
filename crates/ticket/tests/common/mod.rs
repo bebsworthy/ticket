@@ -27,7 +27,7 @@
 //! | TCK-0003 | Ticket CRUD and lifecycle | doing | storage | 1 | |
 //! | TCK-0004 | Content commands for desc and spec | done | cli | 1 | closed; related TCK-0006 |
 //! | TCK-0005 | Links between tickets | backlog | — | — | no relations at all |
-//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003), open c-000001 (+closed c-000002) |
+//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003, resolved q-000004), open c-000001 (+closed c-000002) |
 //! | TCK-0007 | Search across tickets | todo | search | 2 | soft-deleted (tombstone) |
 //!
 //! Comment seeding (TCK-0013) still uses raw SQL (the established
@@ -210,9 +210,58 @@ impl Fixture {
             .soft_delete_ticket("TCK-0007")
             .expect("fixture delete");
 
-        // 5. Open items on TCK-0006 (comment/question CLIs land in M2;
-        //    raw SQL is the established seeding convention for dependents).
+        // 5. Open items on TCK-0006 (the question CLI is live since
+        //    TCK-0015, but fixtures still seed raw SQL — the established
+        //    convention keeps timestamps fixed; the `question` counter is
+        //    aligned below, the TCK-0014 fixture quirk).
         let conn = store.conn();
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000001', 'TCK-0006', '2026-08-22T09:00:00Z', 'open', \
+              'Group words or plain values for --status?')",
+            (),
+        )
+        .expect("fixture question");
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000002', 'TCK-0006', '2026-08-22T09:05:00Z', 'open', \
+              'Truncate link titles at 40 chars?')",
+            (),
+        )
+        .expect("fixture question");
+        // Answered: exists, but must not count as open.
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
+             answer_text) VALUES ('q-000003', 'TCK-0006', '2026-08-22T09:10:00Z', 'answered', \
+              'Show the spec hash?', '2026-08-22T11:00:00Z', \
+              'Yes — 8 hex chars, same as the revision prefix.')",
+            (),
+        )
+        .expect("fixture question");
+        // Resolved: collapsed to an id list in the questions.md view.
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
+             answer_text) VALUES ('q-000004', 'TCK-0006', '2026-08-21T09:00:00Z', 'resolved', \
+              'Pin the counts line order?', '2026-08-21T10:00:00Z', 'Settled in review.')",
+            (),
+        )
+        .expect("fixture question");
+        let seed_suggestion = |question: &str, idx: i64, text: &str, approved: i64| {
+            conn.execute(
+                "INSERT INTO suggestions (question, idx, text, approved) VALUES (?1, ?2, ?3, ?4)",
+                params![question, idx, text, approved],
+            )
+            .expect("fixture suggestion");
+        };
+        seed_suggestion("q-000001", 0, "Group words (open|closed)", 0);
+        seed_suggestion("q-000001", 1, "Plain values only", 0);
+        seed_suggestion("q-000003", 0, "Yes, show it", 1);
+        seed_suggestion("q-000003", 1, "No, JSON only", 0);
+        // The TCK-0014 counter quirk: raw-SQL seeds must leave the `question`
+        // counter aligned with the highest seeded number, or the first real
+        // `question add` would collide.
+        conn.execute("UPDATE counters SET value = 4 WHERE name = 'question'", ())
+            .expect("fixture question counter");
         // Seed one comment: real document hashes make non-drifted anchors
         // (drift = target_revision != the ticket's current hash, read time).
         let seed_comment = |ticket: &str,
@@ -236,28 +285,6 @@ impl Fixture {
             )
             .expect("fixture comment");
         };
-        conn.execute(
-            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             ('q-000001', 'TCK-0006', '2026-08-22T09:00:00Z', 'open', \
-              'Group words or plain values for --status?')",
-            (),
-        )
-        .expect("fixture question");
-        conn.execute(
-            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             ('q-000002', 'TCK-0006', '2026-08-22T09:05:00Z', 'open', \
-              'Truncate link titles at 40 chars?')",
-            (),
-        )
-        .expect("fixture question");
-        // Answered: exists, but must not count as open.
-        conn.execute(
-            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             ('q-000003', 'TCK-0006', '2026-08-22T09:10:00Z', 'answered', \
-              'Show the spec hash?')",
-            (),
-        )
-        .expect("fixture question");
         let t6 = store.get_ticket("TCK-0006").expect("t6").expect("row");
         seed_comment(
             "TCK-0006",

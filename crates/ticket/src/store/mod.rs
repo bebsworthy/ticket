@@ -16,6 +16,7 @@ mod themes;
 mod tickets;
 
 mod comments;
+mod questions;
 
 use std::path::Path;
 use std::time::Duration;
@@ -28,6 +29,7 @@ use crate::model::{Counter, Theme, Ticket};
 
 pub use comments::{format_comment_id, CommentFilter};
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use questions::{format_question_id, NewQuestion, QuestionFilter, QuestionView};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
     format_ticket_id, invalid_status, ContentTarget, ContentWrite, DeletedFilter, ListedTicket,

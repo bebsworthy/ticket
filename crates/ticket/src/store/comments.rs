@@ -424,11 +424,12 @@ fn content_hash(target: ContentTarget, ticket: &crate::model::Ticket) -> &str {
     }
 }
 
-/// Bump `tickets.modified_at` for one comment op — strictly monotonic, and
-/// the ONLY ticket-row column a comment op ever writes (hashes/revision stay
-/// untouched; the mirror's `modified:` catches up on the next real
-/// mutation).
-fn bump_modified_at(
+/// Bump `tickets.modified_at` for one comment or question op — strictly
+/// monotonic, and the ONLY ticket-row column such an op ever writes
+/// (hashes/revision stay untouched — the hashes.rs modified-only seam; the
+/// mirror's `modified:` catches up on the next real mutation). Shared with
+/// the questions module (TCK-0015).
+pub(super) fn bump_modified_at(
     conn: &Connection,
     ticket_id: &str,
     last: &str,

@@ -34,10 +34,16 @@
 //!   render as a quote line + body; closed collapse to one summary line;
 //!   drifted anchors replace the range with `(drifted · @hash)` and drop the
 //!   quote — a visible state, never an error.
+//! - Question renders (TCK-0015, SPEC §4.3) are additive surfaces, not part
+//!   of `task show`: `question list`'s heading/table (suggestion hint
+//!   `2 (0 approved)`, bare `0` when none), and the shared updated-object
+//!   block `## <qid> · <status>` (checkbox suggestions, `> **Answer**
+//!   (<date>): <text>` blockquote) — the same block `questions.md` renders
+//!   per open/answered question.
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Comment, Ticket, TicketStatus};
-use crate::store::{ContentTarget, LinkEntries, ListedTicket, TicketCounts};
+use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, TicketCounts};
 
 /// Version of the CLI's markdown output contract (SPEC §6): agents may
 /// parse markdown output, so its shape must not churn between releases;
@@ -62,6 +68,12 @@ const INLINE_TITLE_WIDTH: usize = 40;
 /// table before truncating to `…` (the spec's "first 50 chars"; the
 /// 40-char title width above is a different column's rule).
 const COMMENT_PREVIEW_WIDTH: usize = 50;
+
+/// How many characters of a question's text appear in the `question add`
+/// inserted-table and `question list` table before truncating to `…` (the
+/// TCK-0015 spec's "first 60 chars" — a wider column than comments', per
+/// that spec's own sketch).
+const QUESTION_PREVIEW_WIDTH: usize = 60;
 
 /// Rows `ticket list` prints per run unless `--limit` says otherwise
 /// (spec: default 50; `--limit 0` = unlimited).
@@ -259,10 +271,16 @@ pub fn comment_list_table(comments: &[Comment]) -> String {
     table
 }
 
-/// First [`COMMENT_PREVIEW_WIDTH`] chars of a comment text, newlines and
-/// tabs flattened to single spaces (one table row stays one line), `…`
-/// appended when the text was cut.
+/// First [`COMMENT_PREVIEW_WIDTH`] chars of a comment text (see
+/// [`preview_at`] for the flattening/truncation rules).
 fn preview(text: &str) -> String {
+    preview_at(text, COMMENT_PREVIEW_WIDTH)
+}
+
+/// First `width` chars of a text, newlines and tabs flattened to single
+/// spaces (one table row stays one line), `…` appended when the text was
+/// cut. Shared by the comment and question table columns.
+fn preview_at(text: &str, width: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| {
@@ -273,11 +291,134 @@ fn preview(text: &str) -> String {
             }
         })
         .collect();
-    if flat.chars().count() <= COMMENT_PREVIEW_WIDTH {
+    if flat.chars().count() <= width {
         return flat;
     }
-    let cut: String = flat.chars().take(COMMENT_PREVIEW_WIDTH).collect();
+    let cut: String = flat.chars().take(width).collect();
     format!("{cut}…")
+}
+
+/// The `question add` inserted-questions table (TCK-0015 spec): the same
+/// two columns as `question list`'s id/question pair —
+///
+/// ```text
+/// | ID | Question |
+/// |---|---|
+/// | q-000045 | You want A or B? |
+/// ```
+pub fn question_inserted_table(questions: &[QuestionView]) -> String {
+    let mut table = String::from("| ID | Question |\n|---|---|");
+    for view in questions {
+        table.push_str(&format!(
+            "\n| {} | {} |",
+            view.question.id,
+            cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH))
+        ));
+    }
+    table
+}
+
+/// The `question list` heading line: `## Open questions · TCK-0042` — the
+/// status word capitalized, the id always visible (the frozen sketch's
+/// exact bytes for `open`).
+pub fn question_list_heading(id: &str, status: &str) -> String {
+    let word = match status {
+        "open" => "Open",
+        "answered" => "Answered",
+        "resolved" => "Resolved",
+        other => other,
+    };
+    format!("## {word} questions · {id}")
+}
+
+/// The `question list` table (TCK-0015 spec, the agent's checklist):
+///
+/// ```text
+/// | ID | Question | Suggestions |
+/// |---|---|---|
+/// | q-000045 | You want A or B? | 2 (0 approved) |
+/// ```
+///
+/// The Suggestions hint is `N (M approved)`; a suggestion-less question
+/// renders a bare `0`.
+pub fn question_list_table(questions: &[QuestionView]) -> String {
+    let mut table = String::from("| ID | Question | Suggestions |\n|---|---|---|");
+    for view in questions {
+        let hint = match view.suggestions.len() {
+            0 => "0".to_string(),
+            total => format!(
+                "{total} ({} approved)",
+                view.suggestions
+                    .iter()
+                    .filter(|suggestion| suggestion.approved)
+                    .count()
+            ),
+        };
+        table.push_str(&format!(
+            "\n| {} | {} | {} |",
+            view.question.id,
+            cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH)),
+            hint
+        ));
+    }
+    table
+}
+
+/// One rendered question — the updated-object block the mutation commands
+/// print and the per-question section of `questions.md` share (TCK-0015
+/// spec's sketch, byte-exact):
+///
+/// ```text
+/// ## q-000045 · answered
+///
+/// You want A or B?
+///
+/// - [x] Every write — simpler, always consistent
+/// - [ ] Debounced 500ms
+///
+/// > **Answer** (2026-08-24 14:10): Every write. Consistency beats performance here.
+/// ```
+///
+/// Suggestions render as markdown checkboxes by their `approved` flag; the
+/// answer blockquote appears only when an answer exists (its date is the
+/// `YYYY-MM-DD HH:MM` header form; a multi-line answer keeps every line
+/// inside the quote). The `questions.md` renderer emits this block per
+/// open/answered question and collapses resolved ones to an id list.
+pub fn question_block(view: &QuestionView) -> String {
+    let question = &view.question;
+    let mut body = question.question.clone();
+    if !view.suggestions.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(
+            &view
+                .suggestions
+                .iter()
+                .map(|suggestion| {
+                    format!(
+                        "- [{}] {}",
+                        if suggestion.approved { 'x' } else { ' ' },
+                        suggestion.text
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    if let Some(text) = &question.answer_text {
+        let date = question.answer_date.as_deref().unwrap_or_default();
+        let mut lines = text.split('\n');
+        let mut quote = format!(
+            "> **Answer** ({}): {}",
+            header_datetime(date),
+            lines.next().unwrap_or_default()
+        );
+        for line in lines {
+            quote.push_str(&format!("\n> {line}"));
+        }
+        body.push_str("\n\n");
+        body.push_str(&quote);
+    }
+    format!("## {} · {}\n\n{body}", question.id, question.status)
 }
 
 /// The document name a comment target renders as in headings/summaries

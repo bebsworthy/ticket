@@ -157,7 +157,9 @@ fn root_json_flag_reaches_the_envelope() {
 #[test]
 fn post_id_flags_are_not_swallowed() {
     // `--json`/`--project` after the ID only survive via the two-stage
-    // re-parse (journal Run 1); they must reach the envelope.
+    // re-parse (journal Run 1); they must reach the envelope. TCK-0015 made
+    // `question add` live, so the failure here is project resolution — the
+    // point is the JSON envelope on stdout, not a stub error.
     ticket()
         .args([
             "task",
@@ -171,7 +173,7 @@ fn post_id_flags_are_not_swallowed() {
         .assert()
         .code(1)
         .stdout(contains("\"ok\":false"))
-        .stdout(contains("TCK-0015"))
+        .stdout(contains("unknown project code \\\"PRJ\\\""))
         .stderr("");
 }
 

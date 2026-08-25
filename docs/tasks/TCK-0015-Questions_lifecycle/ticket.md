@@ -1,12 +1,12 @@
 ---
 id: TCK-0015
 title: 'Questions: full lifecycle'
-status: backlog
+status: done
 theme: comments-questions
 release: 2
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-25T07:45:00Z
+closed: 2026-08-25T07:45:00Z
 blocks: [TCK-0027]
 related: []
 ---

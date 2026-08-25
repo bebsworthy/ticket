@@ -1,0 +1,588 @@
+//! TCK-0015 in-process command tests (everything injected): `question add`
+//! batch atomicity (invalid line 3 of 4 → zero inserts, error naming line
+//! 3), the inserted table + summary line, list filters/tables/JSON shapes,
+//! the mutation blocks, the guard matrix at the command layer, and the
+//! mirror contract — questions.md regen only (ticket.md/spec.md and their
+//! mirror_state rows untouched), placeholder→real first regen is an
+//! ordinary write, hand-edited questions.md warns + skips + exits 2 with
+//! the DB committed, and `task show`'s open-question count tracks live
+//! rows. Storage-level seams live in `questions_store.rs`.
+
+use std::path::PathBuf;
+
+use tempfile::{tempdir, TempDir};
+
+use ticket::envelope::Output;
+use ticket::error::{ErrorKind, TicketError};
+use ticket::model::TicketStatus;
+use ticket::project::commands::init_with;
+use ticket::project::registry::Registry;
+use ticket::project::resolution::ResolvedProject;
+use ticket::questions::{add_with, answer_with, approve_with, list_with, resolve_with};
+use ticket::task::{new_with, show_with};
+
+// --- sandbox ------------------------------------------------------------------
+
+struct Sandbox {
+    _home: TempDir,
+    _registry_dir: TempDir,
+    _project: TempDir,
+    registry_path: PathBuf,
+    project_path: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Sandbox {
+        let home = tempdir().unwrap();
+        let registry_dir = tempdir().unwrap();
+        let project = tempdir().unwrap();
+        let registry_path = registry_dir.path().join("projects.toml");
+        let project_path = project.path().to_path_buf();
+        let mut registry = Registry::at(&registry_path).unwrap();
+        init_with(
+            "TCK",
+            Some(project_path.to_str().unwrap()),
+            None,
+            false,
+            home.path(),
+            &std::env::temp_dir(),
+            &mut registry,
+        )
+        .unwrap();
+        Sandbox {
+            _home: home,
+            _registry_dir: registry_dir,
+            _project: project,
+            registry_path,
+            project_path,
+        }
+    }
+
+    fn resolved(&self) -> ResolvedProject {
+        let registry = Registry::at(&self.registry_path).unwrap();
+        ticket::project::resolution::resolve_with(None, &self.project_path, &registry).unwrap()
+    }
+
+    /// Fresh resolved project with one live ticket `TCK-0001` (its mirror
+    /// directory and three placeholder/real files already on disk).
+    fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {
+        let sb = Sandbox::new();
+        let mut resolved = sb.resolved();
+        new_with(&mut resolved, title, TicketStatus::Todo, None, None).unwrap();
+        (sb, resolved)
+    }
+}
+
+/// The ticket's mirror directory on disk (exactly one `<id>-*` dir in a
+/// test sandbox).
+fn mirror_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
+    let prefix = format!("{id}-");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&resolved.task_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs.len(), 1, "one mirror directory for {id}");
+    dirs.remove(0)
+}
+
+fn add(resolved: &mut ResolvedProject, stdin: &str) -> Result<Output, TicketError> {
+    add_with(resolved, "TCK-0001", stdin)
+}
+
+const MIX: &str =
+    "{\"question\":\"You want A or B?\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"}]}\n\
+                   {\"question\":\"What is the target release?\"}\n";
+
+// --- add ----------------------------------------------------------------------
+
+#[test]
+fn add_prints_the_inserted_table_and_summary_line() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    let out = add(&mut resolved, MIX).unwrap();
+    assert_eq!(
+        out.markdown,
+        "| ID | Question |\n|---|---|\n\
+         | q-000001 | You want A or B? |\n\
+         | q-000002 | What is the target release? |\n\
+         \n2 questions added → TCK-0001 has 2 open"
+    );
+    assert_eq!(out.data["added"], 2);
+    assert_eq!(out.data["open"], 2);
+    assert_eq!(out.data["rows"][0]["suggestions"][0]["text"], "A");
+    assert_eq!(out.data["rows"][0]["suggestions"][0]["approved"], false);
+    assert_eq!(
+        out.data["rows"][1]["suggestions"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(out.data["rows"][1]["answer"], serde_json::json!(null));
+    // A clean add is drift-free (exit 0).
+    assert!(!out.needs_attention_code());
+}
+
+#[test]
+fn add_singular_summary_and_60_char_preview() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    let long = "x".repeat(72);
+    let out = add(&mut resolved, &format!("{{\"question\":\"{long}\"}}\n")).unwrap();
+    assert!(out
+        .markdown
+        .contains(&format!("| q-000001 | {}… |", "x".repeat(60))));
+    assert!(out
+        .markdown
+        .contains("\n1 question added → TCK-0001 has 1 open"));
+}
+
+#[test]
+fn invalid_line_3_of_4_aborts_the_whole_batch_before_any_write() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let stdin = "{\"question\":\"one\"}\n\
+                 {\"question\":\"two\"}\n\
+                 {\"queston\":\"typo key\"}\n\
+                 {\"question\":\"four\"}\n";
+    let err = add(&mut resolved, stdin).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message.starts_with("line 3:"),
+        "the error names the physical line: {}",
+        err.message
+    );
+    // Zero inserts, counter untouched, ticket row untouched.
+    let count: i64 = resolved
+        .store
+        .conn()
+        .query_row("SELECT COUNT(*) FROM questions", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    let counter: i64 = resolved
+        .store
+        .conn()
+        .query_row(
+            "SELECT value FROM counters WHERE name = 'question'",
+            (),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(counter, 0, "a rolled-back batch consumes no ids");
+    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    assert_eq!(after.modified_at, before.modified_at);
+    // And the next batch starts from q-000001.
+    let out = add(&mut resolved, "{\"question\":\"clean\"}\n").unwrap();
+    assert!(out.markdown.contains("| q-000001 | clean |"));
+}
+
+#[test]
+fn batch_line_validation_matrix() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    // Empty lines are skipped (physical numbering keeps them).
+    let out = add(
+        &mut resolved,
+        "\n{\"question\":\"one\"}\n\n{\"question\":\"two\"}\n",
+    )
+    .unwrap();
+    assert!(out.markdown.contains("2 questions added"));
+    // Each invalid shape names its line.
+    for (stdin, needle) in [
+        ("{\"suggestions\":[]}\n", "line 1: missing field `question`"),
+        (
+            "{\"question\":\"  \"}\n",
+            "line 1: question must be non-empty",
+        ),
+        (
+            "{\"question\":\"q\",\"suggestions\":[{\"text\":\"\"}]}\n",
+            "line 1: suggestions[0].text must be at least 1 char",
+        ),
+        (
+            "{\"question\":\"q\",\"extra\":true}\n",
+            "line 1: unknown field `extra`",
+        ),
+        ("[1,2]\n", "line 1: invalid type"),
+        ("{\"question\": broken\n", "line 1: expected value"),
+    ] {
+        let err = add(&mut resolved, stdin).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid, "{stdin:?}");
+        assert!(
+            err.message.contains(needle),
+            "{stdin:?}: {} does not contain {needle:?}",
+            err.message
+        );
+    }
+    // Whitespace-only suggestion text is the empty case too (the repo's
+    // piping-mistake stance), named with its index.
+    let err = add(
+        &mut resolved,
+        "{\"question\":\"q\",\"suggestions\":[{\"text\":\"ok\"},{\"text\":\" \"}]}\n",
+    )
+    .unwrap_err();
+    assert!(
+        err.message
+            .contains("suggestions[1].text must be at least 1 char"),
+        "{}",
+        err.message
+    );
+    // No questions at all: the empty-input guard.
+    for stdin in ["", "\n", "   \n\n"] {
+        let err = add(&mut resolved, stdin).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+        assert!(
+            err.message.contains("empty question batch"),
+            "{stdin:?}: {}",
+            err.message
+        );
+    }
+}
+
+// --- list ---------------------------------------------------------------------
+
+#[test]
+fn list_defaults_to_open_with_the_checklist_shape() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    add(
+        &mut resolved,
+        "{\"question\":\"Settled?\",\"suggestions\":[{\"text\":\"yes\"},{\"text\":\"no\"}]}\n",
+    )
+    .unwrap();
+    approve_with(&mut resolved, "TCK-0001", "q-000003", 1).unwrap();
+
+    let out = list_with(&mut resolved, "TCK-0001", None).unwrap();
+    assert_eq!(
+        out.markdown,
+        "## Open questions · TCK-0001\n\n\
+         | ID | Question | Suggestions |\n|---|---|---|\n\
+         | q-000001 | You want A or B? | 2 (0 approved) |\n\
+         | q-000002 | What is the target release? | 0 |"
+    );
+    assert_eq!(out.data["total"], 2);
+    assert_eq!(out.data["shown"], 2);
+
+    let answered = list_with(&mut resolved, "TCK-0001", Some("answered")).unwrap();
+    assert!(answered
+        .markdown
+        .starts_with("## Answered questions · TCK-0001"));
+    assert!(answered
+        .markdown
+        .contains("| q-000003 | Settled? | 2 (1 approved) |"));
+    assert_eq!(answered.data["total"], 1);
+
+    resolve_question(&mut resolved, "q-000003");
+    let resolved_list = list_with(&mut resolved, "TCK-0001", Some("resolved")).unwrap();
+    assert!(resolved_list
+        .markdown
+        .starts_with("## Resolved questions · TCK-0001"));
+    assert!(resolved_list
+        .markdown
+        .contains("| q-000003 | Settled? | 2 (1 approved) |"));
+
+    let err = list_with(&mut resolved, "TCK-0001", Some("bogus")).unwrap_err();
+    assert!(
+        err.message
+            .contains("must be one of open|answered|resolved"),
+        "{}",
+        err.message
+    );
+
+    // An empty result keeps the heading and says so.
+    add(&mut resolved, "{\"question\":\"only\"}\n").unwrap();
+    approve_with(&mut resolved, "TCK-0001", "q-000004", 1).unwrap_err(); // no suggestions
+    answer_with(&mut resolved, "TCK-0001", "q-000004", "done").unwrap();
+    let answered = list_with(&mut resolved, "TCK-0001", Some("answered")).unwrap();
+    assert!(answered
+        .markdown
+        .contains("## Answered questions · TCK-0001"));
+    assert!(answered.markdown.contains("| q-000004 | only | 0 |"));
+    let open = list_with(&mut resolved, "TCK-0001", None).unwrap();
+    assert_eq!(
+        open.markdown,
+        "## Open questions · TCK-0001\n\n\
+         | ID | Question | Suggestions |\n|---|---|---|\n\
+         | q-000001 | You want A or B? | 2 (0 approved) |\n\
+         | q-000002 | What is the target release? | 0 |"
+    );
+    let mut none = Sandbox::with_ticket("Empty");
+    let out = list_with(&mut none.1, "TCK-0001", None).unwrap();
+    assert_eq!(out.markdown, "## Open questions · TCK-0001\n\n_None._");
+    assert_eq!(out.data["total"], 0);
+}
+
+#[test]
+fn list_json_carries_the_spec_443_object_shape() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    answer_with(&mut resolved, "TCK-0001", "q-000001", "Do A.").unwrap();
+    let out = list_with(&mut resolved, "TCK-0001", Some("answered")).unwrap();
+    let row = &out.data["rows"][0];
+    assert_eq!(row["id"], "q-000001");
+    assert_eq!(row["status"], "answered");
+    assert_eq!(row["question"], "You want A or B?");
+    assert_eq!(
+        row["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["text"].clone(), s["approved"].clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (serde_json::json!("A"), serde_json::json!(false)),
+            (serde_json::json!("B"), serde_json::json!(false))
+        ]
+    );
+    let answer = &row["answer"];
+    assert!(answer["text"] == "Do A.");
+    assert!(answer["date"].as_str().unwrap().ends_with('Z'));
+    // The storage spellings never leak into the JSON view.
+    assert!(row.get("answer_date").is_none());
+    assert!(row.get("answer_text").is_none());
+}
+
+// --- mutations ----------------------------------------------------------------
+
+#[test]
+fn mutations_print_the_updated_question_block() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+
+    let out = approve_with(&mut resolved, "TCK-0001", "q-000001", 2).unwrap();
+    assert_eq!(
+        out.markdown,
+        format!(
+            "## q-000001 · answered\n\n\
+             You want A or B?\n\n\
+             - [ ] A\n\
+             - [x] B"
+        )
+    );
+    assert_eq!(out.data["status"], "answered");
+    assert_eq!(out.data["suggestions"][1]["approved"], true);
+
+    let out = answer_with(&mut resolved, "TCK-0001", "q-000001", "B, please.").unwrap();
+    assert!(out
+        .markdown
+        .starts_with("## q-000001 · answered\n\nYou want A or B?\n\n"));
+    assert!(
+        out.markdown.contains("> **Answer** ("),
+        "the blockquote with the datetime form: {}",
+        out.markdown
+    );
+    assert!(out.markdown.ends_with("): B, please."));
+    assert_eq!(out.data["answer"]["text"], "B, please.");
+
+    let out = resolve_with(&mut resolved, "TCK-0001", "q-000001").unwrap();
+    assert!(out.markdown.starts_with("## q-000001 · resolved\n"));
+    assert_eq!(out.data["status"], "resolved");
+}
+
+#[test]
+fn answer_guards_and_overwrite() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    for text in ["", "  \n "] {
+        let err = answer_with(&mut resolved, "TCK-0001", "q-000001", text).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+        assert!(
+            err.message.contains("empty answer text"),
+            "{text:?}: {}",
+            err.message
+        );
+    }
+    // A trailing newline from stdin is dropped; interior newlines stay and
+    // every line rides inside the blockquote.
+    let out = answer_with(
+        &mut resolved,
+        "TCK-0001",
+        "q-000001",
+        "line one\nline two\n",
+    )
+    .unwrap();
+    assert!(out.markdown.contains("> **Answer** ("));
+    assert!(out.markdown.contains("\n> line two"));
+    assert_eq!(out.data["answer"]["text"], "line one\nline two");
+}
+
+// --- mirror: questions.md only -------------------------------------------------
+
+#[test]
+fn question_ops_regenerate_only_questions_md() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    // Bytes and bookkeeping BEFORE any question op: ticket.md/spec.md must
+    // come out of the whole test byte-identical, their mirror_state rows
+    // unchanged (the fresh-render comparison the mirror suite pins).
+    let dir = mirror_dir(&resolved, "TCK-0001");
+    let ticket_md_before = std::fs::read(dir.join("ticket.md")).unwrap();
+    let spec_md_before = std::fs::read(dir.join("spec.md")).unwrap();
+    let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let links = resolved.store.ticket_links("TCK-0001").unwrap();
+    let rows_before: Vec<_> = resolved
+        .store
+        .mirror_states()
+        .unwrap()
+        .into_iter()
+        .filter(|row| !row.path.ends_with("questions.md"))
+        .collect();
+
+    add(&mut resolved, MIX).unwrap();
+    answer_with(&mut resolved, "TCK-0001", "q-000001", "Do A.").unwrap();
+
+    let questions_md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(
+        questions_md.starts_with(
+            "<!-- generated by ticket; edits are not imported -->\n\n# Questions · TCK-0001\n"
+        ),
+        "header marker + id heading: {questions_md}"
+    );
+    // open section first, then answered; the spec's order.
+    let open_at = questions_md
+        .find("## q-000002 · open")
+        .expect("open section");
+    let answered_at = questions_md
+        .find("## q-000001 · answered")
+        .expect("answered");
+    assert!(open_at < answered_at);
+    assert!(questions_md.contains("- [ ] A\n- [ ] B"));
+    assert!(questions_md.contains("> **Answer** ("));
+
+    // The resolved collapse: id list at the bottom, no section body.
+    add(&mut resolved, "{\"question\":\"resolved one\"}\n").unwrap();
+    answer_with(&mut resolved, "TCK-0001", "q-000003", "done").unwrap();
+    resolve_with(&mut resolved, "TCK-0001", "q-000003").unwrap();
+    let questions_md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(questions_md.ends_with("## Resolved\n\n- q-000003\n"));
+    assert!(!questions_md.contains("## q-000003 ·"));
+
+    // ticket.md/spec.md still equal a fresh render of the (hash-frozen) DB
+    // row, byte for byte, and their mirror_state rows never moved.
+    assert_eq!(
+        std::fs::read(dir.join("ticket.md")).unwrap(),
+        ticket_md_before,
+        "question ops never touch ticket.md"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("ticket.md")).unwrap(),
+        ticket::mirror::render_ticket_md(&ticket, &links.blocks, &links.related).as_bytes(),
+        "ticket.md still equals a fresh render"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("spec.md")).unwrap(),
+        spec_md_before,
+        "question ops never touch spec.md"
+    );
+    let rows_after: Vec<_> = resolved
+        .store
+        .mirror_states()
+        .unwrap()
+        .into_iter()
+        .filter(|row| !row.path.ends_with("questions.md"))
+        .collect();
+    assert_eq!(
+        rows_before, rows_after,
+        "mirror_state rows for ticket.md/spec.md frozen"
+    );
+
+    // The questions.md row exists, hashes the current bytes, and carries the
+    // ticket's (unchanged) revision.
+    let bytes = std::fs::read(dir.join("questions.md")).unwrap();
+    let row = resolved
+        .store
+        .mirror_states()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.path.ends_with("questions.md"))
+        .expect("questions.md row");
+    assert_eq!(row.hash, ticket::hashes::file_hash(&bytes));
+    assert_eq!(row.ticket_revision, ticket.revision);
+}
+
+#[test]
+fn placeholder_to_real_first_regen_is_an_ordinary_write_not_drift() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    // The placeholder was written by `task new` and hash-recorded; the first
+    // question mutation replaces it without any drift warning.
+    let out = add(&mut resolved, "{\"question\":\"first?\"}\n").unwrap();
+    assert!(out.warnings.is_empty(), "no drift: {:?}", out.warnings);
+    assert!(!out.needs_attention_code());
+    let dir = mirror_dir(&resolved, "TCK-0001");
+    let text = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(text.contains("# Questions · TCK-0001"));
+    assert!(!text.contains("_None._"));
+}
+
+#[test]
+fn hand_edited_questions_md_warns_skips_and_exits_2_but_db_commits() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    let dir = mirror_dir(&resolved, "TCK-0001");
+    let hand_edited = "<!-- hand-edited -->\n\n# My questions\n";
+    std::fs::write(dir.join("questions.md"), hand_edited).unwrap();
+
+    let out = answer_with(&mut resolved, "TCK-0001", "q-000001", "Do A.").unwrap();
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    let rel = format!(
+        "{}/questions.md",
+        dir.strip_prefix(&resolved.root).unwrap().to_string_lossy()
+    );
+    assert_eq!(
+        out.warnings[0],
+        format!(
+            "mirror drift: {rel} was modified outside ticket (or deleted); not overwritten. \
+             Resolve with `ticket sync`."
+        )
+    );
+    assert!(out.needs_attention_code(), "exit 2");
+    // The DB change committed; the hand edit survived untouched.
+    let view = list_with(&mut resolved, "TCK-0001", Some("answered"))
+        .unwrap()
+        .data["rows"][0]
+        .clone();
+    assert_eq!(view["answer"]["text"], "Do A.");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("questions.md")).unwrap(),
+        hand_edited
+    );
+    // And the drift persists across later question ops (exit 2 again) while
+    // the DB keeps moving.
+    let err = approve_with(&mut resolved, "TCK-0001", "q-000002", 1).unwrap_err();
+    // q-000002 has no suggestions — Invalid before the mirror seam.
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    add(&mut resolved, "{\"question\":\"another\"}\n").unwrap();
+    let out = list_with(&mut resolved, "TCK-0001", None).unwrap();
+    assert_eq!(out.data["total"], 2);
+}
+
+// --- show integration ---------------------------------------------------------
+
+#[test]
+fn show_open_question_count_reflects_live_rows() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    let show = show_with(&mut resolved, "TCK-0001").unwrap();
+    assert!(show.markdown.contains("open questions: 0 ·"));
+
+    add(&mut resolved, MIX).unwrap();
+    let show = show_with(&mut resolved, "TCK-0001").unwrap();
+    assert!(show
+        .markdown
+        .contains("open questions: 2 (q-000001, q-000002) · open comments: 0"));
+    assert_eq!(show.data["open_questions"], 2);
+    assert_eq!(
+        show.data["open_question_ids"],
+        serde_json::json!(["q-000001", "q-000002"])
+    );
+
+    answer_with(&mut resolved, "TCK-0001", "q-000001", "Do A.").unwrap();
+    let show = show_with(&mut resolved, "TCK-0001").unwrap();
+    assert!(show
+        .markdown
+        .contains("open questions: 1 (q-000002) · open comments: 0"));
+}
+
+// --- helper wrappers used above ------------------------------------------------
+
+fn resolve_question(resolved: &mut ResolvedProject, qid: &str) -> Output {
+    resolve_with(resolved, "TCK-0001", qid).expect("resolve")
+}
