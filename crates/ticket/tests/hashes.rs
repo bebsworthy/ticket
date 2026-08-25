@@ -382,9 +382,10 @@ fn write_paths_persist_canonical_documents_and_recomputed_hashes() {
 
     // set_ticket_description (edit's write path): canonical storage, hash of
     // exactly the stored bytes, revision refresh, spec_hash untouched.
-    let (old, new) = store
+    let write = store
         .set_ticket_description(&created.id, "hello\r\nworld")
         .unwrap();
+    let (old, new) = (&write.old, &write.new);
     assert_eq!(new.description, "hello\nworld\n");
     assert_eq!(new.desc_hash, doc_hash("hello\nworld\n"));
     assert_ne!(new.desc_hash, old.desc_hash);
@@ -427,10 +428,11 @@ fn write_paths_persist_canonical_documents_and_recomputed_hashes() {
     // A canonically-identical description write is a no-write no-op
     // (modified_at must not move).
     let before = store.get_ticket(&created.id).unwrap().unwrap();
-    let (old, new) = store
+    let write = store
         .set_ticket_description(&created.id, "hello\nworld\n")
         .unwrap();
-    assert_eq!((old, new), (before.clone(), before));
+    let (old, new) = (&write.old, &write.new);
+    assert_eq!((old, new), (&before.clone(), &before));
 }
 
 /// Pre-TCK-0005 rows carry the `pending:tck-0005` sentinel in test data
@@ -453,13 +455,14 @@ fn pre_tck0005_sentinel_rows_self_heal_on_the_next_write() {
 
     // A content write heals.
     reset();
-    let (old, new) = store
+    let write = store
         .set_ticket_description(&ticket.id, "healed\r\ncontent\n\n")
         .unwrap();
+    let (old, new) = (&write.old, &write.new);
     assert_eq!(old.desc_hash, "pending:tck-0005");
     assert_eq!(new.desc_hash, doc_hash("healed\ncontent\n"));
     assert_eq!(new.spec_hash, doc_hash(""));
-    assert_eq!(new.revision, revision(&new));
+    assert_eq!(new.revision, revision(new));
 
     // A metadata write heals too.
     reset();

@@ -48,13 +48,14 @@ fn set_ticket_content_canonicalizes_and_recomputes_for_both_targets() {
             store
                 .set_ticket_content(&ticket.id, target, &format!("seed {i}\n"))
                 .unwrap();
-            let (old, new) = store
+            let write = store
                 .set_ticket_content(&ticket.id, target, form)
                 .unwrap_or_else(|err| panic!("{target:?} {form:?}: {err}"));
+            let (old, new) = (&write.old, &write.new);
             let row = store.get_ticket(&ticket.id).unwrap().unwrap();
             let stored = target.document(&row);
             assert_eq!(stored, "alpha line\nbeta line\n", "{target:?} {form:?}");
-            assert_eq!(stored, target.document(&new));
+            assert_eq!(stored, target.document(new));
             // Hash columns equal the independent recomputation.
             assert_eq!(row.desc_hash, doc_hash(&row.description));
             assert_eq!(row.spec_hash, doc_hash(&row.spec));
@@ -86,9 +87,10 @@ fn set_ticket_content_modified_at_is_strictly_monotonic() {
     let ticket = create(&store, "Monotonic");
     let mut last = ticket.modified_at.clone();
     for i in 0..5 {
-        let (_, new) = store
+        let new = store
             .set_ticket_content(&ticket.id, ContentTarget::Spec, &format!("v{i}\n"))
-            .unwrap();
+            .unwrap()
+            .new;
         assert!(new.modified_at > last, "write {i} must move modified_at");
         last = new.modified_at;
     }
@@ -105,11 +107,11 @@ fn set_ticket_content_noops_on_canonical_equality() {
     let before = store.get_ticket(&ticket.id).unwrap().unwrap();
 
     // Raw-different but canonically identical: no write at all.
-    let (old, new) = store
+    let write = store
         .set_ticket_content(&ticket.id, ContentTarget::Desc, "same body\r\n\n\n")
         .unwrap();
-    assert_eq!(old, new);
-    assert_eq!(new, before, "row untouched");
+    assert_eq!(write.old, write.new);
+    assert_eq!(write.new, before, "row untouched");
     let after = store.get_ticket(&ticket.id).unwrap().unwrap();
     assert_eq!(after, before, "no modified_at bump, nothing written");
 }
@@ -122,12 +124,13 @@ fn set_ticket_content_stores_the_empty_document() {
     store
         .set_ticket_content(&ticket.id, ContentTarget::Spec, "body\n")
         .unwrap();
-    let (_, cleared) = store
+    let cleared = &store
         .set_ticket_content(&ticket.id, ContentTarget::Spec, "")
-        .unwrap();
+        .unwrap()
+        .new;
     assert_eq!(cleared.spec, "");
     assert_eq!(cleared.spec_hash, doc_hash(""));
-    assert_eq!(cleared.revision, revision(&cleared));
+    assert_eq!(cleared.revision, revision(cleared));
 }
 
 #[test]
@@ -154,9 +157,10 @@ fn set_ticket_description_is_a_pure_wrapper_of_the_shared_path() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let ticket = create(&store, "Wrapper");
-    let (old, new) = store
+    let write = store
         .set_ticket_description(&ticket.id, "via wrapper\n")
         .unwrap();
+    let (old, new) = (&write.old, &write.new);
     assert_eq!(old.description, "");
     assert_eq!(new.description, "via wrapper\n");
     assert_eq!(new.desc_hash, doc_hash("via wrapper\n"));

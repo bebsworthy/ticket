@@ -279,11 +279,15 @@ pub fn edit_with(
             )
         });
     }
-    let (old, new) = resolved
+    // The edit rides the same store path as `desc set` (TCK-0006), so the
+    // description's comments re-anchor inside its transaction too (TCK-0014)
+    // — the full-render output below then shows their fresh anchors.
+    let write = resolved
         .store
         .set_ticket_description(id, &new_description)?;
     let report = mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
+    mutation_output(resolved, &write.old, &write.new)
+        .map(|out| out.with_warnings(drift_warnings(&[report])))
 }
 
 /// Invoke `$EDITOR` (which may carry arguments, e.g. `code -w`) on `file`
@@ -369,8 +373,10 @@ pub fn cmd_content(
 /// in target). Get prints the stored canonical bytes verbatim (a raw
 /// channel — no banner, works on deleted tickets); set/append read `input`
 /// to EOF, canonicalize, and write through [`Store::set_ticket_content`]
-/// (hashes + revision + monotonic `modified_at` recompute there), then hit
-/// the mirror and re-anchor seams and print the one-line summary.
+/// (hashes + revision + monotonic `modified_at` recompute there, and —
+/// TCK-0014 — the target document's comments re-anchor inside the same
+/// transaction), then hit the mirror seam and print the one-line summary,
+/// extended with the re-anchor counts when the target has comments.
 pub fn content_with(
     resolved: &mut ResolvedProject,
     id: &str,
@@ -409,7 +415,7 @@ pub fn content_with(
             if addition.is_empty() && !allow_empty {
                 return Err(empty_input_error(id, target, op));
             }
-            let (old, new) = if op == ContentOp::Set {
+            let write = if op == ContentOp::Set {
                 resolved.store.set_ticket_content(id, target, &addition)?
             } else {
                 let current = require(resolved, id)?;
@@ -426,25 +432,34 @@ pub fn content_with(
                 };
                 resolved.store.set_ticket_content(id, target, &joined)?
             };
+            let (old, new, reanchor) = (write.old, write.new, write.reanchor);
             let report = mirror::regenerate_ticket(resolved, id)?;
-            // TCK-0014 seam (no-op until re-anchoring lands): content writes
-            // are what move document hashes, so anchors re-anchor here.
-            crate::comments::re_anchor(resolved, id, target)?;
-            let summary = render::content_summary(target, &old, &new);
-            Ok(Output::new(
-                summary,
-                json!({
-                    "target": target.as_str(),
-                    "op": op.as_str(),
-                    "old_lines": render::canonical_line_count(target.document(&old)),
-                    "new_lines": render::canonical_line_count(target.document(&new)),
-                    "old_hash": content_hash(target, &old),
-                    "new_hash": content_hash(target, &new),
-                    "old_revision": old.revision,
-                    "new_revision": new.revision,
-                }),
-            )
-            .with_warnings(drift_warnings(&[report])))
+            // (TCK-0014 moved re-anchoring INTO the store transaction above —
+            // the old post-commit seam call is gone; the report rides the
+            // write result.)
+            let summary = render::content_summary(target, &old, &new, &reanchor);
+            let mut data = json!({
+                "target": target.as_str(),
+                "op": op.as_str(),
+                "old_lines": render::canonical_line_count(target.document(&old)),
+                "new_lines": render::canonical_line_count(target.document(&new)),
+                "old_hash": content_hash(target, &old),
+                "new_hash": content_hash(target, &new),
+                "old_revision": old.revision,
+                "new_revision": new.revision,
+            });
+            // The re-anchor counts ride the envelope only when the run
+            // examined comments (zero-comment writes keep the exact
+            // TCK-0006 JSON shape, like the markdown line).
+            if reanchor.considered > 0 {
+                data["reanchor"] = json!({
+                    "considered": reanchor.considered,
+                    "reanchored": reanchor.reanchored(),
+                    "fuzzy": reanchor.fuzzy,
+                    "drifted": reanchor.drifted,
+                });
+            }
+            Ok(Output::new(summary, data).with_warnings(drift_warnings(&[report])))
         }
     }
 }

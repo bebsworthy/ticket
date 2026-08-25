@@ -1,7 +1,7 @@
 //! Anchored comments (SPEC §4.2): anchor parsing/validation/extraction, the
-//! read-time `drifted` state, and the `comment` CLI (TCK-0013). The comment
-//! SQL lives in [`crate::store`] (`store/comments.rs`); this module owns the
-//! domain rules:
+//! read-time `drifted` state, the re-anchoring engine (TCK-0014), and the
+//! `comment` CLI (TCK-0013). The comment SQL lives in [`crate::store`]
+//! (`store/comments.rs`); this module owns the domain rules:
 //!
 //! - **Anchors** are 1-based `L<line>-C<char>` cursor positions where C counts
 //!   **chars, not bytes** (positions defined on `char_indices` — multibyte
@@ -13,9 +13,15 @@
 //!   mismatches extraction only produces a warning — the extracted value is
 //!   stored.
 //! - **Drifted is read-time state**: `target_revision != current doc hash`.
-//!   Re-anchoring after a document change is TCK-0014's job — the
-//!   [`re_anchor`] seam stays a no-op here, and the stored `drifted` column
-//!   stays 0 until TCK-0014 writes it.
+//!   Since TCK-0014 every content write re-anchors the target document's
+//!   comments *inside the write transaction* ([`crate::store`]'s content
+//!   path calls [`reanchor`] and persists the outcomes), and the persisted
+//!   `drifted` column tracks the read-time state: re-anchored → `drifted=0`
+//!   + `target_revision` = the NEW document hash (read-time `false`);
+//!     unresolved → `drifted=1` + the OLD `target_revision` kept (read-time
+//!     `true` — it names the revision the stale positions belong to, the
+//!     spec's decision). A comment whose text reappears in a later edit
+//!     un-drifts (drift is not terminal).
 //!
 //! **Invariance (TCK-0013 spec, MUST hold): comment ops never touch
 //! `desc_hash`/`spec_hash`/`revision` and never write mirror files** —
@@ -31,20 +37,370 @@ use serde_json::{json, Value};
 use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
+use crate::hashes::{canonicalize_document, doc_hash};
 use crate::model::{Comment, Ticket};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::store::{CommentFilter, ContentTarget};
 
-/// Re-anchor comments pinned to `target`'s previous document hash after a
-/// content write (exact-then-fuzzy `src_text` match, SPEC §4.2; TCK-0014
-/// implements). No-op until then.
-pub fn re_anchor(
-    _resolved: &ResolvedProject,
-    _id: &str,
-    _target: ContentTarget,
-) -> Result<(), TicketError> {
-    Ok(())
+// --- re-anchoring engine (TCK-0014, SPEC §4.2) -----------------------------------
+
+/// Minimum normalized-Levenshtein score for the fuzzy phase (the spec's
+/// 0.8): a same-line-count window below this is not the old span.
+pub const FUZZY_THRESHOLD: f64 = 0.8;
+
+/// What one re-anchor run did — the counts behind the mutation-summary
+/// segment `comments: N re-anchored (M fuzzy), K drifted`. `outcomes` is in
+/// processing order (old position); the store persists each outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReanchorReport {
+    /// One outcome per input comment, ordered by old position.
+    pub outcomes: Vec<ReanchorOutcome>,
+    /// Comments examined (the target document's visible comments).
+    pub considered: usize,
+    /// Re-anchored by fuzzy match (a subset of the re-anchored count).
+    pub fuzzy: usize,
+    /// Not re-anchored (neither exact nor fuzzy matched).
+    pub drifted: usize,
+}
+
+impl ReanchorReport {
+    /// Comments that re-anchored, exact or fuzzy: `considered - drifted`.
+    pub fn reanchored(&self) -> usize {
+        self.considered - self.drifted
+    }
+
+    /// True when no comment was examined (the summary segment is omitted —
+    /// zero-comment writes keep the exact pre-TCK-0014 bytes).
+    pub fn is_empty(&self) -> bool {
+        self.considered == 0
+    }
+}
+
+/// One comment's re-anchoring outcome: the row values the store persists.
+/// `fuzzy` is report-only — the stored `src_text` NEVER changes (it is the
+/// human's reference quote); only positions, `target_revision` and the
+/// `drifted` flag are written back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReanchorOutcome {
+    pub comment_id: String,
+    /// New anchor start (`L3-C1`) — the old spelling kept when drifted.
+    pub from_lc: String,
+    /// New anchor end — the old spelling kept when drifted.
+    pub to_lc: String,
+    /// The NEW document hash when re-anchored; the OLD hash when drifted
+    /// (it names the revision the stale positions belong to — the spec's
+    /// decision).
+    pub target_revision: String,
+    pub drifted: bool,
+    /// Matched fuzzily (score ≥ [`FUZZY_THRESHOLD`], not byte-exact).
+    pub fuzzy: bool,
+}
+
+/// Re-anchor `comments` from `old_doc` to `new_doc` (SPEC §4.2, TCK-0014):
+/// a **pure** function, no I/O — the store calls it inside the content-write
+/// transaction and persists the outcomes. Both documents are canonicalized
+/// first (TCK-0005's single canonicalizer), so positions live in the same
+/// space as the stored bytes and the hashes.
+///
+/// Phases, per comment (ordered by old position): **exact** — occurrences of
+/// `src_text` in the new document, the one nearest the old position wins
+/// (ties → the lower position); **fuzzy** (still unresolved) — char windows
+/// of the `src_text` length spanning exactly as many lines as the old span,
+/// scored by normalized Levenshtein, the best window ≥ [`FUZZY_THRESHOLD`]
+/// wins (ties → nearest old position, then lower). Unresolved → `drifted`
+/// with positions and `target_revision` kept. A pure append (old document a
+/// strict prefix of the new one) passes every non-drifted anchor through
+/// with identical positions without scanning — [`reanchor_slow_path`] is the
+/// equivalence twin that test pins.
+pub fn reanchor(old_doc: &str, new_doc: &str, comments: &[Comment]) -> ReanchorReport {
+    reanchor_impl(old_doc, new_doc, comments, true)
+}
+
+/// [`reanchor`] with the append fast path disabled — the spec's test list
+/// asks for "prefix-append fast path equivalence with slow path", so the
+/// slow twin is the observable half of that comparison.
+pub fn reanchor_slow_path(old_doc: &str, new_doc: &str, comments: &[Comment]) -> ReanchorReport {
+    reanchor_impl(old_doc, new_doc, comments, false)
+}
+
+fn reanchor_impl(
+    old_doc: &str,
+    new_doc: &str,
+    comments: &[Comment],
+    fast_path: bool,
+) -> ReanchorReport {
+    if comments.is_empty() {
+        return ReanchorReport::default();
+    }
+    let old_doc = canonicalize_document(old_doc);
+    let new_doc = canonicalize_document(new_doc);
+    let new_hash = doc_hash(&new_doc);
+    let old_map = DocMap::new(&old_doc);
+    let new_map = DocMap::new(&new_doc);
+    let new_chars: Vec<char> = new_doc.chars().collect();
+    // Fast path: a strict prefix means every byte of the old document is at
+    // the same offset in the new one, so every still-anchored `src_text` is
+    // exactly where it was. Drifted comments still scan — their text may
+    // have reappeared in the appended tail (un-drift on reappearance).
+    let pure_append = fast_path && new_doc.len() > old_doc.len() && new_doc.starts_with(&old_doc);
+
+    // Processing order: by old position (from, then to), then id — the spec
+    // orders the exact phase "per comment ordered by old position".
+    let mut ordered: Vec<&Comment> = comments.iter().collect();
+    ordered.sort_by_key(|comment| {
+        (
+            anchor_or_origin(&comment.from_lc),
+            anchor_or_origin(&comment.to_lc),
+            comment.id.clone(),
+        )
+    });
+
+    let mut report = ReanchorReport {
+        considered: ordered.len(),
+        ..ReanchorReport::default()
+    };
+    for comment in ordered {
+        let outcome = if pure_append && !comment.drifted {
+            pass_through(comment, &new_hash)
+        } else {
+            resolve_anchor(comment, &old_map, &new_map, &new_doc, &new_chars, &new_hash)
+        };
+        if outcome.drifted {
+            report.drifted += 1;
+        } else if outcome.fuzzy {
+            report.fuzzy += 1;
+        }
+        report.outcomes.push(outcome);
+    }
+    report
+}
+
+/// The append fast path's outcome: same positions (the old document is a
+/// prefix — offsets are unchanged), the new hash, not drifted.
+fn pass_through(comment: &Comment, new_hash: &str) -> ReanchorOutcome {
+    ReanchorOutcome {
+        comment_id: comment.id.clone(),
+        from_lc: comment.from_lc.clone(),
+        to_lc: comment.to_lc.clone(),
+        target_revision: new_hash.to_string(),
+        drifted: false,
+        fuzzy: false,
+    }
+}
+
+/// The full exact-then-fuzzy resolution of one comment.
+fn resolve_anchor(
+    comment: &Comment,
+    old_map: &DocMap,
+    new_map: &DocMap,
+    new_doc: &str,
+    new_chars: &[char],
+    new_hash: &str,
+) -> ReanchorOutcome {
+    let drifted = ReanchorOutcome {
+        comment_id: comment.id.clone(),
+        from_lc: comment.from_lc.clone(),
+        to_lc: comment.to_lc.clone(),
+        target_revision: comment.target_revision.clone(),
+        drifted: true,
+        fuzzy: false,
+    };
+    let from = anchor_or_origin(&comment.from_lc);
+    let to = anchor_or_origin(&comment.to_lc);
+    // An empty quote or a corrupt/reversed stored span gives the phases
+    // nothing to work with (an empty pattern would "match" everywhere).
+    if comment.src_text.is_empty() || from > to || new_chars.is_empty() {
+        return drifted;
+    }
+    let old_pos = old_map.char_offset_of(from);
+    let spanned_lines = to.line - from.line + 1;
+
+    // Exact phase: nearest occurrence of the quote, ties → lower position
+    // (match_indices ascends, so a strict improvement keeps the first).
+    let mut best_dist = usize::MAX;
+    let mut best: Option<(usize, usize)> = None;
+    for (byte_start, matched) in new_doc.match_indices(&comment.src_text) {
+        let start = new_map.byte_to_char(new_doc, byte_start);
+        let end = start + matched.chars().count();
+        let dist = start.abs_diff(old_pos);
+        if dist < best_dist {
+            best_dist = dist;
+            best = Some((start, end));
+        }
+    }
+    if let Some((start, end)) = best {
+        return reanchored(comment, new_map, start, end, new_hash, false);
+    }
+
+    // Fuzzy phase: windows of the quote's char length spanning exactly the
+    // old span's line count; best normalized-Levenshtein score wins, ties →
+    // nearest the old position, then the lower position. A quote LONGER
+    // than the new document has no window to score — the phase is skipped
+    // entirely (the exact phase already found nothing, so the comment
+    // simply drifts); without the guard `0..=0` below would still iterate
+    // once and slice past the end of `new_chars`.
+    let len = comment.src_text.chars().count();
+    let mut best: Option<(usize, usize, f64, usize)> = None; // (start, end, score, dist)
+    if len <= new_chars.len() {
+        for start in 0..=new_chars.len() - len {
+            let end = start + len;
+            let lines = new_map.line_at(end).saturating_sub(new_map.line_at(start)) + 1;
+            if lines != spanned_lines {
+                continue;
+            }
+            let window: String = new_chars[start..end].iter().collect();
+            let score = strsim::normalized_levenshtein(&comment.src_text, &window);
+            let dist = start.abs_diff(old_pos);
+            let better = match best {
+                None => true,
+                Some((_, _, best_score, best_dist)) => {
+                    score > best_score || (score == best_score && dist < best_dist)
+                    // Equal score AND distance: keep the earlier (lower) start.
+                }
+            };
+            if better && score >= FUZZY_THRESHOLD {
+                best = Some((start, end, score, dist));
+            }
+        }
+    }
+    match best {
+        Some((start, end, _, _)) => reanchored(comment, new_map, start, end, new_hash, true),
+        None => drifted,
+    }
+}
+
+/// A successful resolution's outcome: fresh positions (anchors for the
+/// [start, end) char range), the new hash, `drifted=0`; `fuzzy` marks how it
+/// matched (report-only). The stored `src_text` is never touched.
+fn reanchored(
+    comment: &Comment,
+    new_map: &DocMap,
+    start: usize,
+    end: usize,
+    new_hash: &str,
+    fuzzy: bool,
+) -> ReanchorOutcome {
+    ReanchorOutcome {
+        comment_id: comment.id.clone(),
+        from_lc: new_map.anchor_at(start).to_string(),
+        to_lc: new_map.anchor_at(end).to_string(),
+        target_revision: new_hash.to_string(),
+        drifted: false,
+        fuzzy,
+    }
+}
+
+/// The stored anchor spelling, parsed — a corrupt row (hand-edited
+/// database) falls back to the document origin instead of failing the
+/// whole run; drift catches whatever the phases cannot place.
+fn anchor_or_origin(raw: &str) -> Anchor {
+    Anchor::parse(raw).unwrap_or(Anchor { line: 1, char: 1 })
+}
+
+// --- line/char geometry ----------------------------------------------------------
+
+/// One line of a document: the byte and char offsets of its first char, and
+/// its length in chars. The terminating `\n` belongs to no line — it is the
+/// previous line's end-cursor position (the same geometry
+/// [`extract_anchor_text`] walks).
+struct LineSpan {
+    byte_start: usize,
+    char_start: usize,
+    char_len: usize,
+}
+
+/// The line-offset table of one document (built once per run, shared by all
+/// comments — the spec's precomputed table): char↔anchor conversion for the
+/// whole document in one structure.
+struct DocMap {
+    spans: Vec<LineSpan>,
+    total_chars: usize,
+}
+
+impl DocMap {
+    /// Build the table. A canonical document is empty or ends in exactly one
+    /// `\n`; non-canonical input still decomposes consistently (the final
+    /// line without its newline).
+    fn new(doc: &str) -> DocMap {
+        let mut spans = Vec::new();
+        let (mut byte_start, mut char_start, mut char_len) = (0usize, 0usize, 0usize);
+        for (byte, ch) in doc.char_indices() {
+            if ch == '\n' {
+                spans.push(LineSpan {
+                    byte_start,
+                    char_start,
+                    char_len,
+                });
+                byte_start = byte + 1;
+                char_start += char_len + 1;
+                char_len = 0;
+            } else {
+                char_len += 1;
+            }
+        }
+        if char_len > 0 {
+            spans.push(LineSpan {
+                byte_start,
+                char_start,
+                char_len,
+            });
+        }
+        DocMap {
+            total_chars: doc.chars().count(),
+            spans,
+        }
+    }
+
+    /// The anchor for a char offset (inverse of [`extract_anchor_text`]'s
+    /// offset walk): the line whose `[char_start, char_start + char_len]`
+    /// contains the offset — an offset on a line boundary is the FOLLOWING
+    /// line's `C1`, the newline itself is the PREVIOUS line's end cursor.
+    /// Offsets past EOF clamp to the last line's end cursor.
+    fn anchor_at(&self, char_offset: usize) -> Anchor {
+        let line = self.line_at(char_offset);
+        match self.spans.get(line) {
+            Some(span) => Anchor {
+                line: line + 1,
+                char: char_offset
+                    .saturating_sub(span.char_start)
+                    .min(span.char_len)
+                    + 1,
+            },
+            None => Anchor { line: 1, char: 1 }, // empty document; never reached with a window
+        }
+    }
+
+    /// Index of the line containing `char_offset` (the last line whose
+    /// `char_start` is ≤ the offset).
+    fn line_at(&self, char_offset: usize) -> usize {
+        self.spans
+            .partition_point(|span| span.char_start <= char_offset)
+            .saturating_sub(1)
+    }
+
+    /// The char offset of an anchor — the same clamping walk
+    /// [`extract_anchor_text`] uses; an out-of-range line maps to EOF.
+    fn char_offset_of(&self, anchor: Anchor) -> usize {
+        match self.spans.get(anchor.line.saturating_sub(1)) {
+            Some(span) => span.char_start + anchor.char.saturating_sub(1).min(span.char_len),
+            None => self.total_chars,
+        }
+    }
+
+    /// A byte offset (always on a char boundary — `match_indices` yields
+    /// them) to its char offset.
+    fn byte_to_char(&self, doc: &str, byte_offset: usize) -> usize {
+        if self.spans.is_empty() || byte_offset >= doc.len() {
+            return self.total_chars;
+        }
+        let line = self
+            .spans
+            .partition_point(|span| span.byte_start <= byte_offset)
+            .saturating_sub(1);
+        let span = &self.spans[line];
+        span.char_start + doc[span.byte_start..byte_offset].chars().count()
+    }
 }
 
 // --- anchors --------------------------------------------------------------------

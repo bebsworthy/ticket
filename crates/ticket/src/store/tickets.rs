@@ -33,11 +33,24 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection};
 
 use crate::clock::{monotonic_after, now_utc};
+use crate::comments::ReanchorReport;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, recompute_hashes};
 use crate::model::{Ticket, TicketStatus};
 
 use super::{map_ticket, Store};
+
+/// The result of a content write: the `(old, new)` ticket pair TCK-0006
+/// returned, grown by the TCK-0014 re-anchoring report of the target
+/// document's comments (default/empty when the write was a canonical no-op
+/// or the target has no comments) — the command layer extends the summary
+/// line from it.
+#[derive(Debug, Clone)]
+pub struct ContentWrite {
+    pub old: Ticket,
+    pub new: Ticket,
+    pub reanchor: ReanchorReport,
+}
 
 /// Input for [`Store::create_ticket`]: everything `task new` accepts.
 #[derive(Debug, Clone)]
@@ -229,7 +242,7 @@ impl Store {
         &self,
         id: &str,
         description: &str,
-    ) -> Result<(Ticket, Ticket), TicketError> {
+    ) -> Result<ContentWrite, TicketError> {
         self.set_ticket_content(id, ContentTarget::Desc, description)
     }
 
@@ -244,12 +257,18 @@ impl Store {
     /// canonically identical to the stored one performs no write at all.
     /// Append composition (existing + blank line + new) happens at the
     /// command layer, which calls this with the joined text.
+    ///
+    /// **TCK-0014:** a real write re-anchors the target document's comments
+    /// inside the SAME transaction (the ticket row and the comment rows are
+    /// atomic — a failure in either rolls both back, pinned by the poison
+    /// test); the report rides the returned [`ContentWrite`] so the command
+    /// layer can extend the summary line. A no-op write re-anchors nothing.
     pub fn set_ticket_content(
         &self,
         id: &str,
         target: ContentTarget,
         content: &str,
-    ) -> Result<(Ticket, Ticket), TicketError> {
+    ) -> Result<ContentWrite, TicketError> {
         let canonical = canonicalize_document(content);
         let update_sql = match target {
             ContentTarget::Desc => {
@@ -269,8 +288,13 @@ impl Store {
                 return Err(deleted_mutation_error(id, &old));
             }
             if canonical == target.document(&old) {
-                return Ok((old.clone(), old));
+                return Ok(ContentWrite {
+                    old: old.clone(),
+                    new: old,
+                    reanchor: ReanchorReport::default(),
+                });
             }
+            let old_doc = target.document(&old).to_string();
             let mut next = old.clone();
             match target {
                 ContentTarget::Desc => next.description = canonical,
@@ -289,8 +313,17 @@ impl Store {
                     id
                 ],
             )?;
+            // TCK-0014: re-anchor in THIS transaction — comment rows and the
+            // doc row commit (or roll back) together.
+            let reanchor = super::comments::reanchor_in_tx(
+                conn,
+                id,
+                target,
+                &old_doc,
+                target.document(&next),
+            )?;
             let new = require_ticket(conn, id)?;
-            Ok((old, new))
+            Ok(ContentWrite { old, new, reanchor })
         })();
         finish_tx(conn, result)
     }

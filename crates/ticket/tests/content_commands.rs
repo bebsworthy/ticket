@@ -95,6 +95,22 @@ fn golden(name: &str) -> String {
         .unwrap_or_else(|err| panic!("cannot read golden {name} ({}): {err}", path.display()))
 }
 
+/// `golden()` for a pair the test itself renders: under `BLESS=1` the golden
+/// is (re)written from the rendered bytes instead of compared (the
+/// render_golden re-pinning convention, inlined for these fixed pairs).
+fn golden_or_bless(name: &str, rendered: &str) -> String {
+    if std::env::var_os("BLESS").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("golden")
+            .join(name);
+        std::fs::write(&path, format!("{rendered}\n"))
+            .unwrap_or_else(|err| panic!("cannot write golden {name}: {err}"));
+        return format!("{rendered}\n");
+    }
+    golden(name)
+}
+
 // --- byte-exact round-trips -----------------------------------------------------
 
 /// The tricky-content matrix from the TCK-0006 spec Tests section: code
@@ -392,9 +408,12 @@ fn append_with_allow_empty_input_is_a_noop() {
 /// The summary-line format is frozen by the TCK-0006 spec: this golden test
 /// reproduces the spec's own example byte-for-byte (12→31 lines, 4-char
 /// hash prefixes, 8-char revision prefixes, spaced `→` in the line counts,
-/// unspaced in the hash/rev pairs, ` · ` separators).
+/// unspaced in the hash/rev pairs, ` · ` separators). The TCK-0014 re-anchor
+/// report argument is the empty/default report — a zero-comment write keeps
+/// the exact TCK-0006 bytes.
 #[test]
 fn content_summary_format_is_pinned_by_the_spec_example() {
+    use ticket::comments::ReanchorReport;
     use ticket::model::Ticket;
     fn doc(lines: usize) -> String {
         (1..=lines).map(|i| format!("line {i}\n")).collect()
@@ -423,15 +442,66 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
     new.spec = doc(31);
     new.spec_hash = "9c11000000000000".to_string();
     new.revision = "e0f5aa4200000000".to_string();
-    let summary = ticket::render::content_summary(ContentTarget::Spec, &old, &new);
+    let empty = ReanchorReport::default();
+    let summary = ticket::render::content_summary(ContentTarget::Spec, &old, &new, &empty);
     assert_eq!(
         format!("{summary}\n"),
         golden("content-summary.txt"),
         "summary line drifted from the spec example — the format is frozen"
     );
     // desc names the other target.
-    let desc_summary = ticket::render::content_summary(ContentTarget::Desc, &old, &new);
+    let desc_summary = ticket::render::content_summary(ContentTarget::Desc, &old, &new, &empty);
     assert!(desc_summary.starts_with("desc: 0 → 0 lines · hash 0000→0000 · rev "));
+}
+
+/// The TCK-0014 extension: a write that re-anchored comments appends one
+/// final ` · comments: N re-anchored (M fuzzy), K drifted` segment — golden-
+/// pinned beside the base line (the synthetic-pair convention; see the
+/// render_golden module docs).
+#[test]
+fn content_summary_with_comments_extends_the_frozen_line() {
+    use ticket::comments::ReanchorReport;
+    use ticket::model::Ticket;
+    fn synthetic_ticket(spec: String, spec_hash: &str, revision: &str) -> Ticket {
+        Ticket {
+            id: "TCK-0042".to_string(),
+            num: 42,
+            title: "Synthetic".to_string(),
+            status: "todo".to_string(),
+            theme: None,
+            release: None,
+            created_at: "2026-08-24T10:00:00Z".to_string(),
+            modified_at: "2026-08-24T12:30:00Z".to_string(),
+            closed_at: None,
+            desc_hash: "0000000000000000".to_string(),
+            spec_hash: spec_hash.to_string(),
+            revision: revision.to_string(),
+            description: String::new(),
+            spec,
+            deleted_at: None,
+        }
+    }
+    let old = synthetic_ticket(String::new(), "4f2a000000000000", "77bd023100000000");
+    let mut new = old.clone();
+    new.spec = (1..=31).map(|i| format!("line {i}\n")).collect();
+    new.spec_hash = "9c11000000000000".to_string();
+    new.revision = "e0f5aa4200000000".to_string();
+    // The spec example's own counts: 3 re-anchored of which 1 fuzzy, 1
+    // drifted (3 considered = 2 exact + 1 fuzzy + 1 drifted... the example
+    // line reads "3 re-anchored (1 fuzzy), 1 drifted" → 4 considered).
+    let report = ReanchorReport {
+        considered: 4,
+        fuzzy: 1,
+        drifted: 1,
+        outcomes: Vec::new(),
+    };
+    let summary = ticket::render::content_summary(ContentTarget::Spec, &old, &new, &report);
+    assert_eq!(
+        format!("{summary}\n"),
+        golden_or_bless("content-summary-comments.txt", &summary),
+        "the comments segment must match the frozen extension byte-for-byte"
+    );
+    assert!(summary.starts_with("spec: 0 → 31 lines · hash 4f2a→9c11 · rev 77bd0231→e0f5aa42"));
 }
 
 /// A real write's markdown output is the summary line ONLY — no full ticket

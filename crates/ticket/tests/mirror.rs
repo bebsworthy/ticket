@@ -277,7 +277,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
         &mut resolved,
         &id,
     );
-    let (_, _new) = resolved
+    resolved
         .store
         .set_ticket_content(
             &id,

@@ -1,5 +1,6 @@
 //! Comment storage (TCK-0013, SPEC §4.2): CRUD over the schema-v1
-//! `comments` table, comment-id allocation, and the lifecycle toggles.
+//! `comments` table, comment-id allocation, the lifecycle toggles, and the
+//! in-transaction re-anchoring write (TCK-0014).
 //!
 //! **ID allocation** follows the TCK-0002/TCK-0004 pattern (journal:
 //! mandatory for this ticket): the counter read-increment and the comment
@@ -13,6 +14,17 @@
 //! document row the same transaction reads — the anchors name the CURRENT
 //! stored canonical document, never a stale copy.
 //!
+//! **Re-anchoring (TCK-0014) runs inside the content-write transaction**
+//! (`set_ticket_content` → [`reanchor_in_tx`]): the pure engine
+//! (`comments::reanchor`) resolves each of the target document's visible
+//! comments and this module persists the outcomes, so the ticket row and
+//! the comment rows commit — or roll back — atomically. Re-anchored rows
+//! get fresh positions + `target_revision` = the new document hash +
+//! `drifted = 0`; unresolved rows get `drifted = 1` and keep their
+//! positions and hash (archaeology); `src_text` is never rewritten.
+//! Removed (soft-deleted) comments are NOT re-anchored — they are hidden
+//! rows whose anchors are history.
+//!
 //! **Invariance (TCK-0013 spec, MUST hold):** every comment op — add, close,
 //! reopen, edit, remove — bumps the ticket's `modified_at` (strictly
 //! monotonic, the TCK-0004 rule) and touches NOTHING else on the ticket row:
@@ -25,7 +37,9 @@
 use rusqlite::{params, Connection, Row};
 
 use crate::clock::{monotonic_after, now_utc};
-use crate::comments::{extract_anchor_text, validate_anchor, validate_order, Anchor};
+use crate::comments::{
+    extract_anchor_text, reanchor, validate_anchor, validate_order, Anchor, ReanchorReport,
+};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Comment;
 
@@ -271,6 +285,71 @@ impl Store {
     }
 }
 
+/// TCK-0014: re-anchor the target document's visible comments **inside the
+/// caller's `BEGIN IMMEDIATE`** (the content-write transaction — the ticket
+/// row and the comment rows commit or roll back together). Runs the pure
+/// engine over `(old_doc, new_doc)` and persists each outcome: re-anchored
+/// → fresh positions + `target_revision` = the new document hash +
+/// `drifted = 0`; unresolved → `drifted = 1`, everything else kept (the
+/// stale positions and hash are archaeology; the text may reappear in a
+/// later edit and un-drift). `src_text` is never rewritten. A target with
+/// no visible comments is a zero-write default report.
+pub(super) fn reanchor_in_tx(
+    conn: &Connection,
+    ticket_id: &str,
+    target: ContentTarget,
+    old_doc: &str,
+    new_doc: &str,
+) -> Result<ReanchorReport, TicketError> {
+    let comments = target_comments_in_tx(conn, ticket_id, target)?;
+    if comments.is_empty() {
+        return Ok(ReanchorReport::default());
+    }
+    let report = reanchor(old_doc, new_doc, &comments);
+    for outcome in &report.outcomes {
+        if outcome.drifted {
+            // Positions + target_revision stay; the flag moves only when it
+            // must (an already-drifted row is not rewritten).
+            conn.execute(
+                "UPDATE comments SET drifted = 1 WHERE id = ?1 AND drifted = 0",
+                params![outcome.comment_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE comments SET from_lc = ?1, to_lc = ?2, target_revision = ?3, \
+                 drifted = 0 WHERE id = ?4",
+                params![
+                    outcome.from_lc,
+                    outcome.to_lc,
+                    outcome.target_revision,
+                    outcome.comment_id
+                ],
+            )?;
+        }
+    }
+    Ok(report)
+}
+
+/// The target document's visible comments (id-ascending) inside the
+/// content-write transaction — the re-anchoring input set. Soft-deleted
+/// rows are excluded (hidden history), drifted rows included (drift is not
+/// terminal).
+fn target_comments_in_tx(
+    conn: &Connection,
+    ticket_id: &str,
+    target: ContentTarget,
+) -> Result<Vec<Comment>, TicketError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
+         text, status, drifted, deleted_at FROM comments \
+         WHERE ticket = ?1 AND target = ?2 AND deleted_at IS NULL ORDER BY id",
+    )?;
+    let comments = stmt
+        .query_map(params![ticket_id, target.as_str()], map_comment)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(comments)
+}
+
 /// Fetch one comment row scoped to its ticket, mapping absence — including a
 /// soft-deleted row, which every surface hides — to NotFound.
 fn require_comment(conn: &Connection, ticket_id: &str, cid: &str) -> Result<Comment, TicketError> {
@@ -315,9 +394,11 @@ fn comment_row_where(
 
 /// Map a `comments` row onto [`Comment`] (column names are looked up, so the
 /// mapping fails loudly if the SELECT and the struct drift apart). The
-/// `drifted` column maps as stored — TCK-0014's write surface, always 0
-/// until re-anchoring lands; read-time drift is computed against the current
-/// document hash by the caller (`comments::is_drifted`).
+/// `drifted` column is what re-anchoring persisted (TCK-0014: 0 when the
+/// last write re-anchored the comment, 1 when it could not place it);
+/// read-time drift is computed against the current document hash by the
+/// caller (`comments::is_drifted`) — the two agree after every content
+/// write (pinned by test).
 fn map_comment(row: &Row<'_>) -> rusqlite::Result<Comment> {
     Ok(Comment {
         id: row.get("id")?,

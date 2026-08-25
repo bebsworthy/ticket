@@ -35,7 +35,7 @@
 //!   drifted anchors replace the range with `(drifted · @hash)` and drop the
 //!   quote — a visible state, never an error.
 
-use crate::comments::is_drifted;
+use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Comment, Ticket, TicketStatus};
 use crate::store::{ContentTarget, LinkEntries, ListedTicket, TicketCounts};
 
@@ -418,7 +418,20 @@ pub fn tombstone(ticket: &Ticket) -> String {
 /// lines keep their ASCII `->`; different outputs, both frozen). Content
 /// commands print this line ONLY (no full ticket render) — the TCK-0006
 /// spec's carve-out from the "mutations print the updated entity" rule.
-pub fn content_summary(target: ContentTarget, old: &Ticket, new: &Ticket) -> String {
+///
+/// **TCK-0014 extension:** when the write re-anchored comments (the report
+/// examined at least one — zero-comment and no-op writes keep the exact
+/// TCK-0006 bytes above), the line gains one final segment:
+///
+/// ```text
+/// … · rev 77bd0231→e0f5aa42 · comments: 3 re-anchored (1 fuzzy), 1 drifted
+/// ```
+pub fn content_summary(
+    target: ContentTarget,
+    old: &Ticket,
+    new: &Ticket,
+    reanchor: &ReanchorReport,
+) -> String {
     let (old_doc, new_doc, old_hash, new_hash) = match target {
         ContentTarget::Desc => (
             old.description.as_str(),
@@ -433,7 +446,7 @@ pub fn content_summary(target: ContentTarget, old: &Ticket, new: &Ticket) -> Str
             new.spec_hash.as_str(),
         ),
     };
-    format!(
+    let mut line = format!(
         "{}: {} → {} lines · hash {}→{} · rev {}→{}",
         target.as_str(),
         canonical_line_count(old_doc),
@@ -442,7 +455,16 @@ pub fn content_summary(target: ContentTarget, old: &Ticket, new: &Ticket) -> Str
         prefix(new_hash, 4),
         prefix(&old.revision, 8),
         prefix(&new.revision, 8),
-    )
+    );
+    if reanchor.considered > 0 {
+        line.push_str(&format!(
+            " · comments: {} re-anchored ({} fuzzy), {} drifted",
+            reanchor.reanchored(),
+            reanchor.fuzzy,
+            reanchor.drifted
+        ));
+    }
+    line
 }
 
 /// Line count of a canonical document: its `\n` characters (a canonical

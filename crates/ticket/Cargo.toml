@@ -23,6 +23,9 @@ tempfile = "3"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
+# count windows. Crate-declared MSRV 1.56 — below the workspace's 1.85.
+strsim = "0.11"
 sha2 = "0.11"
 toml = "1.1"
 tracing = "0.1"

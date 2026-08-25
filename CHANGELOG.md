@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0014 — Anchor re-anchoring engine.** Every desc/spec write now
+  re-anchors that document's comments inside the content-write transaction:
+  exact `src_text` match (nearest to old position, ties → lower), then fuzzy
+  char-windows (same line count, normalized Levenshtein ≥ 0.8, original quote
+  kept), else `drifted` retaining the old target until the text reappears.
+  Mutation summaries grow ` · comments: N re-anchored (M fuzzy), K drifted`
+  (JSON `reanchor` object only when comments were considered; zero-comment and
+  no-op writes stay byte-identical to TCK-0006). Quote-longer-than-document no
+  longer panics — deterministic drift. 433 tests total.
 - **TCK-0013 — Comments: model and CLI.** Anchored comments live: `comment
   add/list/close/reopen/edit/remove` with char-based `L-C` anchors validated
   against the stored document (extraction-is-truth, `--src-text` cross-check),
