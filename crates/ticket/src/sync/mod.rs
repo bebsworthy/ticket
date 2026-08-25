@@ -1,38 +1,47 @@
 //! `ticket sync` — the mirror convergence engine (TCK-0011 audit +
-//! TCK-0017 import/adoption, SPEC §5.2.1 + §6). One run:
+//! TCK-0017 import/adoption + TCK-0018 conflict resolution, SPEC §5.2.1 +
+//! §6). One run:
 //!
 //! 1. (optional, `--reindex`) rebuilds the FTS index — a pure database
 //!    write, never blocked by mirror state;
-//! 2. **imports**: walks every ticket in scope; a hand-edited
+//! 2. (optional, `--repair`) creates ONLY missing files/directories —
+//!    writing a missing file cannot destroy a hand edit (SPEC §5.2.1);
+//!    conflicts are resolved only through [`resolve`];
+//! 3. **imports**: walks every ticket in scope; a hand-edited
 //!    `ticket.md`/`spec.md` whose database side has not moved since
 //!    generation is imported through the normal mutation helpers (the
 //!    guard inside [`mirror::regenerate_ticket`] does the work — the same
 //!    single-op path any mutating command takes);
-//! 3. **adopts**: a task-dir entry shaped `<ID>-slug` with a `ticket.md`,
+//! 4. **adopts**: a task-dir entry shaped `<ID>-slug` with a `ticket.md`,
 //!    no ticket row and no `mirror_state` rows becomes a ticket
 //!    (the plan §8 cutover path — works when the whole backlog is
 //!    hand-authored; see [`mirror::import`]);
-//! 4. audits what remains — per-file **clean / drifted / missing**
+//! 5. **resolves** (TCK-0018, [`resolve`]): conflicts are recomputed on
+//!    demand (never a stored queue) and settled in the journal's cascade —
+//!    `--keep-file <path>` force-imports the file side, `--keep-db <path>`
+//!    archives the hand edit to `.ticket/lost+found/` and regenerates,
+//!    then the TTY picker (diff + prompt) for whatever remains
+//!    interactive, and the report's resolve-command listing for the rest;
+//! 6. audits what remains — per-file **clean / drifted / missing**
 //!    classification, **conflict** records for every un-importable drift
 //!    (both sides changed, unparsable/invalid, `questions.md` edits
 //!    (Q-034), deleted-with-recorded-hash), and **extra** directories
-//!    whose id matches no ticket row at all;
-//! 5. (optional, `--repair`) creates ONLY missing files/directories —
-//!    writing a missing file cannot destroy a hand edit (SPEC §5.2.1);
-//!    conflicts are never resolved here (`--keep-file`/`--keep-db` land
-//!    with TCK-0018).
+//!    whose id matches no ticket row at all.
 //!
-//! Exit codes: `0` when only imports/adoptions happened (or nothing at
-//! all) · `2` while conflicts/missing/extra remain · `1` operational
-//! error. The report travels the success envelope (`ok:true` under
-//! `--json`) — exit code 2 is the attention signal (the same mechanism as
-//! mutation conflict warnings).
+//! Exit codes: `0` when the world is consistent (imports, adoptions and
+//! resolutions are successes) · `2` while conflicts/missing/extra remain ·
+//! `1` operational error (a failed resolution, an unknown path). The
+//! report travels the success envelope (`ok:true` under `--json`) — exit
+//! code 2 is the attention signal (the same mechanism as mutation
+//! conflict warnings).
 //!
 //! Scope: non-deleted tickets by default, tombstoned ones with `--all`
 //! (their directories are retained by design, SPEC §5.2, so they are
 //! never "extra" — extra means the id matches no ticket row at all).
 //! User files and non-matching directory names under the task dir are
 //! ignored and never touched.
+
+pub mod resolve;
 
 use std::path::Path;
 
@@ -46,12 +55,17 @@ use crate::mirror::{self, classify_mirror_file, locate_ticket, slug_for, FileAud
 use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::store::{DeletedFilter, TicketFilter};
+use crate::tty;
+
+pub use resolve::{KeptDbNote, Resolution};
 
 /// `ticket sync [--all] [--repair] [--reindex] [--keep-file PATH]
-/// [--keep-db PATH]` (env wrapper). The conflict-resolution flags parse
-/// (SPEC §6 pins them) but their behavior is TCK-0018 — passing one is a
-/// not-implemented error naming that ticket rather than silently ignoring
-/// a resolution request.
+/// [--keep-db PATH]` (env wrapper). The resolution flags name conflicted
+/// files by exact path or `<ID>:<basename>`/`<ID>:*` glob and compose in
+/// one run (each names its side per path); with neither flag given, a
+/// terminal session gets the TTY picker per remaining conflict and a
+/// non-interactive run gets the report listing with the two
+/// copy-pasteable commands (exit 2).
 pub fn cmd_sync(
     keep_file: Option<&str>,
     keep_db: Option<&str>,
@@ -60,16 +74,21 @@ pub fn cmd_sync(
     reindex: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    if keep_file.is_some() || keep_db.is_some() {
-        return Err(TicketError::new(
-            ErrorKind::NotImplemented,
-            "not-implemented: conflict resolution lands in TCK-0018 — sync imports and adopts \
-             (`ticket sync`), reports conflicts, and repairs missing files only",
-        )
-        .with_details(json!({ "ticket": "TCK-0018" })));
-    }
     let resolved = resolve(ctx)?;
-    sync_with(&resolved, all, repair, reindex)
+    // The picker engages only for an interactive human: `--json` output
+    // must stay parseable (prompts never interleave with the envelope),
+    // and both stdin and stdout must be terminals (an answer has to be
+    // typeable). Everything else takes the listing path.
+    let interactive = !ctx.json && tty::stdin_is_tty() && tty::stdout_is_tty();
+    sync_full(
+        &resolved,
+        keep_file,
+        keep_db,
+        all,
+        repair,
+        reindex,
+        interactive,
+    )
 }
 
 /// One ticket's audit verdict.
@@ -98,6 +117,11 @@ struct Audit {
     /// Stray `.tmp*` files inside directories under the task dir (crash
     /// artifacts) — reported informationally only; never removed.
     strays: Vec<String>,
+    /// Informational (spec-silent, TCK-0011 forward note): files whose
+    /// bytes match a recorded hash but no matching row carries the
+    /// CURRENT ticket revision — the healed crash window. Not attention;
+    /// the next ordinary write refreshes them.
+    stale: usize,
 }
 
 impl Audit {
@@ -114,20 +138,39 @@ impl Audit {
     }
 }
 
-/// The import/adopt/aduit engine (see the module docs for the phase
-/// order). With `repair`, a repair pass follows and a fresh audit
-/// replaces the report (spec: "repaired to clean" exits 0). With
-/// `reindex`, the full-text index is rebuilt first (TCK-0016 logged
-/// semantics): the rebuild is a pure database write in one transaction,
-/// so it runs unconditionally — mirror drift can never block it, and the
-/// report/exit code below still reflect the audit alone (`--reindex`
-/// with conflicts present rebuilds the index AND exits 2, the established
-/// needs-attention contract; composes freely with `--repair`).
+/// The lib-level entry the TCK-0011/0017 tests drive: audit-only in the
+/// original sense (no resolution flags, no picker). See [`sync_full`].
 pub fn sync_with(
     resolved: &ResolvedProject,
     all: bool,
     repair: bool,
     reindex: bool,
+) -> Result<Output, TicketError> {
+    sync_full(resolved, None, None, all, repair, reindex, false)
+}
+
+/// The full `ticket sync` engine (see the module docs for the phase
+/// order). With `reindex`, the full-text index is rebuilt first
+/// (TCK-0016 logged semantics): the rebuild is a pure database write in
+/// one transaction, so it runs unconditionally — mirror drift can never
+/// block it, and the report/exit code below still reflect the audit alone.
+///
+/// Phase order (SPEC §5.2.1 + the journal pointer): audit → repair
+/// missing (`--repair`) → import/adopt drifted → resolve conflicts →
+/// report + exit. The resolution cascade is flags first (`--keep-file`
+/// then `--keep-db`), then the TTY picker (when `interactive`), then the
+/// report's resolve-command listing for whatever still remains — the
+/// listing is part of the report below, not a separate phase. Every
+/// resolution recomputes the audit so the counts reflect the
+/// post-resolution world.
+pub fn sync_full(
+    resolved: &ResolvedProject,
+    keep_file: Option<&str>,
+    keep_db: Option<&str>,
+    all: bool,
+    repair: bool,
+    reindex: bool,
+    interactive: bool,
 ) -> Result<Output, TicketError> {
     let reindexed = if reindex {
         Some(resolved.store.rebuild_fts()?)
@@ -135,26 +178,87 @@ pub fn sync_with(
         None
     };
 
-    // TCK-0017 phase: imports + adoptions, then the audit over the
-    // converged state.
+    // Spec §5.2.1 phase order: audit → repair missing → import drifted →
+    // resolve conflicts → report. Repair runs first (writing a missing
+    // file can never destroy a hand edit, SPEC §5.2.1), then the
+    // TCK-0017 phase (imports + adoptions) over the repaired world; the
+    // phase's conflict records ride `conflicts`.
     let mut imported: Vec<ImportNote> = Vec::new();
     let mut adopted: Vec<AdoptionNote> = Vec::new();
-    let mut conflicts: Vec<ConflictRecord> = Vec::new();
     let mut audit = run_audit(resolved, all)?;
-    run_imports_and_adoptions(
-        resolved,
-        &audit,
-        &mut imported,
-        &mut adopted,
-        &mut conflicts,
-    )?;
-    audit = run_audit(resolved, all)?;
-
     let mut repaired: Vec<String> = Vec::new();
     if repair {
         repaired = run_repair(resolved, &audit)?;
         audit = run_audit(resolved, all)?;
     }
+    let mut conflicts = run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
+    audit = run_audit(resolved, all)?;
+
+    // TCK-0018 phase: flags → picker. Each side names its paths against
+    // the CURRENT conflict set; a path named by both flags is refused
+    // (each flag names its side per path — one path cannot win both).
+    let mut kept_db: Vec<KeptDbNote> = Vec::new();
+    let mut kept_file_paths: Vec<String> = Vec::new();
+    let mut keep_file_paths: Vec<String> = Vec::new();
+    let mut keep_db_paths: Vec<String> = Vec::new();
+    if let Some(spec) = keep_file {
+        keep_file_paths = resolve::resolve_conflict_paths(spec, &conflicts)?;
+    }
+    if let Some(spec) = keep_db {
+        keep_db_paths = resolve::resolve_conflict_paths(spec, &conflicts)?;
+    }
+    if keep_file_paths
+        .iter()
+        .any(|path| keep_db_paths.contains(path))
+    {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "the same conflicted path is named by both --keep-file and --keep-db — each flag \
+             names its side per path, so one path cannot keep both",
+        )
+        .with_details(json!({
+            "paths": keep_file_paths.iter().filter(|p| keep_db_paths.contains(p)).collect::<Vec<_>>(),
+        })));
+    }
+    let mut resolved_any = false;
+    for path in &keep_file_paths {
+        imported.push(resolve::apply_keep_file(resolved, path)?);
+        kept_file_paths.push(path.clone());
+        resolved_any = true;
+    }
+    for path in &keep_db_paths {
+        kept_db.push(resolve::apply_keep_db(resolved, path)?);
+        resolved_any = true;
+    }
+    if resolved_any {
+        (audit, conflicts) =
+            recompute_after_resolution(resolved, all, &mut imported, &mut adopted)?;
+    }
+
+    // The TTY picker over whatever the flags left (interactive runs only;
+    // `cmd_sync` gates on terminals and !--json). Skip leaves the conflict
+    // for the listing below.
+    if interactive {
+        for record in conflicts.clone() {
+            if let Some(choice) = resolve::pick_one(resolved, &record)? {
+                match choice {
+                    resolve::Resolution::KeepFile => {
+                        imported.push(resolve::apply_keep_file(resolved, &record.path)?);
+                        kept_file_paths.push(record.path.clone());
+                    }
+                    resolve::Resolution::KeepDb => {
+                        kept_db.push(resolve::apply_keep_db(resolved, &record.path)?);
+                    }
+                }
+                resolved_any = true;
+            }
+        }
+        if resolved_any {
+            (audit, conflicts) =
+                recompute_after_resolution(resolved, all, &mut imported, &mut adopted)?;
+        }
+    }
+
     let (conflict_count, missing, extra, clean) = audit.counts();
 
     // Every drifted file of an in-scope ticket must carry a conflict
@@ -176,12 +280,16 @@ pub fn sync_with(
     }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
 
-    // Markdown report — the TCK-0011 block shape, grown by the import and
-    // adoption lines and restating drift as conflicts:
+    // Markdown report — the TCK-0011 block shape, grown by the import,
+    // adoption and keep-db lines, the per-conflict resolve commands
+    // (TCK-0018's non-TTY listing) and the informational stale count:
     //   sync audit · TCK
     //     imported: 1  docs/tasks/TCK-0042-…/ticket.md · title changed · desc 3→5 lines
     //     adopted:  1  docs/tasks/TCK-0009-Hand_Authored/ticket.md
+    //     kept db:  1  docs/tasks/TCK-0042-…/ticket.md · hand edit archived to .ticket/lost+found/…
     //     conflict: 1  docs/tasks/TCK-0042-…/ticket.md · both sides changed …
+    //         resolve: ticket sync --keep-file docs/tasks/TCK-0042-…/ticket.md
+    //               or ticket sync --keep-db  TCK-0042:ticket.md
     //     missing:  1  docs/tasks/TCK-0005-…
     //     conflicts: 1 · missing: 1 · extra: 1 · clean: 41
     let mut lines = vec![format!("sync audit · {}", resolved.shortcode)];
@@ -191,6 +299,9 @@ pub fn sync_with(
     for (index, note) in adopted.iter().enumerate() {
         lines.push(format!("  adopted:  {}  {}", index + 1, note.path));
     }
+    for (index, note) in kept_db.iter().enumerate() {
+        lines.push(format!("  kept db:  {}  {}", index + 1, note.line_body()));
+    }
     for (index, record) in conflicts.iter().enumerate() {
         lines.push(format!(
             "  conflict: {}  {} · {}",
@@ -198,6 +309,9 @@ pub fn sync_with(
             record.path,
             record.reason
         ));
+        for line in resolve::resolve_lines(&record.path) {
+            lines.push(line);
+        }
     }
     let mut index = 0usize;
     for ticket in &audit.tickets {
@@ -226,6 +340,13 @@ pub fn sync_with(
     lines.push(format!(
         "  conflicts: {conflict_count} · missing: {missing} · extra: {extra} · clean: {clean}"
     ));
+    if audit.stale > 0 {
+        lines.push(format!(
+            "  stale:    {} files match recorded bytes that predate the current database \
+             revision (informational; the next write refreshes them)",
+            audit.stale
+        ));
+    }
     if !repaired.is_empty() {
         lines.push(format!(
             "  repaired: {} (missing files/directories created)",
@@ -241,8 +362,10 @@ pub fn sync_with(
         ));
     }
 
-    // JSON payload: the TCK-0011 shape plus the TCK-0017 arrays an agent
-    // needs to act on the run's outcome.
+    // JSON payload: the TCK-0011 shape plus the TCK-0017 arrays and the
+    // TCK-0018 resolution surfaces (per-conflict suggested commands —
+    // machine-actionable, byte-identical to the markdown listing — and
+    // the resolutions that happened this run).
     let tickets_json: Vec<Value> = audit
         .tickets
         .iter()
@@ -264,7 +387,10 @@ pub fn sync_with(
             "path": note.path,
             "id": note.id,
         })).collect::<Vec<_>>(),
-        "conflicts": conflicts.iter().map(|record| record.json()).collect::<Vec<_>>(),
+        "conflicts": conflicts
+            .iter()
+            .map(conflict_json)
+            .collect::<Vec<_>>(),
         "extra": audit.extra,
         "counts": {
             "conflicts": conflict_count,
@@ -274,6 +400,15 @@ pub fn sync_with(
         },
         "stray_temp_files": audit.strays,
     });
+    if resolved_any {
+        data["resolutions"] = json!({
+            "kept_file": kept_file_paths,
+            "kept_db": kept_db.iter().map(|note| note.json()).collect::<Vec<_>>(),
+        });
+    }
+    if audit.stale > 0 {
+        data["stale"] = json!(audit.stale);
+    }
     if repair {
         data["repaired"] = json!(repaired);
     }
@@ -288,6 +423,35 @@ pub fn sync_with(
     })
 }
 
+/// A conflict record's `--json` object with the TCK-0018 suggested
+/// commands (identical strings to the markdown listing — agents relay
+/// them verbatim).
+fn conflict_json(record: &ConflictRecord) -> Value {
+    let (keep_file, keep_db) = resolve::suggested_commands(&record.path);
+    let mut value = record.json();
+    value["commands"] = json!({
+        "keep_file": keep_file,
+        "keep_db": keep_db,
+    });
+    value
+}
+
+/// Post-resolution recompute: a fresh import/adoption pass (a no-op for
+/// imports — everything importable went in the first pass — but it
+/// regenerates the conflict records for whatever still stands) followed
+/// by a fresh audit. Any defensive second-pass imports still ride the
+/// report rather than vanishing.
+fn recompute_after_resolution(
+    resolved: &ResolvedProject,
+    all: bool,
+    imported: &mut Vec<ImportNote>,
+    adopted: &mut Vec<AdoptionNote>,
+) -> Result<(Audit, Vec<ConflictRecord>), TicketError> {
+    let audit = run_audit(resolved, all)?;
+    let conflicts = run_imports_and_adoptions(resolved, &audit, imported, adopted)?;
+    Ok((run_audit(resolved, all)?, conflicts))
+}
+
 /// The TCK-0017 phase: import drifted importable files (through the
 /// guard inside full regeneration — the same path a single mutation
 /// takes), and adopt no-row hand-authored directories. Tickets whose only
@@ -298,8 +462,8 @@ fn run_imports_and_adoptions(
     audit: &Audit,
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
-    conflicts: &mut Vec<ConflictRecord>,
-) -> Result<(), TicketError> {
+) -> Result<Vec<ConflictRecord>, TicketError> {
+    let mut conflicts: Vec<ConflictRecord> = Vec::new();
     for entry in &audit.tickets {
         let mirror = locate_ticket(resolved, &entry.ticket.id)?;
         let Some(rel_dir) = &mirror.rel_dir else {
@@ -350,7 +514,7 @@ fn run_imports_and_adoptions(
             mirror::import::AdoptOutcome::Conflict(record) => conflicts.push(record),
         }
     }
-    Ok(())
+    Ok(conflicts)
 }
 
 /// The audit pass itself: classify every ticket in scope, then detect
@@ -401,6 +565,7 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         } else {
             "clean"
         };
+        audit.stale += stale_file_count(resolved, &mirror, &entry.ticket);
         audit.tickets.push(entry);
     }
 
@@ -432,6 +597,41 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         }
     }
     Ok(audit)
+}
+
+/// The informational `stale` count (TCK-0011 forward note, spec-silent):
+/// how many of the ticket's present mirror files carry bytes that match a
+/// recorded hash while NO matching row carries the CURRENT revision — the
+/// healed crash window (the DB moved, the file write never landed, the
+/// bytes still equal an older generation). Clean by classification, never
+/// attention; the next ordinary write refreshes the rows.
+fn stale_file_count(
+    resolved: &ResolvedProject,
+    mirror: &crate::mirror::TicketMirror,
+    ticket: &Ticket,
+) -> usize {
+    let Some(rel_dir) = &mirror.rel_dir else {
+        return 0;
+    };
+    MIRROR_FILES
+        .iter()
+        .filter(|name| {
+            let suffix = format!("/{name}");
+            let Ok(bytes) = std::fs::read(resolved.root.join(format!("{rel_dir}/{name}"))) else {
+                return false;
+            };
+            let hash = crate::hashes::file_hash(&bytes);
+            let matching: Vec<&crate::model::MirrorState> = mirror
+                .states
+                .iter()
+                .filter(|state| state.path.ends_with(&suffix) && state.hash == hash)
+                .collect();
+            !matching.is_empty()
+                && matching
+                    .iter()
+                    .all(|state| state.ticket_revision != ticket.revision)
+        })
+        .count()
 }
 
 /// Directory names directly under `dir`, sorted. A missing `dir` (task

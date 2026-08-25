@@ -531,7 +531,8 @@ fn hand_edited_questions_md_warns_skips_and_exits_2_but_db_commits() {
         out.warnings[0],
         format!(
             "mirror conflict: {rel} · questions.md is a generated read-only view — edits are \
-             never imported (Q-034) · file preserved, not imported (resolution lands in TCK-0018)"
+             never imported (Q-034) · file preserved, not imported — resolve with ticket sync \
+             --keep-file or --keep-db"
         )
     );
     assert!(out.needs_attention_code(), "exit 2");

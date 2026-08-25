@@ -174,9 +174,11 @@ impl ConflictRecord {
 
 /// The needs-attention warning line for one conflict (rides the same
 /// stderr/`data.warnings`/exit-2 channel the TCK-0011 drift warning used).
+/// Since TCK-0018 shipped the resolution flags, the pointer names them.
 pub fn conflict_warning(record: &ConflictRecord) -> String {
     format!(
-        "mirror conflict: {} · {} · file preserved, not imported (resolution lands in TCK-0018)",
+        "mirror conflict: {} · {} · file preserved, not imported — resolve with ticket sync \
+         --keep-file or --keep-db",
         record.path, record.reason
     )
 }
@@ -461,7 +463,7 @@ pub(crate) fn import_drifted_file(
                     ticket.revision
                 )));
             }
-            apply_ticket_md(resolved, ticket, parsed, &rel_path, hash_now)
+            apply_ticket_md(resolved, ticket, parsed, &rel_path, hash_now, false)
         }
         "spec.md" => {
             let new_spec = match parse_spec_md(&bytes) {
@@ -480,12 +482,103 @@ pub(crate) fn import_drifted_file(
                     ticket.revision
                 )));
             }
-            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now)
+            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
         }
         // The caller filters; anything else is a programming slip.
         other => Err(TicketError::new(
             ErrorKind::Invalid,
             format!("{other} is not an importable mirror file"),
+        )),
+    }
+}
+
+/// The `--keep-file` seam (TCK-0018): import one PRESENT conflicted file
+/// **ignoring the DB-unchanged guard** — the human explicitly said the file
+/// side wins, so "both sides changed" is the expected state, not a blocker.
+/// Everything else about the import is unchanged: parse + validate FIRST,
+/// then apply the diff through the normal mutation helpers (hashes,
+/// revision, FTS and comment re-anchoring all run).
+///
+/// Failure semantics are the flag's contract: a parse or validation failure
+/// is a **hard error** that leaves nothing applied — the strict parsers run
+/// before any store call, and `update_ticket` validates title/theme before
+/// its transaction, so the error paths below can only fire before the first
+/// write (spec-silent corner: a `set_ticket_content` failure after a
+/// frontmatter import applied would leave the metadata half in — not
+/// reachable through validation, and the file keeps its bytes either way).
+/// The caller lands the canonical bytes afterwards via
+/// [`super::regenerate_file_forced`] (a full ticket regeneration could not
+/// be used: its guard would re-classify the just-imported file as
+/// conflicted, and forcing it would clobber unresolved sibling conflicts).
+pub(crate) fn force_import_file(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    rel_dir: &str,
+    name: &str,
+) -> Result<ImportNote, TicketError> {
+    let rel_path = format!("{rel_dir}/{name}");
+    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read the mirror file {rel_path}: {err}"),
+        )
+    })?;
+    let hard = |err: TicketError| {
+        err.with_details(serde_json::json!({
+            "path": rel_path,
+            "applied": false,
+        }))
+    };
+    match name {
+        "ticket.md" => {
+            let parsed = parse_ticket_md(&bytes, &ticket.id).map_err(hard)?;
+            match apply_ticket_md(
+                resolved,
+                ticket,
+                parsed,
+                &rel_path,
+                crate::hashes::file_hash(&bytes),
+                true,
+            )? {
+                ImportOutcome::Imported(note) => Ok(note),
+                // Force mode converts every would-be conflict into an Err
+                // before returning; reaching here is a programming slip.
+                ImportOutcome::Conflict(record) => Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "{} cannot be force-imported: {}",
+                        record.path, record.reason
+                    ),
+                )),
+            }
+        }
+        "spec.md" => {
+            let new_spec = parse_spec_md(&bytes).map_err(hard)?;
+            match apply_spec_md(
+                resolved,
+                ticket,
+                new_spec,
+                &rel_path,
+                crate::hashes::file_hash(&bytes),
+                true,
+            )? {
+                ImportOutcome::Imported(note) => Ok(note),
+                ImportOutcome::Conflict(record) => Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "{} cannot be force-imported: {}",
+                        record.path, record.reason
+                    ),
+                )),
+            }
+        }
+        // questions.md is never imported (Q-034) — not even by force.
+        other => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "{other} is never imported (questions.md is a generated read-only view, \
+                 Q-034) — resolve its conflict with ticket sync --keep-db instead"
+            ),
         )),
     }
 }
@@ -506,13 +599,15 @@ fn db_side_is_clean(rows: &[&MirrorState], ticket: &Ticket, base_revision: &str)
 /// [`Store::update_ticket`], then the description through
 /// [`Store::set_ticket_content`] (hashes/revision/FTS/re-anchoring all run
 /// inside those). `status` is parsed here (the patch speaks the enum);
-/// title/theme validation is the store's (mapped to a conflict).
+/// title/theme validation is the store's (mapped to a conflict when
+/// `!force`, a hard error when `force` — see [`force_import_file`]).
 fn apply_ticket_md(
     resolved: &ResolvedProject,
     ticket: &Ticket,
     parsed: ParsedTicketMd,
     rel_path: &str,
     hash_now: String,
+    force: bool,
 ) -> Result<ImportOutcome, TicketError> {
     let conflict = |reason: String| {
         ImportOutcome::Conflict(ConflictRecord {
@@ -527,6 +622,9 @@ fn apply_ticket_md(
         Some(status) => status,
         None => {
             let err = crate::store::invalid_status(&parsed.status);
+            if force {
+                return Err(err);
+            }
             return Ok(conflict(err.message));
         }
     };
@@ -551,6 +649,9 @@ fn apply_ticket_md(
     }
     if !patch.is_empty() {
         if let Err(err) = resolved.store.update_ticket(&ticket.id, &patch) {
+            if force {
+                return Err(err);
+            }
             return map_store_error(err, conflict);
         }
     }
@@ -577,7 +678,12 @@ fn apply_ticket_md(
                 note.reanchored = write.reanchor.reanchored();
                 note.reanchor_fuzzy = write.reanchor.fuzzy;
             }
-            Err(err) => return map_store_error(err, conflict),
+            Err(err) => {
+                if force {
+                    return Err(err);
+                }
+                return map_store_error(err, conflict);
+            }
         }
     }
     Ok(ImportOutcome::Imported(note))
@@ -590,6 +696,7 @@ fn apply_spec_md(
     new_spec: String,
     rel_path: &str,
     hash_now: String,
+    force: bool,
 ) -> Result<ImportOutcome, TicketError> {
     let conflict = |reason: String| {
         ImportOutcome::Conflict(ConflictRecord {
@@ -620,7 +727,12 @@ fn apply_spec_md(
                 note.reanchored = write.reanchor.reanchored();
                 note.reanchor_fuzzy = write.reanchor.fuzzy;
             }
-            Err(err) => return map_store_error(err, conflict),
+            Err(err) => {
+                if force {
+                    return Err(err);
+                }
+                return map_store_error(err, conflict);
+            }
         }
     }
     Ok(ImportOutcome::Imported(note))
@@ -666,8 +778,8 @@ pub(crate) fn static_conflicts(
                 path: rel_path,
                 file_hash: recorded_hash(mirror, name),
                 db_rev: ticket.revision.clone(),
-                reason: "deleted while its generated hash is recorded — never resurrected \
-                         (TCK-0018 owns the resolution)"
+                reason: "deleted while its generated hash is recorded — never resurrected; \
+                         --keep-db regenerates it"
                     .to_string(),
             });
             continue;

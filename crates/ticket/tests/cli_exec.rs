@@ -181,8 +181,15 @@ fn post_id_flags_are_not_swallowed() {
 fn task_alias_t_reports_missing_project_not_stub() {
     // `t PRJ-0001` resolves a project first (TCK-0004 made show live): from
     // a directory without a project the error is the resolution NotFound.
+    // Hermetic since the dogfood cutover (the repo root itself is a live
+    // `.ticket/` project — the bare walk-up probe would resolve it): an
+    // empty temp registry plus a temp CWD leaves nothing to find.
+    let registry = tempfile::tempdir().unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
     ticket()
+        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
         .env_remove("TICKET_PROJECT")
+        .current_dir(nowhere.path())
         .args(["t", "PRJ-0001"])
         .assert()
         .code(1)

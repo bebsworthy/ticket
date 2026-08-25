@@ -1,0 +1,434 @@
+//! The conflict-resolution half of `ticket sync` (TCK-0018, SPEC §5.2.1
+//! steps 2c/3–4, Q-003): Ticket never decides alone when both sides
+//! changed, so every resolution here is an explicit human choice relayed
+//! through the flags or the TTY picker.
+//!
+//! - **Path forms** (both flags): the exact project-root-relative path, or
+//!   `<ID>:<basename>` / `<ID>:*` globs resolved against the CURRENT
+//!   conflict set (recomputed on demand — there is no stored queue).
+//!   Anything else is an error listing the candidates.
+//! - **`--keep-file`** = the TCK-0017 import with the DB-unchanged guard
+//!   removed: parse → validate → apply through the normal mutation helpers
+//!   (hashes, revision, FTS and comment re-anchoring all run), then land
+//!   the canonical bytes for that one file. A parse/validation failure is
+//!   a hard error with nothing applied (transactional per file).
+//! - **`--keep-db`** = guarded discard: the hand-edited bytes are archived
+//!   to `.ticket/lost+found/<id>-<stem>-<timestamp>.md` BEFORE the
+//!   canonical render overwrites the file (the ordering is
+//!   acceptance-critical), and lost+found is never pruned by anything.
+//!   The deleted-with-recorded-hash conflict resolves here by regenerating
+//!   the file (nothing to archive).
+//! - **TTY picker**: per remaining conflict, the warning line plus a
+//!   unified diff (file side vs the canonical regenerate side, via
+//!   `similar`), paged through `less -R` when long, and the
+//!   `keep [f]ile · keep [d]b · [s]kip` prompt (`dialoguer`).
+//! - **Non-TTY**: after the flagged conflicts are processed, the report
+//!   lists every remaining conflict with the two copy-pasteable commands
+//!   (byte-pinned shapes, [`suggested_commands`]) and the run exits 2.
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
+
+use crate::clock::now_utc;
+use crate::error::{ErrorKind, TicketError};
+use crate::mirror::import::{ConflictRecord, ImportNote};
+use crate::mirror::{self, locate_ticket, MIRROR_FILES};
+use crate::project::resolution::ResolvedProject;
+use crate::store::QuestionFilter;
+use crate::sync::ticket_dir_id;
+use crate::tty;
+
+/// The picker's prompt line (spec-exact).
+pub const PROMPT: &str = "keep [f]ile · keep [d]b · [s]kip";
+
+/// Diffs longer than this many lines go through the pager.
+const PAGE_AT_LINES: usize = 40;
+
+/// One picker decision for a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// The file side wins (force-import).
+    KeepFile,
+    /// The database side wins (archive + regenerate).
+    KeepDb,
+}
+
+// --- report notes -------------------------------------------------------------------
+
+/// One `--keep-db` resolution (the report/JSON unit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptDbNote {
+    /// The regenerated file (project-root-relative).
+    pub path: String,
+    /// Where the discarded hand edit was archived (`.ticket/lost+found/…`),
+    /// or `None` when the file was deleted with its hash recorded — there
+    /// were no bytes to preserve, only a file to bring back.
+    pub archived_to: Option<String>,
+}
+
+impl KeptDbNote {
+    /// The segment after the `kept db: <n>` label.
+    pub fn line_body(&self) -> String {
+        match &self.archived_to {
+            Some(archive) => format!("{} · hand edit archived to {archive}", self.path),
+            None => format!(
+                "{} · file was deleted with its hash recorded — regenerated from the database",
+                self.path
+            ),
+        }
+    }
+
+    /// The `--json` object of this note.
+    pub fn json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "archived_to": self.archived_to,
+        })
+    }
+}
+
+// --- path forms ---------------------------------------------------------------------
+
+/// The basename of a `/`-separated relative path.
+fn basename(path: &str) -> &str {
+    path.rsplit_once('/').map(|(_, name)| name).unwrap_or(path)
+}
+
+/// The ticket id a conflicted path belongs to (`docs/tasks/<ID>-slug/ticket.md`
+/// → `<ID>`), via the same greedy directory-name shape the audit uses.
+pub fn conflict_ticket_id(path: &str) -> Option<String> {
+    let dir = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(path);
+    let dir_name = dir.rsplit_once('/').map(|(_, name)| name).unwrap_or(dir);
+    ticket_dir_id(dir_name)
+}
+
+/// Resolve one `--keep-file`/`--keep-db` argument against the current
+/// conflict set. Forms: exact relative path, `<ID>:<basename>`, `<ID>:*`
+/// (every current conflict of that ticket). An empty or non-matching spec
+/// is an error listing the candidates. Returns the matched conflict paths
+/// in conflict-set order.
+pub fn resolve_conflict_paths(
+    spec: &str,
+    conflicts: &[ConflictRecord],
+) -> Result<Vec<String>, TicketError> {
+    let candidates: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+    let unknown = || {
+        let listing = if candidates.is_empty() {
+            "none — the project has no unresolved conflicts".to_string()
+        } else {
+            candidates.join(" · ")
+        };
+        Err(TicketError::new(
+            ErrorKind::NotFound,
+            format!("no current conflict matches '{spec}' — candidates: {listing}"),
+        )
+        .with_details(json!({ "spec": spec, "candidates": candidates })))
+    };
+    if let Some((id, rest)) = spec.split_once(':') {
+        let of_ticket =
+            |record: &ConflictRecord| conflict_ticket_id(&record.path).as_deref() == Some(id);
+        let matched: Vec<String> = conflicts
+            .iter()
+            .filter(|record| of_ticket(record) && (rest == "*" || basename(&record.path) == rest))
+            .map(|record| record.path.clone())
+            .collect();
+        if matched.is_empty() {
+            return unknown();
+        }
+        Ok(matched)
+    } else if conflicts.iter().any(|record| record.path == spec) {
+        Ok(vec![spec.to_string()])
+    } else {
+        unknown()
+    }
+}
+
+/// The two copy-pasteable resolution commands for one conflicted path —
+/// the byte-pinned non-TTY listing and `--json` suggestion strings
+/// (machine-actionable; the skill relays them verbatim). The keep-file
+/// side names the exact path; the keep-db side uses the short
+/// `<ID>:<basename>` form; the two spaces after `--keep-db` align the
+/// argument columns exactly as SPEC §5.2.1 renders them.
+pub fn suggested_commands(path: &str) -> (String, String) {
+    let keep_db_spec = match conflict_ticket_id(path) {
+        Some(id) => format!("{id}:{}", basename(path)),
+        None => path.to_string(),
+    };
+    (
+        format!("ticket sync --keep-file {path}"),
+        format!("ticket sync --keep-db  {keep_db_spec}"),
+    )
+}
+
+/// The report lines attaching the two commands to one conflict entry.
+pub fn resolve_lines(path: &str) -> [String; 2] {
+    let (keep_file, keep_db) = suggested_commands(path);
+    [
+        format!("      resolve: {keep_file}"),
+        format!("            or {keep_db}"),
+    ]
+}
+
+// --- --keep-file --------------------------------------------------------------------
+
+/// Force-import one conflicted file (the file side wins): the TCK-0017
+/// import without the DB-unchanged guard, then the canonical bytes land
+/// for that file only. The deleted-file conflict and `questions.md` (never
+/// imported, Q-034) are hard errors pointing at `--keep-db`. Parse or
+/// validation failures propagate before anything is applied.
+pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportNote, TicketError> {
+    let name = basename(path);
+    let invalid_path = || {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("{path} is not a mirror file path of a known ticket"),
+        )
+    };
+    let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
+    if !MIRROR_FILES.contains(&name) {
+        return Err(invalid_path());
+    }
+    if !resolved.root.join(path).exists() {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{path} is deleted (its generated hash is recorded) — there is nothing to \
+                 import; regenerate it with ticket sync --keep-db {id}:{name}"
+            ),
+        ));
+    }
+    let ticket = resolved.store.get_ticket(&id)?.ok_or_else(invalid_path)?;
+    let Some(rel_dir) = locate_ticket(resolved, &id)?.rel_dir else {
+        return Err(TicketError::new(
+            ErrorKind::NotFound,
+            format!("ticket {id} has no mirror directory on disk — cannot import {name} from it"),
+        ));
+    };
+    let note = mirror::import::force_import_file(resolved, &ticket, &rel_dir, name)?;
+    // Land the canonical bytes for THIS file (never a full forced
+    // regeneration — unresolved sibling conflicts must keep their bytes).
+    let written = mirror::regenerate_file_forced(resolved, &id, name)?;
+    Ok(ImportNote {
+        path: written,
+        ..note
+    })
+}
+
+// --- --keep-db ----------------------------------------------------------------------
+
+/// Discard one conflicted hand edit (the database side wins): archive the
+/// current bytes to lost+found BEFORE overwriting, then regenerate that
+/// file's canonical render. A deleted-with-recorded-hash conflict resolves
+/// here by regenerating (nothing to archive).
+pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNote, TicketError> {
+    let name = basename(path);
+    let invalid_path = || {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("{path} is not a mirror file path of a known ticket"),
+        )
+    };
+    let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
+    if !MIRROR_FILES.contains(&name) {
+        return Err(invalid_path());
+    }
+    let archived = if resolved.root.join(path).is_file() {
+        let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the mirror file {path}: {err}"),
+            )
+        })?;
+        Some(archive_hand_edit(resolved, &id, path, &bytes)?)
+    } else {
+        None
+    };
+    // Ordering is the contract: the archive call above has already landed
+    // on disk before the canonical render overwrites the file below.
+    let written = mirror::regenerate_file_forced(resolved, &id, name)?;
+    Ok(KeptDbNote {
+        path: written,
+        archived_to: archived,
+    })
+}
+
+/// Archive one discarded hand edit to
+/// `.ticket/lost+found/<id>-<stem>-<timestamp>.md` (the stem drops the
+/// `.md` — the archive's own suffix supplies it; the timestamp is the one
+/// clock helper's `now_utc()`). A same-second re-archive of the same file
+/// takes a `-2`, `-3`, … suffix rather than overwriting — lost+found is
+/// never pruned and never loses bytes. Returns the project-root-relative
+/// archive path.
+fn archive_hand_edit(
+    resolved: &ResolvedProject,
+    id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<String, TicketError> {
+    let dir = resolved.root.join(".ticket").join("lost+found");
+    std::fs::create_dir_all(&dir).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot create the lost+found directory {}: {err}",
+                dir.display()
+            ),
+        )
+    })?;
+    let stem = basename(rel_path)
+        .strip_suffix(".md")
+        .unwrap_or_else(|| basename(rel_path));
+    let stamp = now_utc();
+    let mut name = format!("{id}-{stem}-{stamp}.md");
+    let mut n = 1;
+    while dir.join(&name).exists() {
+        n += 1;
+        name = format!("{id}-{stem}-{stamp}-{n}.md");
+    }
+    let abs = dir.join(&name);
+    std::fs::write(&abs, bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot archive the hand edit to {}: {err}", abs.display()),
+        )
+    })?;
+    Ok(format!(".ticket/lost+found/{name}"))
+}
+
+// --- TTY picker ---------------------------------------------------------------------
+
+/// The file-vs-database unified diff for one conflict (the picker's
+/// display): the hand-edited bytes against the canonical regenerate side,
+/// `--- file (hand edit)` / `+++ regenerate (database)` headers, 3 lines
+/// of context. A deleted file shows the note instead (there are no file
+/// bytes to diff). Rendering failures degrade to a note, never an error —
+/// the picker must still offer the choice.
+pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> String {
+    let Some(id) = conflict_ticket_id(&record.path) else {
+        return format!("(cannot render a diff for {})", record.path);
+    };
+    let name = basename(&record.path);
+    let Ok(Some(ticket)) = resolved.store.get_ticket(&id) else {
+        return format!("(ticket {id} is gone — cannot render a diff)");
+    };
+    let database_side = match name {
+        "ticket.md" => match resolved.store.ticket_links(&id) {
+            Ok(links) => mirror::render_ticket_md(&ticket, &links.blocks, &links.related),
+            Err(_) => return format!("(cannot render the database side of {})", record.path),
+        },
+        "spec.md" => mirror::render_spec_md(&ticket),
+        "questions.md" => match resolved
+            .store
+            .list_questions(&id, &QuestionFilter::default())
+        {
+            Ok(questions) => mirror::render_questions_md(&ticket.id, &questions),
+            Err(_) => return format!("(cannot render the database side of {})", record.path),
+        },
+        _ => return format!("(cannot render a diff for {})", record.path),
+    };
+    match std::fs::read(resolved.root.join(&record.path)) {
+        Ok(bytes) => {
+            let file_side = String::from_utf8_lossy(&bytes);
+            let diff = similar::TextDiff::from_lines(file_side.as_ref(), database_side.as_ref());
+            format!(
+                "{}",
+                diff.unified_diff()
+                    .context_radius(3)
+                    .header("file (hand edit)", "regenerate (database)")
+            )
+        }
+        Err(_) => "(file deleted on disk — the database side regenerates it; --keep-file has \
+                   nothing to import)"
+            .to_string(),
+    }
+}
+
+/// ANSI coloring for one diff line (only ever applied on a TTY; `less -R`
+/// renders the escapes, the terminal renders them directly).
+fn colorize_line(line: &str) -> String {
+    if line.starts_with("---") || line.starts_with("+++") {
+        format!("\x1b[1m{line}\x1b[0m")
+    } else if line.starts_with('-') {
+        format!("\x1b[31m{line}\x1b[0m")
+    } else if line.starts_with('+') {
+        format!("\x1b[32m{line}\x1b[0m")
+    } else {
+        line.to_string()
+    }
+}
+
+/// Show one picker diff: printed when it fits, through `less -R` when it
+/// is long (the only pager tried — a spawn failure falls back to printing
+/// plain; the prompt continues either way).
+pub fn show_diff(diff: &str) {
+    let write_plain = |diff: &str| {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let _ = writeln!(out, "{diff}");
+        let _ = out.flush();
+    };
+    if diff.lines().count() <= PAGE_AT_LINES {
+        write_plain(diff);
+        return;
+    }
+    let mut child = match Command::new("less").arg("-R").stdin(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            write_plain(diff);
+            return;
+        }
+    };
+    if let Some(stdin) = child.stdin.as_mut() {
+        let _ = stdin.write_all(diff.as_bytes());
+        let _ = stdin.flush();
+    }
+    drop(child.stdin.take()); // close so `less` exits after the last page
+    let _ = child.wait();
+}
+
+/// One full picker round for a conflict: the warning line, the (colored,
+/// possibly paged) diff, and the `keep [f]ile · keep [d]b · [s]kip`
+/// prompt. Returns the decision, or `None` for skip. An unreadable answer
+/// (stdin closed mid-prompt) is an operational error. Only called when
+/// both stdin and stdout are terminals and the output is not `--json`
+/// (the envelope must stay parseable).
+pub fn pick_one(
+    resolved: &ResolvedProject,
+    record: &ConflictRecord,
+) -> Result<Option<Resolution>, TicketError> {
+    let diff = conflict_diff(resolved, record);
+    let display = if tty::stdout_is_tty() {
+        diff.lines()
+            .map(colorize_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        diff
+    };
+    println!("⚠ conflict: {} ({})", record.path, record.reason);
+    println!();
+    show_diff(&display);
+    println!();
+    let answer: String = dialoguer::Input::new()
+        .with_prompt(PROMPT)
+        .validate_with(
+            |value: &String| match value.trim().to_ascii_lowercase().as_str() {
+                "f" | "d" | "s" => Ok(()),
+                _ => Err("answer f, d or s".to_string()),
+            },
+        )
+        .interact_text()
+        .map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the conflict picker answer: {err}"),
+            )
+        })?;
+    Ok(match answer.trim().to_ascii_lowercase().as_str() {
+        "f" => Some(Resolution::KeepFile),
+        "d" => Some(Resolution::KeepDb),
+        _ => None,
+    })
+}

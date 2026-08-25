@@ -101,7 +101,7 @@ fn audit_markdown(resolved: &ResolvedProject, all: bool) -> ticket::envelope::Ou
 // --- conflict warning text ---------------------------------------------------------
 
 #[test]
-fn conflict_warning_text_is_one_line_and_names_tck_0018() {
+fn conflict_warning_text_is_one_line_and_names_the_resolution_flags() {
     let record = ConflictRecord {
         path: "docs/tasks/TCK-0042-Foo/ticket.md".to_string(),
         file_hash: "ab".to_string(),
@@ -111,9 +111,9 @@ fn conflict_warning_text_is_one_line_and_names_tck_0018() {
     assert_eq!(
         conflict_warning(&record),
         "mirror conflict: docs/tasks/TCK-0042-Foo/ticket.md · both sides changed since the \
-         last generation (database revision cd) · file preserved, not imported (resolution \
-         lands in TCK-0018)",
-        "one line: path · reason · preserved + TCK-0018 pointer"
+         last generation (database revision cd) · file preserved, not imported — resolve with \
+         ticket sync --keep-file or --keep-db",
+        "one line: path · reason · preserved + the resolution flags"
     );
 }
 
@@ -337,15 +337,20 @@ fn audit_classifies_all_four_states_and_ignores_user_files() {
 
     let out = audit_markdown(&resolved, false);
     // The report block for this fixture: the two drifted files surface as
-    // conflicts with their reasons, the missing dir and the orphan keep
-    // their TCK-0011 lines, and the counts line restates drift as
+    // conflicts with their reasons — each carrying the TCK-0018 resolve
+    // commands (the non-TTY listing) — the missing dir and the orphan
+    // keep their TCK-0011 lines, and the counts line restates drift as
     // conflicts.
     let expected = "\
 sync audit · TCK
   conflict: 1  docs/tasks/TCK-0003-Drifted_One/ticket.md · ticket.md frontmatter must start \
 with a '---' line (strict scan)
+      resolve: ticket sync --keep-file docs/tasks/TCK-0003-Drifted_One/ticket.md
+            or ticket sync --keep-db  TCK-0003:ticket.md
   conflict: 2  docs/tasks/TCK-0004-Deleted_File/spec.md · deleted while its generated hash is \
-recorded — never resurrected (TCK-0018 owns the resolution)
+recorded — never resurrected; --keep-db regenerates it
+      resolve: ticket sync --keep-file docs/tasks/TCK-0004-Deleted_File/spec.md
+            or ticket sync --keep-db  TCK-0004:spec.md
   missing:  1  docs/tasks/TCK-0005-Missing_Dir
   extra:    1  docs/tasks/TCK-9999-Fake_Orphan
   conflicts: 2 · missing: 1 · extra: 1 · clean: 2";

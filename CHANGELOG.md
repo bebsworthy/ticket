@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0018 — Conflict resolution and full `ticket sync`.** Both-sides-changed
+  is never auto-resolved: `ticket sync` recomputes conflicts on demand and
+  resolves them with `--keep-file <path|ID:basename|ID:*>` (force-import, full
+  pipeline, hard error on unparsable with nothing applied) or `--keep-db`
+  (guarded discard: hand-edit archived to `.ticket/lost+found/` BEFORE the
+  canonical rewrite). TTY gets a per-conflict picker with a colorized
+  file-vs-database diff (`similar`) and `less -R` paging; non-TTY gets exit 2
+  with byte-pinned copy-paste commands (identical in `--json`). The full flow
+  (audit → repair missing → import drifted → resolve → summary) exits 0 only
+  when consistent; deleted-with-recorded-hash resolves via `--keep-db`. New
+  deps: dialoguer, similar. 561 tests total.
 - **TCK-0017 — Mirror auto-import.** The files→DB half of sync: a hand-edited
   `ticket.md`/`spec.md` whose ticket hasn't changed since the file was generated is
   parsed (strict known-keys frontmatter, line/col errors) and imported through the

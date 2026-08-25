@@ -176,19 +176,23 @@ pub enum Commands {
         command: ThemeCommand,
     },
 
-    /// Sync the markdown mirror (TCK-0011/0017): hand-edited ticket.md or
-    /// spec.md files whose database side has not moved are auto-imported,
-    /// hand-authored directories with no ticket row are adopted, and what
-    /// remains is reported — conflicts (both sides changed, unparsable
-    /// files, questions.md edits, deleted files), missing files and extra
-    /// directories. Exit 2 while conflicts/missing/extra remain; imports
-    /// and adoptions exit 0. Conflict resolution flags land with TCK-0018.
+    /// Sync the markdown mirror (TCK-0011/0017/0018): hand-edited
+    /// ticket.md or spec.md files whose database side has not moved are
+    /// auto-imported, hand-authored directories with no ticket row are
+    /// adopted, and what remains is reported — conflicts (both sides
+    /// changed, unparsable files, questions.md edits, deleted files),
+    /// missing files and extra directories, each conflict with its two
+    /// resolution commands. On a TTY (no resolution flags) an
+    /// interactive picker offers the diff per conflict. Exit 2 while
+    /// conflicts/missing/extra remain; imports, adoptions and
+    /// resolutions exit 0.
     Sync {
         /// Include soft-deleted (tombstoned) tickets in the sync
         #[arg(long)]
         all: bool,
         /// Create ONLY missing files/directories (never overwrites a
-        /// hand-edited file; conflicts stay untouched until TCK-0018)
+        /// hand-edited file; conflicts are resolved with --keep-file/
+        /// --keep-db, never here)
         #[arg(long)]
         repair: bool,
         /// Rebuild the full-text search index from the database before the
@@ -196,10 +200,15 @@ pub enum Commands {
         /// blocked by mirror drift)
         #[arg(long)]
         reindex: bool,
-        /// Resolve a conflicted file by keeping the file version (TCK-0018)
+        /// Resolve a conflict by keeping the FILE: force-import the hand
+        /// edit into the database (unparsable file → error, nothing
+        /// applied). PATH = exact relative path, <ID>:<basename>, or
+        /// <ID>:* for every conflicted file of the ticket
         #[arg(long, value_name = "PATH")]
         keep_file: Option<String>,
-        /// Resolve a conflicted file by keeping the database version (TCK-0018)
+        /// Resolve a conflict by keeping the DATABASE: archive the hand
+        /// edit to .ticket/lost+found/ and regenerate the canonical file
+        /// (same PATH forms; composes with --keep-file)
         #[arg(long, value_name = "PATH")]
         keep_db: Option<String>,
     },

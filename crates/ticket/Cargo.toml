@@ -11,6 +11,11 @@ anyhow = "1.0"
 # single clock helper (CONVENTIONS).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+# TTY conflict picker (TCK-0018, SPEC §5.2.1): the `keep [f]ile · keep [d]b ·
+# [s]kip` prompt. Default features off — the editor/password extras pull
+# tempfile/zeroize we never use. Crate-declared MSRV 1.66 (its console 0.16:
+# 1.66) — below the workspace's 1.85.
+dialoguer = { version = "0.12", default-features = false }
 # Registry writer serialization (TCK-0003): advisory flock-style exclusive
 # lock beside `projects.toml` — safe on MSRV 1.85, no raw FFI in our code.
 fs2 = "0.4"
@@ -29,6 +34,10 @@ serde_json = "1.0"
 # stay one dialect (promotion logged in the TCK-0017 journal). Crate-declared
 # MSRV is below the workspace's 1.85.
 serde_yaml = "0.9"
+# The picker's file-vs-database diff (TCK-0018, SPEC §5.2.1): unified diff
+# over the hand-edited bytes vs the canonical regenerate side. Crate-declared
+# MSRV 1.60 (2.x line) — below the workspace's 1.85.
+similar = "2"
 # Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
 # count windows. Crate-declared MSRV 1.56 — below the workspace's 1.85.
 strsim = "0.11"

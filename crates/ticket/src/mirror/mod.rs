@@ -639,6 +639,57 @@ pub(crate) fn regenerate_ticket_forced(
     regenerate_ticket_impl(resolved, id, false)
 }
 
+/// The conflict-resolution landing seam (TCK-0018): regenerate exactly ONE
+/// mirror file with the pre-write guard bypassed **for that file** — the
+/// `--keep-db`/picker "keep db" decision IS the explicit human choice the
+/// guard exists to demand, so the write goes through the ordinary atomic
+/// path (temp file + persist + `mirror_state` row, poison hook included).
+/// Sibling files of the same ticket are never touched: a full forced
+/// regeneration would clobber their still-unresolved conflicts without
+/// archiving them. No directory rename happens here either — the ordinary
+/// regeneration on the next mutation performs it. Returns the written
+/// project-root-relative path.
+pub fn regenerate_file_forced(
+    resolved: &ResolvedProject,
+    id: &str,
+    name: &str,
+) -> Result<String, TicketError> {
+    let ticket = resolved
+        .store
+        .get_ticket(id)?
+        .ok_or_else(|| not_found(resolved, id))?;
+    let mirror = locate_ticket(resolved, id)?;
+    let Some(rel_dir) = mirror.rel_dir.clone() else {
+        return Err(TicketError::new(
+            ErrorKind::NotFound,
+            format!("ticket {id} has no mirror directory on disk — cannot regenerate its {name}"),
+        ));
+    };
+    let content = match name {
+        "ticket.md" => {
+            let links = resolved.store.ticket_links(id)?;
+            render_ticket_md(&ticket, &links.blocks, &links.related)
+        }
+        "spec.md" => render_spec_md(&ticket),
+        "questions.md" => render_questions_md(&ticket.id, &questions_for_render(resolved, id)?),
+        other => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!("{other} is not a mirror file"),
+            ))
+        }
+    };
+    write_mirror_file(
+        resolved,
+        &rel_dir,
+        name,
+        content.as_bytes(),
+        &ticket.revision,
+        &now_utc(),
+    )?;
+    Ok(format!("{rel_dir}/{name}"))
+}
+
 fn regenerate_ticket_impl(
     resolved: &ResolvedProject,
     id: &str,
@@ -743,8 +794,8 @@ fn regenerate_ticket_impl(
                     path: rel_path,
                     file_hash: import::recorded_hash(&mirror, name),
                     db_rev: ticket.revision.clone(),
-                    reason: "deleted while its generated hash is recorded — never resurrected \
-                             (TCK-0018 owns the resolution)"
+                    reason: "deleted while its generated hash is recorded — never resurrected; \
+                             --keep-db regenerates it"
                         .to_string(),
                 });
                 blocked.push(name);
@@ -988,8 +1039,8 @@ pub fn regenerate_questions(
         } else {
             (
                 import::recorded_hash(&mirror, "questions.md"),
-                "deleted while its generated hash is recorded — never resurrected (TCK-0018 \
-                 owns the resolution)"
+                "deleted while its generated hash is recorded — never resurrected; --keep-db \
+                 regenerates it"
                     .to_string(),
             )
         };

@@ -52,8 +52,9 @@ fn main() -> ExitCode {
 /// `theme list|add|rename|delete` (TCK-0008, the theme registry), `list`
 /// (TCK-0009, the frozen markdown table + filters), `sync` as the mirror
 /// convergence engine — warn-only audit in TCK-0011, files→DB
-/// auto-import and no-row adoption since TCK-0017 (conflict RESOLUTION
-/// flags land with TCK-0018), `skill install|uninstall` (TCK-0012, the
+/// auto-import and no-row adoption since TCK-0017, and conflict
+/// resolution (`--keep-file`/`--keep-db`, the TTY picker, lost+found)
+/// since TCK-0018 — `skill install|uninstall` (TCK-0012, the
 /// local agent skill), `task <ID> question add|list|answer|approve|
 /// resolve` (TCK-0015, the §4.3 lifecycle), and `search` over FTS5 with
 /// `sync --reindex` as its repair hammer (TCK-0016); every remaining

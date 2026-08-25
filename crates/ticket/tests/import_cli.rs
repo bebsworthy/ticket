@@ -550,9 +550,9 @@ fn repair_composes_with_imports_and_conflicts() {
 // --- help wording (GATE-1 finding 3, folded here) --------------------------------------
 
 /// `ticket sync --help`: auto-import and adoption land NOW; the conflict
-/// RESOLUTION flags stay TCK-0018.
+/// RESOLUTION flags describe their real behavior (TCK-0018).
 #[test]
-fn sync_help_names_import_and_adoption_and_defers_only_resolution() {
+fn sync_help_names_import_and_adoption_and_the_resolution_flags() {
     let out = ticket(&registry_unused())
         .arg("sync")
         .arg("--help")
@@ -565,8 +565,20 @@ fn sync_help_names_import_and_adoption_and_defers_only_resolution() {
     assert!(text.contains("auto-imported"), "{text}");
     assert!(text.contains("adopted"), "{text}");
     assert!(
-        text.contains("Conflict resolution flags land with TCK-0018"),
-        "{text}"
+        text.contains("interactive picker"),
+        "the TTY picker is advertised: {text}"
+    );
+    assert!(
+        text.contains("force-import the hand"),
+        "--keep-file describes the file side: {text}"
+    );
+    assert!(
+        text.contains("lost+found"),
+        "--keep-db describes the archive: {text}"
+    );
+    assert!(
+        !text.contains("(TCK-0018)"),
+        "the stub parenthetical is gone: {text}"
     );
     assert!(
         !text.contains("warn-only"),

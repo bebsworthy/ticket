@@ -1,11 +1,12 @@
-//! TCK-0011/0017 tests through the real binary: the conflict survival
+//! TCK-0011/0017/0018 tests through the real binary: the conflict survival
 //! probes (an UNPARSABLE hand edit means every mutation commits to the DB,
 //! leaves the file bytes untouched, prints the conflict warning on stderr
 //! and exits 2 — JSON mode keeps the ok:true envelope with a `warnings`
 //! array; importable hand edits are covered in `import_cli.rs`), the sync
-//! report bytes and exit codes (0 imports/adoptions only / 2 conflicts,
-//! missing or extra / 1 for the TCK-0018 conflict flags), `--repair`
-//! behavior, extra-directory detection, and rename-under-conflict.
+//! report bytes and exit codes (0 imports/adoptions/resolutions only / 2
+//! conflicts, missing or extra / 1 operational error, e.g. an unknown
+//! conflict path), `--repair` behavior, extra-directory detection, and
+//! rename-under-conflict. The resolution matrix is `resolve_cli.rs`.
 
 use assert_cmd::Command;
 use predicates::str::contains;
@@ -89,8 +90,8 @@ fn ticket_column(project: &TempDir, id: &str, column: &str) -> String {
 /// the markdown emitter adds.
 fn warning_line(rel_path: &str, reason: &str) -> String {
     format!(
-        "warning: mirror conflict: {rel_path} · {reason} · file preserved, not imported \
-         (resolution lands in TCK-0018)"
+        "warning: mirror conflict: {rel_path} · {reason} · file preserved, not imported — \
+         resolve with ticket sync --keep-file or --keep-db"
     )
 }
 
@@ -266,7 +267,7 @@ fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
         warnings[0],
         serde_json::json!(format!(
             "mirror conflict: docs/tasks/TCK-0001-Json_Drift/ticket.md · {NO_FRONTMATTER} · \
-             file preserved, not imported (resolution lands in TCK-0018)"
+             file preserved, not imported — resolve with ticket sync --keep-file or --keep-db"
         ))
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"hand edited");
@@ -302,8 +303,8 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
         .code(2)
         .stderr(contains(warning_line(
             "docs/tasks/TCK-0001-File_Deleted/spec.md",
-            "deleted while its generated hash is recorded — never resurrected (TCK-0018 owns \
-             the resolution)",
+            "deleted while its generated hash is recorded — never resurrected; --keep-db \
+             regenerates it",
         )))
         .stdout(contains("doing"));
     assert!(!dir.join("spec.md").exists(), "stays deleted");
@@ -548,10 +549,11 @@ fn stray_temp_files_are_reported_but_never_removed() {
     assert!(dir.join(".tmpXyZ9").is_file(), "M1 never removes it");
 }
 
-/// The SPEC §6 conflict flags parse but are M2 (TCK-0018): exit 1 with a
-/// not-implemented error naming the ticket (the audit's "1" exit path).
+/// The SPEC §6 conflict flags are live (TCK-0018): a path that names no
+/// CURRENT conflict is an operational error (exit 1) listing the
+/// candidates. The full resolution matrix lives in `resolve_cli.rs`.
 #[test]
-fn conflict_resolution_flags_are_tck_0018() {
+fn conflict_flag_with_unknown_path_errors_listing_candidates() {
     let (registry, project) = sandbox();
     new_ticket(&registry, &project, "Conflict later");
     ticket(&registry)
@@ -564,18 +566,9 @@ fn conflict_resolution_flags_are_tck_0018() {
         .assert()
         .code(1)
         .stderr(contains(
-            "not-implemented: conflict resolution lands in TCK-0018",
+            "no current conflict matches 'docs/tasks/TCK-0001-Conflict_Later/ticket.md' — \
+             candidates: none — the project has no unresolved conflicts",
         ));
-    ticket(&registry)
-        .current_dir(project.path())
-        .args([
-            "sync",
-            "--keep-db",
-            "docs/tasks/TCK-0001-Conflict_Later/ticket.md",
-        ])
-        .assert()
-        .code(1)
-        .stderr(contains("TCK-0018"));
 }
 
 // --- rename under drift (binary) ----------------------------------------------------
