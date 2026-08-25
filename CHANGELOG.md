@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased
 
+- **TCK-0011 — Drift detection and sync audit (warn-only).** Hand-edited mirror
+  files are never overwritten: every mutation compares on-disk hashes against
+  `mirror_state`, skips drifted files with a spec-exact warning, commits the DB
+  change, and exits 2 (JSON: `ok:true` + `warnings`). `ticket sync` is a
+  read-only audit (clean / drifted / missing / extra, `--all` for tombstones,
+  `--json`, exit 2 while anything needs attention) plus `--repair`, which creates
+  only missing files/dirs and never touches drifted content. 326 tests total.
 - **TCK-0010 — Mirror generation (one-way).** Every ticket mutation now projects
   to `<task_dir>/<ID>-<Title_Slug>/` as three files: `ticket.md` (SPEC §5.2
   frontmatter, byte-authoritative), `spec.md` (verbatim), `questions.md`

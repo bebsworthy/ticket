@@ -24,8 +24,16 @@ fn main() -> ExitCode {
     let mut ctx = CliContext::from(&cli);
     match run(&cli, &mut ctx) {
         Ok(out) => {
+            let attention = out.needs_attention_code();
             emit(&out, ctx.json);
-            ExitCode::SUCCESS
+            if attention {
+                // "Needs attention" (CONVENTIONS): the operation committed
+                // (envelope ok:true) but drift was detected — a human (or
+                // M2's import) must resolve the file side. TCK-0011.
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(err) => {
             emit_error(&err, ctx.json);
@@ -40,9 +48,10 @@ fn main() -> ExitCode {
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
 /// commands), `task <ID> link add|remove …` + `links` (TCK-0007),
 /// `theme list|add|rename|delete` (TCK-0008, the theme registry), and
-/// `list` (TCK-0009, the frozen markdown table + filters); every
-/// remaining command returns a not-implemented stub naming the ticket that
-/// will implement it (spec: "Stubs").
+/// `list` (TCK-0009, the frozen markdown table + filters); `sync` is the
+/// warn-only drift audit (TCK-0011 — conflict flags land with TCK-0018);
+/// every remaining command returns a not-implemented stub naming the
+/// ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -82,7 +91,12 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::Search { .. } => stub("TCK-0016"),
         Commands::Similar { .. } => stub("TCK-0030"),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
-        Commands::Sync { .. } => stub("TCK-0011"),
+        Commands::Sync {
+            keep_file,
+            keep_db,
+            all,
+            repair,
+        } => ticket::sync::cmd_sync(keep_file.as_deref(), keep_db.as_deref(), *all, *repair, ctx),
         Commands::Skill { .. } => stub("TCK-0012"),
         Commands::Version => Ok(version_output()),
     }

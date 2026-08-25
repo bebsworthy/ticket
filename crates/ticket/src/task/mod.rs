@@ -15,8 +15,12 @@
 //! while content writes and link mutations print their one-line summary
 //! ONLY (the TCK-0006 carve-out, extended to links by TCK-0007 — links
 //! never touch the ticket row, so there is no updated entity to print).
-//! Mirror regeneration and comment re-anchoring are no-op seams until
-//! TCK-0010 / TCK-0014.
+//! Every mutation also regenerates the ticket's mirror (TCK-0010) through
+//! the TCK-0011 pre-write drift guard: hand-edited mirror files are left
+//! untouched, the guard's warnings ride the output's needs-attention
+//! channel (stderr in markdown mode, `data.warnings` in JSON, exit 2),
+//! and the committed DB write is never rolled back. Comment re-anchoring
+//! is a no-op seam until TCK-0014.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +45,22 @@ use crate::store::{
 const PATCH_FIELDS: [&str; 4] = ["title", "status", "theme", "release"];
 
 // --- new -----------------------------------------------------------------------
+
+/// Fold regeneration reports into the output's needs-attention channel
+/// (TCK-0011): one spec-exact [`mirror::drift_warning`] per file the
+/// pre-write guard skipped, in order, deduplicated (link ops regenerate
+/// two endpoints, purge every survivor — the command reports the union).
+/// The DB mutation is already committed in every case; these warnings
+/// only say the *file* side needs a human (exit 2).
+fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    reports
+        .iter()
+        .flat_map(|report| report.drifted.iter())
+        .map(|path| mirror::drift_warning(path))
+        .filter(|warning| seen.insert(warning.clone()))
+        .collect()
+}
 
 /// `task new <title> [--status] [--theme] [--release]` (env wrapper).
 pub fn cmd_new(
@@ -72,7 +92,7 @@ pub fn new_with(
         release: release.map(i64::from),
     };
     let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
-    mirror::regenerate_ticket(resolved, &ticket.id)?;
+    let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
     Ok(Output::new(
@@ -82,7 +102,8 @@ pub fn new_with(
             render::ticket_show(&ticket, &links, &counts)
         ),
         json!({ "id": ticket.id, "ticket": ticket }),
-    ))
+    )
+    .with_warnings(drift_warnings(&[report])))
 }
 
 // --- show ----------------------------------------------------------------------
@@ -154,8 +175,8 @@ pub fn update_with(
         .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read the patch: {err}")))?;
     let patch = parse_patch(&raw)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
-    mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new)
+    let report = mirror::regenerate_ticket(resolved, id)?;
+    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
 }
 
 /// `task <ID> move <status>` (env wrapper) = `update {"status": …}`.
@@ -176,8 +197,8 @@ pub fn move_with(
         ..TicketPatch::default()
     };
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
-    mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new)
+    let report = mirror::regenerate_ticket(resolved, id)?;
+    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
 }
 
 // --- edit ----------------------------------------------------------------------
@@ -249,8 +270,8 @@ pub fn edit_with(
     let (old, new) = resolved
         .store
         .set_ticket_description(id, &new_description)?;
-    mirror::regenerate_ticket(resolved, id)?;
-    mutation_output(resolved, &old, &new)
+    let report = mirror::regenerate_ticket(resolved, id)?;
+    mutation_output(resolved, &old, &new).map(|out| out.with_warnings(drift_warnings(&[report])))
 }
 
 /// Invoke `$EDITOR` (which may carry arguments, e.g. `code -w`) on `file`
@@ -393,7 +414,7 @@ pub fn content_with(
                 };
                 resolved.store.set_ticket_content(id, target, &joined)?
             };
-            mirror::regenerate_ticket(resolved, id)?;
+            let report = mirror::regenerate_ticket(resolved, id)?;
             // TCK-0014 seam (no-op until re-anchoring lands): content writes
             // are what move document hashes, so anchors re-anchor here.
             crate::comments::re_anchor(resolved, id, target)?;
@@ -410,7 +431,8 @@ pub fn content_with(
                     "old_revision": old.revision,
                     "new_revision": new.revision,
                 }),
-            ))
+            )
+            .with_warnings(drift_warnings(&[report])))
         }
     }
 }
@@ -563,8 +585,9 @@ pub fn delete_with(
             .collect();
         survivors.sort();
         survivors.dedup();
+        let mut regen = mirror::RegenReport::default();
         for survivor in &survivors {
-            mirror::regenerate_ticket(resolved, survivor)?;
+            regen.merge(&mirror::regenerate_ticket(resolved, survivor)?);
         }
         return Ok(Output::new(
             format!(
@@ -580,12 +603,13 @@ pub fn delete_with(
                     "links": report.links,
                 },
             }),
-        ));
+        )
+        .with_warnings(drift_warnings(&[regen])));
     }
 
     let before = require(resolved, id)?;
     let ticket = resolved.store.soft_delete_ticket(id)?;
-    mirror::regenerate_ticket(resolved, id)?;
+    let report = mirror::regenerate_ticket(resolved, id)?;
     let changed = render::changed_entries(&before, &ticket);
     debug_assert!(
         !changed.is_empty(),
@@ -598,7 +622,8 @@ pub fn delete_with(
             render::changed_markdown(&changed)
         ),
         json!({ "ticket": ticket, "changed": changed }),
-    ))
+    )
+    .with_warnings(drift_warnings(&[report])))
 }
 
 /// Confirmation must equal `purge <ID>` exactly (a trailing newline/CR from
@@ -626,8 +651,9 @@ pub fn cmd_restore(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
     let before = require(resolved, id)?;
     let ticket = resolved.store.restore_ticket(id)?;
-    mirror::regenerate_ticket(resolved, id)?;
+    let report = mirror::regenerate_ticket(resolved, id)?;
     mutation_output(resolved, &before, &ticket)
+        .map(|out| out.with_warnings(drift_warnings(&[report])))
 }
 
 // --- links (TCK-0007) ------------------------------------------------------------
@@ -694,9 +720,11 @@ pub fn link_with(
     };
     // A link edge changes both endpoints' future mirror frontmatter
     // (`blocks:` on the blocker, `related:` on both) — regenerate the seam
-    // for each side (no-op until TCK-0010).
-    mirror::regenerate_ticket(resolved, &change.from)?;
-    mirror::regenerate_ticket(resolved, &change.to)?;
+    // for each side and fold BOTH reports: drift on either endpoint's
+    // file warns and exits 2 (the DB edge itself stays committed).
+    let mut regen = mirror::RegenReport::default();
+    regen.merge(&mirror::regenerate_ticket(resolved, &change.from)?);
+    regen.merge(&mirror::regenerate_ticket(resolved, &change.to)?);
 
     let mut markdown = format!(
         "link {}: {} {} {}",
@@ -715,7 +743,7 @@ pub fn link_with(
         markdown.push_str(&format!("\n⚠ blocks cycle detected: {}", cycle.join(" → ")));
         data["cycle"] = json!(cycle);
     }
-    Ok(Output::new(markdown, data))
+    Ok(Output::new(markdown, data).with_warnings(drift_warnings(&[regen])))
 }
 
 /// `task <ID> links` (env wrapper).

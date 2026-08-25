@@ -5,9 +5,11 @@
 //!
 //! Lifetime: [`Store::mirror_record`] upserts after each atomic write;
 //! [`Store::mirror_delete_prefix`] removes a ticket's rows when its
-//! directory is renamed (paths moved) or purged (dir removed). The drift
-//! guard that *reads* hashes before regenerating lands with TCK-0011 —
-//! M1 regeneration is unconditional (TCK-0010 spec "Hook wiring").
+//! directory is renamed (paths moved) or purged (dir removed); and since
+//! TCK-0011 the pre-write drift guard and the `ticket sync` audit read
+//! the hashes back through [`Store::mirror_states_with_prefix`] /
+//! [`Store::mirror_states`] before trusting a mirror file (SPEC §5.2.1
+//! steps 1–2).
 //!
 //! Prefix matching uses `substr(path, 1, length(?)) = ?`, not `LIKE`:
 //! paths contain `_` (slug words), which is a single-character wildcard
@@ -61,6 +63,27 @@ impl Store {
             params![prefix],
         )?;
         Ok(removed)
+    }
+
+    /// Every row whose `path` starts with `prefix`, path-ordered, hashes
+    /// included — the drift guard's read surface (TCK-0011): regeneration
+    /// and the `ticket sync` audit compare disk bytes against these hashes.
+    pub fn mirror_states_with_prefix(&self, prefix: &str) -> Result<Vec<MirrorState>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, hash, generated_at, ticket_revision FROM mirror_state \
+             WHERE substr(path, 1, length(?1)) = ?1 ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map(params![prefix], |row| {
+                Ok(MirrorState {
+                    path: row.get("path")?,
+                    hash: row.get("hash")?,
+                    generated_at: row.get("generated_at")?,
+                    ticket_revision: row.get("ticket_revision")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// The whole table, path-ordered — the audit surface for tests now and

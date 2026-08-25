@@ -1,3 +1,385 @@
-//! Mirror drift detection, auto-import and conflict resolution
-//! (SPEC §5.2.1). Lands with TCK-0011/0017/0018; empty placeholder in the
-//! TCK-0001 scaffold.
+//! `ticket sync` — the warn-only mirror audit (TCK-0011, SPEC §5.2.1 M1
+//! subset + §6). Walks every ticket, compares each mirror file's bytes
+//! against the hashes recorded in `mirror_state`, and reports
+//! **clean / drifted / missing** tickets plus **extra** directories whose
+//! `<ID>-slug` shape matches no ticket row at all.
+//!
+//! M1 never resolves drift: there is no import and no conflict flow here
+//! (TCK-0017/0018, M2) and no file content is ever modified — except
+//! `--repair`, which creates ONLY missing files/directories (writing a
+//! missing file cannot destroy a hand edit, SPEC §5.2.1); drifted files
+//! are never touched.
+//!
+//! Exit codes (spec): `0` clean (or repaired to clean) · `2` while
+//! drift/missing/extra remain · `1` operational error. The audit itself
+//! succeeds while drift exists — the report travels the success envelope
+//! (`ok:true` under `--json`) and exit code 2 is the attention signal
+//! (the same mechanism as mutation drift warnings).
+//!
+//! Scope: non-deleted tickets by default, tombstoned ones with `--all`
+//! (their directories are retained by design, SPEC §5.2, so they are
+//! never "extra" — extra means the id matches no ticket row at all).
+//! User files and non-matching directory names under the task dir are
+//! ignored and never touched.
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::cli::CliContext;
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::mirror::{self, classify_mirror_file, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
+use crate::model::Ticket;
+use crate::project::resolution::{resolve, ResolvedProject};
+use crate::store::{DeletedFilter, TicketFilter};
+
+/// `ticket sync [--all] [--repair] [--keep-file PATH] [--keep-db PATH]`
+/// (env wrapper). The conflict-resolution flags parse (SPEC §6 pins them)
+/// but their behavior is M2 — passing one is a not-implemented error
+/// naming TCK-0018 rather than silently ignoring a resolution request.
+pub fn cmd_sync(
+    keep_file: Option<&str>,
+    keep_db: Option<&str>,
+    all: bool,
+    repair: bool,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    if keep_file.is_some() || keep_db.is_some() {
+        return Err(TicketError::new(
+            ErrorKind::NotImplemented,
+            "not-implemented: conflict resolution lands in TCK-0018 — M1 sync is a \
+             warn-only audit (`ticket sync` to list drift, `--repair` for missing files)",
+        )
+        .with_details(json!({ "ticket": "TCK-0018" })));
+    }
+    let resolved = resolve(ctx)?;
+    sync_with(&resolved, all, repair)
+}
+
+/// One ticket's audit verdict.
+#[derive(Debug, Clone)]
+struct TicketAudit {
+    ticket: Ticket,
+    /// `docs/tasks/TCK-0042-Slug` — the directory the audit looked at (the
+    /// on-disk directory, or the expected one when it is gone).
+    rel_dir: String,
+    /// The directory does not exist on disk at all.
+    dir_gone: bool,
+    /// Ticket-level state: `clean` (all files clean), `drifted` (≥1 file
+    /// drifted), `missing` (directory gone, or a repairable gap: a file
+    /// absent with no recorded hash).
+    state: &'static str,
+    /// Per-file verdicts in [`MIRROR_FILES`] order: (path, state).
+    files: Vec<(String, FileAudit)>,
+}
+
+/// The full audit result over one project.
+#[derive(Debug, Clone, Default)]
+struct Audit {
+    tickets: Vec<TicketAudit>,
+    /// Task-dir-relative paths of directories whose id matches no ticket.
+    extra: Vec<String>,
+    /// Stray `.tmp*` files inside directories under the task dir (crash
+    /// artifacts) — reported informationally only; M1 never removes them.
+    strays: Vec<String>,
+}
+
+impl Audit {
+    /// (drifted tickets, missing tickets, extra dirs, clean tickets).
+    fn counts(&self) -> (usize, usize, usize, usize) {
+        let drifted = self.tickets.iter().filter(|t| t.state == "drifted").count();
+        let missing = self.tickets.iter().filter(|t| t.state == "missing").count();
+        let clean = self.tickets.len() - drifted - missing;
+        (drifted, missing, self.extra.len(), clean)
+    }
+}
+
+/// Run the audit (and, with `repair`, one repair pass followed by a fresh
+/// audit — the printed report and the exit code reflect the post-repair
+/// state, spec: "repaired to clean" exits 0).
+pub fn sync_with(
+    resolved: &ResolvedProject,
+    all: bool,
+    repair: bool,
+) -> Result<Output, TicketError> {
+    let mut audit = run_audit(resolved, all)?;
+    let mut repaired: Vec<String> = Vec::new();
+    if repair {
+        repaired = run_repair(resolved, &audit)?;
+        audit = run_audit(resolved, all)?;
+    }
+    let (drifted, missing, extra, clean) = audit.counts();
+    let needs_attention = drifted + missing + extra > 0;
+
+    // Markdown report — spec-exact block shape:
+    //   sync audit · TCK
+    //     drifted:  1  docs/tasks/TCK-0042-…/ticket.md
+    //     missing:  0 · extra: 0 · clean: 41
+    // Detail lines enumerate drifted FILES (1-based — exactly the
+    // example's `drifted:  1  <path>` when there is one) and the
+    // missing/extra paths; labels pad to a shared value column.
+    let mut lines = vec![format!("sync audit · {}", resolved.shortcode)];
+    let mut index = 0usize;
+    for ticket in &audit.tickets {
+        for (path, state) in &ticket.files {
+            if *state == FileAudit::Drifted {
+                index += 1;
+                lines.push(format!("  drifted:  {index}  {path}"));
+            }
+        }
+    }
+    index = 0;
+    for ticket in &audit.tickets {
+        if ticket.state != "missing" {
+            continue;
+        }
+        if ticket.dir_gone {
+            // Whole directory gone: name the directory, not three files.
+            index += 1;
+            lines.push(format!("  missing:  {index}  {}", ticket.rel_dir));
+        } else {
+            // Directory present with absent-without-row files: name them.
+            for (path, state) in &ticket.files {
+                if *state == FileAudit::Missing {
+                    index += 1;
+                    lines.push(format!("  missing:  {index}  {path}"));
+                }
+            }
+        }
+    }
+    index = 0;
+    for dir in &audit.extra {
+        index += 1;
+        lines.push(format!("  extra:    {index}  {dir}"));
+    }
+    lines.push(format!(
+        "  missing:  {missing} · extra: {extra} · clean: {clean}"
+    ));
+    if !repaired.is_empty() {
+        lines.push(format!(
+            "  repaired: {} (missing files/directories created)",
+            repaired.len()
+        ));
+    }
+    for stray in &audit.strays {
+        lines.push(format!(
+            "  stray:    {stray} (temp file from an interrupted run; not removed)"
+        ));
+    }
+
+    // JSON payload: the spec sketch {tickets:[{id, files:[{path, state}]}],
+    // counts:{…}} plus the fields an agent needs to act: the ticket-level
+    // `state`, the `extra` directory list, stray temp files, and (when
+    // run) `repaired`.
+    let tickets_json: Vec<Value> = audit
+        .tickets
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.ticket.id,
+                "state": t.state,
+                "files": t.files.iter().map(|(path, state)| json!({
+                    "path": path,
+                    "state": state.as_str(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let mut data = json!({
+        "tickets": tickets_json,
+        "extra": audit.extra,
+        "counts": {
+            "drifted": drifted,
+            "missing": missing,
+            "extra": extra,
+            "clean": clean,
+        },
+        "stray_temp_files": audit.strays,
+    });
+    if repair {
+        data["repaired"] = json!(repaired);
+    }
+    let out = Output::new(lines.join("\n"), data);
+    Ok(if needs_attention {
+        out.needs_attention()
+    } else {
+        out
+    })
+}
+
+/// The audit pass itself: classify every ticket in scope, then detect
+/// extra directories and stray temp files in one walk of the task dir.
+fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError> {
+    let scope = TicketFilter {
+        deleted: if all {
+            DeletedFilter::Include
+        } else {
+            DeletedFilter::Exclude
+        },
+        ..TicketFilter::default()
+    };
+    let mut audit = Audit::default();
+    for ticket in resolved.store.list_tickets(&scope)? {
+        let mirror = locate_ticket(resolved, &ticket.id)?;
+        let dir_gone = mirror.rel_dir.is_none();
+        // The directory the audit reports: the on-disk one, or (gone) the
+        // registered prefix, or the name regeneration would create.
+        let rel_dir = match (&mirror.rel_dir, mirror.states.first()) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(state)) => state
+                .path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string())
+                .unwrap_or_else(|| mirror.rel_task.clone()),
+            (None, None) => {
+                format!("{}/{}", mirror.rel_task, expected_dir_name(&ticket))
+            }
+        };
+        let mut entry = TicketAudit {
+            files: MIRROR_FILES
+                .iter()
+                .map(|name| {
+                    let state = classify_mirror_file(resolved, &mirror, name)?;
+                    Ok((format!("{rel_dir}/{name}"), state))
+                })
+                .collect::<Result<Vec<_>, TicketError>>()?,
+            state: "clean",
+            ticket,
+            rel_dir,
+            dir_gone,
+        };
+        entry.state = if entry.files.iter().any(|(_, s)| *s == FileAudit::Drifted) {
+            "drifted"
+        } else if dir_gone || entry.files.iter().any(|(_, s)| *s == FileAudit::Missing) {
+            "missing"
+        } else {
+            "clean"
+        };
+        audit.tickets.push(entry);
+    }
+
+    // One walk of the task dir: extra detection + stray temp files.
+    // Extras are directories matching the `<ID>-slug` shape whose id
+    // matches NO ticket row — tombstones included (their directories are
+    // retained by design and audited only under --all, never "extra").
+    let rel_task = mirror::relative_task_dir(resolved)?;
+    let known_ids: Vec<String> = resolved
+        .store
+        .list_tickets(&TicketFilter {
+            deleted: DeletedFilter::Include,
+            ..TicketFilter::default()
+        })?
+        .into_iter()
+        .map(|ticket| ticket.id)
+        .collect();
+    for dir in subdirectories(&resolved.task_dir)? {
+        if let Some(id) = ticket_dir_id(&dir) {
+            if !known_ids.contains(&id) {
+                audit.extra.push(format!("{rel_task}/{dir}"));
+            }
+        }
+        let abs_dir = resolved.task_dir.join(&dir);
+        for file in subdirectory_files(&abs_dir)? {
+            if file.starts_with(".tmp") {
+                audit.strays.push(format!("{rel_task}/{dir}/{file}"));
+            }
+        }
+    }
+    Ok(audit)
+}
+
+/// Directory names directly under `dir`, sorted. A missing `dir` (task
+/// dir not yet created) is simply empty; other I/O failures propagate.
+fn subdirectories(dir: &Path) -> Result<Vec<String>, TicketError> {
+    list_names(dir, |entry| entry.path().is_dir())
+}
+
+/// File names directly under `dir`, sorted (missing dir → empty).
+fn subdirectory_files(dir: &Path) -> Result<Vec<String>, TicketError> {
+    list_names(dir, |entry| entry.path().is_file())
+}
+
+fn list_names(
+    dir: &Path,
+    keep: impl Fn(&std::fs::DirEntry) -> bool,
+) -> Result<Vec<String>, TicketError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!("cannot list the directory {}: {err}", dir.display()),
+            ));
+        }
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| keep(entry))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The expected directory name for a ticket with no rows and no directory
+/// (what regeneration would create).
+fn expected_dir_name(ticket: &Ticket) -> String {
+    format!("{}-{}", ticket.id, slug_for(&ticket.title))
+}
+
+/// Extract the ticket id of a `<ID>-slug` directory name, or `None` when
+/// the name does not match the extra-detection shape
+/// `^[A-Z][A-Z0-9-]*-\d{4}-` (greedy: the longest id prefix wins, exactly
+/// like the pattern's `[A-Z0-9-]*` backtracking — which may match empty,
+/// so `A-0001-x` is in-shape). Anything else — user files like
+/// `README.md`, random directories — returns `None` and is ignored,
+/// never touched. Public for the shape-matrix test.
+pub fn ticket_dir_id(name: &str) -> Option<String> {
+    let bytes = name.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_uppercase) {
+        return None;
+    }
+    // Find the LAST `-` followed by exactly four digits and another `-`
+    // (digit runs bounded on both sides, so `TCK-001234-X` never matches).
+    for i in (0..bytes.len()).rev() {
+        if bytes[i] != b'-' || i + 6 > bytes.len() {
+            continue;
+        }
+        let digits = &bytes[i + 1..i + 5];
+        if !digits.iter().all(u8::is_ascii_digit) || bytes[i + 5] != b'-' {
+            continue;
+        }
+        // The id must be `[A-Z][A-Z0-9-]*` up to and including `-NNNN`.
+        let id = &name[..i + 5];
+        if id.as_bytes()[1..]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+/// The repair pass (TCK-0011 `--repair`): create ONLY what is missing —
+/// whole directories via full regeneration (nothing on disk to destroy),
+/// single absent-without-row files via [`mirror::repair_missing_files`].
+/// Drifted files are never touched; extra directories are never touched.
+/// Returns the paths created.
+fn run_repair(resolved: &ResolvedProject, audit: &Audit) -> Result<Vec<String>, TicketError> {
+    let mut created = Vec::new();
+    for entry in &audit.tickets {
+        if entry.state != "missing" {
+            continue;
+        }
+        if entry.dir_gone {
+            let report = mirror::regenerate_ticket(resolved, &entry.ticket.id)?;
+            created.extend(report.written);
+        } else {
+            created.extend(mirror::repair_missing_files(resolved, &entry.ticket.id)?);
+        }
+    }
+    Ok(created)
+}

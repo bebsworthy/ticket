@@ -164,13 +164,22 @@ pub enum Commands {
         command: ThemeCommand,
     },
 
-    /// Audit the markdown mirror: safe auto-imports, list conflicts
-    /// (SPEC §5.2.1); exit code non-zero while conflicts remain
+    /// Audit the markdown mirror (warn-only, TCK-0011): every ticket's
+    /// files are clean / drifted / missing, plus extra directories whose
+    /// id matches no ticket. Exit 2 while drift, missing or extra remain
+    /// (SPEC §5.2.1); auto-import and conflict flags land with TCK-0018.
     Sync {
-        /// Resolve a conflicted file by keeping the file version
+        /// Include soft-deleted (tombstoned) tickets in the audit
+        #[arg(long)]
+        all: bool,
+        /// Create ONLY missing files/directories (never overwrites a
+        /// hand-edited file; drifted files stay untouched until TCK-0018)
+        #[arg(long)]
+        repair: bool,
+        /// Resolve a conflicted file by keeping the file version (TCK-0018)
         #[arg(long, value_name = "PATH")]
         keep_file: Option<String>,
-        /// Resolve a conflicted file by keeping the database version
+        /// Resolve a conflicted file by keeping the database version (TCK-0018)
         #[arg(long, value_name = "PATH")]
         keep_db: Option<String>,
     },

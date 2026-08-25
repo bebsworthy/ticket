@@ -532,11 +532,26 @@ fn sync_and_skill_parse() {
         "--keep-db",
         "docs/tasks/x/ticket.md",
     ]);
-    let Commands::Sync { keep_file, keep_db } = &cli.command else {
+    let Commands::Sync {
+        keep_file,
+        keep_db,
+        all,
+        repair,
+    } = &cli.command
+    else {
         panic!("expected sync");
     };
     assert_eq!(keep_file.as_deref(), Some("docs/tasks/x/ticket.md"));
     assert_eq!(keep_db.as_deref(), Some("docs/tasks/x/ticket.md"));
+    assert!(!all && !repair, "audit defaults: live tickets, no repair");
+
+    // TCK-0011 additions over SPEC §6's sketch (logged in its journal):
+    // `--all` audits tombstoned tickets, `--repair` creates missing only.
+    let cli = parse(&["sync", "--all", "--repair"]);
+    let Commands::Sync { all, repair, .. } = &cli.command else {
+        panic!("expected sync");
+    };
+    assert!(*all && *repair);
 
     let cli = parse(&[
         "skill",
