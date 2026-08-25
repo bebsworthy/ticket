@@ -19,6 +19,10 @@ AST-position ↔ source-offset converter (e.g. remark position info end-to-end).
 Anything requiring "serialize the AST back" fails requirement 1 round-trip tests
 against our canonicalizer (TCK-0005).
 
+Milkdown uses its internal schema mapping to resolve the ProseMirror text position back to the exact remark AST node path. Because remark populates the position object (containing line, column, and absolute offset), you can read the exact source-span coordinates natively without triggering a state serialization loop.
+
+Caveat: If a user edits the document, the original source offsets drift. You must use Milkdown’s incremental update tracking or a position-mapping proxy to update the offsets dynamically without re-serializing the entire tree.
+
 ## Prototypes (top 2 after desk evaluation)
 
 Single page each: load `spec.md` fixture (the trickiest sections of this
