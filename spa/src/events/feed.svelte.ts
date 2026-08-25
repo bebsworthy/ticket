@@ -1,0 +1,260 @@
+// The SSE hook (TCK-0023 client half of the TCK-0021 contract).
+//
+// Wire contract (server/events.rs): `text/event-stream` with named events
+// `hello | task | comment | question | theme | link | sync | gap`, each
+// `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
+//
+//   hello {"project","snapshot","fallback":{"poll_ms":10000}}
+//   task/comment/question/theme/link {"type","kind","id"?,"ticket"?,"rev"?}
+//   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
+//   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
+//
+// Transport — LOGGED deviation: `EventSource` cannot send the
+// `X-Ticket-Project` header the endpoint selects projects by, so this hook
+// reads the stream with `fetch` + a TextDecoder instead (one transport for
+// the primary AND switched projects). The failure policy is the spec's
+// EventSource policy verbatim: on connection failure show the "live
+// updates paused" banner and poll-refetch every `fallback.poll_ms` (10 s)
+// while retrying the stream; a received `hello` clears the banner.
+//
+// Invalidation map (journal): task -> the ticket family + the board list;
+// comment/question -> the ticket family; theme -> themes; link -> the
+// ticket family + board; sync -> banner + everything visible; gap ->
+// everything visible.
+
+import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
+
+export interface HelloEvent {
+  type: "hello";
+  project: string;
+  snapshot: string | null;
+  fallback: { poll_ms: number; note?: string };
+}
+
+export interface ChangeEvent {
+  type: "task" | "comment" | "question" | "theme" | "link" | "sync";
+  kind?: string;
+  id?: string;
+  ticket?: string;
+  rev?: string;
+  summary?: { conflicts: number; missing: number; extra: number };
+}
+
+export interface GapEvent {
+  type: "gap";
+  missed?: number;
+  reason?: string;
+}
+
+export type SseEvent = HelloEvent | ChangeEvent | GapEvent;
+
+export interface RawFrame {
+  event: string;
+  data: string;
+  id?: string;
+}
+
+/**
+ * Incremental SSE frame parser (pure — unit-tested directly). Normalizes
+ * CRLF, ignores comment lines (`: heartbeat`), joins multi-line `data:`,
+ * dispatches complete frames (blank-line separated).
+ */
+export function createSseParser(onFrame: (frame: RawFrame) => void): (chunk: string) => void {
+  let buffer = "";
+  return (chunk: string) => {
+    buffer += chunk.replace(/\r\n/g, "\n");
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const raw = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = "message";
+      let id: string | undefined;
+      const dataLines: string[] = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith(":")) continue;
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("id:")) id = line.slice(3).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (dataLines.length > 0) onFrame({ event, data: dataLines.join("\n"), id });
+      boundary = buffer.indexOf("\n\n");
+    }
+  };
+}
+
+export interface SyncNotice {
+  conflicts: number;
+  missing: number;
+  extra: number;
+}
+
+export interface FeedOptions {
+  fetchImpl?: typeof fetch;
+  /** Fallback poll cadence before `hello` supplies one (contract: 10 s). */
+  pollMsDefault?: number;
+  /** Stream retry delay after a failure (EventSource-like: seconds). */
+  retryMs?: number;
+  /** Extra observer (tests); invalidation still runs. */
+  onEvent?: (event: SseEvent) => void;
+}
+
+const DEFAULT_POLL_MS = 10_000;
+const DEFAULT_RETRY_MS = 3_000;
+
+/** One project's change feed connection + fallback lifecycle. */
+export class ProjectFeed {
+  connected = $state(false);
+  /** The "live updates paused" banner state (fallback polling active). */
+  paused = $state(false);
+  /** The last sync event's summary (App banner), null until one arrives. */
+  syncNotice = $state<SyncNotice | null>(null);
+
+  private pollMs: number;
+  private readonly retryMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly onEvent?: (event: SseEvent) => void;
+
+  private code: string | null = null;
+  private lastEventId: string | null = null;
+  private aborted = false;
+  private controller: AbortController | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(options: FeedOptions = {}) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.pollMs = options.pollMsDefault ?? DEFAULT_POLL_MS;
+    this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
+    this.onEvent = options.onEvent;
+  }
+
+  /** Subscribe to `code`'s feed (switching projects restarts the stream). */
+  start(code: string): void {
+    if (this.code === code && !this.aborted) return;
+    this.stopStream();
+    this.aborted = false;
+    this.code = code;
+    this.lastEventId = null;
+    void this.connect();
+  }
+
+  /** Stop everything (component teardown). */
+  stop(): void {
+    this.stopStream();
+    this.aborted = true;
+    this.code = null;
+    this.connected = false;
+    this.paused = false;
+  }
+
+  private stopStream(): void {
+    this.controller?.abort();
+    this.controller = null;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.stopPolling();
+    this.connected = false;
+  }
+
+  private async connect(): Promise<void> {
+    const code = this.code;
+    if (code === null || this.aborted) return;
+    const controller = new AbortController();
+    this.controller = controller;
+    const headers: Record<string, string> = { "X-Ticket-Project": code };
+    if (this.lastEventId !== null) headers["Last-Event-ID"] = this.lastEventId;
+    try {
+      const response = await this.fetchImpl("/api/events", {
+        headers,
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) throw new Error(`events stream unavailable (${response.status})`);
+      this.connected = true;
+      const parser = createSseParser((frame) => this.handleFrame(frame));
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      // Read until the server ends the stream or abort tears it down; an
+      // orderly end is still a failure to the client (the server never
+      // ends a live stream outside shutdown) -> fallback + retry.
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parser(decoder.decode(value, { stream: true }));
+      }
+      throw new Error("events stream ended");
+    } catch {
+      if (this.aborted) return;
+      this.onFailure();
+    }
+  }
+
+  /** The failure policy: banner + poll-refetch + retry the stream. */
+  private onFailure(): void {
+    this.connected = false;
+    this.paused = true;
+    this.startPolling();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.connect();
+    }, this.retryMs);
+  }
+
+  private startPolling(): void {
+    if (this.pollTimer !== null) return;
+    this.pollTimer = setInterval(() => refetchVisible(), this.pollMs);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== null) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private handleFrame(frame: RawFrame): void {
+    if (frame.id) this.lastEventId = frame.id;
+    let parsed: SseEvent | null = null;
+    try {
+      parsed = JSON.parse(frame.data) as SseEvent;
+    } catch {
+      return; // A malformed frame never kills the stream.
+    }
+    if (parsed.type === "hello") {
+      // A live hello (re)confirms the stream: clear the fallback banner.
+      this.pollMs = parsed.fallback?.poll_ms ?? this.pollMs;
+      this.paused = false;
+      this.stopPolling();
+      this.onEvent?.(parsed);
+      return;
+    }
+    this.onEvent?.(parsed);
+    if (parsed.type === "gap") {
+      refetchVisible();
+      return;
+    }
+    this.applyInvalidation(parsed);
+  }
+
+  /** The journal's invalidation map (see module docs). */
+  private applyInvalidation(event: ChangeEvent): void {
+    switch (event.type) {
+      case "task":
+        // The board counts AND the ticket family (mounted-only refetch).
+        invalidate("/api/tasks");
+        break;
+      case "comment":
+      case "question":
+        if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        break;
+      case "theme":
+        invalidate("/api/themes");
+        break;
+      case "link":
+        if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        invalidate("/api/tasks");
+        break;
+      case "sync":
+        this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };
+        refetchVisible();
+        break;
+    }
+  }
+}

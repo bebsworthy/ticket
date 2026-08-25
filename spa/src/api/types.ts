@@ -1,0 +1,193 @@
+// Hand-written wire types for the TCK-0020 route table (spec: "v1:
+// hand-written, parity test in Rust covers behavior"). One place, kept in
+// sync with crates/ticket/src/server/api.rs; optional fields are optional
+// because the server omits them, not because they may be null.
+
+// --- envelope ---------------------------------------------------------------------
+
+export interface ErrorBody {
+  code: string;
+  message: string;
+  details: unknown;
+}
+
+export interface Envelope<T> {
+  ok: boolean;
+  data?: T;
+  error?: ErrorBody;
+}
+
+// --- tasks --------------------------------------------------------------------------
+
+/** A `tickets` row, exactly as `Ticket` serializes (model/mod.rs). */
+export interface Ticket {
+  id: string;
+  num: number;
+  title: string;
+  status: string;
+  theme: string | null;
+  release: number | null;
+  created_at: string;
+  modified_at: string;
+  closed_at: string | null;
+  desc_hash: string;
+  spec_hash: string;
+  revision: string;
+  description: string;
+  spec: string;
+  deleted_at: string | null;
+}
+
+/** `GET /api/tasks` data. */
+export interface TaskListData {
+  rows: Ticket[];
+  total: number;
+  shown: number;
+  truncated: boolean;
+  limit: number;
+}
+
+export interface LinkEntry {
+  id: string;
+  title: string;
+}
+
+/** `GET /api/tasks/{id}` data. */
+export interface TaskShowData {
+  ticket: Ticket;
+  links: { id: string; blocks: LinkEntry[]; blocked_by: LinkEntry[]; related: LinkEntry[] };
+  open_comments: number;
+  open_questions: number;
+  open_question_ids: string[];
+  open_comment_ids: string[];
+  comments: CommentView[];
+  deleted: boolean;
+}
+
+/** `GET|PUT /api/tasks/{id}/desc|spec` data. */
+export interface ContentData {
+  target: "desc" | "spec";
+  hash: string;
+  content: string;
+}
+
+// --- comments -------------------------------------------------------------------------
+
+/** A comment as `comment_json` renders it (SPEC §4.2 `from`/`to` view). */
+export interface CommentView {
+  id: string;
+  date: string;
+  target: "desc" | "spec";
+  target_revision: string;
+  from: string;
+  to: string;
+  src_text: string;
+  text: string;
+  status: "open" | "closed";
+  drifted: boolean;
+  deleted_at?: string;
+}
+
+/** `GET /api/tasks/{id}/comments` data. */
+export interface CommentListData {
+  rows: CommentView[];
+  total: number;
+  shown: number;
+}
+
+// --- questions --------------------------------------------------------------------------
+
+/** A question view (`question_json`): id/date/status/question/suggestions/answer. */
+export interface QuestionView {
+  id: string;
+  date: string;
+  status: "open" | "answered" | "resolved";
+  question: string;
+  suggestions: Array<{ text: string; approved: boolean }>;
+  answer: { date: string; text: string } | null;
+}
+
+/** `GET /api/tasks/{id}/questions` data. */
+export interface QuestionListData {
+  rows: QuestionView[];
+  total: number;
+  shown: number;
+}
+
+// --- themes --------------------------------------------------------------------------
+
+/** `GET /api/themes` row. */
+export interface ThemeRow {
+  slug: string;
+  name: string;
+  description: string | null;
+  color: string | null;
+  tickets: number | null;
+}
+
+// --- search --------------------------------------------------------------------------
+
+/** `GET /api/search` row. */
+export interface SearchRow {
+  id: string;
+  score: number;
+  hits: Array<{ source: string; snippet: string }>;
+}
+
+// --- sync ------------------------------------------------------------------------------
+
+/** The TCK-0018 byte-pinned resolve commands attached to each conflict. */
+export interface ConflictCommands {
+  keep_file: string;
+  keep_db: string;
+}
+
+/** One `data.conflicts[]` record (mirror/import.rs + sync/mod.rs). */
+export interface ConflictRecord {
+  path: string;
+  file_hash: string;
+  db_rev: string;
+  reason: string;
+  commands?: ConflictCommands;
+}
+
+/** `GET /api/sync` / `POST /api/sync` data (the audit report). */
+export interface SyncData {
+  tickets: Array<{
+    id: string;
+    state: string;
+    files: Array<{ path: string; state: string }>;
+  }>;
+  imports: unknown[];
+  adoptions: Array<{ path: string; id: string }>;
+  conflicts: ConflictRecord[];
+  extra: string[];
+  counts: { conflicts: number; missing: number; extra: number; clean: number };
+  stray_temp_files: string[];
+  resolutions?: { kept_file: string[]; kept_db: unknown[] };
+  stale?: number;
+  repaired?: string[];
+  reindexed?: number;
+  warnings?: string[];
+}
+
+// --- projects / health -----------------------------------------------------------------
+
+/** `GET /api/projects` row (project list). */
+export interface ProjectRow {
+  shortcode: string;
+  path: string;
+  task_dir: string;
+  registered_at: string;
+  tickets: number | null;
+}
+
+/** `GET /api/health` data (TCK-0019+0020 merged shape). */
+export interface HealthData {
+  project: string;
+  root: string;
+  task_dir: string;
+  tickets: number;
+  themes: number;
+  versions: { app: string; schema: number; md_fmt: number };
+}

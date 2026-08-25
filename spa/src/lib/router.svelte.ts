@@ -1,0 +1,56 @@
+// The router (TCK-0023): hand-rolled history-API routing — no router
+// dependency (bundle discipline; four routes do not justify one). Deep
+// links work against `ticket serve`'s history fallback (TCK-0019: no
+// extension -> index.html, `no-cache`).
+//
+//   /                     -> root (project picker / redirect to primary)
+//   /:code                -> board
+//   /:code/t/:id          -> ticket detail
+//   /:code/themes         -> themes
+//   /:code/q              -> open-questions inbox
+
+export type Route =
+  | { name: "root" }
+  | { name: "board"; code: string }
+  | { name: "detail"; code: string; id: string }
+  | { name: "themes"; code: string }
+  | { name: "questions"; code: string }
+  | { name: "notfound"; path: string };
+
+export function parseRoute(pathname: string): Route {
+  const parts = pathname.split("/").filter((piece) => piece.length > 0);
+  if (parts.length === 0) return { name: "root" };
+  const code = decodeURIComponent(parts[0] as string);
+  if (parts.length === 1) return { name: "board", code };
+  const second = parts[1] as string;
+  if (second === "themes" && parts.length === 2) return { name: "themes", code };
+  if (second === "q" && parts.length === 2) return { name: "questions", code };
+  if (second === "t" && parts.length === 3) {
+    return { name: "detail", code, id: decodeURIComponent(parts[2] as string) };
+  }
+  return { name: "notfound", path: pathname };
+}
+
+class Router {
+  route = $state<Route>(parseRoute(location.pathname));
+
+  constructor() {
+    window.addEventListener("popstate", () => {
+      this.route = parseRoute(location.pathname);
+    });
+  }
+
+  /** Programmatic navigation (pushState + notify). */
+  go(path: string): void {
+    history.pushState(null, "", path);
+    this.route = parseRoute(location.pathname);
+  }
+
+  /** Replace without history (the root -> primary redirect). */
+  replace(path: string): void {
+    history.replaceState(null, "", path);
+    this.route = parseRoute(location.pathname);
+  }
+}
+
+export const router = new Router();

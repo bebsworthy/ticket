@@ -300,19 +300,28 @@ fn timestamp_len(slice: &[char]) -> Option<usize> {
         (2, false),
     ];
     let mut index = 0usize;
-    for (width, digits) in shape {
+    for (position, (width, digits)) in shape.iter().enumerate() {
         if slice.len() < index + width {
             return None;
         }
         let field = &slice[index..index + width];
-        if digits && !field.iter().all(|c| c.is_ascii_digit()) {
+        if *digits && !field.iter().all(|c| c.is_ascii_digit()) {
             return None;
         }
         index += width;
+        // No separator after the FINAL field — the trailing 'Z' (checked
+        // below the loop) ends the timestamp. (The old shape demanded one
+        // separator per field INCLUDING the last, so every real timestamp
+        // failed the match on its 'Z' and normalize_timestamps never
+        // replaced anything — the parity twins only compared equal when
+        // both sides happened to land in the same wall-clock second.)
+        if position + 1 == shape.len() {
+            break;
+        }
         match slice.get(index) {
-            Some('-') if digits => index += 1,
-            Some('T') if digits => index += 1,
-            Some(':') if !digits => index += 1,
+            Some('-') if *digits => index += 1,
+            Some('T') if *digits => index += 1,
+            Some(':') if !*digits => index += 1,
             _ => return None,
         }
     }
@@ -477,4 +486,36 @@ pub fn assert_error_envelopes_equal(cli_envelope: &str, api_body: &str, what: &s
         cli["error"]["message"], api["error"]["message"],
         "{what}: messages differ\ncli: {cli}\napi: {api}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_timestamps;
+
+    /// The normalizer's whole job (and the bug that made it dead code
+    /// until TCK-0023: the trailing `Z` must END the timestamp, not fail
+    /// a separator check).
+    #[test]
+    fn canonical_timestamps_normalize() {
+        assert_eq!(
+            normalize_timestamps("date=\"2026-08-25T21:48:17Z\""),
+            "date=\"<TS>\""
+        );
+        assert_eq!(normalize_timestamps("x2026-01-02T03:04:05Zy"), "x<TS>y");
+    }
+
+    #[test]
+    fn near_misses_stay_literal() {
+        // Date-shaped but not canonical (missing Z, bad separators,
+        // short fields) must not be touched.
+        assert_eq!(
+            normalize_timestamps("2026-08-25 21:48:17"),
+            "2026-08-25 21:48:17"
+        );
+        assert_eq!(
+            normalize_timestamps("2026-08-25T21:48Z"),
+            "2026-08-25T21:48Z"
+        );
+        assert_eq!(normalize_timestamps("v1.2.3"), "v1.2.3");
+    }
 }

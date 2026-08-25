@@ -22,3 +22,4 @@ coverage/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/target/
+spa/test-results/

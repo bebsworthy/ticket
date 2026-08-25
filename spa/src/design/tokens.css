@@ -1,0 +1,58 @@
+/*
+ * Design tokens (TCK-0023): plain CSS custom properties — no runtime
+ * CSS-in-JS, per the spec's bundle-discipline rule. Status colors are the
+ * fixed semantic tokens from the spec (idea=gray, backlog=slate,
+ * todo=blue, doing=amber, done=green, canceled=red); free-form statuses
+ * (SPEC §4.1 keeps statuses free-form strings) map onto the same six via
+ * a deterministic hash fallback (lib/statusColor.ts — LOGGED mapping).
+ */
+:root {
+  /* palette */
+  --tk-bg: #f7f7f5;
+  --tk-surface: #ffffff;
+  --tk-text: #1f2328;
+  --tk-text-muted: #59636e;
+  --tk-border: #d8dee4;
+  --tk-accent: #0969da;
+  --tk-danger: #cf222e;
+
+  /* status tokens (fixed semantic six) */
+  --tk-status-idea: #6e7781; /* gray */
+  --tk-status-backlog: #57606a; /* slate */
+  --tk-status-todo: #0969da; /* blue */
+  --tk-status-doing: #9a6700; /* amber */
+  --tk-status-done: #1a7f37; /* green */
+  --tk-status-canceled: #cf222e; /* red */
+
+  /* spacing / radius */
+  --tk-space-1: 4px;
+  --tk-space-2: 8px;
+  --tk-space-3: 12px;
+  --tk-space-4: 16px;
+  --tk-space-5: 24px;
+  --tk-radius: 6px;
+
+  /* type */
+  --tk-font:
+    ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --tk-font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --tk-font-size: 14px;
+  --tk-font-size-sm: 12px;
+  --tk-font-size-lg: 16px;
+}
+
+/* Base layer: the tokens applied once, document-wide. */
+body {
+  background: var(--tk-bg);
+  color: var(--tk-text);
+  font-family: var(--tk-font);
+  font-size: var(--tk-font-size);
+  margin: 0;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}

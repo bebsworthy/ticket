@@ -221,13 +221,19 @@ mod tests {
     }
 
     #[test]
-    fn embedded_folder_ships_the_placeholder() {
+    fn embedded_folder_ships_the_real_spa() {
         // Debug builds read crates/ticket/spa/dist from disk at runtime
-        // (rust-embed default): this pins the CHECKED-IN placeholder, so the
-        // marker the integration tests assert on cannot silently vanish.
+        // (rust-embed default): this pins the CHECKED-IN build (the vite
+        // shell with its mount point + hashed entry — TCK-0023 replaced
+        // the old "SPA lands in TCK-0023" placeholder), so the marker the
+        // integration tests assert on cannot silently vanish.
         let assets = Assets::Embedded(SpaDist);
         let index = assets.get("").expect("embedded index.html");
         let body = String::from_utf8_lossy(&index.data);
-        assert!(body.contains("SPA lands in TCK-0023"));
+        assert!(body.contains("id=\"app\""), "no mount point: {body}");
+        assert!(
+            !body.contains("SPA lands in TCK-0023"),
+            "the placeholder is back: {body}"
+        );
     }
 }

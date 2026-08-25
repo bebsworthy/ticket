@@ -58,3 +58,41 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
       - name: cargo check
         run: cargo check --workspace --all-targets
+
+  # SPA gates (TCK-0023 / GATE-2): install, typecheck, vitest suite, the
+  # real build into the rust-embed folder, the bundle budget, and the
+  # Playwright smoke against a freshly built `ticket serve` (the specs are
+  # read-only over the repo's own project; the 409 is route-mocked with
+  # the Rust-pinned shape). The rust `gate` job needs no node: it consumes
+  # the committed dist (tests/spa_serve.rs).
+  spa:
+    name: spa (test / build / budget / e2e)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: spa/package-lock.json
+      - name: npm ci
+        run: npm ci
+      - name: typecheck (tsc, strict)
+        run: npm run check
+      - name: unit tests (vitest + jsdom)
+        run: npm test
+      - name: build into the embed folder
+        run: npm run build
+      - name: bundle budget (initial JS <= 300 KB gzip)
+        run: npm run check:bundle
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build the server binary (embeds the fresh build in release; debug reads disk)
+        run: cargo build --bin ticket
+        working-directory: .
+      - name: install chromium
+        run: npx playwright install --with-deps chromium
+      - name: e2e smoke (ticket serve + built dist)
+        run: npm run test:e2e

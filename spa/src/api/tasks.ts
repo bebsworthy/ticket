@@ -1,0 +1,63 @@
+// Tasks resource — mirrors the TCK-0020 route table 1:1
+// (crates/ticket/src/server/api.rs).
+
+import { request, withQuery } from "./envelope.ts";
+import type { ContentData, TaskListData, TaskShowData, Ticket } from "./types.ts";
+
+export interface TaskListQuery {
+  status?: string[];
+  theme?: string[];
+  release?: number;
+  q?: string;
+  limit?: number;
+}
+
+export function tasksList(query: TaskListQuery = {}): Promise<TaskListData> {
+  return request<TaskListData>(
+    "GET",
+    withQuery("/api/tasks", { ...query }),
+  );
+}
+
+export function taskCreate(body: {
+  title: string;
+  status?: string;
+  theme?: string;
+  release?: number;
+}): Promise<Ticket> {
+  return request("POST", "/api/tasks", body);
+}
+
+export function taskShow(id: string): Promise<TaskShowData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}`);
+}
+
+/** The raw merge-patch body IS the CLI patch (JSON string, stdin shape). */
+export function taskUpdate(id: string, patch: string): Promise<{ ticket: Ticket; changed: unknown }> {
+  return request("PATCH", `/api/tasks/${encodeURIComponent(id)}`, patch);
+}
+
+export function taskDelete(id: string, purge = false): Promise<unknown> {
+  const path = purge
+    ? withQuery(`/api/tasks/${encodeURIComponent(id)}`, { purge: 1 })
+    : `/api/tasks/${encodeURIComponent(id)}`;
+  return request("DELETE", path, purge ? { confirm: `purge ${id}` } : undefined);
+}
+
+export function taskRestore(id: string): Promise<unknown> {
+  return request("POST", `/api/tasks/${encodeURIComponent(id)}/restore`, undefined);
+}
+
+export type ContentTarget = "desc" | "spec";
+
+export function contentGet(id: string, target: ContentTarget): Promise<ContentData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}/${target}`);
+}
+
+export function contentSet(id: string, target: ContentTarget, content: string): Promise<unknown> {
+  return request("PUT", `/api/tasks/${encodeURIComponent(id)}/${target}`, { content });
+}
+
+export function contentAppend(id: string, target: ContentTarget, content: string): Promise<unknown> {
+  return request("POST", `/api/tasks/${encodeURIComponent(id)}/${target}/append`, { content });
+}

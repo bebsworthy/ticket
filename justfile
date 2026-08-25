@@ -5,8 +5,8 @@
 
 default: check
 
-# All three gates + golden governance, in order
-check: test clippy fmt check-goldens
+# All gates + golden governance + SPA gates, in order
+check: test clippy fmt check-goldens check-spa
 
 # Unit + integration tests
 test:
@@ -23,3 +23,11 @@ fmt:
 # Golden files changed => MD_FMT_VERSION must change on the same diff
 check-goldens:
 	scripts/check-goldens.sh
+
+# SPA gates (TCK-0023 / GATE-2: SPA checks join the §10 gates): install,
+# typecheck, unit suite, real build into the rust-embed folder
+# (crates/ticket/spa/dist — committed, so `cargo build` stays node-free),
+# then the bundle budget (initial JS <= 300 KB gzip). node comes from nvm
+# (CONVENTIONS: not on the default PATH); installs stay inside spa/.
+check-spa:
+	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npm ci && npm run check && npm test && npm run build && npm run check:bundle

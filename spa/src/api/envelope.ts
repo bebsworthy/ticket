@@ -1,0 +1,144 @@
+// The request core (TCK-0023, spec "API client"): fetch + JSON + envelope
+// unwrap. Non-ok envelopes throw `ApiError {code, message, details}`; the
+// CLI's exit-code-2 channel (drift / sync conflicts) surfaces as HTTP 409
+// with `ok:true` data — those throw `ConflictError` carrying the
+// byte-pinned resolve commands from `data.conflicts[].commands` (TCK-0020
+// ruling; the spec's older `details.commands` phrasing is superseded).
+//
+// The project context (`X-Ticket-Project`) is injected from the active
+// route by api/project.ts — resources never repeat it.
+
+import { getActiveProject } from "./project.ts";
+import type {
+  ConflictRecord,
+  ErrorBody,
+  SyncData,
+} from "./types.ts";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(status: number, code: string, message: string, details: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+/** The needs-attention 409 (`ok:true`): committed, but conflicts remain. */
+export class ConflictError extends ApiError {
+  /** The full `data` payload (audit report / mutation output). */
+  readonly data: SyncData;
+
+  constructor(data: SyncData, warnings: string[] = []) {
+    const count = data.counts?.conflicts ?? data.conflicts?.length ?? 0;
+    super(
+      409,
+      "conflict",
+      warnings.length > 0
+        ? `needs attention: ${warnings.join("; ")}`
+        : `needs attention: ${count} conflict(s) remain`,
+      data,
+    );
+    this.name = "ConflictError";
+    this.data = data;
+  }
+
+  /** The conflicted records (empty when the 409 was drift-warnings-only). */
+  get conflicts(): ConflictRecord[] {
+    return this.data.conflicts ?? [];
+  }
+
+  /**
+   * The byte-pinned resolve command strings, verbatim, in listing order
+   * (keep_file before keep_db — the audit markdown's order). Rendered as
+   * copyable code lines by the UI; never re-formatted.
+   */
+  get commands(): string[] {
+    const out: string[] = [];
+    for (const record of this.data.conflicts ?? []) {
+      const commands = record.commands;
+      if (!commands) continue;
+      if (commands.keep_file) out.push(commands.keep_file);
+      if (commands.keep_db) out.push(commands.keep_db);
+    }
+    return out;
+  }
+}
+
+interface EnvelopeLike {
+  ok?: boolean;
+  data?: unknown;
+  error?: ErrorBody;
+}
+
+/** Low-level fetch with envelope unwrap (see module docs). */
+export async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  const project = getActiveProject();
+  if (project) headers["X-Ticket-Project"] = project;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (cause) {
+    throw new ApiError(0, "network", `cannot reach the ticket server: ${String(cause)}`, null);
+  }
+
+  const text = await response.text();
+  let parsed: EnvelopeLike | null = null;
+  try {
+    parsed = JSON.parse(text) as EnvelopeLike;
+  } catch {
+    // Fall through to the non-envelope handling below.
+  }
+
+  if (parsed && typeof parsed === "object" && parsed.ok === false) {
+    const error = parsed.error ?? { code: "unknown", message: text, details: null };
+    throw new ApiError(response.status, error.code, error.message, error.details);
+  }
+  if (parsed && typeof parsed === "object" && parsed.ok === true) {
+    // The exit-code-2 channel: HTTP 409 with a SUCCESS envelope — the
+    // mutation/audit committed but conflicts (or drift warnings) remain.
+    if (response.status === 409) {
+      const data = parsed.data as SyncData;
+      const warnings = Array.isArray(data?.warnings) ? (data.warnings as string[]) : [];
+      throw new ConflictError(data ?? ({} as SyncData), warnings);
+    }
+    return parsed.data as T;
+  }
+  throw new ApiError(
+    response.status,
+    `http-${response.status}`,
+    `unexpected response (${response.status}): ${text.slice(0, 200)}`,
+    null,
+  );
+}
+
+/** Query-string builder: skips undefined/null/empty-list values. */
+export function withQuery(path: string, params: Record<string, string | number | undefined | string[]>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) search.append(key, item);
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}

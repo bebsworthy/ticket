@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0023 — SPA foundation.** The web app skeleton on Svelte 5 (per the
+  ADR pair decision): typed API client with envelope unwrapping and
+  `ConflictError` carrying the byte-pinned resolve commands (rendered
+  verbatim as copyable lines), project switcher, client-side routing
+  (board / ticket detail / themes / questions inbox) with history-fallback
+  deep links, SSE wiring with gap-aware refetch and a 10 s polling
+  fallback banner, and a MarkdownView ported from the ADR spike that
+  builds DOM by construction — no `innerHTML`/`{@html}` anywhere,
+  test-enforced. Production assets embed via rust-embed (committed dist
+  keeps `cargo build` node-free; hex asset names earn immutable caching;
+  rebuilds are byte-deterministic); dev uses the vite proxy. SPA checks
+  (tsc + 65 vitest + build + 54.6/300 KB gzip budget + Playwright on real
+  chromium) joined `just check` and CI. 649 Rust tests total.
 - **TCK-0022 — ADR: anchored-comment editor spike.** R&D pass for the
   commented-on-rendered-markdown problem: five candidates desk-scored
   against the anchor requirements, two prototyped with a byte-equal

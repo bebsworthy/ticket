@@ -1,0 +1,287 @@
+// The SSE hook (TCK-0021 client half): the incremental frame parser, the
+// fallback lifecycle (stream failure -> "paused" + poll refetch + retry,
+// hello -> resume), and the journal's invalidation map — observed through
+// the real queries cache (mounted entries refetch; the fetchers count).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSseParser, ProjectFeed } from "../src/events/feed.svelte.ts";
+import { resetQueries, trackMounted, useQuery } from "../src/state/queries.svelte.ts";
+import { invalidate } from "../src/state/queries.svelte.ts";
+import { sseStream } from "./helpers.ts";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetQueries();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("createSseParser", () => {
+  it("dispatches complete frames: named event, id, joined multi-line data", () => {
+    const frames: Array<{ event: string; data: string; id?: string }> = [];
+    const feed = createSseParser((frame) => frames.push(frame));
+    feed("event: task\nid: 7\ndata: {\"type\":\"task\"}\n\n");
+    expect(frames).toEqual([{ event: "task", data: '{"type":"task"}', id: "7" }]);
+  });
+
+  it("joins multi-line data with newlines and strips ONE leading space", () => {
+    const frames: string[] = [];
+    const feed = createSseParser((frame) => frames.push(frame.data));
+    feed("data: line one\ndata:  line two\n\n");
+    // The wire protocol strips exactly one space (SSE spec): the second
+    // line's second leading space is DATA.
+    expect(frames).toEqual(["line one\n line two"]);
+  });
+
+  it("normalizes CRLF and ignores comment lines (heartbeats)", () => {
+    const frames: Array<{ event: string; id?: string }> = [];
+    const feed = createSseParser((frame) => frames.push(frame));
+    feed(": heartbeat\r\nid: 2\r\ndata: {}\r\n\r\n");
+    expect(frames).toEqual([{ event: "message", id: "2", data: "{}" }]);
+  });
+
+  it("holds an incomplete trailing frame until its blank line arrives", () => {
+    const frames: string[] = [];
+    const feed = createSseParser((frame) => frames.push(frame.data));
+    feed("data: half");
+    expect(frames).toEqual([]);
+    feed("\n\n");
+    expect(frames).toEqual(["half"]);
+  });
+
+  it("delivers frames split across arbitrary chunk boundaries", () => {
+    const frames: string[] = [];
+    const feed = createSseParser((frame) => frames.push(frame.data));
+    feed("event: gap\nda");
+    feed("ta: {\"type\":\"gap\"}\n");
+    feed("\n");
+    expect(frames).toEqual(['{"type":"gap"}']);
+  });
+});
+
+/** A mounted query whose fetcher counts calls (the invalidation probe). */
+function probe(key: string): { calls: () => number } {
+  let count = 0;
+  const q = useQuery(key, async () => {
+    count += 1;
+    return { key, count };
+  });
+  trackMounted(q, true);
+  return { calls: () => count };
+}
+
+function frame(event: string, payload: unknown, id?: number): string {
+  const lines = [`event: ${event}`];
+  if (id !== undefined) lines.push(`id: ${id}`);
+  lines.push(`data: ${JSON.stringify(payload)}`);
+  return `${lines.join("\n")}\n\n`;
+}
+
+describe("ProjectFeed: fallback lifecycle", () => {
+  it("stream failure -> paused banner + poll refetch + retry", async () => {
+    const tasks = probe("/api/tasks");
+    expect(tasks.calls()).toBe(1); // initial mount fetch
+
+    let streamFails = true;
+    const feed = new ProjectFeed({
+      fetchImpl: async () => {
+        if (streamFails) throw new TypeError("connection refused");
+        return sseStream([frame("hello", { type: "hello", project: "TCK", snapshot: "s", fallback: { poll_ms: 10_000 } }, 1)]);
+      },
+      pollMsDefault: 200,
+      retryMs: 100,
+    });
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(feed.connected).toBe(false);
+    expect(feed.paused).toBe(true); // the "live updates paused" banner state
+
+    // One fallback poll cadence in: the visible query refetched.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(tasks.calls()).toBe(2);
+
+    // The stream retries: hello arrives -> banner clears, polling stops.
+    streamFails = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(feed.connected).toBe(true);
+    expect(feed.paused).toBe(false);
+    const after = tasks.calls();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tasks.calls()).toBe(after); // no more polling while live
+    feed.stop();
+  });
+
+  it("an ended stream is also a failure (the server never ends a live feed)", async () => {
+    const feed = new ProjectFeed({
+      fetchImpl: async () => sseStream([frame("hello", { type: "hello", fallback: { poll_ms: 50 } }, 0)], false),
+      pollMsDefault: 50,
+      retryMs: 10_000,
+    });
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(feed.paused).toBe(true);
+    feed.stop();
+  });
+
+  it("stop() tears everything down (no further polls, banner gone)", async () => {
+    const tasks = probe("/api/tasks");
+    const feed = new ProjectFeed({
+      fetchImpl: async () => {
+        throw new TypeError("down");
+      },
+      pollMsDefault: 100,
+      retryMs: 60_000,
+    });
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+    feed.stop();
+    expect(feed.paused).toBe(false);
+    const calls = tasks.calls();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(tasks.calls()).toBe(calls);
+  });
+});
+
+describe("ProjectFeed: events and the invalidation map", () => {
+  it("gap frames refetch everything visible, whatever the reason", async () => {
+    const tasks = probe("/api/tasks");
+    const themes = probe("/api/themes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("gap", { type: "gap", reason: "replay buffer does not reach Last-Event-ID" }),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(tasks.calls()).toBe(2);
+    expect(themes.calls()).toBe(2);
+    feed.stop();
+  });
+
+  it("task -> the board list AND the ticket family (prefix)", async () => {
+    const board = probe("/api/tasks");
+    const show = probe("/api/tasks/TCK-0001");
+    const desc = probe("/api/tasks/TCK-0001/desc");
+    const themes = probe("/api/themes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "edit", id: "TCK-0001" }, 1),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(board.calls()).toBe(2);
+    expect(show.calls()).toBe(2);
+    expect(desc.calls()).toBe(2);
+    expect(themes.calls()).toBe(1); // untouched
+    feed.stop();
+  });
+
+  it("comment -> only that ticket's family", async () => {
+    const show = probe("/api/tasks/TCK-0001");
+    const other = probe("/api/tasks/TCK-0002");
+    const board = probe("/api/tasks");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("comment", { type: "comment", kind: "add", ticket: "TCK-0001" }, 2),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(show.calls()).toBe(2);
+    expect(other.calls()).toBe(1);
+    expect(board.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("theme -> the themes query", async () => {
+    const themes = probe("/api/themes");
+    const board = probe("/api/tasks");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("theme", { type: "theme", kind: "add", id: "web-ui" }, 3),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(themes.calls()).toBe(2);
+    expect(board.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("sync -> the notice banner + everything visible refetches", async () => {
+    const seen: string[] = [];
+    const feed = new ProjectFeed({
+      fetchImpl: async () =>
+        sseStream([
+          frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+          frame("sync", { type: "sync", summary: { conflicts: 2, missing: 1, extra: 0 } }, 4),
+        ]),
+      onEvent: (event) => seen.push(event.type),
+    });
+    const tasks = probe("/api/tasks");
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(feed.syncNotice).toEqual({ conflicts: 2, missing: 1, extra: 0 });
+    expect(tasks.calls()).toBe(2);
+    expect(seen).toEqual(["hello", "sync"]);
+    feed.stop();
+  });
+
+  it("a malformed frame never kills the stream; later frames still land", async () => {
+    const tasks = probe("/api/tasks");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      "data: {not json\n\n",
+      frame("task", { type: "task" }, 5),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(feed.connected).toBe(true);
+    expect(tasks.calls()).toBe(2);
+    feed.stop();
+  });
+});
+
+/** A feed over a held-open stream that already delivered `chunks`. */
+function liveFeed(chunks: string[]): ProjectFeed {
+  return new ProjectFeed({
+    fetchImpl: async () => sseStream(chunks, true),
+    pollMsDefault: 60_000,
+    retryMs: 60_000,
+  });
+}
+
+describe("queries cache: invalidation semantics", () => {
+  it("prefix invalidate drops unmounted entries and refetches mounted ones", async () => {
+    const mounted = probe("/api/tasks");
+    let unmountedCalls = 0;
+    const gone = useQuery("/api/tasks/TCK-0009", async () => {
+      unmountedCalls += 1;
+      return {};
+    });
+    expect(gone.mounted).toBe(false);
+    expect(unmountedCalls).toBe(1);
+    expect(mounted.calls()).toBe(1);
+
+    invalidate("/api/tasks");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(mounted.calls()).toBe(2);
+    expect(unmountedCalls).toBe(1); // stale-dropped, not refetched
+
+    // A remount creates a fresh entry and fetches again.
+    useQuery("/api/tasks/TCK-0009", async () => {
+      unmountedCalls += 1;
+      return {};
+    });
+    expect(unmountedCalls).toBe(2);
+  });
+
+  it("exact invalidate only hits the precise key (no prefix bleed)", async () => {
+    const board = probe("/api/tasks");
+    const show = probe("/api/tasks/TCK-0001");
+    invalidate("/api/tasks/TCK-0001", true);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(show.calls()).toBe(2); // the exact key
+    expect(board.calls()).toBe(1); // the PREFIX key is untouched
+  });
+});

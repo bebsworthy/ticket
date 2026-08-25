@@ -1,0 +1,32 @@
+{
+  "name": "ticket-spa",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The ticket SPA (TCK-0023): Svelte 5 + Vite, embedded into the ticket binary via crates/ticket/spa/dist.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "check": "tsc --noEmit",
+    "check:bundle": "node scripts/check-bundle-budget.mjs"
+  },
+  "dependencies": {
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "svelte": "^5.0.0",
+    "unified": "^11.0.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0",
+    "@sveltejs/vite-plugin-svelte": "^6.0.0",
+    "@types/node": "^26.2.0",
+    "jsdom": "^30.0.1",
+    "typescript": "^5.6.0",
+    "vite": "^7.0.0",
+    "vitest": "^3.0.0"
+  }
+}
