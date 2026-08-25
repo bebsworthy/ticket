@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0019 — `serve` command and embedded assets.** `ticket serve
+  [--port N] [--no-open]`: axum 0.8 server binding 127.0.0.1 only, hosting
+  the `/api/*` surface (health live; other routes 501 until TCK-0020) and
+  the SPA from rust-embed with history fallback (`TICKET_SPA_DIR` serves
+  from disk for dev, traversal-guarded). Graceful shutdown drains in-flight
+  requests with a 2s deadline counted from signal arrival; Ctrl-C/SIGTERM
+  clean exit; port conflicts name the port and suggest `--port`/`lsof`;
+  browser open injectable via `TICKET_BROWSER` and never fatal. Fixed a
+  critical early-termination bug found by verification (deadline clocked
+  from server start). Node-free `cargo build` via a checked-in placeholder.
+  592 tests total.
 - **GATE-2 — M2 milestone review.** End-to-end SPEC §6 lifecycle re-verified
   on the built binary through the full M2 surface (anchored comments with
   exact/fuzzy/drifted re-anchoring in one write, JSONL question batches with

@@ -1,3 +1,546 @@
-//! `ticket serve`: axum server, embedded SPA, SSE change feed (SPEC §7,
-//! milestone M3). Lands with TCK-0019+; empty placeholder in the TCK-0001
-//! scaffold.
+//! `ticket serve` — the axum server hosting the JSON API and the embedded
+//! SPA (SPEC §7, TCK-0019; M3). Binds **127.0.0.1 only** (loopback, no
+//! auth in v1), serves `spa/dist` assets with SPA history fallback, and
+//! shares one SQLite connection with the same write semantics the CLI
+//! uses. The JSON API itself is TCK-0020: `/api/health` plus 501 stubs
+//! today (see [`api`]). SSE change feed lands with TCK-0021.
+//!
+//! Process shape (spec):
+//!
+//! ```text
+//! Router::new().nest("/api", api_router()).fallback(static_handler)
+//!              .with_state(AppState { store: Arc<Mutex<Store>>, … })
+//! ```
+//!
+//! Lifecycle: startup log (`ticket serve · TCK · http://127.0.0.1:7878` +
+//! a registry summary line) on **stderr** — stdout stays clean for the
+//! `--json` envelope; browser open via a plain `Command` (`open` /
+//! `xdg-open`, `$TICKET_BROWSER` override), suppressed by `--no-open` or
+//! an absent session, and a failure is a warning, never fatal; graceful
+//! shutdown on ctrl_c/SIGTERM with a hard 2 s deadline, then clean exit 0.
+//!
+//! `--port 0` binds an OS-assigned ephemeral port; the startup log always
+//! prints the *actual* bound address (parallel-safe tests + friendly).
+
+mod api;
+mod assets;
+
+use std::future::{Future, IntoFuture};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{header, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use crate::cli::CliContext;
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::project::registry::Registry;
+use crate::project::resolution;
+use crate::store::Store;
+
+pub use assets::{cache_control_for, Asset, Assets};
+
+/// Hard deadline for graceful shutdown after ctrl_c/SIGTERM (spec
+/// "Lifecycle"): in-flight requests drain, but the process must not hang.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Shared server state (spec: `AppState { store: Arc<Mutex<Store>>, … }`).
+///
+/// ## CLI/server parity contract (GATE-2, binding on TCK-0020)
+///
+/// [`Self::store`] is THE one SQLite connection (SPEC §7/§10) — WAL plus
+/// the busy timeout lets CLI processes coexist with it. Every future API
+/// mutation must flow through the same command cores the CLI dispatch
+/// uses (`task::new_with`, `questions::answer_with`, …) so mirror
+/// regeneration, FTS maintenance and re-anchoring come free — raw store
+/// calls bypass those hooks and drift (CONVENTIONS, M2 findings; see the
+/// parity note in [`api`]). Those cores take `&mut ResolvedProject`, which
+/// owns its `Store`; the identity fields ([`Self::shortcode`],
+/// [`Self::root`], [`Self::task_dir`]) are carried here precisely so
+/// TCK-0020 can present that handle around the locked shared connection
+/// (widening the core signatures is theirs to decide — bypassing them is
+/// not).
+#[derive(Debug, Clone)]
+pub struct AppState {
+    /// The one shared SQLite connection (see the parity contract above).
+    pub store: Arc<Mutex<Store>>,
+    /// Served project's shortcode (from its `config.toml`).
+    pub shortcode: String,
+    /// Served project's absolute root.
+    pub root: PathBuf,
+    /// Served project's absolute task directory.
+    pub task_dir: PathBuf,
+    /// SPA asset source (embedded folder or `$TICKET_SPA_DIR`).
+    pub assets: Assets,
+    /// `$TICKET_SERVE_SLOW_MS` graceful-drain test hook (see
+    /// [`api`]); `None` in normal runs.
+    pub(crate) stub_delay: Option<Duration>,
+}
+
+/// Assemble the application router (spec "Process shape").
+pub fn router(state: AppState) -> axum::Router {
+    axum::Router::new()
+        .nest("/api", api::api_router())
+        .fallback(static_handler)
+        .with_state(state)
+}
+
+/// The static+SPA fallback handler (spec "Process shape"):
+///
+/// - exact asset hit → bytes + `mime_guess` Content-Type + `Cache-Control`
+///   ([`cache_control_for`]: hashed names `max-age=31536000, immutable`,
+///   everything else `public, max-age=300`);
+/// - miss + path without an extension → `index.html` (SPA history-API
+///   fallback) served with `no-cache` — spec-silent, the journal Run 1
+///   probe choice: clients must pick up a fresh SPA shell after a deploy;
+/// - miss + extension → 404.
+async fn static_handler(State(state): State<AppState>, uri: Uri) -> Response {
+    let path = uri.path();
+    if let Some(asset) = state.assets.get(path) {
+        return asset_response(asset.data, &asset.mime, cache_control_for(path));
+    }
+    if std::path::Path::new(path).extension().is_none() {
+        if let Some(asset) = state.assets.get("index.html") {
+            return asset_response(asset.data, &asset.mime, "no-cache");
+        }
+    }
+    (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+/// A 200 asset response with Content-Type and Cache-Control headers.
+fn asset_response(body: Vec<u8>, mime: &str, cache: &'static str) -> Response {
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, mime.to_string())],
+        axum::body::Body::from(body),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static(cache),
+    );
+    response
+}
+
+/// `ticket serve` entry point: run the server to completion on a fresh
+/// multi-thread tokio runtime (the CLI itself stays sync). Returns the
+/// stopped-confirmation output on a clean shutdown; errors (no project,
+/// port in use, …) take the standard `TicketError` exit paths.
+pub fn cmd_serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, TicketError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot start the async runtime: {err}"),
+            )
+        })?;
+    runtime.block_on(serve(port, no_open, ctx))
+}
+
+/// Resolve the project (same rules as every other command: `--project` /
+/// `TICKET_PROJECT` → registry, else walk-up; none → the standard
+/// resolution error, exit 1), bind loopback, log, open the browser, serve
+/// until ctrl_c/SIGTERM.
+async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, TicketError> {
+    let resolved = resolution::resolve(ctx)?;
+    let listener = bind_listener(port).await?;
+    let addr = listener.local_addr().map_err(|err| {
+        TicketError::new(ErrorKind::Io, format!("bound socket has no address: {err}"))
+    })?;
+    let url = format!("http://{addr}");
+
+    // Startup log (stderr — stdout stays clean for the `--json` envelope;
+    // logged in the TCK-0019 journal). Line 2 lists the OTHER known
+    // projects: the SPA switcher needs them (TCK-0020 exposes them via
+    // API). Registry unreadability is warn-only — resolution already
+    // validated what serve needs.
+    logln(&format!("ticket serve · {} · {url}", resolved.shortcode));
+    logln(&format!(
+        "registry: {}",
+        registry_summary(&resolved.shortcode)
+    ));
+
+    let state = AppState {
+        store: Arc::new(Mutex::new(resolved.store)),
+        shortcode: resolved.shortcode,
+        root: resolved.root,
+        task_dir: resolved.task_dir,
+        assets: Assets::from_env(),
+        stub_delay: api::stub_delay_from_env(),
+    };
+    let app = router(state);
+
+    if !no_open {
+        open_browser(&url);
+    }
+
+    // Graceful shutdown (spec "Lifecycle"): when the signal future
+    // resolves, axum stops accepting and drains in-flight requests; the
+    // 2 s hard deadline bounds ONLY that drain, counted from signal
+    // arrival — never uptime (V1, Run 3: a deadline started at server
+    // start silently killed every idle serve after 2 s). The two
+    // `shutdown_signal()` calls register two listeners; tokio broadcasts
+    // each delivered signal to all registered listeners, so axum's
+    // stopper and the steady-state watchdog inside
+    // [`serve_with_drain_deadline`] observe the same event.
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
+    match serve_with_drain_deadline(server, shutdown_signal(), SHUTDOWN_DEADLINE).await {
+        Ok(ShutdownOutcome::Completed) => {}
+        Ok(ShutdownOutcome::DeadlineExceeded) => {
+            warnln("graceful shutdown exceeded the 2s deadline — forcing exit");
+        }
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!("server error: {err}"),
+            ))
+        }
+    }
+    Ok(Output::new(
+        "ticket serve stopped",
+        json!({ "stopped": true }),
+    ))
+}
+
+/// How [`serve_with_drain_deadline`] ended a server run.
+#[derive(Debug, PartialEq, Eq)]
+enum ShutdownOutcome {
+    /// The serve future completed — a clean stop (drained after the
+    /// signal, or finished on its own before one).
+    Completed,
+    /// Drain still in flight [`SHUTDOWN_DEADLINE`] after the signal —
+    /// forced exit (the caller prints the deadline warning).
+    DeadlineExceeded,
+}
+
+/// Drive the server to completion with the two-phase lifecycle the spec's
+/// "in-flight requests drain, but the process must not hang" demands —
+/// and ONLY that (V1 regression, unit-tested):
+///
+/// 1. **Steady state** — run until the shutdown `signal` resolves, with
+///    **no deadline**: an idle server serves indefinitely. (V1 wrapped
+///    this phase in the deadline too: the clock started at first poll —
+///    server start — so every idle `serve` self-terminated at 2 s of
+///    uptime, exit 0, with a misleading deadline warning.)
+/// 2. **Drain** — from signal arrival, the server races `deadline`.
+///
+/// The deadline is a parameter so the unit tests can shrink it. `server`
+/// is [`IntoFuture`] (not [`Future`]) because that is what axum's
+/// `with_graceful_shutdown` value implements; the output is normalized
+/// here.
+async fn serve_with_drain_deadline<S, G>(
+    server: S,
+    signal: G,
+    deadline: Duration,
+) -> std::io::Result<ShutdownOutcome>
+where
+    S: IntoFuture<Output = std::io::Result<()>>,
+    G: Future,
+{
+    let server = server.into_future();
+    tokio::pin!(server);
+    tokio::pin!(signal);
+
+    // Phase 1 — steady state: uptime is unbounded; the signal (or the
+    // server ending on its own) is the only way out.
+    let before_signal = tokio::select! {
+        result = &mut server => Some(result),
+        _ = &mut signal => None,
+    };
+
+    match before_signal {
+        // Completed without a signal (accept-loop error, …): propagate.
+        Some(result) => result.map(|()| ShutdownOutcome::Completed),
+        // Phase 2 — the signal arrived: drain, under a deadline that
+        // started counting NOW, not at server start.
+        None => match tokio::time::timeout(deadline, &mut server).await {
+            Ok(result) => result.map(|()| ShutdownOutcome::Completed),
+            Err(_exceeded) => Ok(ShutdownOutcome::DeadlineExceeded),
+        },
+    }
+}
+
+/// Bind `127.0.0.1:port` (loopback ONLY — SPEC §7 acceptance). `AddrInUse`
+/// becomes the friendly port-conflict error naming the port, `--port`, and
+/// the `lsof` hint (spec "Lifecycle"); exit 1 through the error kind.
+pub(crate) async fn bind_listener(port: u16) -> Result<tokio::net::TcpListener, TicketError> {
+    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(listener) => Ok(listener),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "port {port} is already in use on 127.0.0.1 — pass `--port <N>` to pick \
+                 another port, or run `lsof -i :{port}` to find the current owner"
+            ),
+        )),
+        Err(err) => Err(TicketError::new(
+            ErrorKind::Io,
+            format!("cannot bind 127.0.0.1:{port}: {err}"),
+        )),
+    }
+}
+
+/// The registry summary line: other known projects (`SHORTCODE (path), …`),
+/// `none`, or `unavailable (…)` when the registry cannot be read
+/// (warn-only — see [`serve`]).
+fn registry_summary(current_shortcode: &str) -> String {
+    match Registry::load_default() {
+        Ok(registry) => registry_summary_with(current_shortcode, &registry),
+        Err(err) => format!("unavailable ({err})"),
+    }
+}
+
+/// The injectable summary core (unit-tested): everything EXCEPT the
+/// current project — the SPA switcher's raw material (TCK-0020).
+fn registry_summary_with(current_shortcode: &str, registry: &Registry) -> String {
+    let others: Vec<String> = registry
+        .entries()
+        .iter()
+        .filter(|entry| entry.shortcode != current_shortcode)
+        .map(|entry| format!("{} ({})", entry.shortcode, entry.path.display()))
+        .collect();
+    if others.is_empty() {
+        "none".to_string()
+    } else {
+        others.join(", ")
+    }
+}
+
+/// Resolve the first shutdown signal: ctrl_c, or SIGTERM on unix (spec
+/// "Lifecycle"). Non-unix builds wait on ctrl_c alone.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate => {}
+    }
+}
+
+/// The pure half of the browser-opener choice (unit-tested):
+///
+/// - `$TICKET_BROWSER` always wins — the injection/testing hook (LOGGED in
+///   the TCK-0019 journal: integration tests point it at a recorder
+///   script instead of a real browser);
+/// - else `open` on macOS (GUI session implied);
+/// - else `xdg-open` when a graphical session exists (`$DISPLAY` or
+///   `$WAYLAND_DISPLAY`);
+/// - else `None` (headless: suppressed with a warning).
+fn opener_program_with(
+    browser_override: Option<&str>,
+    macos: bool,
+    has_session: bool,
+) -> Option<String> {
+    if let Some(program) = browser_override {
+        return Some(program.to_string());
+    }
+    if macos {
+        return Some("open".to_string());
+    }
+    if has_session {
+        return Some("xdg-open".to_string());
+    }
+    None
+}
+
+/// The process-environment half of the opener choice.
+fn opener_program() -> Option<String> {
+    let browser = std::env::var("TICKET_BROWSER").ok();
+    let has_session =
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    opener_program_with(browser.as_deref(), cfg!(target_os = "macos"), has_session)
+}
+
+/// Open the browser at `url` (spec "Lifecycle"): plain non-blocking spawn,
+/// warn-only on every failure — a missing opener must never kill serve.
+fn open_browser(url: &str) {
+    match opener_program() {
+        None => {
+            warnln(&format!(
+                "no graphical session detected — not opening a browser; the UI is at {url}"
+            ));
+        }
+        Some(program) => match std::process::Command::new(&program).arg(url).spawn() {
+            Ok(_child) => {}
+            Err(err) => {
+                warnln(&format!(
+                    "could not open the browser via `{program}` ({err}) — open {url} manually"
+                ));
+            }
+        },
+    }
+}
+
+/// One stderr log line (write errors ignored — the EPIPE discipline from
+/// `envelope`; a closed stderr must not panic the server).
+fn logln(line: &str) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    let mut lock = stderr.lock();
+    let _ = writeln!(lock, "{line}");
+    let _ = lock.flush();
+}
+
+/// A warning stderr line, house spelling (`warning: …`).
+fn warnln(message: &str) {
+    logln(&format!("warning: {message}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loopback-only binding is ACCEPTANCE (ticket): the listener's own
+    /// address must be 127.0.0.1, never another interface. Port 0 binds an
+    /// OS-assigned ephemeral port (parallel-safe).
+    #[tokio::test]
+    async fn bind_listener_is_loopback_only() {
+        let listener = bind_listener(0).await.expect("ephemeral loopback bind");
+        let addr = listener.local_addr().expect("local addr");
+        assert!(addr.ip().is_loopback());
+        assert_eq!(addr.ip().to_string(), "127.0.0.1");
+    }
+
+    #[test]
+    fn opener_program_injection_and_session_gating() {
+        // $TICKET_BROWSER always wins — even headless (explicit override).
+        assert_eq!(
+            opener_program_with(Some("recorder.sh"), true, true).as_deref(),
+            Some("recorder.sh")
+        );
+        assert_eq!(
+            opener_program_with(Some("recorder.sh"), false, false).as_deref(),
+            Some("recorder.sh")
+        );
+        // macOS implies a session; elsewhere xdg-open needs one.
+        assert_eq!(
+            opener_program_with(None, true, false).as_deref(),
+            Some("open")
+        );
+        assert_eq!(
+            opener_program_with(None, false, true).as_deref(),
+            Some("xdg-open")
+        );
+        assert_eq!(opener_program_with(None, false, false), None);
+    }
+
+    /// V1 regression: the shutdown deadline must never bound UPTIME. The
+    /// signal arrives at 400 ms — 250 ms past where a
+    /// deadline-counts-from-start implementation (150 ms) would have
+    /// killed the server — and the run still completes cleanly, having
+    /// outlived the deadline.
+    #[tokio::test]
+    async fn drain_deadline_does_not_bound_uptime() {
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Ok(())
+        };
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        };
+        let started = std::time::Instant::now();
+        let outcome = serve_with_drain_deadline(server, signal, Duration::from_millis(150))
+            .await
+            .expect("server future");
+        assert_eq!(outcome, ShutdownOutcome::Completed);
+        assert!(
+            started.elapsed() >= Duration::from_millis(390),
+            "the run must outlive the 150 ms deadline, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// The deadline counts from SIGNAL arrival, not from server start: a
+    /// drain finishing 200 ms after a 100 ms signal completes under a
+    /// 150 ms deadline — a from-start clock would have killed it at
+    /// 150 ms, mid-drain.
+    #[tokio::test]
+    async fn drain_deadline_counts_from_the_signal_not_the_start() {
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(())
+        };
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let outcome = serve_with_drain_deadline(server, signal, Duration::from_millis(150))
+            .await
+            .expect("server future");
+        assert_eq!(outcome, ShutdownOutcome::Completed);
+    }
+
+    /// A drain that genuinely exceeds the deadline is forced out exactly
+    /// deadline-after-signal (the one honest case for the caller's
+    /// warning): here ~250 ms in, never the from-start 150 ms.
+    #[tokio::test]
+    async fn drain_past_the_deadline_is_forced_after_the_signal() {
+        let server = std::future::pending::<std::io::Result<()>>();
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let started = std::time::Instant::now();
+        let outcome = serve_with_drain_deadline(server, signal, Duration::from_millis(150))
+            .await
+            .expect("forced exit is an outcome, not an error");
+        assert_eq!(outcome, ShutdownOutcome::DeadlineExceeded);
+        assert!(
+            started.elapsed() >= Duration::from_millis(240),
+            "forced exit came before signal + deadline: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A server that errors out before any signal propagates the error.
+    #[tokio::test]
+    async fn server_error_before_the_signal_propagates() {
+        let server = async { Err(std::io::Error::other("boom")) };
+        let signal = std::future::pending::<()>();
+        let err = serve_with_drain_deadline(server, signal, Duration::from_secs(1))
+            .await
+            .expect_err("errors propagate");
+        assert_eq!(err.to_string(), "boom");
+    }
+
+    #[test]
+    fn registry_summary_lists_only_other_projects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let registry = Registry::at(dir.path().join("projects.toml")).expect("empty registry");
+        assert_eq!(registry_summary_with("TCK", &registry), "none");
+
+        // Two entries (TCK + ALP): the served project is filtered out.
+        let mut registry = registry;
+        registry.upsert(crate::project::registry::RegistryEntry {
+            shortcode: "TCK".to_string(),
+            path: dir.path().join("tck"),
+            task_dir: dir.path().join("tck").join("docs").join("tasks"),
+            registered_at: "2026-08-24T00:00:00Z".to_string(),
+        });
+        registry.upsert(crate::project::registry::RegistryEntry {
+            shortcode: "ALP".to_string(),
+            path: dir.path().join("alp"),
+            task_dir: dir.path().join("alp").join("docs").join("tasks"),
+            registered_at: "2026-08-24T00:00:00Z".to_string(),
+        });
+        let summary = registry_summary_with("TCK", &registry);
+        assert_eq!(
+            summary,
+            format!("ALP ({})", dir.path().join("alp").display())
+        );
+    }
+}

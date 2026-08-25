@@ -111,28 +111,30 @@ fn version_json_envelope_is_exact() {
 
 #[test]
 fn stub_command_errors_on_stderr_with_exit_1() {
-    // `serve` is the stub example since `list` went live (TCK-0009).
+    // `similar` is the stub example since `serve` went live (TCK-0019).
     ticket()
-        .arg("serve")
+        .arg("similar")
+        .arg("PRJ-0001")
         .assert()
         .code(1)
         .stdout("")
         .stderr(contains(
-            "error: not-implemented: this command lands in TCK-0019",
+            "error: not-implemented: this command lands in TCK-0030",
         ));
 }
 
 #[test]
 fn stub_command_json_envelope_is_exact_with_exit_1() {
     ticket()
-        .arg("serve")
+        .arg("similar")
+        .arg("PRJ-0001")
         .arg("--json")
         .assert()
         .code(1)
         .stdout(concat!(
             "{\"ok\":false,\"error\":{\"code\":\"not-implemented\",",
-            "\"message\":\"not-implemented: this command lands in TCK-0019\",",
-            "\"details\":{\"ticket\":\"TCK-0019\"}}}\n"
+            "\"message\":\"not-implemented: this command lands in TCK-0030\",",
+            "\"details\":{\"ticket\":\"TCK-0030\"}}}\n"
         ))
         .stderr("");
 }

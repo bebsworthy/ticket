@@ -56,10 +56,12 @@ fn main() -> ExitCode {
 /// resolution (`--keep-file`/`--keep-db`, the TTY picker, lost+found)
 /// since TCK-0018 — `skill install|uninstall` (TCK-0012, the
 /// local agent skill), `task <ID> question add|list|answer|approve|
-/// resolve` (TCK-0015, the §4.3 lifecycle), and `search` over FTS5 with
-/// `sync --reindex` as its repair hammer (TCK-0016); every remaining
-/// command returns a not-implemented stub naming the ticket that will
-/// implement it (spec: "Stubs").
+/// resolve` (TCK-0015, the §4.3 lifecycle), `search` over FTS5 with
+/// `sync --reindex` as its repair hammer (TCK-0016), and `serve` — the
+/// axum server skeleton: loopback bind, embedded SPA + history fallback,
+/// `/api/health` + 501 stubs, browser open, graceful shutdown (TCK-0019);
+/// every remaining command returns a not-implemented stub naming the
+/// ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -73,7 +75,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             task_dir.as_deref(),
             *force_register,
         ),
-        Commands::Serve { .. } => stub("TCK-0019"),
+        Commands::Serve { port, no_open } => ticket::server::cmd_serve(*port, *no_open, ctx),
         Commands::Project { command } => ticket::project::commands::cmd_project(command, ctx),
         Commands::Task { command } => run_task(command, ctx),
         Commands::List {

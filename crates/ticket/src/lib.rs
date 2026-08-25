@@ -11,8 +11,8 @@
 //! implement it. Placeholder modules stay empty until their ticket lands;
 //! `store` and `model` gained their real contents with TCK-0002, `project`
 //! (init, registry, resolution) became live with TCK-0003, `task` (ticket
-//! CRUD + lifecycle) with TCK-0004, and `theme` (the theme registry) with
-//! TCK-0008.
+//! CRUD + lifecycle) with TCK-0004, `theme` (the theme registry) with
+//! TCK-0008, and `server` (the `serve` axum skeleton) with TCK-0019.
 
 pub mod cli;
 pub mod clock;

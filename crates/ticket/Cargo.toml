@@ -41,6 +41,24 @@ similar = "2"
 # Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
 # count windows. Crate-declared MSRV 1.56 — below the workspace's 1.85.
 strsim = "0.11"
+# `serve` HTTP stack (TCK-0019; exact lines probe-verified on `cargo +1.85`
+# by journal Run 1: axum 0.8.9 · tokio 1.53.1 · rust-embed 8.12.0 ·
+# mime_guess 2.0.5). Default features off: `http1`+`tokio` are the minimum
+# for `axum::serve`, `json` for the /api envelope — SPEC §2.1 also names
+# tower-http, but the hand-rolled static handler does mime+cache with zero
+# extra deps (logged deviation, TCK-0019 journal).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+# Multi-thread runtime + ctrl_c/SIGTERM (signal) + TcpListener (net) +
+# shutdown deadline (time) + select!/#[tokio::test] (macros) — deliberately
+# NOT "full".
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
+# SPA asset embedding (folder resolves against this manifest dir:
+# crates/ticket/spa/dist). Release builds embed; DEBUG builds read the
+# folder from disk at runtime — which is why hermetic server tests inject
+# TICKET_SPA_DIR instead of trusting the source tree.
+rust-embed = "8"
+# Content-Type for served assets (static handler).
+mime_guess = "2"
 sha2 = "0.11"
 toml = "1.1"
 tracing = "0.1"

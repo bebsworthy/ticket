@@ -1,13 +1,13 @@
 ---
 id: TCK-0019
 title: '`serve` command and embedded assets'
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: 3d265ceee60887d8
+modified: 2026-08-25T16:51:46Z
+closed: 2026-08-25T16:51:46Z
+revision: f0dd2ab465db8c5e
 blocks: [TCK-0020]
 related: []
 ---
