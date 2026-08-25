@@ -3,8 +3,16 @@
 Format: one line per ticket, newest first. Dates are UTC. The spec's changelog
 lives in `docs/SPEC.md`; this file tracks the product.
 
-## Unreleased
+## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **GATE-1 — M1 milestone review.** End-to-end SPEC §6 lifecycle verified on
+  the built binary (init → skill → CRUD → links/themes → mirror drift →
+  sync/repair → clean). Hardening: `ticket skill install` run from the home
+  directory (outside any project) now refuses to manage `~/AGENTS.md` /
+  `~/CLAUDE.md` (exit 1 with the `--instructions none` escape hatch),
+  mirroring `init`'s home-dir guard; CI golden-governance diff base made
+  real (fetch the PR base / previous push head — was inert under the
+  default shallow checkout); README quickstart expanded. 358 tests total.
 - **TCK-0012 — Skill install (local).** `ticket skill install` / `uninstall`:
   agent-facing SKILL.md embedded in the binary and installed for zcode
   (`~/.agents/skills/`), claude (`.claude/skills/`), or cursor (`.cursor/skills/`);

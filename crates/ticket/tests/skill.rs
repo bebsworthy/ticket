@@ -338,6 +338,60 @@ fn invalid_flag_values_are_rejected_before_anything_is_written() {
     assert!(!exists(&home.path().join(".agents")));
 }
 
+// --- home-directory guard (GATE-1 hardening, mirrors `init` SPEC §8) -------------------
+
+#[test]
+fn install_refuses_the_home_directory_as_project_root() {
+    // `cd ~; ticket skill install` outside any project: root falls back to
+    // CWD = home — managing ~/AGENTS.md there is an accident, not a project.
+    let (home, _project) = sandbox();
+    let err = install_with(
+        home.path(),
+        home.path(),
+        &opts(None, None, false),
+        false,
+        &mut never_prompt(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ticket::error::ErrorKind::Invalid);
+    assert!(err.message.contains("home directory"));
+    assert!(err.message.contains("--instructions none"));
+    // Nothing was written anywhere.
+    assert!(!exists(&home.path().join("AGENTS.md")));
+    assert!(!exists(&home.path().join("CLAUDE.md")));
+    assert!(!exists(&home.path().join(".agents")));
+
+    // An explicit instruction flag is refused the same way.
+    let err = install_with(
+        home.path(),
+        home.path(),
+        &opts(Some("claude"), Some("both"), false),
+        false,
+        &mut never_prompt(),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("home directory"));
+    assert!(!exists(&home.path().join("CLAUDE.md")));
+}
+
+#[test]
+fn install_in_home_with_instructions_none_only_writes_the_skill_file() {
+    // The escape hatch: `~/.agents/skills/ticket/SKILL.md` is the correct
+    // user-scope target for zcode even when invoked from home.
+    let (home, _project) = sandbox();
+    let out = install_with(
+        home.path(),
+        home.path(),
+        &opts(Some("zcode"), Some("none"), false),
+        false,
+        &mut never_prompt(),
+    )
+    .unwrap();
+    assert!(exists(&home.path().join(".agents/skills/ticket/SKILL.md")));
+    assert!(!exists(&home.path().join("AGENTS.md")));
+    assert!(out.markdown.contains("instructions file: none"));
+}
+
 // --- install / uninstall reports -------------------------------------------------------
 
 #[test]

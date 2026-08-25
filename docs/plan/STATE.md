@@ -1,11 +1,11 @@
 # Autonomous Execution State
 
-updated: 2026-08-25T00:42:15Z
-current: GATE-1
+updated: 2026-08-25T01:10:00Z
+current: TCK-0013
 phase: P0
 attempts: {implement: 0, fix: 0}
 cutover: pending
-gates: {G1: pending, G2: pending, G3: pending, G4: pending}
+gates: {G1: done, G2: pending, G3: pending, G4: pending}
 blocked: none
 
 ## History
@@ -25,6 +25,7 @@ blocked: none
 | TCK-0010 | PASS (journal Runs 2+4; 301/0 tests, gates clean; 78-title psych corpus, SPEC §5.2 example byte-identical) | 1 (purge-stale-survivors + YAML scalar holes majors) | feat(TCK-0010) | mirror live: 3 files atomic, git-mv renames, mirror_state bookkeeping, purge regenerates survivors; forward notes → TCK-0011 (crash artifacts), TCK-0017 (control-char titles) |
 | TCK-0011 | PASS (journal Run 2; 326/0 tests, gates+just check clean; 10 adversarial hand-edit-survival probes) | 0 | feat(TCK-0011) | drift guard live (warn + skip + exit 2, DB always commits); ticket sync audit (clean/drifted/missing/extra, --repair missing-only); forward notes → TCK-0017/0018 |
 | TCK-0012 | PASS (journal Runs 2+3; 356/0 tests, gates+just check clean; block byte-diff, pty prompts, real-home canary) | 1 advisory (SKILL.md/error.rs prose) | feat(TCK-0012) | skill install/uninstall live (targets verified vs live conventions); init hint (exit 0); sync test pins SKILL.md vs clap tree |
+| GATE-1 | PASS (journal Run 1; E2E lifecycle + docs sweep + curation; 358/0) | — | chore(GATE-1) | M1 releasable; skill home guard + CI hardening + README applied; M2 brief adjustments recorded |
 
 ## Deviations
 

@@ -495,6 +495,28 @@ pub fn install_with(
         }
     };
 
+    // Home-directory guard (GATE-1 hardening, mirrors `init`'s SPEC §8 rule):
+    // when the project root resolves to $HOME — `cd ~; ticket skill install`
+    // outside any project — the instruction files would land at the home
+    // root (`~/AGENTS.md`, `~/CLAUDE.md`), which is an accident, not a
+    // project. The comparison canonicalizes the home side so symlinked
+    // prefixes (`/tmp` → `/private/tmp` on macOS) cannot hide the match;
+    // the rendered paths keep using the raw `home`. `--instructions none`
+    // stays allowed: the zcode skill file under `~/.agents/skills/` is the
+    // correct user-scope target even when invoked from home.
+    let home_real = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    if instructions != Instructions::None && (root == home || root == home_real) {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "refusing to manage instruction files in the home directory {} — run \
+                 `ticket skill install` inside the project directory, or pass \
+                 --instructions none to install only the skill file",
+                home.display()
+            ),
+        ));
+    }
+
     // Write the SKILL.md for every selected agent row.
     let mut skill_files = Vec::new();
     for agent in &agents {

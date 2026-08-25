@@ -20,11 +20,16 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - Edition 2021; `clap` derive; errors flow through `TicketError`
   (`error.rs`): kinds `NotFound|Conflict|Invalid|Storage|Io|NotImplemented`.
 - Exit codes: 0 ok · 1 operational error · 2 "needs attention"
-  (drift, skill-not-installed, sync conflicts).
+  (mirror drift on a mutation, `sync` with drift/missing/extra remaining,
+  non-TTY `task <ID> edit`). The skill-not-installed **hint** on `init` is
+  exit 0 by design (a hint is advice, not a gate — TCK-0012). Clap also
+  exits 2 on usage errors (overload documented below).
 - JSON envelope: `{"ok":true,"data":…}` / `{"ok":false,"error":{code,message,details}}`.
 - No `unwrap`/`expect`/panics on CLI paths (tests may). Indexing audited at review.
-- Gates: `cargo test` · `cargo clippy -D warnings` · `cargo fmt --check` before
-  every report; verifiers re-run all three.
+- Gates: `cargo test` · `cargo clippy --all-targets -- -D warnings` ·
+  `cargo fmt --check` (plus `cargo +1.85 check` for MSRV, and
+  `just check` = all three + `just check-goldens`) before every report;
+  verifiers re-run all of them.
 - Timestamps: one helper `now_utc()` → `"%Y-%m-%dT%H:%M:%SZ"`; never ad-hoc.
 - SQLite: all SQL lives in `src/store/`; migrations append-only; destructive
   DDL forbidden (SPEC §5.1).
@@ -76,3 +81,32 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - Test hygiene: **zsh does not word-split unquoted `$var`** — probe loops must
   pass explicit argv (`ticket task $tokens` sends `"desc get"` as ONE token and
   can fake a parse result).
+
+(from TCK-0012 + GATE-1, verified on this machine)
+
+- **BSD `script(1)` forwards `^D` into the pty when its own stdin closes** —
+  it silently consumed the first prompt answer when observed live. Pty tests
+  must spawn `script` with piped stdin and **hold the pipe open until the
+  child exits** (take the handle, don't drop it): see `run_under_pty` in
+  `crates/ticket/tests/skill_cli.rs` (handles both BSD and util-linux argv
+  forms). Under the ZCode harness, `script` fed from a plain shell fifo can
+  also die with `tcgetattr/ioctl: Operation not supported on socket` —
+  the piped-stdin Python/`Stdio::piped()` spawn is the reliable shape.
+- **Skill install target paths** (conventions-checked 2026-08-24, TCK-0012):
+  zcode → `~/.agents/skills/ticket/SKILL.md` + `AGENTS.md` at the project
+  root; claude → `<project>/.claude/skills/ticket/SKILL.md` + `CLAUDE.md`;
+  cursor → `<project>/.cursor/skills/ticket/SKILL.md` + `AGENTS.md`. The
+  table lives in `Agent::skill_path`/`Instructions::files` (one-place fix on
+  a convention shift). GATE-1 hardening: `skill install` refuses a project
+  root that equals `$HOME` (canonicalized both sides) unless
+  `--instructions none` — mirrors `init`'s SPEC §8 guard.
+- **M1 mirror-drift trap (E2E finding, resolved as designed in M2):** a
+  mirror file deleted while its hash is recorded in `mirror_state` audits as
+  **drifted**, not missing — `sync --repair` will not recreate it (never
+  destroy / never resurrect), and there is no force-regenerate in M1, so
+  every later mutation exits 2 with the drift warning. The only M1
+  resolutions: restore the exact canonical bytes (possible when they were
+  committed after the last regeneration — `git checkout -- <file>`; the
+  clean check is content-based against the recorded hash), or wait for
+  TCK-0018's `--keep-db`. Briefs for TCK-0017/0018 should treat
+  "deleted-with-recorded-hash" as a first-class conflict case.

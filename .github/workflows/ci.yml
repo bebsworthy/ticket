@@ -23,6 +23,30 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo fmt
         run: cargo fmt --check
+      # Golden-governance diff base (GATE-1 hardening of the TCK-0009 note):
+      # checkout@v4's default shallow checkout leaves `origin/main` absent on
+      # pull_request (only the merge ref is fetched) and equal to HEAD on
+      # push — in both cases scripts/check-goldens.sh fell back to `HEAD`,
+      # saw an empty diff, and the check was inert. Materialize a real base:
+      # on pull_request, the PR's base-branch tip (mapped onto the
+      # `origin/main` ref name the script looks for); on push, the branch's
+      # previous head from the event payload. Tree-snapshot diffs need no
+      # merge base, so depth-1 fetches of both endpoints are enough.
+      - name: fetch golden-governance diff base
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/main"
+          else
+            BEFORE="${GITHUB_EVENT_BEFORE}"
+            if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "${BEFORE}"
+              git update-ref refs/remotes/origin/main "${BEFORE}"
+            else
+              echo "check-goldens: no before-SHA (new branch) — base stays HEAD"
+            fi
+          fi
       - name: golden governance
         run: scripts/check-goldens.sh
 
