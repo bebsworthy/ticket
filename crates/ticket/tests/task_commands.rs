@@ -72,16 +72,23 @@ fn make_ticket(sb: &Sandbox, title: &str) -> ticket::model::Ticket {
 }
 
 /// A fake `$EDITOR` script that writes `body` (plus a newline) to the file
-/// it is handed; returns the script path to use as EDITOR.
+/// it is handed and records that file's path into `<dir>/buffer-path` (the
+/// buffer name carries a nanos suffix only the product knows, so the caller
+/// reads it back to assert on the exact buffer); returns the script path to
+/// use as EDITOR.
 fn fake_editor(dir: &Path, body: &str) -> String {
     let path = dir.join("fake-editor.sh");
     assert!(
         !body.contains("TICKET_FAKE_EOF"),
         "test body must not contain the heredoc delimiter"
     );
+    let record = dir.join("buffer-path");
     std::fs::write(
         &path,
-        format!("#!/bin/sh\ncat > \"$1\" <<'TICKET_FAKE_EOF'\n{body}\nTICKET_FAKE_EOF\n"),
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"{}\"\ncat > \"$1\" <<'TICKET_FAKE_EOF'\n{body}\nTICKET_FAKE_EOF\n",
+            record.display()
+        ),
     )
     .unwrap();
     make_executable(&path);
@@ -316,20 +323,12 @@ fn edit_runs_the_editor_on_a_temp_file_and_writes_the_new_description() {
         .set_ticket_description("TCK-0001", "old body")
         .unwrap();
 
-    // Snapshot the temp dir first: other tests edit their own buffers in
-    // parallel, so only "no NEW leftovers" is assertable race-free.
-    let scan = || -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("ticket-TCK-0001-"))
-            .collect();
-        names.sort();
-        names
-    };
-    let before = scan();
-
+    // The buffer name is `ticket-TCK-0001-<nanos>.md` (edit_temp_path), and
+    // sibling edit tests create their OWN TCK-0001 buffers in parallel — a
+    // prefix scan of the shared temp dir cannot tell them apart and flakes
+    // when one lands mid-test. Instead the fake editor records the exact
+    // buffer path it was handed, and we assert on THAT file: no shared-dir
+    // scan, so nothing another test does can interfere.
     let editor = fake_editor(scratch.path(), "edited body");
     let out = edit_with(&mut resolved, "TCK-0001", true, Some(editor)).unwrap();
     let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
@@ -338,11 +337,16 @@ fn edit_runs_the_editor_on_a_temp_file_and_writes_the_new_description() {
     // TCK-0005): the editor's 12-char buffer changes the char count 9 -> 12.
     assert!(out.markdown.contains("changed: description: 9 -> 12 chars"));
 
-    let after = scan();
-    let new_leftovers: Vec<&String> = after.iter().filter(|n| !before.contains(n)).collect();
+    let buffer = std::fs::read_to_string(scratch.path().join("buffer-path"))
+        .expect("the fake editor ran and recorded its buffer path");
+    assert_eq!(
+        Path::new(&buffer).parent(),
+        Some(std::env::temp_dir().as_path()),
+        "the editor ran on a temp file: {buffer}"
+    );
     assert!(
-        new_leftovers.is_empty(),
-        "this edit's buffer was removed: {new_leftovers:?}"
+        !Path::new(&buffer).exists(),
+        "this edit's buffer was removed: {buffer}"
     );
 }
 

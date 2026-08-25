@@ -1,12 +1,12 @@
 ---
 id: TCK-0013
 title: 'Comments: model and CLI'
-status: backlog
+status: done
 theme: comments-questions
 release: 2
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-25T05:16:25Z
+closed: 2026-08-25T05:16:25Z
 blocks: [TCK-0014]
 related: [TCK-0026]
 ---

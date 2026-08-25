@@ -14,3 +14,13 @@ Stable section order, always-visible ID, token-lean tables.
 ## Spec summary
 
 12 lines · hash 576d1405
+
+## Comments on description
+
+> "Stable"  (L2-C1 → L2-C7 · @091a · drifted=false)
+
+say 40 chars here, not 30  · open · 2026-08-22 10:00
+
+## Comments on spec
+
+closed comments on spec: 1 (c-000002)

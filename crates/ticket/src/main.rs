@@ -7,6 +7,7 @@ use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
 
+use ticket::cli::CommentCommand;
 use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, SkillCommand, SpecCommand,
     TaskCommand, TaskIdCommand,
@@ -155,7 +156,45 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     }
                 },
                 Some(TaskIdCommand::Links) => cmd_links(&target.id, ctx),
-                Some(TaskIdCommand::Comment { .. }) => stub("TCK-0013"),
+                // Comment commands (TCK-0013, SPEC §4.2).
+                Some(TaskIdCommand::Comment { command }) => match command {
+                    CommentCommand::Add {
+                        target: ctarget,
+                        from,
+                        to,
+                        src_text,
+                    } => ticket::comments::cmd_comment_add(
+                        &target.id,
+                        ctarget,
+                        from,
+                        to,
+                        src_text.as_deref(),
+                        ctx,
+                    ),
+                    CommentCommand::List {
+                        target: ctarget,
+                        status,
+                        all,
+                    } => ticket::comments::cmd_comment_list(
+                        &target.id,
+                        ctarget.as_deref(),
+                        status.as_deref(),
+                        *all,
+                        ctx,
+                    ),
+                    CommentCommand::Close { cid } => {
+                        ticket::comments::cmd_comment_close(&target.id, cid, ctx)
+                    }
+                    CommentCommand::Reopen { cid } => {
+                        ticket::comments::cmd_comment_reopen(&target.id, cid, ctx)
+                    }
+                    CommentCommand::Edit { cid, text } => {
+                        ticket::comments::cmd_comment_edit(&target.id, cid, text.as_deref(), ctx)
+                    }
+                    CommentCommand::Remove { cid } => {
+                        ticket::comments::cmd_comment_remove(&target.id, cid, ctx)
+                    }
+                },
                 Some(TaskIdCommand::Question { .. }) => stub("TCK-0015"),
                 // Content commands (TCK-0006): bare `desc`/`spec` = get.
                 Some(TaskIdCommand::Desc { command }) => {

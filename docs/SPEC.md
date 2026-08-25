@@ -283,7 +283,7 @@ ticket task <ID> spec [get]
 ticket task <ID> spec set            # replace from stdin
 ticket task <ID> spec append         # append from stdin
 
-ticket task <ID> comment add --target desc|spec --from L3-C1 --to L6-C270 --stdin-text
+ticket task <ID> comment add --target desc|spec --from L3-C1 --to L6-C270 [--src-text <TEXT>]   # body on stdin
 ticket task <ID> comment list [--target …] [--status open|closed]
 ticket task <ID> comment close|reopen|edit|remove <cid>
 
@@ -393,6 +393,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.3.3 (2026-08-25, TCK-0013):** §6 tree: `comment add` takes its body on stdin with an optional `--src-text` cross-check (ticket-spec-wins over the `--stdin-text` sketch, GATE-1 adjudication); anchor positions are `L-C` char-based.
 - **0.3.2 (2026-08-24, TCK-0006):** §6 tree: `desc append` added (symmetric with `spec append`; both bodies are stdin channels). `--allow-empty` documented for set/append.
 - **0.3.1 (2026-08-24, TCK-0005):** §4.1 prose aligned with the byte-exact revision formula: adding a comment changes neither the document hashes nor `revision` (comments live outside the ticket row; anchors pin the document hash). Formula unchanged.
 - **0.3 (2026-08-24):** Round-2 answers folded in; question log emptied. Question lifecycle ratified (§4.3: `open → answered → resolved`, free-form answers, agent-side resolution). Mirror interpretation confirmed: comments never appear in mirror files; `questions.md` is a generated read-only view.

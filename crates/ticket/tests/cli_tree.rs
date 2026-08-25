@@ -256,10 +256,13 @@ fn task_id_desc_and_spec_commands_parse() {
 
 #[test]
 fn task_id_comment_commands_parse() {
+    // TCK-0013's spec reconciles SPEC §6's sketch (journal): the comment
+    // text arrives on stdin — no `--stdin-text` flag — with an optional
+    // `--src-text` cross-check; `--from` AND `--to` are both required.
     assert!(matches!(
         parse_task(&[
             "PRJ-0001", "comment", "add", "--target", "spec", "--from", "L3-C1", "--to",
-            "L6-C270", "--stdin-text"
+            "L6-C270", "--src-text", "The cat jumps"
         ])
         .command,
         Some(TaskIdCommand::Comment {
@@ -267,10 +270,32 @@ fn task_id_comment_commands_parse() {
                 ref target,
                 ref from,
                 ref to,
-                stdin_text: true
+                ref src_text
             }
         }) if target == "spec" && from == "L3-C1" && to == "L6-C270"
+            && src_text.as_deref() == Some("The cat jumps")
     ));
+    // `--from`/`--to` are required (a bare anchor cannot mean "to EOF" —
+    // positions are explicit).
+    assert!(try_parse_task_target(&owned(&[
+        "PRJ-0001", "comment", "add", "--target", "spec", "--from", "L3-C1"
+    ]))
+    .is_err());
+    // The SPEC §6 `--stdin-text` sketch flag is gone (this ticket's spec
+    // wins; the change is logged in its journal).
+    assert!(try_parse_task_target(&owned(&[
+        "PRJ-0001",
+        "comment",
+        "add",
+        "--target",
+        "spec",
+        "--from",
+        "L3-C1",
+        "--to",
+        "L6-C270",
+        "--stdin-text"
+    ]))
+    .is_err());
 
     assert!(matches!(
         parse_task(&["PRJ-0001", "comment", "list", "--target", "desc", "--status", "open"])
@@ -278,9 +303,29 @@ fn task_id_comment_commands_parse() {
         Some(TaskIdCommand::Comment {
             command: CommentCommand::List {
                 target: Some(ref t),
-                status: Some(ref s)
+                status: Some(ref s),
+                all: false
             }
         }) if t == "desc" && s == "open"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "comment", "list", "--status", "all", "--all"]).command,
+        Some(TaskIdCommand::Comment {
+            command: CommentCommand::List {
+                target: None,
+                status: Some(ref s),
+                all: true
+            }
+        }) if s == "all"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "comment", "edit", "c-000123", "--text", "New body"]).command,
+        Some(TaskIdCommand::Comment {
+            command: CommentCommand::Edit {
+                ref cid,
+                ref text
+            }
+        }) if cid == "c-000123" && text.as_deref() == Some("New body")
     ));
 
     for sub in ["close", "reopen", "edit", "remove"] {

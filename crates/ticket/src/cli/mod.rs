@@ -470,7 +470,11 @@ pub enum SpecCommand {
     },
 }
 
-/// `ticket task <ID> comment …` subcommands (SPEC §4.2).
+/// `ticket task <ID> comment …` subcommands (SPEC §4.2; TCK-0013's spec
+/// reconciles SPEC §6's sketch: the comment text arrives on **stdin** — no
+/// `--stdin-text` flag — with an optional `--src-text` cross-check that
+/// warns and loses to extraction on mismatch; `--from` AND `--to` are both
+/// required, per this spec's own example).
 #[derive(Debug, Subcommand)]
 pub enum CommentCommand {
     /// Add an anchored comment (comment text arrives on stdin)
@@ -478,24 +482,28 @@ pub enum CommentCommand {
         /// Document the comment anchors to
         #[arg(long, value_name = "desc|spec")]
         target: String,
-        /// Span start (line-char position in the current document revision)
+        /// Span start, 1-based line-char position (chars, not bytes)
         #[arg(long, value_name = "L3-C1")]
         from: String,
-        /// Span end (line-char position in the current document revision)
+        /// Span end, 1-based line-char position (required; chars, not bytes)
         #[arg(long, value_name = "L6-C270")]
         to: String,
-        /// Read the comment text from stdin
-        #[arg(long)]
-        stdin_text: bool,
+        /// Expected anchor text (cross-check only: a mismatch warns and the
+        /// text extracted from the document wins)
+        #[arg(long, value_name = "TEXT")]
+        src_text: Option<String>,
     },
-    /// List comments
+    /// List comments (id, target, range, status, text preview)
     List {
         /// Only comments on this document
         #[arg(long, value_name = "desc|spec")]
         target: Option<String>,
-        /// Only comments in this state
-        #[arg(long, value_name = "open|closed")]
+        /// Only comments in this state (all = open and closed; the default)
+        #[arg(long, value_name = "open|closed|all")]
         status: Option<String>,
+        /// Include removed (soft-deleted) comments
+        #[arg(long)]
+        all: bool,
     },
     /// Close a comment
     Close {
@@ -507,12 +515,15 @@ pub enum CommentCommand {
         /// Comment ID
         cid: String,
     },
-    /// Edit a comment (new text arrives on stdin)
+    /// Edit a comment (new text from stdin, or --text)
     Edit {
         /// Comment ID
         cid: String,
+        /// The new text (default: read it from stdin)
+        #[arg(long, value_name = "TEXT")]
+        text: Option<String>,
     },
-    /// Remove a comment
+    /// Remove a comment (soft delete; hidden unless `comment list --all`)
     Remove {
         /// Comment ID
         cid: String,

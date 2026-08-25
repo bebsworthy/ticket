@@ -15,6 +15,8 @@ mod seeds;
 mod themes;
 mod tickets;
 
+mod comments;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,6 +26,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
+pub use comments::{format_comment_id, CommentFilter};
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{

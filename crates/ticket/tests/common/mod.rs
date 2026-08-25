@@ -23,12 +23,18 @@
 //! | id | title | status | theme | release | notes |
 //! |----|-------|--------|-------|---------|-------|
 //! | TCK-0001 | Rust workspace and CLI scaffold | todo | core | 1 | blocks TCK-0006 |
-//! | TCK-0002 | Init and project registry | doing | cli | 1 | |
+//! | TCK-0002 | Init and project registry | doing | cli | 1 | desc+spec bodies; comment mix c-000003..c-000008 (open non-drifted/drifted, closed, removed) |
 //! | TCK-0003 | Ticket CRUD and lifecycle | doing | storage | 1 | |
 //! | TCK-0004 | Content commands for desc and spec | done | cli | 1 | closed; related TCK-0006 |
 //! | TCK-0005 | Links between tickets | backlog | — | — | no relations at all |
 //! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003), open c-000001 (+closed c-000002) |
 //! | TCK-0007 | Search across tickets | todo | search | 2 | soft-deleted (tombstone) |
+//!
+//! Comment seeding (TCK-0013) still uses raw SQL (the established
+//! convention for fixture dependents), but with REAL document hashes where
+//! a non-drifted anchor is wanted — `target_revision` equal to the ticket's
+//! current `desc_hash`/`spec_hash`, and a stale hex string where the golden
+//! pins the drifted formatting.
 
 #![allow(dead_code)]
 
@@ -165,6 +171,24 @@ impl Fixture {
         store
             .set_ticket_content("TCK-0006", ContentTarget::Spec, &spec)
             .expect("fixture spec");
+        // TCK-0002 carries the TCK-0013 comment-mix golden (its show is not
+        // otherwise pinned; content never reaches the list goldens).
+        store
+            .set_ticket_content(
+                "TCK-0002",
+                ContentTarget::Desc,
+                "The registry maps shortcodes to project paths.\n\nRegistered at \
+                 init; portable across machines.\n",
+            )
+            .expect("fixture desc 0002");
+        store
+            .set_ticket_content(
+                "TCK-0002",
+                ContentTarget::Spec,
+                "Registry entry: {shortcode, path, task_dir, registered_at}.\n\nStored as \
+                 TOML at ~/.config/ticket/projects.toml.\n",
+            )
+            .expect("fixture spec 0002");
 
         // 3. Links: TCK-0006 blocks 0002/0003, is blocked by 0001, related
         //    to 0004 (stored once, normalized 0004 < 0006).
@@ -189,6 +213,29 @@ impl Fixture {
         // 5. Open items on TCK-0006 (comment/question CLIs land in M2;
         //    raw SQL is the established seeding convention for dependents).
         let conn = store.conn();
+        // Seed one comment: real document hashes make non-drifted anchors
+        // (drift = target_revision != the ticket's current hash, read time).
+        let seed_comment = |ticket: &str,
+                            id: &str,
+                            date: &str,
+                            target: &str,
+                            revision: &str,
+                            from_lc: &str,
+                            to_lc: &str,
+                            src: &str,
+                            text: &str,
+                            status: &str,
+                            deleted: Option<&str>| {
+            conn.execute(
+                "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, \
+                 to_lc, src_text, text, status, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+                 ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id, ticket, date, target, revision, from_lc, to_lc, src, text, status, deleted
+                ],
+            )
+            .expect("fixture comment");
+        };
         conn.execute(
             "INSERT INTO questions (id, ticket, date, status, question) VALUES \
              ('q-000001', 'TCK-0006', '2026-08-22T09:00:00Z', 'open', \
@@ -211,22 +258,119 @@ impl Fixture {
             (),
         )
         .expect("fixture question");
-        conn.execute(
-            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
-             src_text, text, status) VALUES ('c-000001', 'TCK-0006', '2026-08-22T10:00:00Z', \
-             'desc', 'seed', 'L1-C1', 'L2-C1', 'shared rendering rules', \
-             'say 40 chars here, not 30', 'open')",
-            (),
-        )
-        .expect("fixture comment");
-        // Closed: exists, but must not count as open.
-        conn.execute(
-            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
-             src_text, text, status) VALUES ('c-000002', 'TCK-0006', '2026-08-22T10:05:00Z', \
-             'spec', 'seed', 'L1-C1', 'L1-C9', 'Plan line', 'resolved', 'closed')",
-            (),
-        )
-        .expect("fixture comment");
+        let t6 = store.get_ticket("TCK-0006").expect("t6").expect("row");
+        seed_comment(
+            "TCK-0006",
+            "c-000001",
+            "2026-08-22T10:00:00Z",
+            "desc",
+            &t6.desc_hash,
+            "L2-C1",
+            "L2-C7",
+            "Stable",
+            "say 40 chars here, not 30",
+            "open",
+            None,
+        );
+        // Closed: exists, but must not count as open (stale revision —
+        // invisible in the collapsed summary, but keeps drift realistic).
+        let t2 = store.get_ticket("TCK-0002").expect("t2").expect("row");
+        seed_comment(
+            "TCK-0006",
+            "c-000002",
+            "2026-08-22T10:05:00Z",
+            "spec",
+            "seed",
+            "L1-C1",
+            "L1-C9",
+            "Plan line",
+            "resolved",
+            "closed",
+            None,
+        );
+        // The TCK-0013 comment-mix golden on TCK-0002: open non-drifted,
+        // open drifted, closed (per target), one removed (hidden).
+        const STALE: &str = "a1b2c3d4e5f60718";
+        seed_comment(
+            "TCK-0002",
+            "c-000003",
+            "2026-08-22T10:00:00Z",
+            "desc",
+            &t2.desc_hash,
+            "L1-C5",
+            "L1-C13",
+            "registry",
+            "Anchors pin the document hash, not the line numbers.",
+            "open",
+            None,
+        );
+        seed_comment(
+            "TCK-0002",
+            "c-000004",
+            "2026-08-22T10:05:00Z",
+            "desc",
+            STALE,
+            "L3-C1",
+            "L3-C11",
+            "Registered",
+            "Line numbers are hints; this one no longer matches.",
+            "open",
+            None,
+        );
+        seed_comment(
+            "TCK-0002",
+            "c-000005",
+            "2026-08-22T10:10:00Z",
+            "desc",
+            &t2.desc_hash,
+            "L3-C15",
+            "L3-C19",
+            "init",
+            "wording settled",
+            "closed",
+            None,
+        );
+        seed_comment(
+            "TCK-0002",
+            "c-000006",
+            "2026-08-22T10:15:00Z",
+            "spec",
+            &t2.spec_hash,
+            "L1-C1",
+            "L1-C4",
+            "Reg",
+            "The registry is the multi-project index.",
+            "open",
+            None,
+        );
+        seed_comment(
+            "TCK-0002",
+            "c-000007",
+            "2026-08-22T10:20:00Z",
+            "spec",
+            STALE,
+            "L2-C1",
+            "L2-C6",
+            "Store",
+            "superseded",
+            "closed",
+            None,
+        );
+        // Removed: soft-deleted, hidden from every surface (list --all sees
+        // it; show's counts and sections never do).
+        seed_comment(
+            "TCK-0002",
+            "c-000008",
+            "2026-08-22T10:25:00Z",
+            "desc",
+            &t2.desc_hash,
+            "L1-C1",
+            "L1-C4",
+            "The",
+            "hidden after removal",
+            "open",
+            Some("2026-08-23T08:00:00Z"),
+        );
 
         // 6. Fixed timestamps. The store wrote real `now_utc()` values;
         //    rewrite them with constants so renders are byte-stable. The

@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0013 — Comments: model and CLI.** Anchored comments live: `comment
+  add/list/close/reopen/edit/remove` with char-based `L-C` anchors validated
+  against the stored document (extraction-is-truth, `--src-text` cross-check),
+  open/closed lifecycle, soft delete, `c-000123` ids. `task show` grows
+  `## Comments on …` sections (quotes + `@hash`, drifted state, closed
+  collapsed). Comment ops never touch hashes/revision/mirror. 400 tests total.
 - **GATE-1 — M1 milestone review.** End-to-end SPEC §6 lifecycle verified on
   the built binary (init → skill → CRUD → links/themes → mirror drift →
   sync/repair → clean). Hardening: `ticket skill install` run from the home

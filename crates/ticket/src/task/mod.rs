@@ -95,11 +95,13 @@ pub fn new_with(
     let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
+    // A brand-new ticket cannot have comments — no query needed (the render
+    // signature takes them so every caller shares one contract).
     Ok(Output::new(
         format!(
             "{}\n\n{}",
             ticket.id,
-            render::ticket_show(&ticket, &links, &counts)
+            render::ticket_show(&ticket, &links, &counts, &[])
         ),
         json!({ "id": ticket.id, "ticket": ticket }),
     )
@@ -114,19 +116,25 @@ pub fn cmd_show(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
     show_with(&mut resolved, id)
 }
 
-/// Metadata + description + links + open comment/question counts. Deleted
-/// tickets show normally, under a `DELETED` banner.
+/// Metadata + description + links + open comment/question counts + the
+/// comment sections (TCK-0013). Deleted tickets show normally, under a
+/// `DELETED` banner. `--json` carries the full comments array (SPEC §4.2
+/// view, `from`/`to` spellings, read-time `drifted`).
 pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
     let ticket = require(resolved, id)?;
     let links = resolved.store.ticket_link_entries(id)?;
     let counts = resolved.store.ticket_counts(id)?;
+    let comments = resolved.store.ticket_comments_for_show(id)?;
     let banner = if ticket.deleted_at.is_some() {
         format!("{}\n\n", render::deleted_banner(&ticket))
     } else {
         String::new()
     };
     Ok(Output::new(
-        format!("{banner}{}", render::ticket_show(&ticket, &links, &counts)),
+        format!(
+            "{banner}{}",
+            render::ticket_show(&ticket, &links, &counts, &comments)
+        ),
         json!({
             "ticket": ticket,
             "links": links_json(&links),
@@ -134,6 +142,10 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
             "open_questions": counts.open_questions,
             "open_question_ids": counts.open_question_ids,
             "open_comment_ids": counts.open_comment_ids,
+            "comments": comments
+                .iter()
+                .map(|comment| crate::comments::comment_json(comment, &ticket))
+                .collect::<Vec<_>>(),
             "deleted": ticket.deleted_at.is_some(),
         }),
     ))
@@ -944,8 +956,9 @@ fn parse_status_arg(status: Option<&str>) -> Result<TicketStatus, TicketError> {
     }
 }
 
-/// The shared mutation output: full ticket render + `changed:` lines
-/// (markdown), ticket + bare changed entries (JSON).
+/// The shared mutation output: full ticket render (comment sections
+/// included — mutations print the updated entity, and comments ride along)
+/// + `changed:` lines (markdown), ticket + bare changed entries (JSON).
 fn mutation_output(
     resolved: &mut ResolvedProject,
     old: &Ticket,
@@ -953,13 +966,14 @@ fn mutation_output(
 ) -> Result<Output, TicketError> {
     let links = resolved.store.ticket_link_entries(&new.id)?;
     let counts = resolved.store.ticket_counts(&new.id)?;
+    let comments = resolved.store.ticket_comments_for_show(&new.id)?;
     let changed = render::changed_entries(old, new);
     let markdown = if changed.is_empty() {
-        render::ticket_show(new, &links, &counts)
+        render::ticket_show(new, &links, &counts, &comments)
     } else {
         format!(
             "{}\n\n{}",
-            render::ticket_show(new, &links, &counts),
+            render::ticket_show(new, &links, &counts, &comments),
             render::changed_markdown(&changed)
         )
     };

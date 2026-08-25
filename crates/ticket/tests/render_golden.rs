@@ -81,7 +81,71 @@ fn show_with_full_relations_is_pinned() {
     assert!(out
         .markdown
         .contains("open questions: 2 (q-000001, q-000002) · open comments: 1"));
+    // TCK-0013: the ticket's comments now render (additive sections — every
+    // pre-TCK-0013 line above is byte-identical; the file only grew).
+    assert!(out.markdown.contains("## Comments on description"));
     check_or_bless("show-full.md", &out.markdown);
+}
+
+/// The TCK-0013 comment-mix golden (open non-drifted + drifted + closed
+/// collapse, both targets, a removed comment hidden everywhere, and the
+/// counts line naming three open comments).
+#[test]
+fn show_with_comment_mix_is_pinned() {
+    let mut resolved = Fixture::new().resolved();
+    let out = show_with(&mut resolved, "TCK-0002").expect("show");
+    assert!(out.markdown.contains("open comments: 3 ·"));
+    assert!(out.markdown.contains("## Comments on description"));
+    assert!(out.markdown.contains("## Comments on spec"));
+    // Drifted open comment: no quote, no range — `(drifted · @a1b2)`.
+    assert!(out.markdown.contains("(drifted · @a1b2)"));
+    // Closed collapse, one line per target.
+    assert!(out
+        .markdown
+        .contains("closed comments on description: 1 (c-000005)"));
+    assert!(out
+        .markdown
+        .contains("closed comments on spec: 1 (c-000007)"));
+    // The removed comment is nowhere in the render.
+    assert!(!out.markdown.contains("c-000008"));
+    assert!(!out.markdown.contains("hidden after removal"));
+    check_or_bless("show-comments.md", &out.markdown);
+}
+
+/// A comment-free ticket renders NO comment sections at all (the additive
+/// rule — the pre-TCK-0013 bytes for every comment-free ticket).
+#[test]
+fn show_without_comments_has_no_comment_sections() {
+    let mut resolved = Fixture::new().resolved();
+    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    assert!(!out.markdown.contains("## Comments on"));
+    assert!(!out.markdown.contains("closed comments on"));
+}
+
+/// `--json` carries the full comments array (SPEC §4.2 view: `from`/`to`,
+/// read-time `drifted`; the removed comment absent).
+#[test]
+fn show_json_carries_the_full_comments_array() {
+    let mut resolved = Fixture::new().resolved();
+    let out = show_with(&mut resolved, "TCK-0002").expect("show");
+    let comments = out
+        .data
+        .get("comments")
+        .and_then(|value| value.as_array())
+        .expect("comments array");
+    assert_eq!(comments.len(), 5, "removed c-000008 excluded");
+    // Both STALE-pinned rows read as drifted (open c-000004 and closed
+    // c-000007 — drift is read-time state, independent of status).
+    let drifted_ids: Vec<&str> = comments
+        .iter()
+        .filter(|comment| comment.get("drifted") == Some(&serde_json::json!(true)))
+        .map(|comment| comment.get("id").unwrap().as_str().unwrap())
+        .collect();
+    assert_eq!(drifted_ids, vec!["c-000004", "c-000007"]);
+    for comment in comments {
+        assert!(comment.get("from").is_some() && comment.get("to").is_some());
+        assert!(comment.get("from_lc").is_none(), "SPEC §4.2 view spellings");
+    }
 }
 
 #[test]
@@ -255,7 +319,7 @@ fn show_relation_titles_truncate_at_40_chars() {
         deleted_at: None,
     };
     let counts = Default::default();
-    let rendered = render::ticket_show(&ticket, &entries, &counts);
+    let rendered = render::ticket_show(&ticket, &entries, &counts, &[]);
     assert!(
         rendered.contains(&format!("blocks: TCK-0001 ({}…)", "x".repeat(40))),
         "{rendered}"

@@ -160,6 +160,16 @@ impl ContentTarget {
         }
     }
 
+    /// Parse the CLI spelling (comment `--target` and friends);
+    /// case-sensitive like every other enum surface.
+    pub fn parse(raw: &str) -> Option<ContentTarget> {
+        match raw {
+            "desc" => Some(ContentTarget::Desc),
+            "spec" => Some(ContentTarget::Spec),
+            _ => None,
+        }
+    }
+
     /// The document of `ticket` this target names.
     pub fn document(self, ticket: &Ticket) -> &str {
         match self {
@@ -769,8 +779,9 @@ fn validate_theme(conn: &Connection, theme: &str) -> Result<(), TicketError> {
     .with_details(serde_json::json!({ "theme": theme })))
 }
 
-/// "Cannot mutate a soft-deleted ticket" (restore first).
-fn deleted_mutation_error(id: &str, ticket: &Ticket) -> TicketError {
+/// "Cannot mutate a soft-deleted ticket" (restore first). Shared with the
+/// comments module (TCK-0013).
+pub(super) fn deleted_mutation_error(id: &str, ticket: &Ticket) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!(

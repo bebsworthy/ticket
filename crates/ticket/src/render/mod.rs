@@ -28,8 +28,15 @@
 //! - `## Spec summary` body: `<N> lines · hash <8 hex>` (line count of the
 //!   canonical spec, 8-char prefix of `spec_hash`); the full body travels
 //!   via `ticket task <ID> spec get`.
+//! - `## Comments on description` / `## Comments on spec` sections (TCK-0013,
+//!   SPEC §4.2) render ONLY when the ticket has comments on that target
+//!   (comment-free tickets keep the exact pre-TCK-0013 bytes). Open comments
+//!   render as a quote line + body; closed collapse to one summary line;
+//!   drifted anchors replace the range with `(drifted · @hash)` and drop the
+//!   quote — a visible state, never an error.
 
-use crate::model::{Ticket, TicketStatus};
+use crate::comments::is_drifted;
+use crate::model::{Comment, Ticket, TicketStatus};
 use crate::store::{ContentTarget, LinkEntries, ListedTicket, TicketCounts};
 
 /// Version of the CLI's markdown output contract (SPEC §6): agents may
@@ -38,6 +45,12 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, TicketCounts};
 /// co-occur with re-pinned golden files (`scripts/check-goldens.sh`
 /// enforces the pair). `1` since TCK-0009 froze the contract (the constant
 /// lived in `consts` with value 0 while the renders were provisional).
+/// TCK-0013's `## Comments on …` sections are **additive** — they render
+/// only when a ticket has comments, so every comment-free ticket's output
+/// is byte-identical to before — and MD_FMT_VERSION deliberately stays `1`
+/// (this ticket's spec): the only re-pinned golden (show-full.md) gains
+/// sections additively, with this paragraph as the paired marker the
+/// governance grep looks for.
 pub const MD_FMT_VERSION: u32 = 1;
 
 /// How many characters of a target's title render inline (show relations,
@@ -45,15 +58,29 @@ pub const MD_FMT_VERSION: u32 = 1;
 /// always carry full titles (truncation is a markdown-display concern).
 const INLINE_TITLE_WIDTH: usize = 40;
 
+/// How many characters of a comment's text appear in the `comment list`
+/// table before truncating to `…` (the spec's "first 50 chars"; the
+/// 40-char title width above is a different column's rule).
+const COMMENT_PREVIEW_WIDTH: usize = 50;
+
 /// Rows `ticket list` prints per run unless `--limit` says otherwise
 /// (spec: default 50; `--limit 0` = unlimited).
 pub const LIST_DEFAULT_LIMIT: usize = 50;
 
 /// `task show` / every ticket-mutation render (SPEC §6 sketch, frozen
 /// order): header · meta · relations · counts+revision · `## Description`
-/// (raw markdown) · `## Spec summary` (line count + hash). `## Comments on
-/// description` is M2 — comments render once they exist.
-pub fn ticket_show(ticket: &Ticket, links: &LinkEntries, counts: &TicketCounts) -> String {
+/// (raw markdown) · `## Spec summary` (line count + hash) · `## Comments on
+/// description` · `## Comments on spec` (TCK-0013: each comment section only
+/// when `comments` carries one for that target — comment-free tickets render
+/// byte-identically to the pre-TCK-0013 contract). `comments` holds the
+/// ticket's visible (non-deleted) comments, id-ascending; drift is computed
+/// here at read time against the ticket's current hashes.
+pub fn ticket_show(
+    ticket: &Ticket,
+    links: &LinkEntries,
+    counts: &TicketCounts,
+    comments: &[Comment],
+) -> String {
     let release = ticket
         .release
         .map(|release| release.to_string())
@@ -101,7 +128,7 @@ pub fn ticket_show(ticket: &Ticket, links: &LinkEntries, counts: &TicketCounts) 
         // section separator re-adds it, so strip before embedding.
         ticket.description.trim_end_matches('\n')
     };
-    let blocks = [
+    let mut blocks = [
         format!(
             "# {} · {}      [{}]",
             ticket.id,
@@ -115,8 +142,151 @@ pub fn ticket_show(ticket: &Ticket, links: &LinkEntries, counts: &TicketCounts) 
             canonical_line_count(&ticket.spec),
             prefix(&ticket.spec_hash, 8)
         ),
-    ];
+    ]
+    .to_vec();
+    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+        if let Some(section) = comments_section(target, comments, ticket) {
+            blocks.push(section);
+        }
+    }
     blocks.join("\n\n")
+}
+
+/// The `## Comments on <description|spec>` section for one target, or `None`
+/// when the ticket has no visible comments there (the section is omitted
+/// entirely, like empty relations). Open comments render in id order — one
+/// [`comment_block`] each — followed, when closed comments exist, by the
+/// collapsed summary line `closed comments on <target>: N (ids)`.
+pub fn comments_section(
+    target: ContentTarget,
+    comments: &[Comment],
+    ticket: &Ticket,
+) -> Option<String> {
+    let doc_name = target_doc_name(target);
+    let on_target = |comment: &Comment| comment.target == target.as_str();
+    let open: Vec<&Comment> = comments
+        .iter()
+        .filter(|c| on_target(c) && c.status == "open")
+        .collect();
+    let closed: Vec<&Comment> = comments
+        .iter()
+        .filter(|c| on_target(c) && c.status == "closed")
+        .collect();
+    if open.is_empty() && closed.is_empty() {
+        return None;
+    }
+    let mut section = format!("## Comments on {doc_name}");
+    for comment in open {
+        section.push_str("\n\n");
+        section.push_str(&comment_block(comment, ticket));
+    }
+    if !closed.is_empty() {
+        let ids = closed
+            .iter()
+            .map(|comment| comment.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        section.push_str(&format!(
+            "\n\nclosed comments on {doc_name}: {} ({})",
+            closed.len(),
+            ids
+        ));
+    }
+    Some(section)
+}
+
+/// One rendered comment — the partial `task show`'s section and `comment
+/// add`'s output share (frozen by this ticket's spec):
+///
+/// ```text
+/// > "The cat jumps on the table"  (L3-C1 → L6-C270 · @9c11 · drifted=false)
+///
+/// This contradicts the constraint in PRJ-0007.  · open · 2026-08-24 12:00
+/// ```
+///
+/// A drifted anchor replaces the whole parenthetical with `(drifted · @…)`
+/// and drops the quote line (SPEC §4.2: visible state, never an error).
+/// The date is the header `YYYY-MM-DD HH:MM` form; the `@…` is the 4-hex
+/// prefix of the pinned `target_revision` (which rev the anchor was made
+/// against — the stale one, when drifted).
+pub fn comment_block(comment: &Comment, ticket: &Ticket) -> String {
+    let drifted = is_drifted(comment, ticket);
+    let anchor_line = if drifted {
+        format!("(drifted · @{})", prefix(&comment.target_revision, 4))
+    } else {
+        format!(
+            "> \"{}\"  ({} → {} · @{} · drifted=false)",
+            comment.src_text,
+            comment.from_lc,
+            comment.to_lc,
+            prefix(&comment.target_revision, 4)
+        )
+    };
+    format!(
+        "{}\n\n{}  · {} · {}",
+        anchor_line,
+        comment.text,
+        comment.status,
+        header_datetime(&comment.date)
+    )
+}
+
+/// The `comment list` table (compact form, this ticket's spec):
+///
+/// ```text
+/// | ID | Target | Range | Status | Text |
+/// |---|---|---|---|---|
+/// | c-000001 | desc | L1-C1 → L2-C1 | open | say 40 chars here, not 30 |
+/// ```
+///
+/// Range is the stored (pinned) anchor — drift is a show-section state;
+/// removed rows (visible under `--all`) render like any other row.
+/// The text preview takes the first [`COMMENT_PREVIEW_WIDTH`] chars
+/// (newline-flattened so a row stays one line), `…` when cut.
+pub fn comment_list_table(comments: &[Comment]) -> String {
+    let mut table = String::from("| ID | Target | Range | Status | Text |\n|---|---|---|---|---|");
+    for comment in comments {
+        table.push_str(&format!(
+            "\n| {} | {} | {} → {} | {} | {} |",
+            comment.id,
+            comment.target,
+            comment.from_lc,
+            comment.to_lc,
+            comment.status,
+            cell(&preview(&comment.text))
+        ));
+    }
+    table
+}
+
+/// First [`COMMENT_PREVIEW_WIDTH`] chars of a comment text, newlines and
+/// tabs flattened to single spaces (one table row stays one line), `…`
+/// appended when the text was cut.
+fn preview(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| {
+            if c == '\n' || c == '\r' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if flat.chars().count() <= COMMENT_PREVIEW_WIDTH {
+        return flat;
+    }
+    let cut: String = flat.chars().take(COMMENT_PREVIEW_WIDTH).collect();
+    format!("{cut}…")
+}
+
+/// The document name a comment target renders as in headings/summaries
+/// (`desc` → `description`; `spec` stays `spec` — this ticket's spec).
+pub fn target_doc_name(target: ContentTarget) -> &'static str {
+    match target {
+        ContentTarget::Desc => "description",
+        ContentTarget::Spec => "spec",
+    }
 }
 
 /// The `ticket list` table (frozen shape):
