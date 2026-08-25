@@ -130,3 +130,11 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - `--keep-db` archives to `.ticket/lost+found/<id>-<stem>-<utc>.md`; the
   filename contains `:` (unix-legal, Windows-hostile — on record, TCK-0018).
   Never pruned by anything.
+
+- **node/npm are NOT on the default PATH** — nvm is installed with
+  v22.22.2 / v24.13.1 / v24.19.0 (default alias → v24.19.0). Every
+  sub-agent brief that builds or probes the SPA (TCK-0022+ / any
+  `npm`/`node` work) must start shells with:
+  `source ~/.nvm/nvm.sh && nvm use default --silent`
+  (verify with `node --version`). npm installs stay inside the spike/ or
+  spa/ project dirs — never global.

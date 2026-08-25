@@ -1,0 +1,53 @@
+/* Minimal global styles for the spike page (CM6 injects its own styles). */
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #fbfbfa;
+  color: #222;
+}
+
+.md-render table {
+  border-collapse: collapse;
+}
+.md-render th,
+.md-render td {
+  border: 1px solid #bbb;
+  padding: 0.25rem 0.5rem;
+}
+.md-render pre {
+  background: #f4f4f4;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 0.5rem;
+  overflow-x: auto;
+}
+.md-render blockquote {
+  border-left: 3px solid #aaa;
+  margin: 0.5rem 0;
+  padding-left: 0.75rem;
+  color: #555;
+}
+.md-render code {
+  background: #f0f0ef;
+  border-radius: 3px;
+  padding: 0 0.2rem;
+}
+.md-render pre code {
+  background: none;
+  padding: 0;
+}
+.md-render .anchor-highlight {
+  background: #ffe89e;
+  border-radius: 2px;
+}
+.md-render .drift-notice {
+  background: #fde8e8;
+  border-left: 3px solid #c0392b;
+  padding: 0.4rem 0.6rem;
+  color: #5c1a12;
+  font-size: 0.9em;
+}

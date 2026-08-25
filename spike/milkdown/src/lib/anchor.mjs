@@ -1,0 +1,407 @@
+// Anchor core for the TCK-0022 spike — the JS twin of the CLI's anchor
+// semantics. Every rule mirrors a specific Rust definition:
+//
+//   canonicalizeDocument  ↔  crates/ticket/src/hashes.rs canonicalize_document
+//   DocMap/anchorAt       ↔  crates/ticket/src/comments.rs DocMap::anchor_at
+//   extractAnchorText     ↔  crates/ticket/src/comments.rs extract_anchor_text
+//
+// The byte-for-byte cross-check harness (test/crosscheck.mjs) is what proves
+// the twin actually agrees with the Rust implementation.
+//
+// Units, carefully:
+//   - Browser/DOM and remark offsets are UTF-16 code-unit indices.
+//   - CLI anchors (`L3-C1`) count CHARS = Unicode scalar values (Rust chars),
+//     combining marks and each half of nothing — a surrogate pair is ONE char.
+//   - This module converts UTF-16 → char at the last step and never mixes
+//     units before that.
+
+// --- canonicalization (mirrors hashes::canonicalize_document) --------------------
+
+export function canonicalizeDocument(content) {
+  // 1. CRLF and lone CR → LF (order: \r\n first, then lone \r — as in Rust).
+  const unified = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // 2. Strip a leading UTF-8 BOM (a BOM mid-document stays).
+  const debommed = unified.startsWith('﻿') ? unified.slice(1) : unified;
+  // 3. Exactly one trailing LF; the empty document stays empty.
+  const body = debommed.replace(/\n+$/, '');
+  return body === '' ? '' : body + '\n';
+}
+
+// --- UTF-16 ↔ char conversion ----------------------------------------------------
+
+// Builds maps between UTF-16 code-unit indices and char (code-point) indices
+// over `doc`. A u16 index mid-surrogate-pair resolves to the pair's char index
+// (lookup never fails); a char index maps to the u16 index of its first unit.
+export function buildUnitMaps(doc) {
+  const u16ToChar = new Int32Array(doc.length + 1);
+  const charToU16 = [];
+  let u = 0;
+  let c = 0;
+  while (u < doc.length) {
+    const cp = doc.codePointAt(u);
+    const units = cp > 0xffff ? 2 : 1;
+    for (let k = 0; k < units; k++) u16ToChar[u + k] = c;
+    charToU16[c] = u;
+    u += units;
+    c += 1;
+  }
+  u16ToChar[doc.length] = c;
+  charToU16[c] = doc.length;
+  return { u16ToChar, charToU16, charCount: c };
+}
+
+export function codePoints(string) {
+  return [...string];
+}
+
+// --- line/char geometry (mirrors comments.rs DocMap) ------------------------------
+
+// One line of a document: the CHAR offset of its first char and its length in
+// chars. The terminating \n belongs to no line.
+export class DocMap {
+  constructor(doc) {
+    this.doc = doc;
+    this.spans = []; // {charStart, charLen}
+    let charStart = 0;
+    let charLen = 0;
+    for (const ch of doc) {
+      if (ch === '\n') {
+        this.spans.push({ charStart, charLen });
+        charStart += charLen + 1;
+        charLen = 0;
+      } else {
+        charLen += 1;
+      }
+    }
+    if (charLen > 0) this.spans.push({ charStart, charLen });
+    this.totalChars = codePoints(doc).length;
+  }
+
+  // Index of the line containing charOffset (last span with charStart ≤ offset).
+  lineAt(charOffset) {
+    let lo = 0;
+    let hi = this.spans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.spans[mid].charStart <= charOffset) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo - 1);
+  }
+
+  // The anchor for a char offset — mirrors DocMap::anchor_at: the offset on a
+  // line boundary (== next line's charStart, i.e. after the newline) is the
+  // FOLLOWING line's C1; before the newline it is the PREVIOUS line's end
+  // cursor. Past EOF clamps to the last line's end cursor.
+  anchorAt(charOffset) {
+    const line = this.lineAt(charOffset);
+    const span = this.spans[line];
+    if (!span) return { line: 1, char: 1 }; // empty document
+    return {
+      line: line + 1,
+      char: Math.min(Math.max(charOffset - span.charStart, 0), span.charLen) + 1,
+    };
+  }
+
+  // The char offset of an anchor — mirrors DocMap::char_offset_of (clamping walk).
+  charOffsetOf(anchor) {
+    const span = this.spans[anchor.line - 1];
+    if (!span) return this.totalChars;
+    return span.charStart + Math.min(anchor.char - 1, span.charLen);
+  }
+}
+
+export function formatAnchor(a) {
+  return `L${a.line}-C${a.char}`;
+}
+
+export function parseAnchor(raw) {
+  const m = /^L(\d+)-C(\d+)$/.exec(raw);
+  if (!m) throw new Error(`invalid anchor ${JSON.stringify(raw)}`);
+  return { line: Number(m[1]), char: Number(m[2]) };
+}
+
+// The lines of a canonical document as (startCharOffset, lineText) pairs.
+function anchoredLines(doc) {
+  const body = doc.endsWith('\n') ? doc.slice(0, -1) : doc;
+  let offset = 0;
+  const out = [];
+  for (const line of body.split('\n')) {
+    out.push([offset, line]);
+    offset += codePoints(line).length + 1;
+  }
+  return out;
+}
+
+// Mirrors extract_anchor_text: chars [from, to) — mid-range newlines are part
+// of the span; an empty span extracts "".
+export function extractAnchorText(doc, from, to) {
+  const lines = anchoredLines(doc);
+  const total = codePoints(doc).length;
+  const offset = (a) => {
+    const [start, text] = lines[a.line - 1] ?? [];
+    if (start === undefined) return total;
+    return start + Math.min(a.char - 1, codePoints(text).length);
+  };
+  const start = offset(from);
+  const end = Math.max(offset(to), start);
+  return codePoints(doc).slice(start, end).join('');
+}
+
+// --- rendered-text ↔ source alignment --------------------------------------------
+//
+// A rendered text leaf can differ from its source slice where markdown decodes
+// escape sequences (\* → *) and character/entity references (&amp; → &). This
+// greedy parallel walk produces, for the leaf, the mapping
+// rendered-char-index → source-u16-offset (and the inverse), so selection
+// boundaries inside a leaf resolve to deterministic source offsets.
+//
+// Anything unexplainable advances both cursors (best-effort, still
+// deterministic); `verbatim` reports whether the leaf needed any of that.
+
+const NAMED_ENTITIES = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", copy: '©', nbsp: ' ',
+  hellip: '…', mdash: '—', ndash: '–', check: '✓',
+};
+
+function decodeEntityAt(doc, i) {
+  // doc[i] === '&'; returns {cp, next} or null.
+  const semi = doc.indexOf(';', i);
+  if (semi === -1 || semi - i > 32) return null;
+  const body = doc.slice(i + 1, semi);
+  let cp = null;
+  if (body.startsWith('#')) {
+    const num = body.startsWith('#x') || body.startsWith('#X')
+      ? parseInt(body.slice(2), 16)
+      : parseInt(body.slice(1), 10);
+    if (Number.isFinite(num) && num > 0 && num <= 0x10ffff) cp = num;
+  } else if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, body)) {
+    cp = NAMED_ENTITIES[body].codePointAt(0);
+  }
+  return cp === null ? null : { cp, next: semi + 1 };
+}
+
+export function alignLeaf(doc, srcStart, srcEnd, rendered) {
+  const rChars = codePoints(rendered);
+  const renderCharToSrc = new Int32Array(rChars.length + 1);
+  let verbatimFlag = true;
+  let si = srcStart; // u16 cursor into doc
+  let ri = 0; // rendered char index
+  while (ri < rChars.length && si < srcEnd) {
+    const rc = rChars[ri].codePointAt(0);
+    const sc = doc.codePointAt(si);
+    if (sc === rc) {
+      renderCharToSrc[ri] = si;
+      si += sc > 0xffff ? 2 : 1;
+      ri += 1;
+    } else if (sc === 92 /* \ */ && si + 1 < srcEnd && doc.codePointAt(si + 1) === rc) {
+      renderCharToSrc[ri] = si + 1; // the escaped char's own offset
+      si += 2 + (rc > 0xffff ? 1 : 0);
+      ri += 1;
+      verbatimFlag = false;
+    } else if (sc === 38 /* & */) {
+      const ent = decodeEntityAt(doc, si);
+      if (ent && ent.cp === rc) {
+        renderCharToSrc[ri] = si;
+        si = ent.next;
+        ri += 1;
+        verbatimFlag = false;
+      } else {
+        renderCharToSrc[ri] = si;
+        si += sc > 0xffff ? 2 : 1;
+        ri += 1;
+        verbatimFlag = false;
+      }
+    } else {
+      renderCharToSrc[ri] = si;
+      si += sc > 0xffff ? 2 : 1;
+      ri += 1;
+      verbatimFlag = false;
+    }
+  }
+  // Leftover rendered chars (source exhausted) clamp to srcEnd.
+  for (; ri < rChars.length + 1; ri++) renderCharToSrc[ri] = Math.min(si, srcEnd);
+  renderCharToSrc[rChars.length] = Math.min(Math.max(si, srcStart), srcEnd);
+  return { renderCharToSrc, rChars, verbatim: verbatimFlag };
+}
+
+// Inverse lookup: source u16 offset → rendered char index (monotone search).
+export function renderedIndexForSrc(align, srcU16) {
+  const map = align.renderCharToSrc;
+  let lo = 0;
+  let hi = map.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (map[mid] <= srcU16) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+// --- the anchor engine ------------------------------------------------------------
+
+// A RenderContext is built once per (canonical doc, rendered DOM) pair.
+//
+// leaves: ordered list of { node: Text, srcStart, srcEnd, align, block } —
+// every text node the renderer emitted, with its source span (u16) and the
+// nearest block-level ancestor (for drift notices / block rounding).
+export class RenderContext {
+  constructor(canonicalDoc, leaves) {
+    this.doc = canonicalDoc;
+    this.leaves = leaves;
+    this.nodeToLeaf = new Map(leaves.map((l) => [l.node, l]));
+    this.units = buildUnitMaps(canonicalDoc);
+    this.docMap = new DocMap(canonicalDoc);
+  }
+
+  // Resolve one selection boundary (container, offset — a DOM Range endpoint)
+  // to a CHAR offset in the canonical doc. `side` is +1 for an end boundary,
+  // -1 for a start boundary; used when snapping boundaries that do not sit
+  // inside a tracked text node.
+  boundaryToCharOffset(container, offset, side) {
+    let leaf = null;
+    let localU16 = 0;
+    if (container.nodeType === 3 /* TEXT */) {
+      leaf = this.nodeToLeaf.get(container);
+      localU16 = offset;
+    }
+    if (!leaf) {
+      leaf = this.snapToLeaf(container, offset, side);
+      localU16 = side < 0 ? 0 : (leaf ? leaf.node.data.length : 0);
+    }
+    if (!leaf) return side < 0 ? 0 : this.units.charCount;
+    const localChar = codePoints(leaf.node.data.slice(0, localU16)).length;
+    const srcU16 = leaf.align.renderCharToSrc[
+      Math.min(localChar, leaf.align.renderCharToSrc.length - 1)
+    ];
+    return this.units.u16ToChar[srcU16];
+  }
+
+  // Nearest tracked text leaf for a DOM point that is not inside a text node:
+  // for a START boundary (side -1) the first leaf containing-or-following the
+  // point (probe end >= point); for an END boundary (side +1) the last leaf
+  // containing-or-preceding it (probe start <= point).
+  snapToLeaf(container, offset, side) {
+    const all = this.leaves;
+    if (all.length === 0) return null;
+    const doc = all[0].node.ownerDocument;
+    const probe = doc.createRange();
+    const n = all.length;
+    for (let i = 0; i < n; i++) {
+      const leaf = all[side < 0 ? i : n - 1 - i];
+      probe.selectNodeContents(leaf.node);
+      const point = pointRange(doc, container, offset);
+      // DOM Range boundary constants (Range.START_TO_START = 0,
+      // Range.END_TO_START = 3) — literals so jsdom (no global Range in the
+      // Node realm) and browsers behave identically.
+      const relStart = probe.compareBoundaryPoints(0, point);
+      const relEnd = probe.compareBoundaryPoints(3, point);
+      if (side < 0 && relEnd >= 0) return leaf;
+      if (side > 0 && relStart <= 0) return leaf;
+    }
+    return side < 0 ? all[0] : all[n - 1];
+  }
+
+  // Selection (a DOM Range) → {from, to, src_text} in CLI semantics.
+  // `to` is the exclusive end cursor, exactly like extract_anchor_text.
+  selectionToAnchor(range) {
+    const startChar = this.boundaryToCharOffset(
+      range.startContainer, range.startOffset, -1,
+    );
+    const endChar = this.boundaryToCharOffset(
+      range.endContainer, range.endOffset, +1,
+    );
+    const from = this.docMap.anchorAt(startChar);
+    const to = this.docMap.anchorAt(Math.max(endChar, startChar));
+    return {
+      from: formatAnchor(from),
+      to: formatAnchor(to),
+      src_text: extractAnchorText(this.doc, from, to),
+    };
+  }
+
+  // Overlay support: a stored {from, to} (anchor strings) → the rendered
+  // [leaf, startCharIdx, endCharIdx) pieces to wrap in a highlight element.
+  anchorToPieces(fromRaw, toRaw) {
+    const from = parseAnchor(fromRaw);
+    const to = parseAnchor(toRaw);
+    const sChar = this.docMap.charOffsetOf(from);
+    const eChar = Math.max(this.docMap.charOffsetOf(to), sChar);
+    const sU16 = this.units.charToU16[sChar];
+    const eU16 = this.units.charToU16[eChar];
+    const pieces = [];
+    for (const leaf of this.leaves) {
+      if (leaf.srcEnd <= sU16 || leaf.srcStart >= eU16) continue;
+      const rStart = leaf.srcStart >= sU16 ? 0 : renderedIndexForSrc(leaf.align, sU16);
+      let rEnd = leaf.srcEnd <= eU16
+        ? leaf.align.rChars.length
+        : renderedIndexForSrc(leaf.align, eU16);
+      if (rEnd <= rStart) rEnd = rStart;
+      pieces.push({ leaf, rStart, rEnd });
+    }
+    return { pieces, sChar, eChar };
+  }
+}
+
+// A collapsed Range at (container, offset) for boundary comparisons.
+function pointRange(doc, container, offset) {
+  const point = doc.createRange();
+  point.setStart(container, Math.min(offset, containerLength(container)));
+  point.collapse(true);
+  return point;
+}
+
+function containerLength(node) {
+  if (node.nodeType === 3) return node.data.length;
+  return node.childNodes.length;
+}
+
+// --- highlight / drift application (pure DOM, jsdom-friendly) ----------------------
+
+export function applyHighlight(ctx, markFactory, fromRaw, toRaw) {
+  const { pieces } = ctx.anchorToPieces(fromRaw, toRaw);
+  const marks = [];
+  for (const { leaf, rStart, rEnd } of pieces) {
+    if (rEnd <= rStart) continue;
+    const text = leaf.node.data;
+    const u16Start = codePointSliceU16(text, rStart);
+    const u16End = codePointSliceU16(text, rEnd);
+    const mark = markFactory();
+    leaf.node.splitText(u16End);
+    const middle = leaf.node.splitText(u16Start);
+    leaf.node.parentNode.insertBefore(mark, middle);
+    mark.appendChild(middle);
+    marks.push(mark);
+  }
+  return marks;
+}
+
+function codePointSliceU16(text, charIdx) {
+  let u = 0;
+  let c = 0;
+  while (u < text.length && c < charIdx) {
+    u += text.codePointAt(u) > 0xffff ? 2 : 1;
+    c += 1;
+  }
+  return u;
+}
+
+// Drifted rendering: NO highlight; an inline notice beside the block that
+// contains (or follows) the stale `from` position.
+export function applyDriftNotice(ctx, noticeFactory, fromRaw, toRaw, commentId) {
+  const from = parseAnchor(fromRaw);
+  const sChar = ctx.docMap.charOffsetOf(from);
+  const sU16 = ctx.units.charToU16[sChar];
+  let block = null;
+  for (const leaf of ctx.leaves) {
+    if (leaf.srcEnd > sU16) {
+      block = leaf.block;
+      break;
+    }
+  }
+  const host = block ?? ctx.leaves[ctx.leaves.length - 1]?.block;
+  if (!host) return null;
+  const notice = noticeFactory(commentId, fromRaw, toRaw);
+  host.parentNode.insertBefore(notice, host.nextSibling);
+  return notice;
+}

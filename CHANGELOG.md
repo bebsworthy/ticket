@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0022 — ADR: anchored-comment editor spike.** R&D pass for the
+  commented-on-rendered-markdown problem: five candidates desk-scored
+  against the anchor requirements, two prototyped with a byte-equal
+  cross-check harness against the real CLI extraction (surrogate pairs,
+  ZWJ, combining marks, CJK, code fences, tables; 60/60 + 59/59 golden/fuzz
+  plus 77/77 fresh adversarial probes in review). Decision (ADR 0001):
+  CodeMirror 6 + remark-position preview on **Svelte 5** — markdown stays
+  the byte-canonical truth, no serialize-back, deterministic
+  rendered-selection → source-span mapping; React 19 fallback pair;
+  block-level anchoring designed as the untriggered fallback. Notable
+  finding: browser selections are UTF-16 code units — the prototypes
+  convert to the CLI's char-based `L-C` anchors on the canonicalized doc.
 - **TCK-0021 — SSE change feed.** `GET /api/events` streams live change
   events so the SPA reflects CLI activity without refresh: in-process
   writes broadcast from the mutation cores' post-commit (non-blocking;
