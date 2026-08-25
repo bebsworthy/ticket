@@ -38,6 +38,13 @@
 
 #![allow(dead_code)]
 
+/// The reusable API/CLI parity harness (TCK-0020 acceptance core):
+/// spawned-server plumbing, the minimal HTTP client, twin-project
+/// builders, and the dump/normalize/compare helpers. TCK-0021/0023+
+/// extend this module — it is the one place the "same scenario, two
+/// surfaces, equal world" machinery lives.
+pub mod api;
+
 use std::path::PathBuf;
 
 use rusqlite::params;

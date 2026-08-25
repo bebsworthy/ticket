@@ -308,8 +308,6 @@ fn disk_spa_dir_serves_the_injected_tree() {
     assert_eq!(reply.body_str(), "body{}");
 }
 
-// --- /api ------------------------------------------------------------------
-
 #[test]
 fn health_returns_the_house_envelope() {
     let server = spawn_serve(&[], &[], true);
@@ -321,27 +319,58 @@ fn health_returns_the_house_envelope() {
     assert_eq!(body["data"]["project"], Value::String("TCK".to_string()));
     assert_eq!(body["data"]["tickets"], Value::from(0));
     assert!(body["data"]["themes"].is_u64());
+    // TCK-0020 merged shape: identity + versions alongside the counts.
+    assert!(body["data"]["root"].is_string());
+    assert!(body["data"]["task_dir"].is_string());
+    let versions = &body["data"]["versions"];
+    assert!(versions["app"].is_string());
+    assert!(versions["schema"].is_u64());
+    assert!(versions["md_fmt"].is_u64());
+}
+
+// --- /api ------------------------------------------------------------------
+
+#[test]
+fn unknown_api_routes_are_envelope_404s() {
+    let server = spawn_serve(&[], &[], true);
+    for (method, path) in [
+        ("GET", "/api/nope"),
+        ("POST", "/api/tasks/1/wat"),
+        ("GET", "/api"),
+    ] {
+        let reply = http_request(server.port, method, path);
+        assert_eq!(reply.status, 404, "{method} {path}");
+        let body = reply.json();
+        assert_eq!(body["ok"], Value::Bool(false));
+        assert_eq!(body["error"]["code"], Value::String("not-found".into()));
+        let message = body["error"]["message"].as_str().expect("message");
+        assert!(message.contains(method), "{method} {path}: {message}");
+        assert!(message.contains(path), "{method} {path}: {message}");
+    }
 }
 
 #[test]
-fn unmatched_api_routes_are_501_not_implemented_envelopes() {
+fn method_misses_on_known_api_routes_are_envelope_405s() {
+    // The V2 fold-in (TCK-0019 → TCK-0020): the SPA never sees a raw
+    // axum error shape — a known path with an unsupported method gets
+    // the house envelope with 405.
     let server = spawn_serve(&[], &[], true);
     for (method, path) in [
-        ("GET", "/api/tickets"),
-        ("POST", "/api/tickets"),
-        ("GET", "/api"),
-        ("GET", "/api/tickets/TCK-0001/question"),
+        ("PUT", "/api/tasks"),
+        ("PATCH", "/api/health"),
+        ("DELETE", "/api/search"),
+        ("GET", "/api/tasks/TCK-0001/restore"),
     ] {
         let reply = http_request(server.port, method, path);
-        assert_eq!(reply.status, 501, "{method} {path}");
+        assert_eq!(reply.status, 405, "{method} {path}");
         let body = reply.json();
         assert_eq!(body["ok"], Value::Bool(false));
         assert_eq!(
             body["error"]["code"],
-            Value::String("not-implemented".into())
+            Value::String("method-not-allowed".into())
         );
         let message = body["error"]["message"].as_str().expect("message");
-        assert!(message.contains("TCK-0020"), "{method} {path}: {message}");
+        assert!(message.contains(method), "{method} {path}: {message}");
         assert!(message.contains(path), "{method} {path}: {message}");
     }
 }
@@ -441,8 +470,9 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
     let port = server.port;
     let requester = thread::spawn(move || {
         let started = Instant::now();
-        let reply = http_get(port, "/api/tickets");
-        assert_eq!(reply.status, 501);
+        // An unrouted /api path — the fallback honors the delay hook.
+        let reply = http_get(port, "/api/not-a-route");
+        assert_eq!(reply.status, 404);
         started
     });
 

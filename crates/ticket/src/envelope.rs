@@ -161,12 +161,36 @@ pub fn success_json(data: &Value) -> String {
         .unwrap_or_else(|_| r#"{"ok":true,"data":null}"#.to_string())
 }
 
-/// Serialize `{"ok":false,"error":{"code","message","details"}}`.
+/// The `data` payload a JSON consumer of `out` sees: the command's own
+/// payload with the needs-attention channels merged in (`warnings`, then
+/// `notes`) — inserted only when non-empty, so drift-free payloads stay
+/// byte-identical. THE single source for `--json` CLI emission ([`emit`])
+/// and the API's 200/409 responses (TCK-0020): both surfaces serialize
+/// this value inside [`success_json`], so the channels can never diverge.
+pub fn json_payload(out: &Output) -> Value {
+    let mut data = out.data.clone();
+    if !out.warnings.is_empty() {
+        data = merge_warnings(&data, &out.warnings);
+    }
+    if !out.notes.is_empty() {
+        data = merge_notes(&data, &out.notes);
+    }
+    data
+}
+
+/// Serialize `{"ok":false,"error":{"code","message","details"}}.
 pub fn error_json(err: &TicketError) -> String {
+    error_json_raw(err.kind.code(), &err.message, &err.details)
+}
+
+/// [`error_json`] from explicit parts — for the API's routing envelopes
+/// (404/405) whose codes have no [`crate::error::ErrorKind`] twin and
+/// therefore no `TicketError` to build (TCK-0020).
+pub fn error_json_raw(code: &str, message: &str, details: &Value) -> String {
     let body = ErrorBody {
-        code: err.kind.code(),
-        message: &err.message,
-        details: &err.details,
+        code,
+        message,
+        details,
     };
     serde_json::to_string(&ErrorEnvelope {
         ok: false,
@@ -217,15 +241,7 @@ pub fn emit(out: &Output, json: bool) {
         let _ = writeln!(lock, "hint: {hint}");
         let _ = lock.flush();
     }
-    let mut data = out.data.clone();
-    if json {
-        if !out.warnings.is_empty() {
-            data = merge_warnings(&data, &out.warnings);
-        }
-        if !out.notes.is_empty() {
-            data = merge_notes(&data, &out.notes);
-        }
-    }
+    let data = json_payload(out);
     let line = if json {
         success_json(&data)
     } else {

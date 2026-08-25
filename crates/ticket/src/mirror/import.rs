@@ -393,10 +393,28 @@ pub(crate) enum ImportOutcome {
     Conflict(ConflictRecord),
 }
 
-/// Attempt the import of one PRESENT, hash-changed mirror file (the caller
-/// has already classified it Drifted and confirmed it exists; `questions.md`
-/// never reaches here). Order of the decision (each step's failure mode is
-/// its conflict reason):
+/// What [`decide_drifted_file`] concluded about one PRESENT, hash-changed
+/// importable file: the edit is cleared to apply, or the conflict the
+/// mutating pass would record for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DriftDecision {
+    /// Steps 1-3 passed; the parsed edit, ready for the apply helpers
+    /// (boxed — it dwarfs the record variant).
+    ImportTicketMd(Box<ParsedTicketMd>),
+    /// Steps 1-3 passed; the canonicalized spec content.
+    ImportSpecMd(String),
+    /// Not importable; the exact record the mutating pass produces on the
+    /// same world (recorded for TCK-0018).
+    Conflict(ConflictRecord),
+}
+
+/// The shared decision for one PRESENT, hash-changed mirror file (the
+/// caller has already classified it Drifted and confirmed it exists;
+/// `questions.md` never reaches here) — steps 1-3 of the order below,
+/// with NO store access and no writes, so the read-only audit
+/// (`GET /api/sync`, TCK-0020) can run the exact same decision the
+/// mutating pass would and report the SAME conflict reasons. Order of the
+/// decision (each step's failure mode is its conflict reason):
 ///
 /// 1. parse + validate FIRST — an unparsable or invalid file reports its
 ///    precise error no matter what the bookkeeping says, because it can
@@ -412,26 +430,20 @@ pub(crate) enum ImportOutcome {
 ///    sibling files (importing `ticket.md` bumps the revision; without
 ///    this, a joint hand edit of `ticket.md` + `spec.md` would permanently
 ///    conflict the second file — it can never re-record state while
-///    blocked);
-/// 4. otherwise apply the diff through the normal mutation helpers.
-pub(crate) fn import_drifted_file(
-    resolved: &ResolvedProject,
+///    blocked). A single-shot caller (the audit) passes the ticket's
+///    current revision.
+pub(crate) fn decide_drifted_file(
     ticket: &Ticket,
     states: &[MirrorState],
     rel_dir: &str,
     name: &str,
+    bytes: &[u8],
     base_revision: &str,
-) -> Result<ImportOutcome, TicketError> {
+) -> Result<DriftDecision, TicketError> {
     let rel_path = format!("{rel_dir}/{name}");
-    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
-        TicketError::new(
-            ErrorKind::Io,
-            format!("cannot read the mirror file {rel_path}: {err}"),
-        )
-    })?;
-    let hash_now = file_hash(&bytes);
+    let hash_now = file_hash(bytes);
     let record = |reason: String| {
-        ImportOutcome::Conflict(ConflictRecord {
+        DriftDecision::Conflict(ConflictRecord {
             path: rel_path.clone(),
             file_hash: hash_now.clone(),
             db_rev: ticket.revision.clone(),
@@ -450,7 +462,7 @@ pub(crate) fn import_drifted_file(
     // bookkeeping verdict about it.
     match name {
         "ticket.md" => {
-            let parsed = match parse_ticket_md(&bytes, &ticket.id) {
+            let parsed = match parse_ticket_md(bytes, &ticket.id) {
                 Ok(parsed) => parsed,
                 Err(err) => return Ok(record(err.message)),
             };
@@ -470,10 +482,10 @@ pub(crate) fn import_drifted_file(
                     ticket.revision
                 )));
             }
-            apply_ticket_md(resolved, ticket, parsed, &rel_path, hash_now, false)
+            Ok(DriftDecision::ImportTicketMd(Box::new(parsed)))
         }
         "spec.md" => {
-            let new_spec = match parse_spec_md(&bytes) {
+            let new_spec = match parse_spec_md(bytes) {
                 Ok(spec) => spec,
                 Err(err) => return Ok(record(err.message)),
             };
@@ -489,13 +501,45 @@ pub(crate) fn import_drifted_file(
                     ticket.revision
                 )));
             }
-            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
+            Ok(DriftDecision::ImportSpecMd(new_spec))
         }
         // The caller filters; anything else is a programming slip.
         other => Err(TicketError::new(
             ErrorKind::Invalid,
             format!("{other} is not an importable mirror file"),
         )),
+    }
+}
+
+/// Attempt the import of one PRESENT, hash-changed mirror file (the caller
+/// has already classified it Drifted and confirmed it exists; `questions.md`
+/// never reaches here): run the shared decision ([`decide_drifted_file`],
+/// steps 1-3 above) and, when it clears the edit, apply the diff through
+/// the normal mutation helpers (step 4).
+pub(crate) fn import_drifted_file(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    states: &[MirrorState],
+    rel_dir: &str,
+    name: &str,
+    base_revision: &str,
+) -> Result<ImportOutcome, TicketError> {
+    let rel_path = format!("{rel_dir}/{name}");
+    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read the mirror file {rel_path}: {err}"),
+        )
+    })?;
+    let hash_now = file_hash(&bytes);
+    match decide_drifted_file(ticket, states, rel_dir, name, &bytes, base_revision)? {
+        DriftDecision::Conflict(record) => Ok(ImportOutcome::Conflict(record)),
+        DriftDecision::ImportTicketMd(parsed) => {
+            apply_ticket_md(resolved, ticket, *parsed, &rel_path, hash_now, false)
+        }
+        DriftDecision::ImportSpecMd(new_spec) => {
+            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
+        }
     }
 }
 
@@ -768,7 +812,10 @@ fn map_store_error(
 /// the `ticket sync` walk calls this for tickets it does NOT regenerate
 /// (no present drifted `ticket.md`/`spec.md`): a hand-edited
 /// `questions.md` (never imported, Q-034) and files deleted while their
-/// hash is recorded (never resurrected — TCK-0018 owns resolution).
+/// hash is recorded (never resurrected — TCK-0018 owns resolution). A
+/// PRESENT drifted `ticket.md`/`spec.md` never reaches here: the mutating
+/// pass attempts its import ([`import_drifted_file`]) and the read-only
+/// audit previews the same decision ([`decide_drifted_file`]).
 pub(crate) fn static_conflicts(
     resolved: &ResolvedProject,
     mirror: &super::TicketMirror,
@@ -795,24 +842,23 @@ pub(crate) fn static_conflicts(
             });
             continue;
         }
+        if name != "questions.md" {
+            // Present drifted ticket.md/spec.md: the import decision owns
+            // these (see the doc comment) — nothing to record here.
+            continue;
+        }
         let hash_now = file_hash(&std::fs::read(&abs).map_err(|err| {
             TicketError::new(
                 ErrorKind::Io,
                 format!("cannot read the mirror file {rel_path}: {err}"),
             )
         })?);
-        let reason = if name == "questions.md" {
-            "questions.md is a generated read-only view — edits are never imported (Q-034)"
-        } else {
-            // Unreachable in the sync flow (those tickets regenerate, whose
-            // guard attempts the import); kept for direct callers.
-            "file changed on disk with no matching import attempt in this pass"
-        };
         records.push(ConflictRecord {
             path: rel_path,
             file_hash: hash_now,
             db_rev: ticket.revision.clone(),
-            reason: reason.to_string(),
+            reason: "questions.md is a generated read-only view — edits are never imported (Q-034)"
+                .to_string(),
         });
     }
     Ok(records)

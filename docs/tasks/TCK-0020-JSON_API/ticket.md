@@ -1,13 +1,13 @@
 ---
 id: TCK-0020
 title: JSON API
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: 4264ef37858fe6f3
+modified: 2026-08-25T18:11:18Z
+closed: 2026-08-25T18:11:18Z
+revision: f70fbd10b0b30506
 blocks: [TCK-0021, TCK-0022, TCK-0023]
 related: [TCK-0009]
 ---

@@ -1,147 +1,1639 @@
-//! The `/api` subtree (TCK-0019 skeleton; handlers land in TCK-0020).
+//! The `/api` subtree (TCK-0019 skeleton, routes landed by TCK-0020).
 //!
-//! Stub code choice (SPEC §6/§7-silent, logged in the TCK-0019 journal):
-//! every unmatched `/api` route answers **501 Not Implemented** in the house
-//! error envelope (`{"ok":false,"error":{"code":"not-implemented",…}}`),
-//! mirroring the CLI's stub convention — the route is planned (TCK-0020),
-//! not absent, so 404 would undersell it. The body names the landing ticket
-//! and the exact method+path that was asked for.
+//! ## Parity contract (GATE-2 binding) — how it is held
 //!
-//! ## Parity contract for TCK-0020 (GATE-2 binding)
+//! Every handler calls the same command cores the CLI dispatch uses
+//! (`task::new_with`, `task::update_with`, `comments::add_with`,
+//! `questions::answer_with`, `search_with_limited`, `sync::sync_full`,
+//! …) over the shared [`ResolvedProject`] handle that
+//! [`AppState`](super::AppState) keeps per project — never raw store
+//! calls. Mirror regeneration, FTS maintenance, re-anchoring and the
+//! import-first drift guard therefore come free, by construction; the
+//! parity harness in `tests/parity.rs` proves it end-to-end on twin
+//! projects. Cores whose CLI surface needed widening (search's limit,
+//! sync's read-only audit) were widened in their own modules — the CLI
+//! call sites still compile against the original shapes.
 //!
-//! Every real handler MUST call the same command cores the CLI dispatch
-//! uses — the `*_with` functions (`task::new_with`, `task::update_with`,
-//! `questions::answer_with`, `search_with`, …) — never raw store calls.
-//! Those cores own the mirror regeneration, the FTS maintenance and the
-//! re-anchoring hooks; a handler that bypasses them turns clean hand edits
-//! into conflicts and silently un-searchable rows (CONVENTIONS, M2
-//! findings). The cores take `&mut ResolvedProject`; this module's
-//! [`AppState`](super::AppState) holds the shared connection plus the
-//! project identity so TCK-0020 can present that view around the locked
-//! store — the shape exists to make the parity requirement inevitable,
-//! not merely suggested.
+//! ## Conventions (TCK-0020 spec)
+//!
+//! - Envelope everywhere: `200/409 {"ok":true,"data":…}` and
+//!   `{"ok":false,"error":{code,message,details}}` with the HTTP mapping
+//!   NotFound→404, Conflict→409, Invalid→422, NotImplemented→501,
+//!   Storage/Io→500. Errors reuse the CLI's message table verbatim
+//!   wherever a CLI twin exists (the cores produce them); JSON-body-only
+//!   surfaces (wrapper shapes the CLI pipes over stdin) have their own
+//!   messages here.
+//! - Exit-code-2 semantics (drift on a mutation, a sync audit with
+//!   conflicts/missing/extra) surface as **409 with `ok:true`** — the
+//!   CLI's pinned "committed but needs attention" envelope shape, HTTP
+//!   code standing in for exit code 2. `data.warnings` /
+//!   `data.conflicts[].commands` carry the byte-pinned resolution
+//!   strings (TCK-0018) inside the same body.
+//! - Notes (imports) ride `data.notes` on the 200/409 body (exit-neutral
+//!   → status-neutral). Hints stay stderr-only, exactly like the CLI's
+//!   JSON mode — they never enter the payload.
+//! - Strict bodies: unknown fields rejected (CLI parity). Query strings
+//!   are strict too (unknown parameters 422 — clap rejects unknown
+//!   flags; logged choice).
+//! - Routing misses inside `/api`: unknown path → envelope 404, known
+//!   path + wrong method → envelope 405 (`method_not_allowed_fallback`)
+//!   — the SPA never sees a raw axum error shape.
+
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
-use std::time::Duration;
+use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::envelope;
+use crate::envelope::{self, Output};
 use crate::error::{ErrorKind, TicketError};
+use crate::model::TicketStatus;
+use crate::project::commands as project_commands;
+use crate::project::registry::Registry;
+use crate::project::resolution::ResolvedProject;
+use crate::render::{LIST_DEFAULT_LIMIT, MD_FMT_VERSION};
+use crate::search::{SearchScope, SEARCH_DEFAULT_LIMIT};
+use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch};
+use crate::sync;
+use crate::task::{self, ContentOp, LinkAction, ListQuery};
+use crate::{comments, questions, theme};
 
 use super::AppState;
 
-/// The `/api` router: `GET /api/health` live today; everything else under
-/// `/api` (any method, any path — the nested fallback) is the 501 stub.
+/// Where [`api_router`] is mounted (routing-error messages re-attach it —
+/// `nest` rewrites the request `Uri` to the nested remainder).
+const API_MOUNT: &str = "/api";
+
+/// Request-body ceiling (16 MiB — content payloads are JSON strings, but
+/// they are still just markdown documents; anything larger is a caller
+/// mistake, answered with the house envelope, never a raw axum 413).
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// The `/api` router (TCK-0020 route table, spec-exact modulo axum 0.8's
+/// `{param}` spelling for the spec's `:param`).
+#[allow(clippy::too_many_lines)]
 pub fn api_router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
-        .fallback(not_implemented)
+        .route("/projects", axum::routing::get(projects_list))
+        .route("/tasks", axum::routing::get(tasks_list).post(tasks_create))
+        .route(
+            "/tasks/{id}",
+            axum::routing::get(task_show)
+                .patch(task_update)
+                .delete(task_delete),
+        )
+        .route("/tasks/{id}/restore", axum::routing::post(task_restore))
+        .route(
+            "/tasks/{id}/desc",
+            axum::routing::get(task_desc_get).put(task_desc_set),
+        )
+        .route(
+            "/tasks/{id}/spec",
+            axum::routing::get(task_spec_get).put(task_spec_set),
+        )
+        .route(
+            "/tasks/{id}/desc/append",
+            axum::routing::post(task_desc_append),
+        )
+        .route(
+            "/tasks/{id}/spec/append",
+            axum::routing::post(task_spec_append),
+        )
+        .route(
+            "/tasks/{id}/comments",
+            axum::routing::get(comments_list).post(comment_add),
+        )
+        .route(
+            "/tasks/{id}/comments/{cid}",
+            axum::routing::patch(comment_patch).delete(comment_delete),
+        )
+        .route(
+            "/tasks/{id}/questions",
+            axum::routing::get(questions_list).post(question_add),
+        )
+        .route(
+            "/tasks/{id}/questions/{qid}/approve",
+            axum::routing::post(question_approve),
+        )
+        .route(
+            "/tasks/{id}/questions/{qid}/answer",
+            axum::routing::post(question_answer),
+        )
+        .route(
+            "/tasks/{id}/questions/{qid}/resolve",
+            axum::routing::post(question_resolve),
+        )
+        .route(
+            "/tasks/{id}/links",
+            axum::routing::post(link_add).delete(link_remove),
+        )
+        .route("/themes", axum::routing::get(themes_list).post(theme_add))
+        .route(
+            "/themes/{slug}",
+            axum::routing::patch(theme_rename).delete(theme_delete),
+        )
+        .route("/search", axum::routing::get(search))
+        .route("/sync", axum::routing::get(sync_audit).post(sync_run))
+        .fallback(route_not_found)
+        .method_not_allowed_fallback(method_not_allowed)
 }
 
-/// Where [`api_router`] is mounted (see [`not_implemented`]).
-const API_MOUNT: &str = "/api";
+// --- envelope plumbing -----------------------------------------------------------
 
-/// `GET /api/health` → 200 with the house success envelope
-/// `{"ok":true,"data":{"project":…,"tickets":…,"themes":…}}`. Touches the
-/// shared store so the wiring (one SQLite connection, WAL coexistence with
-/// CLI processes) is exercised from day one.
-async fn health(State(state): State<AppState>) -> Response {
-    let result = {
-        let store = lock_store(&state);
-        store
-            .ticket_count()
-            .and_then(|tickets| store.theme_count().map(|themes| (tickets, themes)))
-    };
-    match result {
-        Ok((tickets, themes)) => {
-            let data = json!({
-                "project": state.shortcode,
-                "tickets": tickets,
-                "themes": themes,
-            });
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "application/json")],
-                envelope::success_json(&data),
-            )
-                .into_response()
-        }
-        // Storage failure: the house error envelope (agents parse one
-        // shape), 500.
-        Err(err) => server_error(err),
+/// HTTP status for one error kind (TCK-0020 spec "Conventions").
+fn http_status(kind: ErrorKind) -> StatusCode {
+    match kind {
+        ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        ErrorKind::Conflict => StatusCode::CONFLICT,
+        ErrorKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorKind::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+        ErrorKind::Storage | ErrorKind::Io => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
-/// The 501 stub for every `/api` route TCK-0020 has not filled in yet.
-///
-/// `nest("/api", …)` rewrites the request's `Uri` to the nested remainder
-/// (`/tickets`); the error message must name what the CLIENT asked for
-/// (`GET /api/tickets`), so the [`API_MOUNT`] prefix is re-attached (the
-/// `OriginalUri` extractor exists but is gated behind an axum feature the
-/// dependency set does not include — researcher's frozen lines, TCK-0019
-/// journal).
-///
-/// Honors `$TICKET_SERVE_SLOW_MS` (test hook, LOGGED): sleep before
-/// answering so the graceful-shutdown integration test can hold a request
-/// in flight across SIGTERM and observe it drain. Unset in normal runs —
-/// zero cost, no branch on the hot path.
-async fn not_implemented(State(state): State<AppState>, request: Request) -> Response {
+/// A successful (or needs-attention) core output: `ok:true` with the SAME
+/// payload the CLI's `--json` mode prints ([`envelope::json_payload`] is
+/// the single source) — 200 normally, **409** when the CLI would exit 2
+/// (drift warnings, a sync audit with remaining conflicts).
+fn output_response(out: &Output) -> Response {
+    let payload = envelope::json_payload(out);
+    let status = if out.needs_attention_code() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::OK
+    };
+    json_response(status, envelope::success_json(&payload))
+}
+
+/// An error: house envelope with the kind's HTTP mapping. Server-side
+/// failures are traced (the body still carries the envelope).
+fn error_response(err: TicketError) -> Response {
+    let status = http_status(err.kind);
+    if status.is_server_error() {
+        tracing::error!("api handler error: {err}");
+    }
+    json_response(status, envelope::error_json(&err))
+}
+
+/// A raw-parts error envelope (routing 404/405 — codes with no
+/// `ErrorKind` twin).
+fn raw_error_response(status: StatusCode, code: &str, message: String, details: Value) -> Response {
+    json_response(status, envelope::error_json_raw(code, &message, &details))
+}
+
+/// The one JSON response shape.
+fn json_response(status: StatusCode, body: String) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+/// The `X-Ticket-Project` selection, when present.
+fn project_code(headers: &HeaderMap) -> Result<Option<String>, TicketError> {
+    let Some(value) = headers.get("x-ticket-project") else {
+        return Ok(None);
+    };
+    let text = value.to_str().map_err(|_| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            "the X-Ticket-Project header is not valid UTF-8",
+        )
+    })?;
+    Ok(Some(text.to_string()))
+}
+
+/// Lock the addressed project and run one command core on it. The cores
+/// are synchronous (SQLite + mirror filesystem writes), so the work rides
+/// [`tokio::task::spawn_blocking`] — the async workers never block on a
+/// lock or a disk write. The per-project mutex serializes requests to the
+/// same connection (SPEC §7: one connection per project).
+async fn run_core<T, F>(state: &AppState, headers: &HeaderMap, f: F) -> Result<T, TicketError>
+where
+    F: FnOnce(&mut ResolvedProject) -> Result<T, TicketError> + Send + 'static,
+    T: Send + 'static,
+{
+    let code = project_code(headers)?;
+    let project: Arc<Mutex<ResolvedProject>> = state.project(code.as_deref())?;
+    let job = tokio::task::spawn_blocking(move || {
+        let mut resolved = project
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&mut resolved)
+    });
+    match job.await {
+        Ok(result) => result,
+        Err(join) => Err(TicketError::new(
+            ErrorKind::Io,
+            format!("the request worker failed: {join}"),
+        )),
+    }
+}
+
+/// [`run_core`] + envelope: the shape every thin handler reduces to.
+async fn respond_with<F>(state: &AppState, headers: &HeaderMap, f: F) -> Response
+where
+    F: FnOnce(&mut ResolvedProject) -> Result<Output, TicketError> + Send + 'static,
+{
+    match run_core(state, headers, f).await {
+        Ok(out) => output_response(&out),
+        Err(err) => error_response(err),
+    }
+}
+
+/// Read the request body (bounded by [`MAX_BODY`]); every failure takes
+/// the house envelope, never axum's raw rejection shape.
+async fn read_body(request: Request) -> Result<Vec<u8>, TicketError> {
+    axum::body::to_bytes(request.into_body(), MAX_BODY)
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|err| {
+            TicketError::new(
+                ErrorKind::Invalid,
+                format!("cannot read the request body: {err}"),
+            )
+        })
+}
+
+/// Parse a strict JSON body (`deny_unknown_fields` does the rejecting;
+/// the message names what was expected). API-only surfaces — where a CLI
+/// twin exists the handler routes the raw body through the core instead,
+/// so the CLI's own message table answers.
+fn strict_json<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, TicketError> {
+    let text = std::str::from_utf8(bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("{what} is not valid UTF-8: {err}"),
+        )
+    })?;
+    if text.trim().is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("empty body — expected {what}"),
+        ));
+    }
+    serde_json::from_str(text)
+        .map_err(|err| TicketError::new(ErrorKind::Invalid, format!("{what}: {err}")))
+}
+
+/// Bodies that carry no fields at all (restore, question resolve, plain
+/// DELETE): empty or `{}` passes, anything else is refused (strict).
+fn require_empty_body(bytes: &[u8]) -> Result<(), TicketError> {
+    let text = String::from_utf8_lossy(bytes);
+    if text.trim().is_empty() || text.trim() == "{}" {
+        return Ok(());
+    }
+    Err(TicketError::new(
+        ErrorKind::Invalid,
+        "this route takes no body — send an empty request",
+    ))
+}
+
+// --- query strings -----------------------------------------------------------------
+
+/// A parsed query string (repeatable keys preserved).
+struct Query(Vec<(String, String)>);
+
+/// Parse `?a=1&b=2` with percent-decoding (`+` is a space). Malformed
+/// escapes are Invalid — the house envelope, never a raw axum rejection.
+fn parse_query(uri: &Uri) -> Result<Query, TicketError> {
+    let mut pairs = Vec::new();
+    for piece in (uri.query().unwrap_or_default()).split('&') {
+        if piece.is_empty() {
+            continue;
+        }
+        let (key, value) = piece.split_once('=').unwrap_or((piece, ""));
+        pairs.push((percent_decode(key)?, percent_decode(value)?));
+    }
+    Ok(Query(pairs))
+}
+
+impl Query {
+    /// Unknown parameters are rejected (strict, clap parity — logged).
+    fn known(&self, allowed: &[&str]) -> Result<(), TicketError> {
+        let unknown: Vec<&str> = self
+            .0
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .filter(|key| !allowed.contains(key))
+            .collect();
+        if unknown.is_empty() {
+            Ok(())
+        } else {
+            Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "unknown query parameter(s): {} — allowed: {}",
+                    unknown.join(", "),
+                    allowed.join(", ")
+                ),
+            )
+            .with_details(json!({ "unknown": unknown, "allowed": allowed })))
+        }
+    }
+
+    /// One optional value; a repeated key is refused (the repeatable
+    /// surfaces — status/theme — use [`Query::many`]).
+    fn one(&self, name: &str) -> Result<Option<String>, TicketError> {
+        let mut hits = self
+            .0
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.clone());
+        match (hits.next(), hits.next()) {
+            (None, _) => Ok(None),
+            (Some(value), None) => Ok(Some(value)),
+            (Some(_), Some(_)) => Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!("query parameter {name:?} may appear at most once"),
+            )),
+        }
+    }
+
+    /// Every value of a repeatable key, in order.
+    fn many(&self, name: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+}
+
+/// Percent-decode one component (`+` → space, `%XX` → byte).
+fn percent_decode(input: &str) -> Result<String, TicketError> {
+    let mut bytes = Vec::with_capacity(input.len());
+    let raw = input.as_bytes();
+    let mut i = 0usize;
+    while i < raw.len() {
+        match raw[i] {
+            b'+' => {
+                bytes.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                let hex = raw.get(i + 1..i + 3).ok_or_else(|| {
+                    TicketError::new(
+                        ErrorKind::Invalid,
+                        format!("malformed percent-escape in the query string near {input:?}"),
+                    )
+                })?;
+                let high = hex_val(hex[0]).ok_or_else(|| bad_escape(input))?;
+                let low = hex_val(hex[1]).ok_or_else(|| bad_escape(input))?;
+                bytes.push(high * 16 + low);
+                i += 3;
+            }
+            byte => {
+                bytes.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("the query string decodes to non-UTF-8 bytes near {input:?}"),
+        )
+    })
+}
+
+fn bad_escape(input: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!("malformed percent-escape in the query string near {input:?}"),
+    )
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A boolean query value: `1|true` / `0|false` (anything else is Invalid).
+fn query_bool(value: &str, name: &str) -> Result<bool, TicketError> {
+    match value {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("query parameter {name:?} must be 1 or 0 (got {other:?})"),
+        )),
+    }
+}
+
+/// An unsigned query value with the shared message shape.
+fn query_uint(value: &str, name: &str) -> Result<usize, TicketError> {
+    value.parse::<usize>().map_err(|_| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("query parameter {name:?} must be a non-negative integer (got {value:?})"),
+        )
+    })
+}
+
+// --- health / projects ---------------------------------------------------------------
+
+/// `GET /api/health` — the merged TCK-0019/TCK-0020 shape (LOGGED):
+/// project identity + live counts (reads, no side effects — TCK-0019) +
+/// the version triple the ticket's acceptance names (app, schema, md_fmt).
+async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match run_core(&state, &headers, |resolved| {
+        let tickets = resolved.store.ticket_count()?;
+        let themes = resolved.store.theme_count()?;
+        let schema = resolved.store.schema_version()?;
+        Ok(json!({
+            "project": resolved.shortcode,
+            "root": resolved.root,
+            "task_dir": resolved.task_dir,
+            "tickets": tickets,
+            "themes": themes,
+            "versions": {
+                "app": env!("CARGO_PKG_VERSION"),
+                "schema": schema,
+                "md_fmt": MD_FMT_VERSION,
+            },
+        }))
+    })
+    .await
+    {
+        Ok(data) => json_response(StatusCode::OK, envelope::success_json(&data)),
+        Err(err) => error_response(err),
+    }
+}
+
+/// `GET /api/projects` — the registry listing for the SPA switcher, from
+/// the very core `ticket project list` uses (counts per project, `null`
+/// when a registered database cannot be opened).
+async fn projects_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let registry = match Registry::load_default() {
+        Ok(registry) => registry,
+        Err(err) => return error_response(err),
+    };
+    match run_core(&state, &headers, move |_resolved| {
+        project_commands::list_with(&registry)
+    })
+    .await
+    {
+        Ok(out) => output_response(&out),
+        Err(err) => error_response(err),
+    }
+}
+
+// --- tasks --------------------------------------------------------------------------
+
+/// `GET /api/tasks?status=&theme=&release=&q=&limit=` — `list`'s filter
+/// surface (status/theme repeatable like the flags, group words included)
+/// plus `q`, an API-only title-substring convenience filter (spec-named,
+/// no CLI twin — logged for adjudication), and `limit` (absent or 0 → the
+/// CLI's default 50). `q` runs BEFORE the limit window (filter, then
+/// paginate): `total` counts every match, not just the ones the window
+/// happened to show first.
+async fn tasks_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "limit"]) {
+        return error_response(err);
+    }
+    let release = match parsed
+        .one("release")
+        .and_then(|value| value.map(|raw| query_u32(&raw, "release")).transpose())
+    {
+        Ok(release) => release,
+        Err(err) => return error_response(err),
+    };
+    let limit = match parsed
+        .one("limit")
+        .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
+    {
+        Ok(limit) => limit.filter(|limit| *limit != 0),
+        Err(err) => return error_response(err),
+    };
+    let needle = match parsed.one("q") {
+        Ok(needle) => needle,
+        Err(err) => return error_response(err),
+    };
+    let query = ListQuery {
+        statuses: parsed.many("status"),
+        themes: parsed.many("theme"),
+        release,
+        open: false,
+        closed: false,
+        all: false,
+        // With `q` the core fetch is unlimited (Some(0)): every row has to
+        // pass the title filter before the window is cut — the core's own
+        // limit would filter only the first `limit` rows. The window is
+        // applied by [`filter_rows_by_title`] instead.
+        limit: if needle.is_some() { Some(0) } else { limit },
+    };
+    let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
+    match run_core(&state, &headers, move |resolved| {
+        task::list_with(resolved, &query)
+    })
+    .await
+    {
+        Ok(mut out) => {
+            if let Some(needle) = needle {
+                filter_rows_by_title(&mut out.data, &needle, window);
+            }
+            output_response(&out)
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+/// A u32-bounded query value (release's range — the clap surface).
+fn query_u32(value: &str, name: &str) -> Result<u32, TicketError> {
+    let parsed = query_uint(value, name)?;
+    if parsed <= u32::MAX as usize {
+        Ok(parsed as u32)
+    } else {
+        Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "query parameter {name:?} must be a non-negative integer up to {}",
+                u32::MAX
+            ),
+        ))
+    }
+}
+
+/// The `q` filter: keep `data.rows` whose title contains the needle
+/// (case-insensitive) across the WHOLE filter result, then cut the limit
+/// window — filtering before pagination, so `total` counts every match in
+/// the project (not just the ones the limit happened to show first) and
+/// `shown`/`truncated`/`limit` describe the window honestly.
+fn filter_rows_by_title(data: &mut Value, needle: &str, limit: usize) {
+    let needle = needle.to_lowercase();
+    let Value::Object(map) = data else {
+        return;
+    };
+    let rows = match map.get_mut("rows").and_then(Value::as_array_mut) {
+        Some(rows) => rows,
+        None => return,
+    };
+    rows.retain(|row| {
+        row.get("title")
+            .and_then(Value::as_str)
+            .is_some_and(|title| title.to_lowercase().contains(&needle))
+    });
+    let total = rows.len();
+    rows.truncate(limit);
+    let shown = rows.len();
+    if let Value::Object(map) = data {
+        map.insert("total".into(), json!(total));
+        map.insert("shown".into(), json!(shown));
+        map.insert("truncated".into(), json!(shown < total));
+        map.insert("limit".into(), json!(limit));
+    }
+}
+
+/// `POST /api/tasks {title,status?,theme?,release?}` — validated by the
+/// CLI's own patch parser (`task::parse_patch`: strict whitelist, shared
+/// messages) plus the create-only rules: title required and non-empty,
+/// release a non-negative u32 (the clap surface's range).
+async fn tasks_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text.to_string(),
+        Err(err) => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                format!("the request body is not valid UTF-8: {err}"),
+            ))
+        }
+    };
+    let init = match parse_new_ticket(&text) {
+        Ok(init) => init,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        task::new_with(
+            resolved,
+            &init.title,
+            init.status,
+            init.theme.as_deref(),
+            init.release,
+        )
+    })
+    .await
+}
+
+/// The parsed `POST /api/tasks` body (see [`tasks_create`]).
+#[derive(Debug)]
+struct NewTicketBody {
+    title: String,
+    status: TicketStatus,
+    theme: Option<String>,
+    release: Option<u32>,
+}
+
+/// Validate through the shared patch parser, then impose create rules.
+fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
+    let patch = task::parse_patch(text)?;
+    let title = patch
+        .title
+        .filter(|title| !title.trim().is_empty())
+        .ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::Invalid,
+                "title is required (a non-empty string) — POST /api/tasks takes \
+             {title,status?,theme?,release?}",
+            )
+        })?;
+    let release = patch.release.flatten();
+    let release = match release {
+        None => None,
+        Some(value) if (0..=u32::MAX as i64).contains(&value) => Some(value as u32),
+        Some(value) => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "release must be a non-negative integer up to {} (got {value})",
+                    u32::MAX
+                ),
+            ))
+        }
+    };
+    Ok(NewTicketBody {
+        title,
+        status: patch.status.unwrap_or(TicketStatus::Todo),
+        theme: patch.theme.flatten(),
+        release,
+    })
+}
+
+/// `GET /api/tasks/{id}` — the full `task show` payload (meta, desc,
+/// spec, links, counts, comments).
+async fn task_show(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        task::show_with(resolved, &id)
+    })
+    .await
+}
+
+/// `PATCH /api/tasks/{id}` — the raw body IS the merge-patch the CLI
+/// pipes over stdin; `update_with` parses it with the shared validator
+/// (whitelist, unknown-field and type errors byte-identical to the CLI).
+async fn task_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        task::update_with(resolved, &id, bytes.as_slice())
+    })
+    .await
+}
+
+/// `DELETE /api/tasks/{id}` — soft delete by default. `?purge=1` runs
+/// the destructive purge behind the same confirmation rule the CLI's
+/// typed prompt and `--yes-purge` enforce (LOGGED): the request must
+/// carry `{"confirm":"purge <ID>"}` matching EXACTLY (the CLI's
+/// `purge_confirmation_matches` is reused, trailing newline tolerated as
+/// on a terminal); anything else is 422 and nothing is destroyed.
+async fn task_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["purge"]) {
+        return error_response(err);
+    }
+    let purge = match parsed.one("purge") {
+        Ok(Some(raw)) => match query_bool(&raw, "purge") {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(err) => return error_response(err),
+        },
+        Ok(None) => false,
+        Err(err) => return error_response(err),
+    };
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if purge {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ConfirmBody {
+            confirm: String,
+        }
+        let body = match strict_json::<ConfirmBody>(&bytes, "the purge confirmation body") {
+            Ok(body) => body,
+            Err(mut err) => {
+                err.message = format!(
+                    "{} — ?purge=1 requires {{\"confirm\":\"purge {id}\"}} exactly",
+                    err.message
+                );
+                return error_response(err);
+            }
+        };
+        if !task::purge_confirmation_matches(&body.confirm, &id) {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "confirmation did not match — the body must be exactly \
+                     {{\"confirm\":\"purge {id}\"}}; purge aborted"
+                ),
+            ));
+        }
+    } else if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        // `yes_purge` carries the already-confirmed state; the read_line
+        // hook is never reached on this path (purge confirmed above or
+        // not requested).
+        task::delete_with(
+            resolved,
+            &id,
+            purge,
+            purge,
+            false,
+            &mut || Ok(String::new()),
+        )
+    })
+    .await
+}
+
+/// `POST /api/tasks/{id}/restore` — no body.
+async fn task_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        task::restore_with(resolved, &id)
+    })
+    .await
+}
+
+// --- content (desc / spec) ------------------------------------------------------------
+
+/// `GET /api/tasks/{id}/desc|spec` — `{target,hash,content}` (the `get`
+/// payload: stored canonical bytes inside `content`).
+async fn task_desc_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Desc,
+        ContentOp::Get,
+        None,
+    )
+    .await
+}
+
+async fn task_spec_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Spec,
+        ContentOp::Get,
+        None,
+    )
+    .await
+}
+
+/// `PUT /api/tasks/{id}/desc|spec {content}` — the set op. The empty
+/// guard stays on (the API has no `--allow-empty`; LOGGED).
+async fn task_desc_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Desc,
+        ContentOp::Set,
+        Some(request),
+    )
+    .await
+}
+
+async fn task_spec_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Spec,
+        ContentOp::Set,
+        Some(request),
+    )
+    .await
+}
+
+async fn task_desc_append(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Desc,
+        ContentOp::Append,
+        Some(request),
+    )
+    .await
+}
+
+async fn task_spec_append(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    content_run(
+        state,
+        headers,
+        id,
+        ContentTarget::Spec,
+        ContentOp::Append,
+        Some(request),
+    )
+    .await
+}
+
+/// The shared content handler: `request` present for set/append (the
+/// `{content}` wrapper), absent for get.
+async fn content_run(
+    state: AppState,
+    headers: HeaderMap,
+    id: String,
+    target: ContentTarget,
+    op: ContentOp,
+    request: Option<Request>,
+) -> Response {
+    let content = match request {
+        None => String::new(),
+        Some(request) => match read_body(request).await {
+            Ok(bytes) => match strict_json::<ContentBody>(&bytes, "the content body") {
+                Ok(body) => body.content,
+                Err(err) => return error_response(err),
+            },
+            Err(err) => return error_response(err),
+        },
+    };
+    respond_with(&state, &headers, move |resolved| {
+        task::content_with(resolved, &id, target, op, content.as_bytes(), false)
+    })
+    .await
+}
+
+/// `PUT`/`POST append` body: `{content}` (markdown as one JSON string).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentBody {
+    content: String,
+}
+
+// --- comments -----------------------------------------------------------------------
+
+/// `GET /api/tasks/{id}/comments?status=&target=` — the `comment list`
+/// filter surface (`all` omitted: removed comments stay hidden, like the
+/// CLI default — logged).
+async fn comments_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["status", "target"]) {
+        return error_response(err);
+    }
+    let (status, target) = match (parsed.one("status"), parsed.one("target")) {
+        (Ok(status), Ok(target)) => (status, target),
+        (Err(err), _) | (_, Err(err)) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        comments::list_with(resolved, &id, target.as_deref(), status.as_deref(), false)
+    })
+    .await
+}
+
+/// `POST /api/tasks/{id}/comments {target,from,to,text[,src_text]}` —
+/// anchors validated against the current document inside the core
+/// (shared messages); `src_text` mismatch is extraction-wins, like the
+/// CLI hint.
+async fn comment_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<CommentAddBody>(&bytes, "the comment body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        comments::add_with(
+            resolved,
+            &id,
+            &body.target,
+            &body.from,
+            &body.to,
+            body.src_text.as_deref(),
+            &body.text,
+        )
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentAddBody {
+    target: String,
+    from: String,
+    to: String,
+    text: String,
+    src_text: Option<String>,
+}
+
+/// `PATCH /api/tasks/{id}/comments/{cid}` — `{text}` (edit) XOR
+/// `{status:"open"|"closed"}` (reopen/close); exactly one, or 422.
+async fn comment_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, cid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<CommentPatchBody>(&bytes, "the comment patch body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    match (body.text, body.status) {
+        (Some(text), None) => {
+            respond_with(&state, &headers, move |resolved| {
+                comments::edit_with(resolved, &id, &cid, &text)
+            })
+            .await
+        }
+        (None, Some(status)) => {
+            let reopen = match status.as_str() {
+                "open" => true,
+                "closed" => false,
+                other => {
+                    return error_response(
+                        TicketError::new(
+                            ErrorKind::Invalid,
+                            format!(
+                                "invalid status {other:?}: must be one of open|closed (status is \
+                             the comment's open/closed toggle)"
+                            ),
+                        )
+                        .with_details(json!({ "status": other, "valid": ["open", "closed"] })),
+                    )
+                }
+            };
+            respond_with(&state, &headers, move |resolved| {
+                comments::set_status_with(resolved, &id, &cid, reopen)
+            })
+            .await
+        }
+        _ => error_response(TicketError::new(
+            ErrorKind::Invalid,
+            "provide exactly one of {text,status} — {text} edits the comment, \
+             {status:\"open\"|\"closed\"} reopens or closes it",
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentPatchBody {
+    text: Option<String>,
+    status: Option<String>,
+}
+
+/// `DELETE /api/tasks/{id}/comments/{cid}` — soft, no body.
+async fn comment_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, cid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        comments::remove_with(resolved, &id, &cid)
+    })
+    .await
+}
+
+// --- questions ----------------------------------------------------------------------
+
+/// `GET /api/tasks/{id}/questions?status=open|answered|resolved` (open is
+/// the default, like the CLI).
+async fn questions_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["status"]) {
+        return error_response(err);
+    }
+    let status = match parsed.one("status") {
+        Ok(status) => status,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        questions::list_with(resolved, &id, status.as_deref())
+    })
+    .await
+}
+
+/// `POST /api/tasks/{id}/questions` — one object
+/// `{question,suggestions?:[{text}]}` or an array of them (batch). The
+/// body is re-serialized as the CLI's JSONL and fed to the SAME batch
+/// parser, so validation and error strings (`line N: …`) are identical.
+async fn question_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let jsonl = match question_jsonl(&bytes) {
+        Ok(jsonl) => jsonl,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        questions::add_with(resolved, &id, &jsonl)
+    })
+    .await
+}
+
+/// Object-or-array body → the JSONL batch the core parses.
+fn question_jsonl(bytes: &[u8]) -> Result<String, TicketError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("the question body is not valid JSON: {err}"),
+        )
+    })?;
+    match value {
+        Value::Array(items) => Ok(items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")),
+        Value::Object(_) => Ok(value.to_string()),
+        _ => Err(TicketError::new(
+            ErrorKind::Invalid,
+            "the question body must be a JSON object (one question) or an array of them — \
+             each {question,suggestions?}",
+        )),
+    }
+}
+
+/// `POST …/questions/{qid}/approve {suggestion}` — 1-based, like the CLI
+/// flag (LOGGED).
+async fn question_approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<ApproveBody>(&bytes, "the approve body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let suggestion = body.suggestion;
+    respond_with(&state, &headers, move |resolved| {
+        questions::approve_with(resolved, &id, &qid, suggestion)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveBody {
+    suggestion: usize,
+}
+
+/// `POST …/questions/{qid}/answer {text}`.
+async fn question_answer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<AnswerBody>(&bytes, "the answer body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        questions::answer_with(resolved, &id, &qid, &body.text)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerBody {
+    text: String,
+}
+
+/// `POST …/questions/{qid}/resolve` — no body.
+async fn question_resolve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        questions::resolve_with(resolved, &id, &qid)
+    })
+    .await
+}
+
+// --- links --------------------------------------------------------------------------
+
+/// `POST /api/tasks/{id}/links {kind,other}` — `link add` (shared
+/// invalid-kind error, shared cycle warning semantics).
+async fn link_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    link_run(state, headers, id, request, LinkAction::Add).await
+}
+
+/// `DELETE /api/tasks/{id}/links {kind,other}` — `link remove`.
+async fn link_remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    link_run(state, headers, id, request, LinkAction::Remove).await
+}
+
+async fn link_run(
+    state: AppState,
+    headers: HeaderMap,
+    id: String,
+    request: Request,
+    action: LinkAction,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<LinkBody>(&bytes, "the link body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let kind = match LinkKind::parse(&body.kind) {
+        Some(kind) => kind,
+        None => return error_response(invalid_link_kind(&body.kind)),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        task::link_with(resolved, &id, action, kind, &body.other)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkBody {
+    kind: String,
+    other: String,
+}
+
+// --- themes -------------------------------------------------------------------------
+
+/// `GET /api/themes` — the registry table rows.
+async fn themes_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond_with(&state, &headers, |resolved| theme::list_with(resolved)).await
+}
+
+/// `POST /api/themes {name,slug?,description?,color?}` — the `theme add`
+/// surface (empty strings mean "not set", like the flags).
+async fn theme_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<ThemeAddBody>(&bytes, "the theme body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let input = NewTheme {
+        name: body.name,
+        slug: body.slug,
+        description: optional_text(body.description),
+        color: optional_text(body.color),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        theme::add_with(resolved, input)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeAddBody {
+    name: String,
+    slug: Option<String>,
+    description: Option<String>,
+    color: Option<String>,
+}
+
+/// `PATCH /api/themes/{slug} {name?,description?,color?}` — `theme
+/// rename`'s clearable fields: JSON `null` or `""` clears, a string
+/// sets, an absent key keeps (the CLI's `--description ""` rule).
+async fn theme_rename(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = match strict_json::<ThemePatchBody>(&bytes, "the theme patch body") {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let name = match body.name {
+        None => None,
+        Some(name) if name.trim().is_empty() => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                "name cannot be empty — a theme always carries a display name",
+            ))
+        }
+        Some(name) => Some(name),
+    };
+    let patch = ThemePatch {
+        name,
+        description: clearable_text(body.description),
+        color: clearable_text(body.color),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        theme::rename_with(resolved, &slug, patch)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemePatchBody {
+    name: Option<String>,
+    description: Option<Value>,
+    color: Option<Value>,
+}
+
+/// `DELETE /api/themes/{slug}` — the delete guard (referrer count) lives
+/// in the store core, shared.
+async fn theme_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        theme::delete_with(resolved, &slug)
+    })
+    .await
+}
+
+/// Flag normalization shared with `theme add`'s CLI wrapper: an empty
+/// string means "not set".
+fn optional_text(value: Option<String>) -> Option<String> {
+    match value.as_deref() {
+        None | Some("") => None,
+        Some(text) => Some(text.to_string()),
+    }
+}
+
+/// The rename rule: `null`/`""` clears (`Some(None)`), a string sets.
+fn clearable_text(value: Option<Value>) -> Option<Option<String>> {
+    match value {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if text.is_empty() => Some(None),
+        Some(Value::String(text)) => Some(Some(text)),
+        Some(other) => Some(Some(other.to_string())),
+    }
+}
+
+// --- search -------------------------------------------------------------------------
+
+/// `GET /api/search?q=&scope=&limit=` — the search core (translation,
+/// grouping, term cap) with an explicit limit (0 = unlimited; default
+/// the CLI's fixed 10). Term-cap and scope errors are the shared ones.
+async fn search(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["q", "scope", "limit"]) {
+        return error_response(err);
+    }
+    let query = match parsed.one("q") {
+        Ok(Some(query)) => query,
+        Ok(None) => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                "missing required query parameter: q (the FTS5 expression)",
+            ))
+        }
+        Err(err) => return error_response(err),
+    };
+    let scope = match parsed.one("scope") {
+        Ok(Some(raw)) => match SearchScope::parse(&raw) {
+            Ok(scope) => scope,
+            Err(err) => return error_response(err),
+        },
+        Ok(None) => SearchScope::All,
+        Err(err) => return error_response(err),
+    };
+    let limit = match parsed
+        .one("limit")
+        .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
+    {
+        Ok(limit) => limit.unwrap_or(SEARCH_DEFAULT_LIMIT),
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        crate::search::search_with_limited(resolved, &query, scope, limit)
+    })
+    .await
+}
+
+// --- sync ---------------------------------------------------------------------------
+
+/// `GET /api/sync?all=` — the READ-ONLY audit ([`sync::audit_with`]):
+/// classification, conflict records with the byte-pinned resolve
+/// commands, counts — a GET never imports, adopts, repairs, reindexes or
+/// resolves. Remaining conflicts/missing/extra surface as 409 (`ok:true`
+/// data envelope).
+async fn sync_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["all"]) {
+        return error_response(err);
+    }
+    let all = match parsed
+        .one("all")
+        .and_then(|value| value.map(|raw| query_bool(&raw, "all")).transpose())
+    {
+        Ok(all) => all.unwrap_or(false),
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        sync::audit_with(resolved, all)
+    })
+    .await
+}
+
+/// `POST /api/sync` — the mutating half (LOGGED shape):
+/// `{keep_file?: <spec>|[<specs>], keep_db?: <spec>|[<specs>], repair?,
+/// reindex?, all?}`; an empty body is the plain auto-import/adopt pass.
+/// Spec forms are TCK-0018's (exact path, `<ID>:<basename>`, `<ID>:*`).
+/// Runs execute as sequential `ticket sync` invocations, pairing
+/// keep_file/keep_db index-wise (each run applies at most one of each —
+/// the CLI's one-flag-per-run semantics, including the same-path
+/// overlap refusal); the LAST report answers. Resolution-path errors
+/// (unknown spec → NotFound, both-flags-same-path → Invalid) keep the
+/// CLI messages.
+async fn sync_run(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let body = if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
+        SyncBody::default()
+    } else {
+        match strict_json::<SyncBody>(&bytes, "the sync body") {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    };
+    let keep_file = body.keep_file.map(Specs::into_vec).unwrap_or_default();
+    let keep_db = body.keep_db.map(Specs::into_vec).unwrap_or_default();
+    let (repair, reindex, all) = (
+        body.repair.unwrap_or(false),
+        body.reindex.unwrap_or(false),
+        body.all.unwrap_or(false),
+    );
+    respond_with(&state, &headers, move |resolved| {
+        let mut runs: Vec<(Option<String>, Option<String>)> = Vec::new();
+        for index in 0..keep_file.len().max(keep_db.len()) {
+            runs.push((keep_file.get(index).cloned(), keep_db.get(index).cloned()));
+        }
+        if runs.is_empty() {
+            runs.push((None, None));
+        }
+        let mut last: Option<Output> = None;
+        for (keep_file, keep_db) in runs {
+            last = Some(sync::sync_full(
+                resolved,
+                keep_file.as_deref(),
+                keep_db.as_deref(),
+                all,
+                repair,
+                reindex,
+                /* interactive: never — the API has no TTY picker */
+                false,
+            )?);
+        }
+        Ok(last.expect("at least one run is always scheduled"))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SyncBody {
+    keep_file: Option<Specs>,
+    keep_db: Option<Specs>,
+    repair: Option<bool>,
+    reindex: Option<bool>,
+    all: Option<bool>,
+}
+
+/// One spec or a list of them (both spellings accepted).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Specs {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Specs {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Specs::One(spec) => vec![spec],
+            Specs::Many(specs) => specs,
+        }
+    }
+}
+
+// --- routing misses -----------------------------------------------------------------
+
+/// The client-facing path for a routing error (the nested `/api` prefix
+/// is re-attached — `nest` rewrites the request `Uri`).
+fn full_api_path(nested_path: &str) -> String {
+    if nested_path == "/" {
+        API_MOUNT.to_string()
+    } else {
+        format!("{API_MOUNT}{nested_path}")
+    }
+}
+
+/// Unknown `/api` path → envelope 404 (SPA never sees raw axum errors).
+/// Honors `$TICKET_SERVE_SLOW_MS` like the TCK-0019 stub did (the drain
+/// test hook survives on whatever route is asked for).
+async fn route_not_found(State(state): State<AppState>, request: Request) -> Response {
     if let Some(delay) = state.stub_delay {
         tokio::time::sleep(delay).await;
     }
     let method = request.method().clone();
-    let nested_path = request.uri().path().to_string();
-    let full_path = if nested_path == "/" {
-        API_MOUNT.to_string()
-    } else {
-        format!("{API_MOUNT}{nested_path}")
-    };
-    let err = TicketError::new(
-        ErrorKind::NotImplemented,
-        format!("not-implemented: this API route lands in TCK-0020 ({method} {full_path})"),
+    let path = full_api_path(request.uri().path());
+    raw_error_response(
+        StatusCode::NOT_FOUND,
+        "not-found",
+        format!("no such API route: {method} {path}"),
+        json!({ "method": method.as_str(), "path": path }),
     )
-    .with_details(json!({
-        "ticket": "TCK-0020",
-        "method": method.as_str(),
-        "path": full_path,
-    }));
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        [(header::CONTENT_TYPE, "application/json")],
-        envelope::error_json(&err),
-    )
-        .into_response()
 }
 
-/// Lock the shared store, surviving a poisoned lock (the repo-wide
-/// `unwrap_or_else(|p| p.into_inner())` pattern — one panicked handler must
-/// not wedge the whole server).
-pub(super) fn lock_store(state: &AppState) -> std::sync::MutexGuard<'_, crate::store::Store> {
-    state
-        .store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// 500 + house error envelope (internal handler failure path).
-pub(super) fn server_error(err: TicketError) -> Response {
-    tracing::error!("api handler error: {err}");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        [(header::CONTENT_TYPE, "application/json")],
-        envelope::error_json(&err),
+/// Known `/api` path, unsupported method → envelope 405 (axum's
+/// `method_not_allowed_fallback`; the allowed-method set is not exposed
+/// to the handler, so no `Allow` header — logged).
+async fn method_not_allowed(State(state): State<AppState>, request: Request) -> Response {
+    if let Some(delay) = state.stub_delay {
+        tokio::time::sleep(delay).await;
+    }
+    let method = request.method().clone();
+    let path = full_api_path(request.uri().path());
+    raw_error_response(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method-not-allowed",
+        format!("method not allowed: {method} {path}"),
+        json!({ "method": method.as_str(), "path": path }),
     )
-        .into_response()
 }
 
 /// Read `$TICKET_SERVE_SLOW_MS` (the stub delay hook — see
-/// [`not_implemented`]). `None` when unset or not a number.
-pub(super) fn stub_delay_from_env() -> Option<Duration> {
+/// [`route_not_found`]). `None` when unset or not a number.
+pub(super) fn stub_delay_from_env() -> Option<std::time::Duration> {
     let raw = std::env::var("TICKET_SERVE_SLOW_MS").ok()?;
     let ms: u64 = raw.trim().parse().ok()?;
-    Some(Duration::from_millis(ms))
+    Some(std::time::Duration::from_millis(ms))
 }
 
 #[cfg(test)]
@@ -156,14 +1648,69 @@ mod tests {
     }
 
     #[test]
-    fn stub_error_names_ticket_and_route() {
-        let err = TicketError::new(
-            ErrorKind::NotImplemented,
-            "not-implemented: this API route lands in TCK-0020 (GET /api/tickets)".to_string(),
-        )
-        .with_details(json!({"ticket": "TCK-0020"}));
-        let body = envelope::error_json(&err);
-        assert!(body.contains(r#""code":"not-implemented""#));
-        assert!(body.contains("TCK-0020"));
+    fn percent_decoding_and_query_parsing() {
+        let uri: Uri = "/search?q=hello%20world+again&scope=desc"
+            .parse()
+            .expect("uri");
+        let query = parse_query(&uri).expect("query");
+        assert_eq!(query.one("q").expect("q"), Some("hello world again".into()));
+        assert_eq!(query.one("scope").expect("scope"), Some("desc".into()));
+        // Repeated single-value key refused; repeatable key collects.
+        let uri: Uri = "/tasks?status=todo&status=open".parse().expect("uri");
+        let query = parse_query(&uri).expect("query");
+        assert_eq!(query.many("status").len(), 2);
+        let uri: Uri = "/tasks?limit=1&limit=2".parse().expect("uri");
+        let query = parse_query(&uri).expect("query");
+        assert!(query.one("limit").is_err());
+        // Unknown keys are rejected by the known() check.
+        let uri: Uri = "/search?q=x&bogus=1".parse().expect("uri");
+        let query = parse_query(&uri).expect("query");
+        assert!(query.known(&["q", "scope", "limit"]).is_err());
+        // Malformed escape.
+        let uri: Uri = "/search?q=%zz".parse().expect("uri");
+        assert!(parse_query(&uri).is_err());
+    }
+
+    #[test]
+    fn question_jsonl_object_and_array() {
+        let object = question_jsonl(br#"{"question":"ship?","suggestions":[{"text":"yes"}]}"#)
+            .expect("object");
+        assert_eq!(
+            object,
+            r#"{"question":"ship?","suggestions":[{"text":"yes"}]}"#
+        );
+        let array = question_jsonl(br#"[{"question":"a"},{"question":"b"}]"#).expect("array");
+        assert_eq!(array.lines().count(), 2);
+        assert!(question_jsonl(br#""nope""#).is_err());
+    }
+
+    #[test]
+    fn new_ticket_body_validation_uses_the_shared_patch_messages() {
+        // Unknown field → the CLI's own parse_patch message.
+        let err = parse_new_ticket(r#"{"title":"t","bogus":1}"#).expect_err("unknown field");
+        assert!(
+            err.message.contains("unknown field(s): bogus"),
+            "{}",
+            err.message
+        );
+        // Bad status → the shared invalid-status wording.
+        let err = parse_new_ticket(r#"{"title":"t","status":"nope"}"#).expect_err("bad status");
+        assert!(err.message.contains("invalid status"), "{}", err.message);
+        // Title required.
+        let err = parse_new_ticket(r#"{"status":"todo"}"#).expect_err("no title");
+        assert!(err.message.contains("title is required"));
+        // Negative release refused before the u32 cast.
+        let err = parse_new_ticket(r#"{"title":"t","release":-1}"#).expect_err("bad release");
+        assert!(err
+            .message
+            .contains("release must be a non-negative integer"));
+    }
+
+    #[test]
+    fn theme_clearable_text_rules() {
+        assert_eq!(clearable_text(None), None);
+        assert_eq!(clearable_text(Some(Value::Null)), Some(None));
+        assert_eq!(clearable_text(Some(json!(""))), Some(None));
+        assert_eq!(clearable_text(Some(json!("New"))), Some(Some("New".into())));
     }
 }

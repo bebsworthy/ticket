@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0020 — JSON API.** The REST surface mirroring the CLI 1:1: projects,
+  tasks CRUD + content, comments, questions (lifecycle), links, themes,
+  search, and sync — every handler calls the same command cores the CLI
+  dispatch runs (per-project cached `ResolvedProject` on `spawn_blocking`),
+  so mirror sync, FTS, re-anchoring, and the drift guard are identical by
+  construction; a twin-DB parity harness (CLI vs API on identical temp
+  projects) pins equal dumps, byte-equal mirror trees, and byte-equal
+  errors. House envelope everywhere with HTTP mapping (404/409/422/501/500);
+  needs-attention surfaces as 409 `ok:true` carrying TCK-0018's byte-pinned
+  resolve commands. `GET /api/sync` is provably pure (never imports);
+  `POST /api/sync` runs the import/adopt/resolve passes with all path
+  forms. `X-Ticket-Project` header reaches other registry projects;
+  strict bodies and query strings; purge requires a typed confirmation
+  body. 608 tests total.
 - **TCK-0019 — `serve` command and embedded assets.** `ticket serve
   [--port N] [--no-open]`: axum 0.8 server binding 127.0.0.1 only, hosting
   the `/api/*` surface (health live; other routes 501 until TCK-0020) and

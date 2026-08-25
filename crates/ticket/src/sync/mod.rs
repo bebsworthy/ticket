@@ -50,7 +50,10 @@ use serde_json::{json, Value};
 use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
-use crate::mirror::import::{AdoptionNote, ConflictRecord, ImportNote};
+use crate::hashes::file_hash;
+use crate::mirror::import::{
+    decide_drifted_file, AdoptionNote, ConflictRecord, DriftDecision, ImportNote,
+};
 use crate::mirror::{self, classify_mirror_file, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
 use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
@@ -147,6 +150,87 @@ pub fn sync_with(
     reindex: bool,
 ) -> Result<Output, TicketError> {
     sync_full(resolved, None, None, all, repair, reindex, false)
+}
+
+/// The READ-ONLY audit core (TCK-0020 `GET /api/sync`): classify the
+/// world exactly like [`sync_full`] would, but never import, adopt,
+/// repair, reindex or resolve anything — a GET has no side effects. A
+/// present drifted `ticket.md`/`spec.md` runs the SAME import decision
+/// the mutating pass would (through the shared read-only
+/// [`mirror::import::decide_drifted_file`]): a would-be conflict reports
+/// the exact record `ticket sync` reports on the same world, and a
+/// would-be import surfaces as a conflict record pointing at the POST
+/// surface (or `ticket sync`) instead of importing.
+pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, TicketError> {
+    let audit = run_audit(resolved, all)?;
+    let mut conflicts: Vec<ConflictRecord> = Vec::new();
+    for entry in &audit.tickets {
+        let mirror = locate_ticket(resolved, &entry.ticket.id)?;
+        let Some(dir) = &mirror.rel_dir else {
+            continue; // whole directory gone: audit/repair territory
+        };
+        // The static set first — `questions.md` edits and
+        // deleted-with-recorded-hash files, the same records the mutating
+        // pass's walk reports (a present drifted ticket.md/spec.md never
+        // comes out of it; the decision below owns those).
+        conflicts.extend(mirror::import::static_conflicts(
+            resolved,
+            &mirror,
+            &entry.ticket,
+        )?);
+        for name in ["ticket.md", "spec.md"] {
+            if classify_mirror_file(resolved, &mirror, name)? != FileAudit::Drifted {
+                continue;
+            }
+            let rel_path = format!("{dir}/{name}");
+            let abs = resolved.root.join(&rel_path);
+            if !abs.exists() {
+                continue; // deleted with its hash recorded — static above
+            }
+            let bytes = std::fs::read(&abs).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read the mirror file {rel_path}: {err}"),
+                )
+            })?;
+            // base_revision is the ticket's CURRENT revision: the audit is
+            // a single-shot pass, so nothing can have moved since its start.
+            match decide_drifted_file(
+                &entry.ticket,
+                &mirror.states,
+                dir,
+                name,
+                &bytes,
+                &entry.ticket.revision,
+            )? {
+                DriftDecision::Conflict(record) => conflicts.push(record),
+                DriftDecision::ImportTicketMd(_) | DriftDecision::ImportSpecMd(_) => {
+                    conflicts.push(ConflictRecord {
+                        path: rel_path,
+                        file_hash: file_hash(&bytes),
+                        db_rev: entry.ticket.revision.clone(),
+                        reason: "hand edit not imported yet — a mutating pass (ticket sync, or \
+                                 POST /api/sync) imports it"
+                            .to_string(),
+                    });
+                }
+            }
+        }
+    }
+    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    build_report(
+        resolved,
+        &audit,
+        conflicts,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+    )
 }
 
 /// The full `ticket sync` engine (see the module docs for the phase
@@ -259,6 +343,39 @@ pub fn sync_full(
         }
     }
 
+    build_report(
+        resolved,
+        &audit,
+        conflicts,
+        &imported,
+        &adopted,
+        &kept_db,
+        &kept_file_paths,
+        &repaired,
+        repair,
+        reindexed,
+        resolved_any,
+    )
+}
+
+/// Build the one report shape shared by [`sync_full`] and [`audit_with`]
+/// (TCK-0020): the same markdown block, the same JSON payload, the same
+/// needs-attention rule — inputs a run did not exercise arrive empty, so
+/// their sections simply do not appear.
+#[allow(clippy::too_many_arguments)]
+fn build_report(
+    resolved: &ResolvedProject,
+    audit: &Audit,
+    mut conflicts: Vec<ConflictRecord>,
+    imported: &[ImportNote],
+    adopted: &[AdoptionNote],
+    kept_db: &[KeptDbNote],
+    kept_file_paths: &[String],
+    repaired: &[String],
+    repair: bool,
+    reindexed: Option<usize>,
+    resolved_any: bool,
+) -> Result<Output, TicketError> {
     let (conflict_count, missing, extra, clean) = audit.counts();
 
     // Every drifted file of an in-scope ticket must carry a conflict

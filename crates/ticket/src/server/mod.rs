@@ -25,6 +25,7 @@
 mod api;
 mod assets;
 
+use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -39,8 +40,7 @@ use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::project::registry::Registry;
-use crate::project::resolution;
-use crate::store::Store;
+use crate::project::resolution::{self, ResolvedProject};
 
 pub use assets::{cache_control_for, Asset, Assets};
 
@@ -50,35 +50,109 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Shared server state (spec: `AppState { store: Arc<Mutex<Store>>, … }`).
 ///
-/// ## CLI/server parity contract (GATE-2, binding on TCK-0020)
+/// ## CLI/server parity contract (GATE-2, binding since TCK-0019)
 ///
-/// [`Self::store`] is THE one SQLite connection (SPEC §7/§10) — WAL plus
-/// the busy timeout lets CLI processes coexist with it. Every future API
-/// mutation must flow through the same command cores the CLI dispatch
-/// uses (`task::new_with`, `questions::answer_with`, …) so mirror
-/// regeneration, FTS maintenance and re-anchoring come free — raw store
-/// calls bypass those hooks and drift (CONVENTIONS, M2 findings; see the
-/// parity note in [`api`]). Those cores take `&mut ResolvedProject`, which
-/// owns its `Store`; the identity fields ([`Self::shortcode`],
-/// [`Self::root`], [`Self::task_dir`]) are carried here precisely so
-/// TCK-0020 can present that handle around the locked shared connection
-/// (widening the core signatures is theirs to decide — bypassing them is
-/// not).
+/// Each project is served through exactly ONE SQLite connection (SPEC
+/// §7/§10) — WAL plus the busy timeout lets CLI processes coexist with
+/// it. TCK-0020 lands the bridge as **the handle itself**: every project
+/// lives here as a shared [`ResolvedProject`] (`Arc<Mutex<…>>`), the very
+/// type the command cores (`task::new_with`, `questions::answer_with`,
+/// `sync::sync_full`, …) consume. API handlers lock it and call THOSE
+/// cores, so mirror regeneration, FTS maintenance, re-anchoring and the
+/// import-first drift guard are identical by construction — the same
+/// functions the CLI dispatch runs, not a parallel implementation (raw
+/// store calls bypass those hooks and drift; CONVENTIONS, M2 findings).
+///
+/// ## Multi-project (TCK-0020 spec "Project selection")
+///
+/// The server boots on the CWD-resolved primary (inserted into the cache
+/// at startup); other registry projects are opened on demand through the
+/// `X-Ticket-Project: CODE` header ([`AppState::project`]) using the
+/// normal resolution rules (`resolution::resolve_with` — registry entry
+/// must be backed by a matching config) and cached per shortcode.
+/// Cross-project writes are allowed (single human, local). Opening a
+/// project reads the registry the way every reader does (lock-free;
+/// only registry writers flock).
 #[derive(Debug, Clone)]
 pub struct AppState {
-    /// The one shared SQLite connection (see the parity contract above).
-    pub store: Arc<Mutex<Store>>,
-    /// Served project's shortcode (from its `config.toml`).
-    pub shortcode: String,
-    /// Served project's absolute root.
-    pub root: PathBuf,
-    /// Served project's absolute task directory.
-    pub task_dir: PathBuf,
+    /// Per-shortcode cache of open projects, each with its one connection.
+    projects: Arc<Mutex<HashMap<String, Arc<Mutex<ResolvedProject>>>>>,
+    /// The primary project's shortcode (CWD-resolved at boot).
+    primary: String,
+    /// The boot working directory — the resolution start point when a
+    /// request selects another project by code (the code path ignores it,
+    /// but it keeps [`AppState`] self-contained for tests).
+    boot_cwd: PathBuf,
     /// SPA asset source (embedded folder or `$TICKET_SPA_DIR`).
     pub assets: Assets,
     /// `$TICKET_SERVE_SLOW_MS` graceful-drain test hook (see
     /// [`api`]); `None` in normal runs.
     pub(crate) stub_delay: Option<Duration>,
+}
+
+impl AppState {
+    /// Build the state around the boot-resolved primary project.
+    pub(crate) fn new(
+        primary: ResolvedProject,
+        boot_cwd: PathBuf,
+        assets: Assets,
+        stub_delay: Option<Duration>,
+    ) -> Self {
+        let code = primary.shortcode.clone();
+        let mut cache = HashMap::new();
+        cache.insert(code.clone(), Arc::new(Mutex::new(primary)));
+        Self {
+            projects: Arc::new(Mutex::new(cache)),
+            primary: code,
+            boot_cwd,
+            assets,
+            stub_delay,
+        }
+    }
+
+    /// The project a request addresses: `code` (from `X-Ticket-Project`)
+    /// or the primary when absent/empty. Unknown codes surface
+    /// resolution's own NotFound (the shared message listing registered
+    /// projects). The store handle is cached per shortcode after the
+    /// first open; a poisoned lock recovers the same way every shared
+    /// lock in this codebase does.
+    pub(crate) fn project(
+        &self,
+        code: Option<&str>,
+    ) -> Result<Arc<Mutex<ResolvedProject>>, TicketError> {
+        let code = match code.filter(|value| !value.is_empty()) {
+            Some(code) => code,
+            None => {
+                // Fast path: the primary is always in the cache.
+                let cache = self
+                    .projects
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                return Ok(Arc::clone(&cache[&self.primary]));
+            }
+        };
+        let cached = {
+            let cache = self
+                .projects
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.get(code).cloned()
+        };
+        if let Some(hit) = cached {
+            return Ok(hit);
+        }
+        // Open through the normal resolution rules: registry lookup +
+        // config backing + Store::open (WAL, busy timeout, migrations).
+        let registry = Registry::load_default()?;
+        let resolved = resolution::resolve_with(Some(code), &self.boot_cwd, &registry)?;
+        let shared = Arc::new(Mutex::new(resolved));
+        let mut cache = self
+            .projects
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // First writer wins; later ones drop their duplicate connection.
+        Ok(Arc::clone(cache.entry(code.to_string()).or_insert(shared)))
+    }
 }
 
 /// Assemble the application router (spec "Process shape").
@@ -155,6 +229,17 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     })?;
     let url = format!("http://{addr}");
 
+    // TCK-0019 LOW early-signal race, hardened here (LOGGED): installing
+    // the shutdown handlers BEFORE the startup log means a signal arriving
+    // during startup is captured (clean drain + exit 0) instead of hitting
+    // the process default disposition. `tokio::signal::unix::Signal`
+    // registers its OS handler at construction; the waiter futures below
+    // own the registered sources. Two independent installs — axum's
+    // stopper and the drain watchdog each get one; tokio broadcasts every
+    // delivered signal to all registered handles.
+    let stopper = shutdown_signal();
+    let watchdog = shutdown_signal();
+
     // Startup log (stderr — stdout stays clean for the `--json` envelope;
     // logged in the TCK-0019 journal). Line 2 lists the OTHER known
     // projects: the SPA switcher needs them (TCK-0020 exposes them via
@@ -166,14 +251,13 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         registry_summary(&resolved.shortcode)
     ));
 
-    let state = AppState {
-        store: Arc::new(Mutex::new(resolved.store)),
-        shortcode: resolved.shortcode,
-        root: resolved.root,
-        task_dir: resolved.task_dir,
-        assets: Assets::from_env(),
-        stub_delay: api::stub_delay_from_env(),
-    };
+    let boot_cwd = std::env::current_dir().unwrap_or_else(|_| resolved.root.clone());
+    let state = AppState::new(
+        resolved,
+        boot_cwd,
+        Assets::from_env(),
+        api::stub_delay_from_env(),
+    );
     let app = router(state);
 
     if !no_open {
@@ -184,13 +268,9 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     // resolves, axum stops accepting and drains in-flight requests; the
     // 2 s hard deadline bounds ONLY that drain, counted from signal
     // arrival — never uptime (V1, Run 3: a deadline started at server
-    // start silently killed every idle serve after 2 s). The two
-    // `shutdown_signal()` calls register two listeners; tokio broadcasts
-    // each delivered signal to all registered listeners, so axum's
-    // stopper and the steady-state watchdog inside
-    // [`serve_with_drain_deadline`] observe the same event.
-    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    match serve_with_drain_deadline(server, shutdown_signal(), SHUTDOWN_DEADLINE).await {
+    // start silently killed every idle serve after 2 s).
+    let server = axum::serve(listener, app).with_graceful_shutdown(stopper);
+    match serve_with_drain_deadline(server, watchdog, SHUTDOWN_DEADLINE).await {
         Ok(ShutdownOutcome::Completed) => {}
         Ok(ShutdownOutcome::DeadlineExceeded) => {
             warnln("graceful shutdown exceeded the 2s deadline — forcing exit");
@@ -312,25 +392,41 @@ fn registry_summary_with(current_shortcode: &str, registry: &Registry) -> String
     }
 }
 
-/// Resolve the first shutdown signal: ctrl_c, or SIGTERM on unix (spec
-/// "Lifecycle"). Non-unix builds wait on ctrl_c alone.
-async fn shutdown_signal() {
+/// The shutdown waiter: ctrl_c, or SIGTERM on unix (spec "Lifecycle").
+///
+/// **Handlers are installed eagerly** (TCK-0020 hardening of the
+/// TCK-0019 LOW early-signal race, LOGGED): on unix, `Signal::new`
+/// registers the OS handler the moment it is constructed — so the two
+/// calls in [`serve`] happen BEFORE the startup log, and a signal
+/// arriving mid-startup is captured (drain + clean exit 0) rather than
+/// killing the process via the default disposition. Registration failure
+/// degrades to a never-firing waiter (the TCK-0019 stance), never kills
+/// serve. Non-unix builds register lazily inside the future (no eager
+/// `Signal` API there; the race is accepted and documented on that
+/// platform).
+fn shutdown_signal() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
     #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        // ctrl_c() is SIGINT under the hood; both kinds are registered
+        // here, eagerly and independently.
+        match (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) {
+            (Ok(mut interrupt), Ok(mut terminate)) => Box::pin(async move {
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = terminate.recv() => {}
+                }
+            }),
+            _ => Box::pin(std::future::pending()),
         }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate => {}
     }
+    #[cfg(not(unix))]
+    Box::pin(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }
 
 /// The pure half of the browser-opener choice (unit-tested):

@@ -148,11 +148,25 @@ struct TicketResult {
     hits: Vec<FtsHit>,
 }
 
-/// The search core (everything injected; the form tests drive).
+/// The search core (everything injected; the form tests drive) at the CLI's
+/// fixed default limit.
 pub fn search_with(
     resolved: &ResolvedProject,
     query: &str,
     scope: SearchScope,
+) -> Result<Output, TicketError> {
+    search_with_limited(resolved, query, scope, SEARCH_DEFAULT_LIMIT)
+}
+
+/// [`search_with`] with an explicit results cap (TCK-0020 API surface:
+/// `GET /api/search?limit=`). `0` means unlimited — the same convention
+/// `list --limit` uses. The CLI path always passes
+/// [`SEARCH_DEFAULT_LIMIT`], so its behavior is unchanged.
+pub fn search_with_limited(
+    resolved: &ResolvedProject,
+    query: &str,
+    scope: SearchScope,
+    limit: usize,
 ) -> Result<Output, TicketError> {
     if query.trim().is_empty() {
         return Err(TicketError::new(
@@ -220,7 +234,7 @@ pub fn search_with(
         }
     }
     let total = grouped.len();
-    let shown: Vec<&mut TicketResult> = grouped.iter_mut().take(SEARCH_DEFAULT_LIMIT).collect();
+    let shown: Vec<&mut TicketResult> = grouped.iter_mut().take(limit).collect();
     let mut rows: Vec<render::SearchRow> = Vec::with_capacity(shown.len());
     for result in &shown {
         let title = resolved
@@ -249,7 +263,7 @@ pub fn search_with(
         })
         .collect();
     Ok(Output::new(
-        render::search_output(query, total, SEARCH_DEFAULT_LIMIT, &rows),
+        render::search_output(query, total, limit, &rows),
         Value::Array(data),
     ))
 }
