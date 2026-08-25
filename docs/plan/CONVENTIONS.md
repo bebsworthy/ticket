@@ -110,3 +110,23 @@ here (through the journal + reviewer curation), never in someone's memory.**
   clean check is content-based against the recorded hash), or wait for
   TCK-0018's `--keep-db`. Briefs for TCK-0017/0018 should treat
   "deleted-with-recorded-hash" as a first-class conflict case.
+  *(GATE-2: verified resolved — it is a conflict; `--keep-db` regenerates,
+  `--keep-file` refuses with a pointer.)*
+
+(from M2 + GATE-2, verified on this machine)
+
+- **Both-sides conflicts cannot be produced by sequential CLI use** — every
+  mutating command imports drifted files FIRST, then writes (TCK-0017), so a
+  clean hand edit always converges. A real both-sides conflict needs a DB
+  write outside the import pass: a crash window (DB committed, file write
+  lost — the TCK-0018 poison-hook shape) or a foreign tool touching the DB
+  (tests use a direct `sqlite3 UPDATE` — see `conflicted()` in
+  `tests/resolve_cli.rs`). E2E probes must do the same.
+- **FTS index correctness rides the store helpers** — raw SQL writes bypass
+  the index (the TCK-0016 fixture lesson; `sync --reindex` repairs). Any new
+  mutation path (M3 serve/API included) must land through `src/store/`
+  helpers or reindex in the same transaction, or rows are silently
+  unsearchable.
+- `--keep-db` archives to `.ticket/lost+found/<id>-<stem>-<utc>.md`; the
+  filename contains `:` (unix-legal, Windows-hostile — on record, TCK-0018).
+  Never pruned by anything.

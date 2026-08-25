@@ -3,9 +3,9 @@
 A deliberately simple task tracker for personal, single-user projects, optimized
 as the primary tracking interface for LLM coding agents: one binary, one embedded
 SQLite database per project, and a git-friendly markdown mirror.
-Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **M1 shipped** (core
-CLI + storage + one-way mirror + local skill install; M2 adds questions,
-comments, search, and mirror auto-import).
+Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **M2 shipped**
+(core CLI + storage + mirror sync engine + comments, questions, full-text
+search; M3 adds the web UI).
 
 ## Build / install (from source, MSRV Rust 1.85)
 
@@ -29,6 +29,12 @@ ticket task PRJ-0001 link add blocks PRJ-0002                # links + cycle che
 ticket list --status open        # filters: --status/--theme/--release/--all
 ticket task PRJ-0001             # full show: meta + desc + links + spec summary
 ticket theme add "Tech debt"                                  # registry-guarded
+
+ticket task PRJ-0001 comment add --target desc --from L2-C1 --to L2-C10 \
+                                                <<< 'Anchored remark (stdin)'
+ticket task PRJ-0001 question add <<< '{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}'
+ticket task PRJ-0001 question approve q-000001 --suggestion 1
+ticket search emitter             # FTS5: title/desc/spec/comments/questions
 ```
 
 Every mutation prints the updated ticket (or a `field: old -> new` diff), so
@@ -41,17 +47,19 @@ hatch when markdown does not parse cleanly for you.
 
 Every write projects to `docs/tasks/PRJ-0001-Ship_the_emitter/` as
 `ticket.md` + `spec.md` (+ generated `questions.md` view). Read them freely —
-commit them — but **hand-edits are detected, never destroyed**: a write that
-would overwrite a hand-edited file skips it, warns, and exits 2; the database
-still commits.
+commit them — hand-edits are detected and **never destroyed**:
 
-Drift workflow (M1: warn-only):
+- **Only the file changed** → the next mutating command (or `ticket sync`)
+  auto-imports the edit into the database (`imported: <path>`), then proceeds.
+- **Both sides changed — or the file will not parse** → a conflict:
+  `ticket sync` exits 2 and prints the two resolution commands.
 
 ```sh
-ticket sync            # audit: clean / drifted / missing / extra (exit 2 if any)
-ticket sync --repair   # recreate ONLY missing files/dirs — never touches drift
-# resolve drift by hand: restore the file's canonical bytes (git checkout if
-# you committed after the last regeneration); auto-import lands in M2
+ticket sync                                            # audit + auto-import + conflict list
+ticket sync --keep-file docs/tasks/PRJ-0001-…/ticket.md  # the hand edit wins
+ticket sync --keep-db  PRJ-0001:ticket.md                # the database wins (hand edit
+                                                          #  archived to .ticket/lost+found/)
+ticket sync --repair    # recreate ONLY missing files/dirs
 ```
 
 ## Skill install

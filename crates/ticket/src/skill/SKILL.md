@@ -110,9 +110,13 @@ Exit codes:
 `docs/tasks/<ID>-<slug>/{ticket.md,spec.md}` are a readable, git-friendly
 projection of the database. Humans may read them freely and even hand-edit
 them; the CLI is the write path. Hand-edits are detected, never destroyed:
-a mutation refuses to overwrite a drifted file and exits 2 — on drift,
-stop, surface it for a human decision, and resolve via `ticket sync`
-(today it reports drift and exits 2 while it remains; automatic import of
-clean hand-edits arrives with the M2 sync engine). Comments never appear
-in the mirror; questions have a generated read-only `questions.md` view
-that is never imported. Read them with `ticket task <ID>`.
+when only the file changed, the next mutating command (or `ticket sync`)
+auto-imports the edit into the database and reports `imported: <path>`.
+When both sides changed — or the file will not parse — it becomes a
+conflict: `ticket sync` exits 2 and prints the two resolution commands,
+`ticket sync --keep-file <path>` (the file wins) or
+`ticket sync --keep-db <ID>:<basename>` (the database wins; the hand edit
+is archived to `.ticket/lost+found/`). Agents: never hand-edit mirror
+files, and surface any sync exit 2 for a human decision. Comments never
+appear in the mirror; questions have a generated read-only `questions.md`
+view that is never imported. Read them with `ticket task <ID>`.

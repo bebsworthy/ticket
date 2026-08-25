@@ -3,8 +3,20 @@
 Format: one line per ticket, newest first. Dates are UTC. The spec's changelog
 lives in `docs/SPEC.md`; this file tracks the product.
 
-## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
+## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **GATE-2 — M2 milestone review.** End-to-end SPEC §6 lifecycle re-verified
+  on the built binary through the full M2 surface (anchored comments with
+  exact/fuzzy/drifted re-anchoring in one write, JSONL question batches with
+  all-or-nothing atomicity, FTS search across all sources, auto-import on
+  both the sync and mutating-command paths, and the complete conflict matrix
+  — both-sides, unparsable, deleted-with-recorded-hash, questions.md —
+  resolved via `--keep-file`/`--keep-db` with lost+found capture). Hardening:
+  the `imported:` note's re-anchor segment now reports all three counts
+  (` · comments: N re-anchored (M fuzzy), K drifted`), matching the frozen
+  content-summary shape (it previously hid drift). SKILL.md and README teach
+  the live sync/conflict-resolution loop instead of the M1 warn-only flow.
+  562 tests total.
 - **TCK-0018 — Conflict resolution and full `ticket sync`.** Both-sides-changed
   is never auto-resolved: `ticket sync` recomputes conflicts on demand and
   resolves them with `--keep-file <path|ID:basename|ID:*>` (force-import, full
@@ -59,6 +71,8 @@ lives in `docs/SPEC.md`; this file tracks the product.
   open/closed lifecycle, soft delete, `c-000123` ids. `task show` grows
   `## Comments on …` sections (quotes + `@hash`, drifted state, closed
   collapsed). Comment ops never touch hashes/revision/mirror. 400 tests total.
+## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
+
 - **GATE-1 — M1 milestone review.** End-to-end SPEC §6 lifecycle verified on
   the built binary (init → skill → CRUD → links/themes → mirror drift →
   sync/repair → clean). Hardening: `ticket skill install` run from the home

@@ -1,7 +1,7 @@
 # Ticket — Specification
 
-- **Version:** 0.3
-- **Date:** 2026-08-24
+- **Version:** 0.3.3 (changelog at the end of this file)
+- **Date:** 2026-08-25
 - **Status:** All questions resolved and integrated; the question log is empty. Everything unmarked is decided.
 
 ---

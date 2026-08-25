@@ -94,6 +94,10 @@ pub struct ImportNote {
     /// considered; the fuzzy subset is `reanchor_fuzzy`).
     pub reanchored: usize,
     pub reanchor_fuzzy: usize,
+    /// Comments the imported change could not re-anchor (the same third
+    /// count the TCK-0014 content summary reports — GATE-2 hardening: the
+    /// import note printed only two of the three counts, hiding drift).
+    pub reanchor_drifted: usize,
 }
 
 impl ImportNote {
@@ -116,10 +120,12 @@ impl ImportNote {
         if let Some((old, new)) = self.spec_lines {
             line.push_str(&format!(" · spec {old}→{new} lines"));
         }
-        if self.reanchored > 0 {
+        if self.reanchored > 0 || self.reanchor_drifted > 0 {
+            // All three counts when the segment is present — the same shape
+            // `render::content_summary` freezes for desc/spec writes.
             line.push_str(&format!(
-                " · comments: {} re-anchored ({} fuzzy)",
-                self.reanchored, self.reanchor_fuzzy
+                " · comments: {} re-anchored ({} fuzzy), {} drifted",
+                self.reanchored, self.reanchor_fuzzy, self.reanchor_drifted
             ));
         }
         line
@@ -136,9 +142,10 @@ impl ImportNote {
             value["spec_old_lines"] = old.into();
             value["spec_new_lines"] = new.into();
         }
-        if self.reanchored > 0 {
+        if self.reanchored > 0 || self.reanchor_drifted > 0 {
             value["reanchored"] = self.reanchored.into();
             value["reanchor_fuzzy"] = self.reanchor_fuzzy.into();
+            value["reanchor_drifted"] = self.reanchor_drifted.into();
         }
         value
     }
@@ -663,6 +670,7 @@ fn apply_ticket_md(
         spec_lines: None,
         reanchored: 0,
         reanchor_fuzzy: 0,
+        reanchor_drifted: 0,
     };
     let new_desc = canonicalize_document(&parsed.description);
     if new_desc != ticket.description {
@@ -677,6 +685,7 @@ fn apply_ticket_md(
                 ));
                 note.reanchored = write.reanchor.reanchored();
                 note.reanchor_fuzzy = write.reanchor.fuzzy;
+                note.reanchor_drifted = write.reanchor.drifted;
             }
             Err(err) => {
                 if force {
@@ -713,6 +722,7 @@ fn apply_spec_md(
         spec_lines: None,
         reanchored: 0,
         reanchor_fuzzy: 0,
+        reanchor_drifted: 0,
     };
     if new_spec != ticket.spec {
         match resolved
@@ -726,6 +736,7 @@ fn apply_spec_md(
                 ));
                 note.reanchored = write.reanchor.reanchored();
                 note.reanchor_fuzzy = write.reanchor.fuzzy;
+                note.reanchor_drifted = write.reanchor.drifted;
             }
             Err(err) => {
                 if force {

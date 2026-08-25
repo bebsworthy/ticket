@@ -789,11 +789,71 @@ fn idempotence_reanchor_runs_on_imported_desc_change() {
     let comment = comments.first().expect("the planted comment");
     assert_eq!(comment.from_lc, "L3-C1", "anchor followed the edit");
     assert!(!comment.drifted, "re-anchored, not drifted");
-    // And the markdown note line carries the count.
+    // And the markdown note line carries all three counts (GATE-2: the
+    // segment is the same shape the TCK-0014 content summary freezes).
     assert!(
-        out.markdown.contains("comments: 1 re-anchored"),
+        out.markdown
+            .contains("comments: 1 re-anchored (0 fuzzy), 0 drifted"),
         "{}",
         out.markdown
+    );
+    assert_eq!(note["reanchor_drifted"], 0, "{}", out.markdown);
+}
+
+/// GATE-2 hardening pin: an import whose description change could not
+/// re-anchor a comment reports the drift — `0 re-anchored (0 fuzzy),
+/// 1 drifted` in the note line and `reanchor_drifted: 1` in JSON (the
+/// pre-hardening note omitted the drifted count entirely).
+#[test]
+fn import_note_reports_drifted_comments() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Drift import note");
+    content_with(
+        &mut resolved,
+        &id,
+        ContentTarget::Desc,
+        ContentOp::Set,
+        b"alpha line one\nbeta line two\ngamma line three\n".as_ref(),
+        false,
+    )
+    .expect("desc");
+    ticket::comments::add_with(
+        &mut resolved,
+        &id,
+        "desc",
+        "L2-C1",
+        "L2-C13",
+        None,
+        "about beta",
+    )
+    .expect("comment add");
+    // Hand edit: REPLACE the anchored line outright (no exact match, no
+    // same-line-count fuzzy window scores >= 0.8) — the comment must drift.
+    let dir = owned_dir(&resolved, &id);
+    edit_description(
+        &dir,
+        "alpha line one\ncompletely rewritten line\n totally different tail\n",
+    );
+
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let note = &out.data["imports"][0];
+    assert_eq!(note["reanchored"], 0, "{}", out.markdown);
+    assert_eq!(note["reanchor_drifted"], 1, "{}", out.markdown);
+    assert!(
+        out.markdown
+            .contains("comments: 0 re-anchored (0 fuzzy), 1 drifted"),
+        "{}",
+        out.markdown
+    );
+    let comments = resolved
+        .store
+        .ticket_comments_for_show(&id)
+        .expect("comments");
+    assert!(
+        comments.first().expect("the planted comment").drifted,
+        "the import drifted the comment"
     );
 }
 
