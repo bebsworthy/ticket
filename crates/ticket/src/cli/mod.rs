@@ -143,10 +143,22 @@ pub enum Commands {
     },
 
     /// Full-text search across tickets (FTS5)
+    ///
+    /// Searchable: title, description, spec, comments, questions (open and
+    /// closed); deleted tickets never match. The query is FTS5 syntax:
+    /// bare words (implicit AND), "exact phrase", OR / AND / NOT operators
+    /// (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`,
+    /// `title:bar` — several filters union their sources, and the union
+    /// ANDs with --scope). Hyphenated tokens (PRJ-0042, kebab-case) and
+    /// snake_case match as single tokens; diacritics fold (cafe finds
+    /// café). CJK runs are single tokens — match a prefix with 中文* (no
+    /// bare-word split). Queries are capped at 32 FTS5 terms — over the
+    /// cap exits 1 (narrow the query).
     Search {
-        /// Search query
+        /// Search query (FTS5: "exact phrase", OR, prefix foo*, NOT /
+        /// -term, col:term)
         query: String,
-        /// Where to search
+        /// Where to search (default: all sources)
         #[arg(long, value_name = "title|desc|spec|comments|questions|all")]
         scope: Option<String>,
     },
@@ -176,6 +188,11 @@ pub enum Commands {
         /// hand-edited file; drifted files stay untouched until TCK-0018)
         #[arg(long)]
         repair: bool,
+        /// Rebuild the full-text search index from the database before the
+        /// audit (repair hammer for a stale index; a database write, never
+        /// blocked by mirror drift)
+        #[arg(long)]
+        reindex: bool,
         /// Resolve a conflicted file by keeping the file version (TCK-0018)
         #[arg(long, value_name = "PATH")]
         keep_file: Option<String>,

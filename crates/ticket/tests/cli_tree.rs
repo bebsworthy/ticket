@@ -582,21 +582,31 @@ fn sync_and_skill_parse() {
         keep_db,
         all,
         repair,
+        reindex,
     } = &cli.command
     else {
         panic!("expected sync");
     };
     assert_eq!(keep_file.as_deref(), Some("docs/tasks/x/ticket.md"));
     assert_eq!(keep_db.as_deref(), Some("docs/tasks/x/ticket.md"));
-    assert!(!all && !repair, "audit defaults: live tickets, no repair");
+    assert!(
+        !all && !repair && !reindex,
+        "audit defaults: live tickets, no repair, no reindex"
+    );
 
     // TCK-0011 additions over SPEC §6's sketch (logged in its journal):
     // `--all` audits tombstoned tickets, `--repair` creates missing only.
+    // TCK-0016 adds `--reindex` (full FTS rebuild before the audit).
     let cli = parse(&["sync", "--all", "--repair"]);
     let Commands::Sync { all, repair, .. } = &cli.command else {
         panic!("expected sync");
     };
     assert!(*all && *repair);
+    let cli = parse(&["sync", "--reindex"]);
+    let Commands::Sync { reindex, .. } = &cli.command else {
+        panic!("expected sync");
+    };
+    assert!(*reindex);
 
     // TCK-0012: `--yes` accepts defaults (never prompts); the flag surface
     // is `--agent zcode|claude|cursor|all`, `--instructions

@@ -259,6 +259,41 @@ fn question_list_open_checklist_is_pinned() {
     check_or_bless("question-list-open.md", &out.markdown);
 }
 
+// --- search (TCK-0016; additive goldens, MD_FMT_VERSION stays 1) ------------------
+
+/// The `ticket search` output over the fixture. "registry" hits TCK-0002
+/// through title, one desc paragraph, and the spec — one table row (one per
+/// ticket), the title-boosted best hit in the last column. The search only
+/// sees fixture content written through the live store paths (the raw-SQL
+/// seed rows bypass the index by design — `sync --reindex` is their repair
+/// path), which keeps this golden deterministic.
+#[test]
+fn search_output_is_pinned() {
+    let resolved = Fixture::new().resolved();
+    let out = ticket::search::search_with(&resolved, "registry", ticket::search::SearchScope::All)
+        .expect("search");
+    assert!(
+        out.markdown
+            .starts_with("search \"registry\" · 1 match (limit 10)\n\n| ID | Title |"),
+        "{}",
+        out.markdown
+    );
+    check_or_bless("search-basic.md", &out.markdown);
+}
+
+/// The empty-result convention: header + `_None._`.
+#[test]
+fn search_empty_output_is_pinned() {
+    let resolved = Fixture::new().resolved();
+    let out = ticket::search::search_with(&resolved, "quuxzz", ticket::search::SearchScope::All)
+        .expect("search");
+    assert_eq!(
+        out.markdown,
+        "search \"quuxzz\" · 0 matches (limit 10)\n\n_None._"
+    );
+    check_or_bless("search-empty.md", &out.markdown);
+}
+
 // --- changed lines (synthetic pair; see module docs) -----------------------------
 
 #[test]

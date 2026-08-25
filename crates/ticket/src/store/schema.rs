@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::consts::STORAGE_SCHEMA_VERSION;
 use crate::error::{ErrorKind, TicketError};
 
-use super::seeds;
+use super::{fts, seeds};
 
 /// Schema v1: all nine tables from the TCK-0002 spec, verbatim (including
 /// the partial index `WHERE deleted_at IS NULL` and every CHECK/FK
@@ -99,6 +99,11 @@ CREATE TABLE mirror_state (
 );
 "#;
 
+/// The post-migration hook signature (seeds, backfills): runs inside the
+/// step's own transaction. Widened from a bare `rusqlite::Result` when the
+/// v2 FTS backfill (TCK-0016) needed the store's error type.
+pub(crate) type PostFn = fn(&Connection) -> Result<(), TicketError>;
+
 /// One migration step: apply `sql`, then run `post_fn` (seeds, backfills) —
 /// both inside the same transaction that bumps `PRAGMA user_version` to
 /// `version`.
@@ -108,18 +113,28 @@ pub(crate) struct Migration {
     /// DDL/DML batch (append-only; never destructive).
     pub(crate) sql: &'static str,
     /// Optional post-migration hook, run inside the same transaction.
-    pub(crate) post_fn: Option<fn(&Connection) -> rusqlite::Result<()>>,
+    pub(crate) post_fn: Option<PostFn>,
 }
 
 /// The ordered migration chain. The last entry's `version` must equal
 /// [`STORAGE_SCHEMA_VERSION`] — enforced at runtime by [`migrate`] and
 /// pinned by the integration tests.
 pub(crate) fn migrations() -> &'static [Migration] {
-    &[Migration {
-        version: 1,
-        sql: SCHEMA_V1_DDL,
-        post_fn: Some(seeds::seed_v1),
-    }]
+    &[
+        Migration {
+            version: 1,
+            sql: SCHEMA_V1_DDL,
+            post_fn: Some(seeds::seed_v1),
+        },
+        Migration {
+            // TCK-0016: the FTS5 table plus a backfill of every existing
+            // non-deleted ticket through the same index helpers the live
+            // write paths use (store/fts.rs owns both).
+            version: 2,
+            sql: fts::SCHEMA_V2_DDL,
+            post_fn: Some(fts::backfill_v2),
+        },
+    ]
 }
 
 /// Apply every migration whose version is above the database's

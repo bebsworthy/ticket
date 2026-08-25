@@ -10,8 +10,9 @@
 
 /// Storage schema version of `.ticket/` (SPEC §5.1): the `version` field in
 /// `config.toml` and the SQLite migration level. `1` since TCK-0002 (schema
-/// v1); migrations are append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 1;
+/// v1); `2` since TCK-0016 (FTS5 table + backfill); migrations are
+/// append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 2;
 
 /// Name of the per-project Ticket directory under the project root
 /// (SPEC §5.1). Project resolution (TCK-0003) walks up looking for it;

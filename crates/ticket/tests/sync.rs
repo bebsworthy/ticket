@@ -90,7 +90,7 @@ fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
 
 /// The markdown report body of a `sync_with` run, without running repair.
 fn audit_markdown(resolved: &ResolvedProject, all: bool) -> ticket::envelope::Output {
-    sync_with(resolved, all, false).expect("audit")
+    sync_with(resolved, all, false, false).expect("audit")
 }
 
 // --- drift warning text ------------------------------------------------------------
@@ -456,7 +456,7 @@ fn repair_recreates_a_missing_directory_and_lands_clean() {
     let dir = owned_dir(&resolved, &id);
     std::fs::remove_dir_all(&dir).expect("hand delete");
 
-    let out = sync_with(&resolved, false, true).expect("repair");
+    let out = sync_with(&resolved, false, true, false).expect("repair");
     assert!(out
         .markdown
         .contains("  repaired: 3 (missing files/directories created)"));
@@ -499,7 +499,7 @@ fn repair_never_touches_drifted_files() {
     let missing_dir = owned_dir(&resolved, &missing);
     std::fs::remove_dir_all(&missing_dir).expect("dir gone");
 
-    let out = sync_with(&resolved, false, true).expect("repair");
+    let out = sync_with(&resolved, false, true, false).expect("repair");
     // Missing side: fully recreated.
     assert!(missing_dir.join("ticket.md").is_file());
     // Drifted side: bytes intact, deleted file still gone.

@@ -1,0 +1,317 @@
+//! Full-text search index (TCK-0016, SPEC §6): the FTS5 table, the app-side
+//! maintenance every write path calls in its own transaction, and the query
+//! surface. The index is a plain (non-external-content) fts5 table the store
+//! keeps in sync by delete-where-ticket_id + re-insert — no triggers, because
+//! every product write already funnels through this layer in one transaction.
+//!
+//! **Logged design decisions** (this ticket's journal/report):
+//! - Tokenizer: `unicode61` with `-` and `_` as token characters (one
+//!   `tokenchars` per char — the bundled FTS5 rejects two arguments on a
+//!   single `tokenchars`) plus `remove_diacritics 1`, so `PRJ-0042`,
+//!   `kebab-case`, and `snake_case` are single tokens (acceptance). NOTE the
+//!   FTS5 **query parser** does not honor tokenchars: bare `PRJ-0042` in a
+//!   query string parses as a column reference and errors, so the search
+//!   command quotes hyphenated barewords before MATCH (see
+//!   [`crate::search::normalize_query`]). Verified against the bundled build.
+//! - CJK: unicode61 treats a consecutive CJK run as ONE token (contrary to
+//!   the spec's "per-char" assumption — logged); matching part of a run
+//!   needs the prefix form (`中文*`). Documented in `ticket search --help`.
+//! - Chunking (spec): description/spec split on blank lines into paragraphs,
+//!   hard-split at ~2 KB; title is one row; each visible comment is one row
+//!   (open or closed — both render); each question is one row whose body is
+//!   the question text plus `\n\n` + the answer text when one exists (both
+//!   searchable through the single `question` source the spec's scope enum
+//!   names). Removed (soft-deleted) comments are never indexed; suggestions
+//!   are not searchable (not in the spec's source enum).
+//! - Soft-deleted tickets have no rows at all (deleted exclusion is
+//!   structural); restore reinserts; purge drops the rows with the ticket.
+//! - Ranking: `CASE source WHEN 'title' THEN 5.0 ELSE 1.0 END * bm25(fts)`
+//!   — the DDL has a single indexed `body` column, so the spec's title 5.0 /
+//!   others 1.0 weighting cannot ride the per-column bm25 arguments; the
+//!   app-side factor is the simplest correct implementation. bm25 values are
+//!   negative and lower = better, so multiplying title rows by 5.0 boosts
+//!   them (more negative = ranks first under ascending ORDER BY).
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, Connection, Row};
+
+use crate::error::{ErrorKind, TicketError};
+use crate::model::Ticket;
+
+use super::tickets::finish_tx;
+use super::{map_ticket, Store};
+
+/// Schema v2 DDL (spec-exact): the FTS5 table with the join key and source
+/// tag unindexed, `body` the one indexed column, and the tokenizer config
+/// above. Lives here next to its maintenance code; schema.rs references it
+/// from migration step 2.
+pub(crate) const SCHEMA_V2_DDL: &str =
+    "CREATE VIRTUAL TABLE fts USING fts5(ticket_id UNINDEXED, source UNINDEXED, body, \
+     tokenize = 'unicode61 tokenchars ''-'' tokenchars ''_'' remove_diacritics 1');";
+
+/// `fts.source` values (the spec's scope enum, singular spellings).
+pub const SOURCE_TITLE: &str = "title";
+pub const SOURCE_DESC: &str = "desc";
+pub const SOURCE_SPEC: &str = "spec";
+pub const SOURCE_COMMENT: &str = "comment";
+pub const SOURCE_QUESTION: &str = "question";
+
+/// Hard ceiling for one description/spec chunk (~2 KB, char-boundary safe).
+const CHUNK_MAX_BYTES: usize = 2048;
+
+/// One search hit: a single matching `fts` row with its snippet and its
+/// (title-boosted) bm25 score — lower is better, like raw bm25.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FtsHit {
+    pub ticket_id: String,
+    pub source: String,
+    pub snippet: String,
+    pub score: f64,
+}
+
+/// One raw index row (the maintenance property test and the reindex
+/// equivalence test dump-compare these against expected content).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FtsRow {
+    pub ticket_id: String,
+    pub source: String,
+    pub body: String,
+}
+
+/// Split a description/spec document into index chunks (spec): blank-line
+/// paragraphs, each trimmed; paragraphs longer than [`CHUNK_MAX_BYTES`]
+/// bytes are hard-split at char boundaries. Deterministic — reindexing the
+/// same document always produces byte-identical chunks (the
+/// incremental ≡ rebuild equivalence depends on it). Public for the
+/// maintenance property test's expectation builder.
+pub fn chunk_body(doc: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    for paragraph in doc.split("\n\n") {
+        let trimmed = paragraph.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() <= CHUNK_MAX_BYTES {
+            chunks.push(trimmed.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        for ch in trimmed.chars() {
+            if current.len() + ch.len_utf8() > CHUNK_MAX_BYTES && !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.push(ch);
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+    }
+    chunks
+}
+
+/// The index rows for one ticket's current renderable content, in a fixed
+/// order (title, desc chunks, spec chunks, comments id-ascending, questions
+/// id-ascending) — deterministic output keeps rebuild ≡ incremental.
+fn rows_for_ticket(
+    conn: &Connection,
+    ticket: &Ticket,
+) -> Result<Vec<(&'static str, String)>, TicketError> {
+    let mut rows = vec![(SOURCE_TITLE, ticket.title.clone())];
+    for body in chunk_body(&ticket.description) {
+        rows.push((SOURCE_DESC, body));
+    }
+    for body in chunk_body(&ticket.spec) {
+        rows.push((SOURCE_SPEC, body));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL ORDER BY id",
+    )?;
+    let comments = stmt
+        .query_map(params![ticket.id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for body in comments {
+        rows.push((SOURCE_COMMENT, body));
+    }
+    let mut stmt =
+        conn.prepare("SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY id")?;
+    let question_bodies = stmt
+        .query_map(params![ticket.id], |row| {
+            let question: String = row.get(0)?;
+            let answer: Option<String> = row.get(1)?;
+            Ok(match answer {
+                Some(answer) => format!("{question}\n\n{answer}"),
+                None => question,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for body in question_bodies {
+        rows.push((SOURCE_QUESTION, body));
+    }
+    Ok(rows)
+}
+
+/// `reindex_ticket(tx, id)` (spec): delete every index row of the ticket and
+/// re-insert the current renderable content. A soft-deleted ticket (and a
+/// missing id — defensive) ends with no rows. Must run inside the write's
+/// own transaction; every searchable-text write path calls this.
+pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
+    conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
+    let ticket = match ticket_in_tx(conn, id)? {
+        Some(ticket) => ticket,
+        None => return Ok(()),
+    };
+    if ticket.deleted_at.is_some() {
+        return Ok(());
+    }
+    for (source, body) in rows_for_ticket(conn, &ticket)? {
+        conn.execute(
+            "INSERT INTO fts (ticket_id, source, body) VALUES (?1, ?2, ?3)",
+            params![id, source, body],
+        )?;
+    }
+    Ok(())
+}
+
+/// Drop every index row of a ticket (soft delete, purge). Also used by the
+/// ticket row's own transaction.
+pub(super) fn remove_ticket_rows_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
+    conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
+    Ok(())
+}
+
+/// The v2 migration backfill: index every non-deleted ticket through the
+/// same helpers the live write paths use (journal note — no second
+/// indexing path). Runs inside the migration transaction.
+pub(crate) fn backfill_v2(conn: &Connection) -> Result<(), TicketError> {
+    let mut stmt = conn.prepare("SELECT id FROM tickets WHERE deleted_at IS NULL ORDER BY id")?;
+    let ids = stmt
+        .query_map((), |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in &ids {
+        reindex_ticket_in_tx(conn, id)?;
+    }
+    Ok(())
+}
+
+/// Fetch one ticket row inside a transaction, `Ok(None)` when absent.
+fn ticket_in_tx(conn: &Connection, id: &str) -> Result<Option<Ticket>, TicketError> {
+    match conn.query_row(
+        "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
+         desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
+        params![id],
+        map_ticket,
+    ) {
+        Ok(ticket) => Ok(Some(ticket)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(other) => Err(other.into()),
+    }
+}
+
+impl Store {
+    /// Rebuild the whole index from scratch in ONE transaction (the
+    /// `sync --reindex` repair hammer): every existing row is deleted, then
+    /// every non-deleted ticket re-indexed through the shared helper — a
+    /// crash mid-rebuild leaves the old index intact. Returns the number of
+    /// tickets indexed. Idempotent by construction.
+    pub fn rebuild_fts(&self) -> Result<usize, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            conn.execute("DELETE FROM fts", ())?;
+            let mut stmt =
+                conn.prepare("SELECT id FROM tickets WHERE deleted_at IS NULL ORDER BY id")?;
+            let ids = stmt
+                .query_map((), |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in &ids {
+                reindex_ticket_in_tx(conn, id)?;
+            }
+            Ok(ids.len())
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Run one FTS5 MATCH query over the index, optionally restricted to
+    /// `sources` (an empty slice = every source). Rows come back ordered by
+    /// the title-boosted bm25 score with (ticket, source) tiebreakers, so
+    /// the caller's group-by-ticket keeps the best hit first and the output
+    /// is deterministic. A malformed query is [`ErrorKind::Invalid`] with
+    /// the sqlite message (exit 1, never a panic); anything else stays a
+    /// storage error.
+    pub fn search_fts(&self, query: &str, sources: &[&str]) -> Result<Vec<FtsHit>, TicketError> {
+        let mut values: Vec<SqlValue> = vec![SqlValue::Text(query.to_string())];
+        let mut sql = String::from(
+            "SELECT ticket_id, source, snippet(fts, 2, '«', '»', '…', 24), \
+             CASE source WHEN 'title' THEN 5.0 ELSE 1.0 END * bm25(fts) AS score \
+             FROM fts WHERE fts MATCH ?1",
+        );
+        if !sources.is_empty() {
+            let placeholders = sources
+                .iter()
+                .map(|source| {
+                    values.push(SqlValue::Text((*source).to_string()));
+                    format!("?{}", values.len())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            sql.push_str(&format!(" AND source IN ({placeholders})"));
+        }
+        sql.push_str(" ORDER BY score, ticket_id, source");
+        let conn = &self.conn;
+        let map_err = |err: rusqlite::Error| -> TicketError {
+            // The only user-controlled input on this path is the MATCH
+            // string; sqlite's generic SQLITE_ERROR (extended code 1) from
+            // an fts5 query is a syntax/unknown-column mistake in it.
+            if let rusqlite::Error::SqliteFailure(ffi, Some(message)) = &err {
+                if ffi.extended_code == 1 {
+                    return TicketError::new(
+                        ErrorKind::Invalid,
+                        format!("invalid search query: {message}"),
+                    )
+                    .with_details(serde_json::json!({ "query": query }));
+                }
+            }
+            err.into()
+        };
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let hits = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), map_hit)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_err)?;
+        Ok(hits)
+    }
+
+    /// Every index row in content-canonical order (ticket, source, body) —
+    /// the dump the maintenance property and reindex-equivalence tests
+    /// compare. Ordering by body (not rowid) makes the dump independent of
+    /// insertion order, so an incremental index and a rebuilt one dump
+    /// byte-identically.
+    pub fn fts_rows(&self) -> Result<Vec<FtsRow>, TicketError> {
+        let conn = &self.conn;
+        let mut stmt = conn
+            .prepare("SELECT ticket_id, source, body FROM fts ORDER BY ticket_id, source, body")?;
+        let rows = stmt
+            .query_map((), map_fts_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
+/// Map one search-hit row.
+fn map_hit(row: &Row<'_>) -> rusqlite::Result<FtsHit> {
+    Ok(FtsHit {
+        ticket_id: row.get(0)?,
+        source: row.get(1)?,
+        snippet: row.get(2)?,
+        score: row.get(3)?,
+    })
+}
+
+/// Map one raw index row.
+fn map_fts_row(row: &Row<'_>) -> rusqlite::Result<FtsRow> {
+    Ok(FtsRow {
+        ticket_id: row.get(0)?,
+        source: row.get(1)?,
+        body: row.get(2)?,
+    })
+}

@@ -1,12 +1,12 @@
 ---
 id: TCK-0016
 title: Full-text search (FTS5)
-status: backlog
+status: done
 theme: search
 release: 2
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
+modified: 2026-08-25T11:05:00Z
+closed: 2026-08-25T11:05:00Z
 blocks: []
 related: []
 ---

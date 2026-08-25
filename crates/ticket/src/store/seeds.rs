@@ -5,6 +5,8 @@
 
 use rusqlite::Connection;
 
+use crate::error::TicketError;
+
 use super::CounterKind;
 
 /// The default themes, from the backlog's "Themes in use" list
@@ -24,8 +26,10 @@ pub(crate) const DEFAULT_THEMES: &[(&str, &str)] = &[
 ];
 
 /// Schema-v1 seed: counter rows (`ticket`/`comment`/`question`, all `0`)
-/// and the default themes above.
-pub(crate) fn seed_v1(conn: &Connection) -> rusqlite::Result<()> {
+/// and the default themes above. Returns [`TicketError`] since TCK-0016
+/// widened the migration hook signature (the v2 backfill needs the store's
+/// error type); sqlite errors still convert via the store's `From` impl.
+pub(crate) fn seed_v1(conn: &Connection) -> Result<(), TicketError> {
     for kind in CounterKind::ALL {
         conn.execute(
             "INSERT OR IGNORE INTO counters (name, value) VALUES (?1, 0)",

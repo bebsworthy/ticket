@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M1 complete (GATE-1 PASS, 2026-08-25)
 
+- **TCK-0016 — Full-text search (FTS5).** `ticket search <query>` over SQLite
+  FTS5 (storage schema v2; existing projects migrate + backfill on open):
+  title/desc/spec/comments/questions searchable, bm25 ranking with a title
+  boost, `«»` snippets, `--scope` filters composing with FTS5 column filters,
+  hyphenated tokens (`PRJ-0042`, `kebab-case`, `snake_case`) quoted
+  automatically, bare `-term` as NOT, and a measured 32-term complexity cap.
+  Every write keeps the index in sync inside its transaction (deleted never
+  match; restore reindexes); `ticket sync --reindex` is the full-rebuild
+  repair hammer. 492 tests total.
 - **TCK-0015 — Questions: full lifecycle.** The agent↔human dialogue core is
   live: `question add` (JSONL batch, all-or-nothing, `line N:` errors),
   `list` (default open; id/question/suggestion-count table), `answer --text`,

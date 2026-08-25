@@ -1,0 +1,400 @@
+//! `ticket search` (TCK-0016, SPEC §6): FTS5 search over title,
+//! description, spec, comments, and questions — deleted tickets never match
+//! (they have no index rows, structurally). The query SQL and index live in
+//! `store::fts`; this module owns the CLI surface: scope parsing, the
+//! documented query translation, grouping (one row per ticket, best hit
+//! first), and the output shapes (markdown table per the frozen contract,
+//! JSON array per the ticket spec).
+//!
+//! **Query translation** (logged decision): the query reaches FTS5 `MATCH`
+//! *nearly* verbatim, with mechanical rewrites the FTS5 query parser
+//! forces on us (verified against the bundled build — the parser does
+//! NOT honor the tokenizer's `tokenchars`):
+//!
+//! - Domain column filters — `title:`/`desc:`/`spec:`/`comment:`/
+//!   `comments:`/`question:`/`questions:` immediately followed by a term —
+//!   become `body:` (the only indexed column) plus an app-side
+//!   `source IN (…)` constraint. Several column filters UNION their
+//!   sources (FTS5-natural: `title:x desc:y` searches title + desc; the
+//!   terms themselves still AND as usual barewords), and that union ANDs
+//!   with `--scope` per the spec's composition rule — a disjoint `--scope`
+//!   (`desc:x` + `--scope title`) matches nothing structurally. With no
+//!   `--scope` (or `--scope all`) the query's own filters stand alone.
+//!   `body:` passes through untouched; `-title:x` (FTS5's column-exclusion
+//!   sugar) is left verbatim and surfaces sqlite's unknown-column error.
+//! - A bareword with a leading `-` and no `:` after it is the spec's NOT
+//!   shorthand (FTS5 itself reads `-x` as column-negation sugar and errors
+//!   on a bare word): `-foo` → `NOT foo`, `-kebab-case` →
+//!   `NOT "kebab-case"` (composing with the hyphen quoting below). A `-`
+//!   run in a column-filter term position (`title:-foo`) stays verbatim.
+//! - Barewords containing `-` (not a leading `-`) are wrapped in double
+//!   quotes so the tokenizer treats them as single tokens: `PRJ-0042` →
+//!   `"PRJ-0042"`, `kebab-case` → `"kebab-case"` (a trailing `*` stays
+//!   outside the quotes, keeping prefix queries working). Everything else
+//!   — phrases, `OR`/`AND`/`NOT`, parentheses, `NEAR` — is untouched
+//!   passthrough; syntax mistakes map to `Invalid` (exit 1) with sqlite's
+//!   own message, never a panic.
+//!
+//! **Query-complexity cap** ([`SEARCH_TERM_CAP`]): FTS5's OR evaluation
+//! cost grows superlinearly with (terms × per-row occurrences) — an OR
+//! chain whose every arm matches one 350-occurrence row measures ~0.76 s
+//! at 24 terms, ~1.35 s at 32, ~2.05 s at 40, ~5.4 s at 64, and minutes
+//! at 800 (debug binary; the measurements live with the constant).
+//! Queries translating to more terms than the cap are rejected as
+//! `Invalid` with a message naming the cap.
+//!
+//! **No `--limit` flag**: the frozen clap tree (TCK-0001) has none and this
+//! ticket does not reshape it — the fixed default of
+//! [`SEARCH_DEFAULT_LIMIT`] applies (10, the spec's own example) and the
+//! header always shows it. Logged for adjudication.
+
+use serde_json::{json, Value};
+
+use crate::cli::CliContext;
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::project::resolution::{resolve, ResolvedProject};
+use crate::render;
+use crate::store::{
+    FtsHit, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
+};
+
+/// Rows `ticket search` prints per run — fixed (the frozen CLI tree has no
+/// `--limit`; see the module docs).
+pub const SEARCH_DEFAULT_LIMIT: usize = 10;
+
+/// Query-complexity cap: the most FTS5 terms one query may evaluate (terms
+/// after translation; operators and column prefixes don't count). FTS5's
+/// cost on an OR chain grows superlinearly with terms × per-row
+/// occurrences, so an unbounded pasted query can hang the CLI — measured
+/// on the pathological probe (debug binary, one 350-occurrence row, every
+/// OR arm matching it): 24 terms ≈ 0.76 s · 32 ≈ 1.35 s · 40 ≈ 2.05 s ·
+/// 64 ≈ 5.4 s · 800 = killed at minutes. 32 is the largest cap whose
+/// probe worst case stays comfortably under ~2 s (40 crosses it) and the
+/// floor realistic queries need: a 32-term chain of DISTINCT terms
+/// measures ~0.01 s even when every term matches. Over the cap →
+/// [`ErrorKind::Invalid`] naming the cap (exit 1).
+pub const SEARCH_TERM_CAP: usize = 32;
+
+/// The `--scope` surface (the flag's frozen value list). `all` and `None`
+/// both mean "every source".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    Title,
+    Desc,
+    Spec,
+    Comments,
+    Questions,
+    All,
+}
+
+impl SearchScope {
+    /// Parse the CLI spelling (case-sensitive, like every other enum
+    /// surface); `None` (flag absent) is the caller's `All`.
+    pub fn parse(raw: &str) -> Result<SearchScope, TicketError> {
+        match raw {
+            "title" => Ok(SearchScope::Title),
+            "desc" => Ok(SearchScope::Desc),
+            "spec" => Ok(SearchScope::Spec),
+            "comments" => Ok(SearchScope::Comments),
+            "questions" => Ok(SearchScope::Questions),
+            "all" => Ok(SearchScope::All),
+            other => Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "invalid scope {other:?}: must be one of \
+                     title|desc|spec|comments|questions|all"
+                ),
+            )
+            .with_details(json!({
+                "scope": other,
+                "valid": ["title", "desc", "spec", "comments", "questions", "all"],
+            }))),
+        }
+    }
+
+    /// The `fts.source` values this scope allows (empty = no filter).
+    pub fn sources(self) -> &'static [&'static str] {
+        match self {
+            SearchScope::Title => &[SOURCE_TITLE],
+            SearchScope::Desc => &[SOURCE_DESC],
+            SearchScope::Spec => &[SOURCE_SPEC],
+            SearchScope::Comments => &[SOURCE_COMMENT],
+            SearchScope::Questions => &[SOURCE_QUESTION],
+            SearchScope::All => &[],
+        }
+    }
+}
+
+/// `ticket search <query> [--scope …]` (env wrapper).
+pub fn cmd_search(
+    query: &str,
+    scope: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let scope = match scope {
+        Some(raw) => SearchScope::parse(raw)?,
+        None => SearchScope::All,
+    };
+    let resolved = resolve(ctx)?;
+    search_with(&resolved, query, scope)
+}
+
+/// One ticket's grouped result: the id and every hit in ranked order (the
+/// first is the best — the table's `Best hit` column). Titles are fetched
+/// only for the rows that render.
+struct TicketResult {
+    id: String,
+    hits: Vec<FtsHit>,
+}
+
+/// The search core (everything injected; the form tests drive).
+pub fn search_with(
+    resolved: &ResolvedProject,
+    query: &str,
+    scope: SearchScope,
+) -> Result<Output, TicketError> {
+    if query.trim().is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "empty search query — pass an FTS5 expression (`ticket search --help` \
+             documents the syntax: phrases, OR/AND/NOT, prefix *, column filters)",
+        ));
+    }
+    let (fts_query, query_sources) = normalize_query(query);
+    // The complexity cap (see SEARCH_TERM_CAP): reject before FTS5 ever
+    // sees the query — an over-cap OR chain over a high-frequency row is
+    // the hang the cap exists to prevent.
+    let terms = count_terms(&fts_query);
+    if terms > SEARCH_TERM_CAP {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "search query too complex: {terms} terms (cap {SEARCH_TERM_CAP}) — \
+                 narrow the query (fewer OR alternatives; split it into several searches)"
+            ),
+        ));
+    }
+    // The spec's composition rule: --scope ANDs with the query's own
+    // column filters — but `All` (the default) means NO constraint, so
+    // with no scope named the query's filters stand alone. The query's own
+    // filters UNION (FTS5-natural: `title:x desc:y` widens the sources to
+    // title + desc; the terms themselves still AND as barewords). That
+    // union then intersects a named --scope; a disjoint intersection
+    // cannot match anything structurally — same output, no SQL needed.
+    let scope_sources = scope.sources();
+    let allowed: Vec<&str> = if query_sources.is_empty() {
+        scope_sources.to_vec()
+    } else if scope_sources.is_empty() {
+        query_sources.clone()
+    } else {
+        scope_sources
+            .iter()
+            .copied()
+            .filter(|source| query_sources.contains(source))
+            .collect()
+    };
+    // The one structural-empty case: both sides named sources and their
+    // intersection is empty (e.g. `desc:x` + `--scope title`). An empty
+    // `allowed` otherwise means "no filter at all" — search everything.
+    let structural_empty =
+        !scope_sources.is_empty() && !query_sources.is_empty() && allowed.is_empty();
+    let hits = if structural_empty {
+        Vec::new()
+    } else {
+        resolved.store.search_fts(&fts_query, &allowed)?
+    };
+
+    // Group by ticket keeping ranked order: hits arrive ordered by
+    // (score, ticket, source), so the first row seen per ticket is its best
+    // hit and the ticket order is best-first.
+    let mut grouped: Vec<TicketResult> = Vec::new();
+    for hit in hits {
+        if let Some(result) = grouped.iter_mut().find(|r| r.id == hit.ticket_id) {
+            result.hits.push(hit);
+        } else {
+            grouped.push(TicketResult {
+                id: hit.ticket_id.clone(),
+                hits: vec![hit],
+            });
+        }
+    }
+    let total = grouped.len();
+    let shown: Vec<&mut TicketResult> = grouped.iter_mut().take(SEARCH_DEFAULT_LIMIT).collect();
+    let mut rows: Vec<render::SearchRow> = Vec::with_capacity(shown.len());
+    for result in &shown {
+        let title = resolved
+            .store
+            .get_ticket(&result.id)?
+            .map(|ticket| ticket.title)
+            .unwrap_or_default();
+        rows.push(render::SearchRow {
+            id: result.id.clone(),
+            title,
+            best_hit: format!("{}: {}", result.hits[0].source, result.hits[0].snippet),
+        });
+    }
+
+    let data: Vec<Value> = shown
+        .iter()
+        .map(|result| {
+            json!({
+                "id": result.id,
+                "score": result.hits[0].score,
+                "hits": result.hits.iter().map(|hit| json!({
+                    "source": hit.source,
+                    "snippet": hit.snippet,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(Output::new(
+        render::search_output(query, total, SEARCH_DEFAULT_LIMIT, &rows),
+        Value::Array(data),
+    ))
+}
+
+/// A bareword character for the translation scanner: ASCII alphanumerics,
+/// `_`, `-`, and every non-ASCII rune (FTS5 barewords are the same shape).
+fn is_bareword(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii()
+}
+
+/// The `fts.source` a domain column-filter name selects, if `name` is one
+/// (case-insensitive — sqlite column names are).
+fn domain_source(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "title" => Some(SOURCE_TITLE),
+        "desc" => Some(SOURCE_DESC),
+        "spec" => Some(SOURCE_SPEC),
+        "comment" | "comments" => Some(SOURCE_COMMENT),
+        "question" | "questions" => Some(SOURCE_QUESTION),
+        _ => None,
+    }
+}
+
+/// Translate a user query for FTS5 MATCH (see the module docs): domain
+/// column filters become `body:` + a returned source constraint; hyphenated
+/// barewords are quoted; a bare `-term` becomes `NOT term`. Returns the
+/// rewritten query and the sources the query itself demands (deduped,
+/// first-seen order — deterministic; empty = the query demands none).
+/// Public for the translation tests; deterministic and pure.
+pub fn normalize_query(query: &str) -> (String, Vec<&'static str>) {
+    let chars: Vec<char> = query.chars().collect();
+    let mut out = String::with_capacity(query.len() + 8);
+    let mut sources: Vec<&'static str> = Vec::new();
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_quote {
+            out.push(ch);
+            if ch == '"' {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_quote = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if is_bareword(ch) {
+            let start = i;
+            while i < chars.len() && is_bareword(chars[i]) {
+                i += 1;
+            }
+            let run: String = chars[start..i].iter().collect();
+            let colon_next = i < chars.len() && chars[i] == ':';
+            let minus_before = start > 0 && chars[start - 1] == '-';
+            if colon_next && !minus_before {
+                if let Some(source) = domain_source(&run) {
+                    if !sources.contains(&source) {
+                        sources.push(source);
+                    }
+                    // Consume the colon with the rewrite; the term that
+                    // follows passes through the scanner normally.
+                    out.push_str("body:");
+                    i += 1;
+                    continue;
+                }
+            }
+            // A leading `-` with no column after it is the spec's NOT
+            // shorthand: FTS5 itself parses `-x` as column-negation sugar
+            // and errors ("no such column") on a plain word, so rewrite to
+            // the `NOT` keyword. `-title:x` (real column-negation sugar)
+            // and a `-` term right after a filter's colon (`title:-x`)
+            // keep their column meaning and stay verbatim below.
+            if run.starts_with('-') && !colon_next && !out.ends_with(':') {
+                let term = &run[1..];
+                if !term.is_empty() {
+                    out.push_str("NOT ");
+                    if term.contains('-') {
+                        // Same hyphen quoting as a positive bareword, so
+                        // `-kebab-case` negates the whole token.
+                        out.push('"');
+                        out.push_str(term);
+                        out.push('"');
+                    } else {
+                        out.push_str(term);
+                    }
+                    continue;
+                }
+            }
+            if run.contains('-') && !run.starts_with('-') {
+                // Quote so tokenchars apply; a following `*` (prefix) stays
+                // outside the quotes, where FTS5 reads it as a prefix mark.
+                out.push('"');
+                out.push_str(&run);
+                out.push('"');
+            } else {
+                out.push_str(&run);
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    (out, sources)
+}
+
+/// Count the FTS5 terms a TRANSLATED query evaluates (the complexity-guard
+/// input; see [`SEARCH_TERM_CAP`]): each quoted phrase is one term, each
+/// bareword run that is neither an operator (`AND`/`OR`/`NOT`) nor a
+/// column prefix (`body:`) is one. Punctuation — parentheses, `*`, `:` —
+/// is not a term. Deterministic and pure.
+fn count_terms(fts_query: &str) -> usize {
+    let chars: Vec<char> = fts_query.chars().collect();
+    let mut terms = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '"' {
+            // A phrase is one term however many words it holds.
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                i += 1;
+            }
+            i += 1;
+            terms += 1;
+            continue;
+        }
+        if is_bareword(ch) {
+            let start = i;
+            while i < chars.len() && is_bareword(chars[i]) {
+                i += 1;
+            }
+            let run: String = chars[start..i].iter().collect();
+            let colon_next = i < chars.len() && chars[i] == ':';
+            let operator = matches!(run.as_str(), "AND" | "OR" | "NOT");
+            if !colon_next && !operator {
+                terms += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    terms
+}

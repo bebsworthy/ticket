@@ -52,10 +52,11 @@ fn main() -> ExitCode {
 /// `theme list|add|rename|delete` (TCK-0008, the theme registry), `list`
 /// (TCK-0009, the frozen markdown table + filters), `sync` as the warn-only
 /// drift audit (TCK-0011 — conflict flags land with TCK-0018),
-/// `skill install|uninstall` (TCK-0012, the local agent skill), and `task
+/// `skill install|uninstall` (TCK-0012, the local agent skill), `task
 /// <ID> question add|list|answer|approve|resolve` (TCK-0015, the §4.3
-/// lifecycle); every remaining command returns a not-implemented stub
-/// naming the ticket that will implement it (spec: "Stubs").
+/// lifecycle), and `search` over FTS5 with `sync --reindex` as its repair
+/// hammer (TCK-0016); every remaining command returns a not-implemented
+/// stub naming the ticket that will implement it (spec: "Stubs").
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -92,7 +93,9 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             },
             ctx,
         ),
-        Commands::Search { .. } => stub("TCK-0016"),
+        Commands::Search { query, scope } => {
+            ticket::search::cmd_search(query, scope.as_deref(), ctx)
+        }
         Commands::Similar { .. } => stub("TCK-0030"),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
         Commands::Sync {
@@ -100,7 +103,15 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             keep_db,
             all,
             repair,
-        } => ticket::sync::cmd_sync(keep_file.as_deref(), keep_db.as_deref(), *all, *repair, ctx),
+            reindex,
+        } => ticket::sync::cmd_sync(
+            keep_file.as_deref(),
+            keep_db.as_deref(),
+            *all,
+            *repair,
+            *reindex,
+            ctx,
+        ),
         Commands::Skill { command } => match command {
             SkillCommand::Install {
                 agent,

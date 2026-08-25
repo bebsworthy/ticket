@@ -322,6 +322,10 @@ impl Store {
                 &old_doc,
                 target.document(&next),
             )?;
+            // TCK-0016: the ONE content write path reindexes — `desc`/`spec`
+            // set/append (and `edit`, which routes through here) stay
+            // searchable. The canonical no-op above returns before this.
+            super::fts::reindex_ticket_in_tx(conn, id)?;
             let new = require_ticket(conn, id)?;
             Ok(ContentWrite { old, new, reanchor })
         })();
@@ -349,6 +353,9 @@ impl Store {
                 "UPDATE tickets SET deleted_at = ?1 WHERE id = ?2",
                 params![now_utc(), id],
             )?;
+            // TCK-0016: soft delete removes the search rows — deleted
+            // tickets never match, structurally.
+            super::fts::remove_ticket_rows_in_tx(conn, id)?;
             require_ticket(conn, id)
         })();
         finish_tx(conn, result)
@@ -372,6 +379,9 @@ impl Store {
                 "UPDATE tickets SET deleted_at = NULL WHERE id = ?1",
                 params![id],
             )?;
+            // TCK-0016: restore reindexes (the rows were removed at delete
+            // time; nothing else could have re-added them).
+            super::fts::reindex_ticket_in_tx(conn, id)?;
             require_ticket(conn, id)
         })();
         finish_tx(conn, result)
@@ -399,6 +409,8 @@ impl Store {
                 params![id],
             )? + conn
                 .execute("DELETE FROM related WHERE a = ?1 OR b = ?1", params![id])?;
+            // TCK-0016: the index rows die with the ticket.
+            super::fts::remove_ticket_rows_in_tx(conn, id)?;
             conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])?;
             Ok(PurgeReport {
                 id: id.to_string(),
@@ -642,6 +654,9 @@ fn create_ticket_tx(
             draft.spec
         ],
     )?;
+    // TCK-0016: the new ticket's title enters the search index in this same
+    // transaction (documents are empty at creation; content writes reindex).
+    super::fts::reindex_ticket_in_tx(conn, &id)?;
     require_ticket(conn, &id)
 }
 
@@ -729,6 +744,10 @@ fn update_ticket_tx(
             id
         ],
     )?;
+    // TCK-0016: blanket reindex on every applied patch (title is the only
+    // searchable field `update` touches; reindexing regardless keeps the
+    // index ≡ content invariant trivially and is idempotent).
+    super::fts::reindex_ticket_in_tx(conn, id)?;
     let new = require_ticket(conn, id)?;
     Ok((old, new))
 }

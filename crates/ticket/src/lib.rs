@@ -26,6 +26,7 @@ pub mod model;
 pub mod project;
 pub mod questions;
 pub mod render;
+pub mod search;
 pub mod server;
 pub mod skill;
 pub mod store;

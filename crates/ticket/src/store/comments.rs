@@ -144,6 +144,9 @@ impl Store {
                 ],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
+            // TCK-0016: the new comment's text enters the index in this same
+            // transaction.
+            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_comment(conn, ticket_id, &id).map(|comment| (comment, mismatch))
         })();
         finish_tx(conn, result)
@@ -224,6 +227,10 @@ impl Store {
                 params![want, cid],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
+            // TCK-0016: close/reopen changes no searchable text (closed
+            // comments stay searchable — they still render as the collapsed
+            // summary line's ids and their text remains ticket content), so
+            // no reindex runs. Logged decision.
             require_comment(conn, ticket_id, cid)
         })();
         finish_tx(conn, result)
@@ -253,6 +260,8 @@ impl Store {
                 params![text, date, cid],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            // TCK-0016: the edited text replaces the old tokens.
+            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_comment(conn, ticket_id, cid)
         })();
         finish_tx(conn, result)
@@ -277,6 +286,9 @@ impl Store {
                 params![now, cid],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
+            // TCK-0016: the removed comment must stop matching immediately —
+            // reindex drops its row.
+            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             // Re-read including the tombstone we just wrote (the visible-only
             // lookup would hide the row this op exists to produce).
             comment_row_including_removed(conn, ticket_id, cid)

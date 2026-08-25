@@ -144,6 +144,9 @@ impl Store {
                 }
             }
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
+            // TCK-0016: the whole batch's question texts enter the index in
+            // this same transaction (one reindex covers all inserted rows).
+            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             let mut views = Vec::with_capacity(batch.len());
             for id in &ids {
                 views.push(require_question(conn, ticket_id, id)?);
@@ -264,6 +267,9 @@ impl Store {
                 params![qid],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            // TCK-0016: approve only flips flags/status — no searchable text
+            // changes (suggestions are not in the index), so no reindex.
+            // Logged decision.
             require_question(conn, ticket_id, qid)
         })();
         finish_tx(conn, result)
@@ -303,6 +309,9 @@ impl Store {
                 params![date, text, qid],
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            // TCK-0016: the answer text is searchable (it rides the
+            // question's single index row).
+            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_question(conn, ticket_id, qid)
         })();
         finish_tx(conn, result)
@@ -345,6 +354,8 @@ impl Store {
                         params![qid],
                     )?;
                     bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+                    // TCK-0016: resolve changes no searchable text — no
+                    // reindex. Logged decision.
                     require_question(conn, ticket_id, qid)
                 }
             }

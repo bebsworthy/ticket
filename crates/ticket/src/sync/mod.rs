@@ -34,15 +34,17 @@ use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::store::{DeletedFilter, TicketFilter};
 
-/// `ticket sync [--all] [--repair] [--keep-file PATH] [--keep-db PATH]`
-/// (env wrapper). The conflict-resolution flags parse (SPEC §6 pins them)
-/// but their behavior is M2 — passing one is a not-implemented error
-/// naming TCK-0018 rather than silently ignoring a resolution request.
+/// `ticket sync [--all] [--repair] [--reindex] [--keep-file PATH]
+/// [--keep-db PATH]` (env wrapper). The conflict-resolution flags parse
+/// (SPEC §6 pins them) but their behavior is M2 — passing one is a
+/// not-implemented error naming TCK-0018 rather than silently ignoring a
+/// resolution request.
 pub fn cmd_sync(
     keep_file: Option<&str>,
     keep_db: Option<&str>,
     all: bool,
     repair: bool,
+    reindex: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     if keep_file.is_some() || keep_db.is_some() {
@@ -54,7 +56,7 @@ pub fn cmd_sync(
         .with_details(json!({ "ticket": "TCK-0018" })));
     }
     let resolved = resolve(ctx)?;
-    sync_with(&resolved, all, repair)
+    sync_with(&resolved, all, repair, reindex)
 }
 
 /// One ticket's audit verdict.
@@ -97,12 +99,24 @@ impl Audit {
 
 /// Run the audit (and, with `repair`, one repair pass followed by a fresh
 /// audit — the printed report and the exit code reflect the post-repair
-/// state, spec: "repaired to clean" exits 0).
+/// state, spec: "repaired to clean" exits 0). With `reindex`, the full-text
+/// index is rebuilt first (TCK-0016 logged semantics): the rebuild is a
+/// pure database write in one transaction, so it runs unconditionally —
+/// mirror drift can never block it (fts is not a mirror file, and the
+/// report/exit code below still reflect the audit alone: `--reindex` with
+/// drift present rebuilds the index AND exits 2, the established
+/// needs-attention contract; composes freely with `--repair`).
 pub fn sync_with(
     resolved: &ResolvedProject,
     all: bool,
     repair: bool,
+    reindex: bool,
 ) -> Result<Output, TicketError> {
+    let reindexed = if reindex {
+        Some(resolved.store.rebuild_fts()?)
+    } else {
+        None
+    };
     let mut audit = run_audit(resolved, all)?;
     let mut repaired: Vec<String> = Vec::new();
     if repair {
@@ -162,6 +176,9 @@ pub fn sync_with(
             repaired.len()
         ));
     }
+    if let Some(tickets) = reindexed {
+        lines.push(format!("  reindexed: {tickets} tickets (fts rebuilt)"));
+    }
     for stray in &audit.strays {
         lines.push(format!(
             "  stray:    {stray} (temp file from an interrupted run; not removed)"
@@ -199,6 +216,9 @@ pub fn sync_with(
     });
     if repair {
         data["repaired"] = json!(repaired);
+    }
+    if let Some(tickets) = reindexed {
+        data["reindexed"] = json!(tickets);
     }
     let out = Output::new(lines.join("\n"), data);
     Ok(if needs_attention {

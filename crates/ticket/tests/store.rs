@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 1);
+    assert_eq!(first.schema_version().unwrap(), 2);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 1);
+        assert_eq!(second.schema_version().unwrap(), 2);
     }
     // Seeds ran once, not per open: exactly 3 counters at 0, 9 themes.
     let counters = first.list_counters().unwrap();
@@ -138,8 +138,8 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        1,
-        "version must bump 0 → 1"
+        2,
+        "version must bump 0 → 2 (v1 tables, v2 fts)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -155,7 +155,7 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 1);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 2);
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 2, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 3, "round {round}");
     }
 }

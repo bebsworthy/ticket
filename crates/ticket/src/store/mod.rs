@@ -8,6 +8,7 @@
 //! across threads and processes. One connection per process; the server may
 //! add a pool later, serializing writes through a mutex.
 
+mod fts;
 mod links;
 mod mirror_state;
 mod schema;
@@ -28,6 +29,10 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
 pub use comments::{format_comment_id, CommentFilter};
+pub use fts::{
+    chunk_body, FtsHit, FtsRow, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC,
+    SOURCE_TITLE,
+};
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use questions::{format_question_id, NewQuestion, QuestionFilter, QuestionView};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};

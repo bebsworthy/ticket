@@ -57,6 +57,10 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// (this ticket's spec): the only re-pinned golden (show-full.md) gains
 /// sections additively, with this paragraph as the paired marker the
 /// governance grep looks for.
+/// TCK-0016's `ticket search` output is likewise **additive** — a brand-new
+/// surface (search-basic.md, search-empty.md pin it), no existing render
+/// changes — and MD_FMT_VERSION stays `1` for the same reason, with this
+/// paragraph as the paired marker.
 pub const MD_FMT_VERSION: u32 = 1;
 
 /// How many characters of a target's title render inline (show relations,
@@ -74,6 +78,16 @@ const COMMENT_PREVIEW_WIDTH: usize = 50;
 /// TCK-0015 spec's "first 60 chars" — a wider column than comments', per
 /// that spec's own sketch).
 const QUESTION_PREVIEW_WIDTH: usize = 60;
+
+/// One `ticket search` result row (TCK-0016): the id, the (display-
+/// truncated) title, and the pre-formatted `source: snippet` best-hit cell
+/// text (the caller flattens nothing — [`search_output`] does the cell work).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRow {
+    pub id: String,
+    pub title: String,
+    pub best_hit: String,
+}
 
 /// Rows `ticket list` prints per run unless `--limit` says otherwise
 /// (spec: default 50; `--limit 0` = unlimited).
@@ -428,6 +442,49 @@ pub fn target_doc_name(target: ContentTarget) -> &'static str {
         ContentTarget::Desc => "description",
         ContentTarget::Spec => "spec",
     }
+}
+
+/// The `ticket search` output (TCK-0016 spec's sketch, frozen):
+///
+/// ```text
+/// search "zorglub smurf" · 3 matches (limit 10)
+///
+/// | ID | Title | Best hit |
+/// |---|---|---|
+/// | TCK-0042 | Implement the smurf… | desc: …the «zorglub» needs a «smurf» because… |
+/// ```
+///
+/// `total` counts every matching ticket (the limit may hide some — the
+/// header's `(limit M)` says so); an empty result renders the header plus
+/// the house `_None._` line. Titles truncate at [`INLINE_TITLE_WIDTH`] with
+/// `…`; snippets arrive from FTS5's `snippet()` with `«»` markers and `…`
+/// ellipses already in them — newlines/tabs flatten to single spaces so a
+/// row stays one line, pipes escape per the table rule.
+pub fn search_output(query: &str, total: usize, limit: usize, rows: &[SearchRow]) -> String {
+    let plural = if total == 1 { "match" } else { "matches" };
+    let mut out = format!("search \"{query}\" · {total} {plural} (limit {limit})");
+    if rows.is_empty() {
+        out.push_str("\n\n_None._");
+        return out;
+    }
+    out.push_str("\n\n| ID | Title | Best hit |\n|---|---|---|");
+    for row in rows {
+        let flat: String = row
+            .best_hit
+            .chars()
+            .map(|ch| match ch {
+                '\n' | '\r' | '\t' => ' ',
+                other => other,
+            })
+            .collect();
+        out.push_str(&format!(
+            "\n| {} | {} | {} |",
+            row.id,
+            cell(&inline_title(&row.title)),
+            cell(&flat)
+        ));
+    }
+    out
 }
 
 /// The `ticket list` table (frozen shape):
