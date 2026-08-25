@@ -25,6 +25,7 @@ use crate::envelope::Output;
 use crate::error::TicketError;
 use crate::model::Theme;
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::server::events;
 use crate::store::{NewTheme, ThemePatch};
 
 /// `ticket theme list|add|rename|delete` dispatch.
@@ -85,6 +86,7 @@ fn clearable_text(value: &Option<String>) -> Option<Option<String>> {
 /// prints the one-line summary and the theme object as the JSON payload.
 pub fn add_with(resolved: &ResolvedProject, input: NewTheme) -> Result<Output, TicketError> {
     let theme = resolved.store.theme_add(input)?;
+    events::emit(resolved, events::Change::theme("created", &theme.slug));
     Ok(Output::new(
         format!("theme added: {} ({})", theme.slug, theme.name),
         theme_json(&theme),
@@ -100,6 +102,7 @@ pub fn rename_with(
     patch: ThemePatch,
 ) -> Result<Output, TicketError> {
     let (old, new) = resolved.store.theme_rename(slug, &patch)?;
+    events::emit(resolved, events::Change::theme("updated", &new.slug));
     let changed = changed_entries(&old, &new);
     let mut markdown = format!("theme updated: {} ({})", new.slug, new.name);
     for entry in &changed {
@@ -115,6 +118,7 @@ pub fn rename_with(
 /// delete help text).
 pub fn delete_with(resolved: &ResolvedProject, slug: &str) -> Result<Output, TicketError> {
     let theme = resolved.store.theme_delete(slug)?;
+    events::emit(resolved, events::Change::theme("deleted", &theme.slug));
     Ok(Output::new(
         format!("theme deleted: {}", theme.slug),
         json!({ "deleted": theme.slug }),

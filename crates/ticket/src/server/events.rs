@@ -1,0 +1,1821 @@
+//! The SSE change feed (TCK-0021, SPEC §7 / Q-028): one per-project event
+//! hub behind `GET /api/events`, fed from two sources.
+//!
+//! ## Shape (LOGGED)
+//!
+//! - **Per-project hubs, lazily created.** The server installs a global
+//!   registry ([`HUBS`], a `OnceLock<Mutex<HashMap>>`) at boot; a project's
+//!   [`EventHub`] — broadcast channel + replay ring + dedicated SQLite
+//!   connection — is created the FIRST time `GET /api/events` selects the
+//!   project, and then lives until the process exits. The journal sketch
+//!   had the server installing hubs for projects at boot; creating them
+//!   lazily keeps `counters` untouched (the `event` row only appears once
+//!   someone actually listens) which preserves the TCK-0020 parity
+//!   harness's byte-compare of twin databases, and costs nothing: an
+//!   unwatched project has no subscribers to serve.
+//! - **In-process writes** (the API handlers calling the `*_with` cores)
+//!   emit through [`emit`] — a plain post-commit hook the cores call.
+//!   CLI processes never install the registry, so the hook is one atomic
+//!   load there: a no-op, zero cost. The hook NEVER blocks a write: the
+//!   counter bump is a microsecond transaction on the hub's own
+//!   connection, and `broadcast::Sender::send` never blocks (a full
+//!   channel drops the oldest queued value for slow receivers — the
+//!   designed backpressure, surfaced as `ev: gap`).
+//! - **Cross-process writes** (a CLI subprocess while the server runs)
+//!   are detected by a per-hub watcher task polling `PRAGMA
+//!   data_version` on the hub's own connection every 250 ms. `data_version`
+//!   does NOT change for a connection's own writes, which is exactly why
+//!   the watcher needs its own connection: the shared `Arc<Mutex<Store>>`
+//!   connection would never see its own (the server's) commits. A version
+//!   bump reconciles: a full-world ticket diff (see
+//!   [`HubInner::known_tickets`] for why this replaces the spec-sketch
+//!   `modified_at > last_seen` query) plus, for the child tables,
+//!   insert-only rowid sweeps (new rows announce exactly) and per-ticket
+//!   fingerprints over the pre-existing rows (edits/status flips/
+//!   removals — child ops never bump the ticket revision, so the diff
+//!   cannot see them) → synthetic events.
+//! - **Dedupe:** the server's own writes bump the watcher's data_version
+//!   too, so reconciliation cross-checks each candidate against the
+//!   replay ring before synthesizing — an in-process event suppresses
+//!   the synthetic twin ([`EventHub::reconcile`] covers the narrow
+//!   commit↦emit race with a 25 ms grace).
+//! - **Event ids** are monotonic `counters` rows (`event`, INSERT OR
+//!   IGNORE at first use — no schema migration; ids persist across
+//!   restarts so `Last-Event-ID` resume stays meaningful). The SSE writer
+//!   also keeps a 1000-entry in-memory ring for replay.
+//!
+//! ## Wire contract
+//!
+//! `text/event-stream` + `Cache-Control: no-cache`; named events
+//! (`event: task|comment|question|theme|link|sync|hello|gap`) each carry
+//! an `id:` (the monotonic seq) and a JSON `data:` payload of identity,
+//! never content — clients refetch the resource via normal GETs, which
+//! makes gap-recovery trivial:
+//!
+//! ```jsonc
+//! {"type":"task","id":"TCK-0042","rev":"e0f5aa42","kind":"created"}
+//! {"type":"comment","id":"c-000123","ticket":"TCK-0042","kind":"created"}
+//! {"type":"question","id":"q-000045","ticket":"TCK-0042","kind":"answered"}
+//! {"type":"theme","id":"feature","kind":"created"}
+//! {"type":"link","kind":"changed","ticket":"TCK-0042"}
+//! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
+//! ```
+//!
+//! On connect the server sends `event: hello` with the project's current
+//! `max(tickets.modified_at)` snapshot tag plus the SPA fallback contract
+//! (`fallback.poll_ms`; see [`HELLO_FALLBACK_MS`]). `Last-Event-ID`
+//! reconnects get the ring replay (older-than-ring gaps are honest
+//! `event: gap`s) and a forced reconciliation sweep. A heartbeat comment
+//! (default 15 s, `$TICKET_SSE_HEARTBEAT_MS` test hook) keeps proxies
+//! alive; idle watchers emit nothing. Shutdown ends every stream cleanly
+//! (the [`AppState`](super::AppState) watch channel) so the drain never
+//! waits on a live SSE connection.
+//!
+//! ## Known blind spots (documented)
+//!
+//! External (CLI-subprocess) `link`/`theme` writes touch no ticket row
+//! and insert no comment/question row, so the 250 ms reconcile cannot
+//! see them (the spec prescribes ticket + child sweeps; link edges and
+//! theme rows live outside both). They are covered by the SPA fallback
+//! poll (`fallback_ms`) — a refetch converges within one poll — and by
+//! the ring replay on the next reconnect. External restores and purges
+//! ARE detected (the ticket diff sees the row's tombstone flip and the
+//! row's disappearance), and external comment/question mutations ARE
+//! detected (the per-ticket child fingerprints — see
+//! [`HubInner::comment_prints`]). The fingerprints' one residue: they
+//! are aggregates, so they cannot name the changed row (the synthetic
+//! carries the ticket, and the client refetches its comment/question
+//! list), and an edit that leaves every counted dimension unchanged
+//! (same-length text, same statuses) stays invisible until the fallback
+//! poll — the same final-state-only promise the identity events make.
+
+use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use futures_util::stream;
+use rusqlite::{params, Connection};
+use serde_json::{json, Map, Value};
+use tokio::sync::broadcast;
+
+use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
+use crate::error::{ErrorKind, TicketError};
+use crate::model::Ticket;
+use crate::project::resolution::ResolvedProject;
+
+use super::AppState;
+
+/// Broadcast channel capacity (spec: 256; a slow consumer lags and gets
+/// `ev: gap` instead of unbounded buffering).
+const BROADCAST_CAPACITY: usize = 256;
+
+/// Replay ring length for `Last-Event-ID` resume (spec: last 1000).
+const RING_CAPACITY: usize = 1000;
+
+/// Cross-process poll cadence (spec: 250 ms — well under the ~1 s
+/// acceptance bar for a CLI move to move a card).
+const WATCH_TICK: Duration = Duration::from_millis(250);
+
+/// The reconcile's commit↦emit grace (see [`EventHub::reconcile`]): a
+/// `*_with` core commits, then emits a breath later; a synthetic twin
+/// announced inside that breath is a duplicate. 25 ms is three orders
+/// past the actual window and noise against the 250 ms cadence.
+const EMIT_GRACE: Duration = Duration::from_millis(25);
+
+/// Default heartbeat cadence (spec: 15 s). `$TICKET_SSE_HEARTBEAT_MS`
+/// overrides it — the integration-test hook (the house
+/// `$TICKET_SERVE_SLOW_MS` pattern: child-process env, parallel-safe).
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// The SPA fallback contract carried in `hello` (TCK-0023 wiring): when
+/// `EventSource` fails, poll-refetch the active view on this cadence.
+/// All views already render from fetch-on-mount, so the fallback is about
+/// freshness, not correctness.
+const HELLO_FALLBACK_MS: u64 = 10_000;
+
+/// The `counters.name` for event sequence numbers (runtime-inserted —
+/// `INSERT OR IGNORE` at first use, no migration; the journal's call).
+const EVENT_COUNTER: &str = "event";
+
+// --- the change model --------------------------------------------------------
+
+/// Which resource a change event names (spec event types).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeType {
+    Task,
+    Comment,
+    Question,
+    Theme,
+    Link,
+    Sync,
+}
+
+impl ChangeType {
+    /// The SSE `event:` name and JSON `type` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChangeType::Task => "task",
+            ChangeType::Comment => "comment",
+            ChangeType::Question => "question",
+            ChangeType::Theme => "theme",
+            ChangeType::Link => "link",
+            ChangeType::Sync => "sync",
+        }
+    }
+}
+
+/// One change's identity — what the `*_with` cores hand to [`emit`]
+/// post-commit. Payloads carry identity, not content (spec).
+#[derive(Debug, Clone)]
+pub(crate) struct Change {
+    pub ty: ChangeType,
+    /// `created|updated|deleted|restored|…` — the spec leaves the
+    /// vocabulary per type open.
+    pub kind: &'static str,
+    /// The changed resource's id (ticket/comment/question id, theme slug;
+    /// empty for `sync`).
+    pub id: String,
+    /// Owning ticket for comment/question/link events.
+    pub ticket: Option<String>,
+    /// The ticket revision at commit time (the watcher's dedupe key).
+    pub rev: Option<String>,
+    /// The `sync` summary block.
+    pub summary: Option<Value>,
+}
+
+impl Change {
+    /// A ticket event from the committed row (kinds: `created`, `updated`,
+    /// `deleted`, `restored`).
+    pub fn task(kind: &'static str, ticket: &Ticket) -> Self {
+        Change {
+            ty: ChangeType::Task,
+            kind,
+            id: ticket.id.clone(),
+            ticket: None,
+            rev: Some(ticket.revision.clone()),
+            summary: None,
+        }
+    }
+
+    /// A purge: the row is gone, so there is no revision to carry.
+    pub fn task_purged(id: &str) -> Self {
+        Change {
+            ty: ChangeType::Task,
+            kind: "deleted",
+            id: id.to_string(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A link change naming one affected endpoint (the stored edge's two
+    /// endpoints each get one — `blocked_by` is derived on read, so both
+    /// views changed).
+    pub fn link(ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Link,
+            kind: "changed",
+            id: String::new(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A comment event (`created|updated|closed|reopened|deleted`).
+    pub fn comment(kind: &'static str, id: &str, ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Comment,
+            kind,
+            id: id.to_string(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A question event (`created|answered|approved|resolved`).
+    pub fn question(kind: &'static str, id: &str, ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Question,
+            kind,
+            id: id.to_string(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A theme event (`created|updated|deleted`) — themes are registry
+    /// rows; the slug is the id.
+    pub fn theme(kind: &'static str, slug: &str) -> Self {
+        Change {
+            ty: ChangeType::Theme,
+            kind,
+            id: slug.to_string(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// The post-run sync summary (spec: `{"type":"sync","summary":…}`).
+    pub fn sync(conflicts: usize, missing: usize, extra: usize) -> Self {
+        Change {
+            ty: ChangeType::Sync,
+            kind: "ran",
+            id: String::new(),
+            ticket: None,
+            rev: None,
+            summary: Some(json!({
+                "conflicts": conflicts,
+                "missing": missing,
+                "extra": extra,
+            })),
+        }
+    }
+
+    /// A synthetic event the watcher derives from a changed row (the
+    /// revision rides along for ring dedupe).
+    fn task_synthetic(id: String, rev: String, kind: &'static str) -> Self {
+        Change {
+            ty: ChangeType::Task,
+            kind,
+            id,
+            ticket: None,
+            rev: Some(rev),
+            summary: None,
+        }
+    }
+
+    /// A per-ticket synthetic the child-fingerprint sweep derives: the
+    /// aggregates cannot name the changed row, so the event names the
+    /// ticket and the client refetches its comment list.
+    fn comment_synthetic(kind: &'static str, ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Comment,
+            kind,
+            id: String::new(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// [`Change::comment_synthetic`] for questions.
+    fn question_synthetic(kind: &'static str, ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Question,
+            kind,
+            id: String::new(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// The `data:` JSON — present fields only, alphabetical (serde_json's
+    /// BTree-backed map; the house envelope is alphabetical for the same
+    /// reason).
+    fn payload(&self) -> String {
+        let mut map = Map::new();
+        map.insert("type".into(), json!(self.ty.as_str()));
+        map.insert("kind".into(), json!(self.kind));
+        if !self.id.is_empty() {
+            map.insert("id".into(), json!(self.id));
+        }
+        if let Some(ticket) = &self.ticket {
+            map.insert("ticket".into(), json!(ticket));
+        }
+        if let Some(rev) = &self.rev {
+            map.insert("rev".into(), json!(rev));
+        }
+        if let Some(summary) = &self.summary {
+            map.insert("summary".into(), summary.clone());
+        }
+        Value::Object(map).to_string()
+    }
+}
+
+/// One change with its monotonic sequence number — the ring entry and the
+/// broadcast payload (cloned per receiver).
+#[derive(Debug, Clone)]
+pub(crate) struct SequencedChange {
+    pub seq: u64,
+    pub change: Change,
+}
+
+// --- the global registry + emit hook ------------------------------------------
+
+/// The per-project hubs, keyed by canonical project root. `None` (the
+/// CLI) means every [`emit`] is one atomic load and returns.
+static HUBS: OnceLock<Mutex<HashMap<PathBuf, Arc<EventHub>>>> = OnceLock::new();
+
+/// Install the registry at server boot (idempotent; CLI never calls it).
+pub(crate) fn install_registry() {
+    let _ = HUBS.set(Mutex::new(HashMap::new()));
+}
+
+/// The post-commit emit hook the `*_with` cores call. A no-op unless the
+/// server installed the registry AND someone opened `/api/events` for the
+/// project — and even then it never blocks or fails the caller's write:
+/// counter-allocation failures are logged and dropped.
+pub(crate) fn emit(resolved: &ResolvedProject, change: Change) {
+    let Some(registry) = HUBS.get() else {
+        return;
+    };
+    let hub = {
+        let map = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(&resolved.root).cloned()
+    };
+    if let Some(hub) = hub {
+        hub.emit(change);
+    }
+}
+
+/// The hub for `root`, creating it (and its watcher task) on first use.
+/// Requires [`install_registry`] (the server's boot) — the CLI never
+/// reaches this, and a server that somehow skipped the boot step gets a
+/// house 500, never a panic.
+fn ensure_hub(root: &Path) -> Result<Arc<EventHub>, TicketError> {
+    let empty = Mutex::new(HashMap::new());
+    let registry = HUBS.get().unwrap_or(&empty);
+    let mut map = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hub) = map.get(root) {
+        return Ok(Arc::clone(hub));
+    }
+    let hub = Arc::new(EventHub::new(root)?);
+    map.insert(root.to_path_buf(), Arc::clone(&hub));
+    spawn_watcher(Arc::clone(&hub));
+    Ok(hub)
+}
+
+// --- the hub -------------------------------------------------------------------
+
+/// One project's change feed: a dedicated SQLite connection (event-id
+/// allocation, `data_version` polling, reconcile reads), the replay ring,
+/// and the broadcast fan-out. All mutation of [`HubInner`] happens under
+/// its mutex — including the seq→ring→broadcast sequence, which is what
+/// makes id order, ring order, and delivery order the same order.
+pub(crate) struct EventHub {
+    sender: broadcast::Sender<SequencedChange>,
+    inner: Mutex<HubInner>,
+}
+
+struct HubInner {
+    conn: Connection,
+    ring: VecDeque<SequencedChange>,
+    /// The last-reconciled ticket world: id → (revision, tombstoned).
+    ///
+    /// The spec sketches reconciliation as `WHERE modified_at >
+    /// last_seen`, but that comparison provably drops writes:
+    /// `modified_at` has SECOND resolution (same-second writes) and
+    /// `monotonic_after` deliberately pushes a rapidly-written ticket's
+    /// timestamp into the FUTURE relative to the wall clock — a later
+    /// external write stamped with the real `now` lands below the
+    /// watermark forever. Diffing the full `(id → revision, tombstone)`
+    /// map instead is exact, covers external restores and purges (the
+    /// timestamp sweep cannot see either), and costs one narrow scan of
+    /// a personal-scale table per `data_version` bump — the cheap gate
+    /// that already bounds every reconcile. (LOGGED deviation from the
+    /// spec sketch; the shape — external change ⇒ synthetic event — is
+    /// unchanged.)
+    known_tickets: HashMap<String, (String, bool)>,
+    /// Last covered `comments`/`questions` rowid (insert-only tables, so
+    /// rowid is a clean high-water mark).
+    watermark_comment_rowid: i64,
+    watermark_question_rowid: i64,
+    /// Per-ticket fingerprints of the comment rows that existed at the
+    /// last sweep (`rowid <= watermark`) — cheap SQL aggregates that move
+    /// on every child mutation the ticket diff cannot see (edits, status
+    /// flips, removals: TCK-0013/0015 keep the ticket revision unchanged
+    /// for child ops). New rows are excluded on purpose: the insert
+    /// sweep announces them exactly, and excluding them keeps a pure
+    /// insert from dirtying the fingerprint (API parity — no second,
+    /// row-less event after the in-process `created` twin).
+    comment_prints: HashMap<String, CommentPrint>,
+    /// [`HubInner::comment_prints`] for questions (answers, approvals,
+    /// resolutions — status/flag flips on existing rows).
+    question_prints: HashMap<String, QuestionPrint>,
+    /// The ring-seq vintage of the reconcile maps above: a ring twin at
+    /// or below it belongs to a delta an earlier scan already consumed,
+    /// so fingerprint synthetics only dedupe against YOUNGER twins (see
+    /// [`ring_covers_change`]).
+    reconciled_seq: u64,
+    /// Last seen `PRAGMA data_version` — unchanged means nobody else
+    /// wrote since the last tick.
+    data_version: i32,
+}
+
+impl EventHub {
+    /// Open the hub's own connection and snapshot the watermarks (the
+    /// "boot snapshot": changes after this point are the feed's world).
+    fn new(root: &Path) -> Result<EventHub, TicketError> {
+        let db_path = root.join(TICKET_DIR_NAME).join(TICKET_DB_FILE);
+        let conn = Connection::open(&db_path).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Storage,
+                format!(
+                    "cannot open the event connection {}: {err}",
+                    db_path.display()
+                ),
+            )
+        })?;
+        // WAL persists in the database file; the busy timeout matters for
+        // the counter writes (the shared connection may hold a write txn).
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        let known_tickets = scan_tickets(&conn);
+        let watermark_comment_rowid = conn
+            .query_row("SELECT COALESCE(MAX(rowid), 0) FROM comments", (), |row| {
+                row.get(0)
+            })
+            .unwrap_or(0);
+        let watermark_question_rowid = conn
+            .query_row("SELECT COALESCE(MAX(rowid), 0) FROM questions", (), |row| {
+                row.get(0)
+            })
+            .unwrap_or(0);
+        let comment_prints = scan_comment_prints(&conn, watermark_comment_rowid);
+        let mut question_prints = scan_question_prints(&conn, watermark_question_rowid);
+        merge_approved_counts(&conn, &mut question_prints, watermark_question_rowid);
+        let data_version = conn
+            .query_row("PRAGMA data_version", (), |row| row.get(0))
+            .unwrap_or(0);
+        let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Ok(EventHub {
+            sender,
+            inner: Mutex::new(HubInner {
+                conn,
+                ring: VecDeque::new(),
+                known_tickets,
+                watermark_comment_rowid,
+                watermark_question_rowid,
+                comment_prints,
+                question_prints,
+                reconciled_seq: 0,
+                data_version,
+            }),
+        })
+    }
+
+    /// A new live subscriber.
+    fn subscribe(&self) -> broadcast::Receiver<SequencedChange> {
+        self.sender.subscribe()
+    }
+
+    /// The hello snapshot tag: the project's current `max(modified_at)`
+    /// (`None` for an empty project — a fresh SPA refetches everything).
+    fn snapshot_tag(&self) -> Option<String> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .conn
+            .query_row("SELECT MAX(modified_at) FROM tickets", (), |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .unwrap_or(None)
+    }
+
+    /// The newest ring seq (0 when nothing has been emitted yet) — the
+    /// `id:` hello carries and the fresh-client dedupe floor.
+    fn latest_seq(&self) -> u64 {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.ring.back().map(|event| event.seq).unwrap_or(0)
+    }
+
+    /// Ring entries with `seq > after`, oldest first (the `Last-Event-ID`
+    /// replay).
+    fn ring_after(&self, after: u64) -> Vec<SequencedChange> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .ring
+            .iter()
+            .filter(|event| event.seq > after)
+            .cloned()
+            .collect()
+    }
+
+    /// The oldest retained seq (0 for an empty ring) — whether the replay
+    /// can actually cover the client's `Last-Event-ID`.
+    fn ring_oldest(&self) -> u64 {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.ring.front().map(|event| event.seq).unwrap_or(0)
+    }
+
+    /// The newest seq ever allocated (the `counters` row; 0 before the
+    /// first allocation) — persistent across restarts, unlike the
+    /// in-memory ring, so a reconnect can tell a future
+    /// `Last-Event-ID` (ahead of it) from a continuity break (behind it
+    /// with an empty ring). Read-only: the row is created only by
+    /// allocation.
+    fn newest_seq(&self) -> u64 {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .conn
+            .query_row(
+                "SELECT value FROM counters WHERE name = ?1",
+                params![EVENT_COUNTER],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|value| value.max(0) as u64)
+            .unwrap_or(0)
+    }
+
+    /// The in-process emit: seq → ring → broadcast, under one lock hold.
+    /// Infallible by contract (allocation errors are logged and dropped —
+    /// a lost event is recoverable by refetch, a failed write is not).
+    fn emit(&self, change: Change) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.emit_locked(&mut inner, change);
+    }
+
+    fn emit_locked(&self, inner: &mut HubInner, change: Change) {
+        let seq = match allocate_seq(&mut inner.conn) {
+            Ok(seq) => seq,
+            Err(err) => {
+                tracing::warn!("cannot allocate an event id, dropping event: {err}");
+                return;
+            }
+        };
+        let event = SequencedChange { seq, change };
+        inner.ring.push_back(event.clone());
+        while inner.ring.len() > RING_CAPACITY {
+            inner.ring.pop_front();
+        }
+        // Never blocks: a full channel drops the oldest queued value for
+        // slow receivers (they get RecvError::Lagged → `ev: gap`), and no
+        // receivers is not an error worth acting on.
+        let _ = self.sender.send(event);
+    }
+
+    /// The watcher tick: cheap `data_version` compare; reconcile only
+    /// when another process (or the server's own shared connection —
+    /// also "another" connection from here) committed.
+    fn poll_external_changes(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let version: i32 = match inner
+            .conn
+            .query_row("PRAGMA data_version", (), |row| row.get(0))
+        {
+            Ok(version) => version,
+            Err(err) => {
+                tracing::warn!("cannot read data_version, skipping this tick: {err}");
+                return;
+            }
+        };
+        if version == inner.data_version {
+            return;
+        }
+        inner.data_version = version;
+        drop(inner);
+        self.reconcile();
+    }
+
+    /// A forced reconcile (the `Last-Event-ID` reconnect sweep).
+    fn reconcile_now(&self) {
+        self.reconcile();
+    }
+
+    /// The two-phase sweep. Phase 1 scans (under the lock) and hands
+    /// back the candidate synthetic events; phase 2 waits out
+    /// [`EMIT_GRACE`] and re-checks each candidate against the ring
+    /// before emitting. The grace closes the commit↦emit race: a
+    /// `*_with` core commits its store write (bumping `data_version`)
+    /// a moment BEFORE its emit call lands the in-process twin in the
+    /// ring, and a reconcile landing inside that window must not
+    /// announce the twin twice.
+    fn reconcile(&self) {
+        let candidates = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.scan_locked(&mut inner)
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        std::thread::sleep(EMIT_GRACE);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for candidate in candidates {
+            if !ring_covers_change(&inner.ring, &candidate.change, candidate.since) {
+                self.emit_locked(&mut inner, candidate.change);
+            }
+        }
+    }
+
+    /// Phase 1: diff the ticket world ([`HubInner::known_tickets`] —
+    /// see its docs for why this is not the spec-sketch
+    /// `modified_at > last_seen` query) plus the child sweeps — rowid
+    /// inserts announce exactly, per-ticket fingerprints catch mutations
+    /// of pre-existing rows — update the maps, and return the candidate
+    /// synthetic events (the caller dedupes them against the ring after
+    /// the grace).
+    fn scan_locked(&self, inner: &mut HubInner) -> Vec<Candidate> {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        // The reconcile maps' ring-seq vintage: fingerprint candidates
+        // dedupe against twins YOUNGER than this (see
+        // [`HubInner::reconciled_seq`]).
+        let floor = inner.reconciled_seq;
+        // 1. Tickets: full-world diff.
+        let scanned = scan_tickets(&inner.conn);
+        let gone: Vec<String> = inner
+            .known_tickets
+            .keys()
+            .filter(|id| !scanned.contains_key(*id))
+            .cloned()
+            .collect();
+        for (id, (revision, tombstoned)) in &scanned {
+            let kind = match inner.known_tickets.get(id) {
+                // New row since the last pass.
+                None => "created",
+                Some((seen_revision, seen_tombstoned)) => {
+                    match (seen_tombstoned, tombstoned) {
+                        (false, true) => "deleted",
+                        (true, false) => "restored",
+                        // Same revision, same tombstone: comment/question
+                        // ops bump only `modified_at` — the child sweep
+                        // (in-process) or rowid/fingerprint sweep
+                        // (external) owns the announcement; a task event
+                        // here would be noise.
+                        (_, _) if seen_revision == revision => continue,
+                        _ => "updated",
+                    }
+                }
+            };
+            candidates.push(Candidate {
+                change: Change::task_synthetic(id.clone(), revision.clone(), kind),
+                since: 0,
+            });
+        }
+        for id in gone {
+            // The row is gone entirely: an external purge (an in-process
+            // purge emits its own `task_purged` event, which the ring
+            // dedupe matches — both carry no revision).
+            candidates.push(Candidate {
+                change: Change::task_purged(&id),
+                since: 0,
+            });
+        }
+        inner.known_tickets = scanned;
+
+        // 2. Comments. New rows announce exactly via the rowid sweep; the
+        //    fingerprint over PRE-EXISTING rows catches the mutations the
+        //    ticket diff cannot see (edit/close/reopen/remove never bump
+        //    the revision). Tickets only in the new map are pure inserts
+        //    (the sweep owns them); tickets only in the old map lost
+        //    their rows to a purge (the ticket diff owns those).
+        let prints = scan_comment_prints(&inner.conn, inner.watermark_comment_rowid);
+        for (ticket, print) in &prints {
+            let kind = inner
+                .comment_prints
+                .get(ticket)
+                .and_then(|old| print.delta_kind(old));
+            if let Some(kind) = kind {
+                candidates.push(Candidate {
+                    change: Change::comment_synthetic(kind, ticket),
+                    since: floor,
+                });
+            }
+        }
+        inner.comment_prints = prints;
+        let comments = sweep_ids(&inner.conn, "comments", inner.watermark_comment_rowid);
+        for (id, ticket) in comments {
+            candidates.push(Candidate {
+                change: Change::comment("created", &id, &ticket),
+                since: 0,
+            });
+        }
+        if let Ok(max) =
+            inner
+                .conn
+                .query_row("SELECT COALESCE(MAX(rowid), 0) FROM comments", (), |row| {
+                    row.get::<_, i64>(0)
+                })
+        {
+            inner.watermark_comment_rowid = inner.watermark_comment_rowid.max(max);
+        }
+
+        // 3. Questions — same shape (answer/approve/resolve are status
+        //    and flag flips on existing rows; `question approve` also
+        //    flips a `suggestions.approved` flag, folded in separately).
+        let mut prints = scan_question_prints(&inner.conn, inner.watermark_question_rowid);
+        merge_approved_counts(&inner.conn, &mut prints, inner.watermark_question_rowid);
+        for (ticket, print) in &prints {
+            let kind = inner
+                .question_prints
+                .get(ticket)
+                .and_then(|old| print.delta_kind(old));
+            if let Some(kind) = kind {
+                candidates.push(Candidate {
+                    change: Change::question_synthetic(kind, ticket),
+                    since: floor,
+                });
+            }
+        }
+        inner.question_prints = prints;
+        let questions = sweep_ids(&inner.conn, "questions", inner.watermark_question_rowid);
+        for (id, ticket) in questions {
+            candidates.push(Candidate {
+                change: Change::question("created", &id, &ticket),
+                since: 0,
+            });
+        }
+        if let Ok(max) =
+            inner
+                .conn
+                .query_row("SELECT COALESCE(MAX(rowid), 0) FROM questions", (), |row| {
+                    row.get::<_, i64>(0)
+                })
+        {
+            inner.watermark_question_rowid = inner.watermark_question_rowid.max(max);
+        }
+
+        // The maps now describe this scan's world (the lock was held
+        // throughout, so the ring could not move under the read).
+        inner.reconciled_seq = inner
+            .ring
+            .back()
+            .map(|event| event.seq)
+            .unwrap_or(inner.reconciled_seq);
+        candidates
+    }
+}
+
+/// Rows of an insert-only child table beyond `after`, in rowid order:
+/// `(id, ticket)`.
+fn sweep_ids(conn: &Connection, table: &str, after: i64) -> Vec<(String, String)> {
+    let sql = format!("SELECT id, ticket FROM {table} WHERE rowid > ?1 ORDER BY rowid");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([after], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    rows.flatten().collect()
+}
+
+/// The full ticket world for the reconcile diff: id → (revision,
+/// tombstoned). Two narrow columns — no documents — so even a scan of
+/// the whole table is cheap at this tool's scale, and it only runs when
+/// `data_version` says something changed.
+fn scan_tickets(conn: &Connection) -> HashMap<String, (String, bool)> {
+    let mut world = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, revision, CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END FROM tickets",
+    ) else {
+        return world;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            (row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0),
+        ))
+    }) else {
+        return world;
+    };
+    for (id, state) in rows.flatten() {
+        world.insert(id, state);
+    }
+    world
+}
+
+/// One phase-1 synthetic candidate: the change plus the ring-seq
+/// vintage of the world it was diffed against. Task and row-id twins
+/// ignore the vintage (their match is exact); per-ticket fingerprint
+/// synthetics dedupe only against twins YOUNGER than `since` — a twin
+/// at or below it belongs to a delta an earlier scan already consumed.
+struct Candidate {
+    change: Change,
+    since: u64,
+}
+
+/// The per-ticket fingerprint of the comment rows that existed at the
+/// last sweep: cheap SQL aggregates (see [`scan_comment_prints`]) that
+/// move on every child mutation the ticket diff cannot see (child ops
+/// never bump the ticket revision). Coarsely counted by design — the
+/// synthetic names the ticket, not the row.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CommentPrint {
+    count: i64,
+    max_rowid: i64,
+    text_len: i64,
+    closed: i64,
+    removed: i64,
+}
+
+impl CommentPrint {
+    /// The synthetic kind for the `old → self` delta (None when nothing
+    /// moved): removals outrank status flips outrank text edits.
+    fn delta_kind(&self, old: &Self) -> Option<&'static str> {
+        if self.removed > old.removed {
+            Some("deleted")
+        } else if self.closed > old.closed {
+            Some("closed")
+        } else if self.closed < old.closed {
+            Some("reopened")
+        } else if self != old {
+            Some("updated")
+        } else {
+            None
+        }
+    }
+}
+
+/// [`CommentPrint`] for questions: status counts, the approved-
+/// suggestion count, and the answer-text mass.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct QuestionPrint {
+    count: i64,
+    max_rowid: i64,
+    answered: i64,
+    resolved: i64,
+    approved: i64,
+    answer_len: i64,
+}
+
+impl QuestionPrint {
+    /// The synthetic kind for the `old → self` delta: an approval is the
+    /// most specific (it usually also moves `answered`), then a
+    /// resolution, then any other answer movement (count or text).
+    fn delta_kind(&self, old: &Self) -> Option<&'static str> {
+        if self.approved > old.approved {
+            Some("approved")
+        } else if self.resolved > old.resolved {
+            Some("resolved")
+        } else if self != old {
+            Some("answered")
+        } else {
+            None
+        }
+    }
+}
+
+/// The per-ticket comment fingerprints over the rows that existed at
+/// the last sweep (`rowid <= watermark`): one GROUP BY query, run only
+/// on a `data_version` bump. New rows are excluded on purpose — the
+/// insert sweep announces them exactly, and excluding them keeps a pure
+/// insert from dirtying the fingerprint (API parity: no second, row-less
+/// event after the in-process `created` twin).
+fn scan_comment_prints(conn: &Connection, watermark: i64) -> HashMap<String, CommentPrint> {
+    let mut prints = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
+         COALESCE(SUM(LENGTH(text)), 0), COALESCE(SUM(status = 'closed'), 0), \
+         COALESCE(SUM(deleted_at IS NOT NULL), 0) \
+         FROM comments WHERE rowid <= ?1 GROUP BY ticket",
+    ) else {
+        return prints;
+    };
+    let Ok(rows) = stmt.query_map([watermark], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            CommentPrint {
+                count: row.get(1)?,
+                max_rowid: row.get(2)?,
+                text_len: row.get(3)?,
+                closed: row.get(4)?,
+                removed: row.get(5)?,
+            },
+        ))
+    }) else {
+        return prints;
+    };
+    for (ticket, print) in rows.flatten() {
+        prints.insert(ticket, print);
+    }
+    prints
+}
+
+/// [`scan_comment_prints`] for the questions table (the answer-text
+/// mass counts `answer_text`, NULL before the first answer).
+fn scan_question_prints(conn: &Connection, watermark: i64) -> HashMap<String, QuestionPrint> {
+    let mut prints = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
+         COALESCE(SUM(status = 'answered'), 0), COALESCE(SUM(status = 'resolved'), 0), \
+         COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0) \
+         FROM questions WHERE rowid <= ?1 GROUP BY ticket",
+    ) else {
+        return prints;
+    };
+    let Ok(rows) = stmt.query_map([watermark], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            QuestionPrint {
+                count: row.get(1)?,
+                max_rowid: row.get(2)?,
+                answered: row.get(3)?,
+                resolved: row.get(4)?,
+                approved: 0,
+                answer_len: row.get(5)?,
+            },
+        ))
+    }) else {
+        return prints;
+    };
+    for (ticket, print) in rows.flatten() {
+        prints.insert(ticket, print);
+    }
+    prints
+}
+
+/// Fold the approved-suggestion counts into the question prints (one
+/// more GROUP BY over `suggestions`): `question approve` flips an
+/// `approved` flag without moving anything the questions aggregates
+/// count — unless the question was open, in which case it also sets
+/// `answered`, and the delta ranks the approval the specific cause.
+fn merge_approved_counts(
+    conn: &Connection,
+    prints: &mut HashMap<String, QuestionPrint>,
+    watermark: i64,
+) {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT q.ticket, COUNT(*) FROM suggestions s \
+         JOIN questions q ON q.id = s.question \
+         WHERE s.approved = 1 AND q.rowid <= ?1 GROUP BY q.ticket",
+    ) else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([watermark], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    }) else {
+        return;
+    };
+    for (ticket, approved) in rows.flatten() {
+        if let Some(print) = prints.get_mut(&ticket) {
+            print.approved = approved;
+        }
+    }
+}
+
+/// Whether the ring already carries the in-process twin of a candidate
+/// synthetic event. Task twins match on (id, revision, kind) — a purge
+/// carries no revision — with one lenient case: a `created` candidate is
+/// covered by ANY task event for the id, because the first reconcile
+/// after several rapid in-process mutations sees only the final state
+/// (its revision differs from the ring's `created` twin, but the
+/// in-process path has already announced the row — a second `created`
+/// would be noise). Child (comment/question) twins match on identity
+/// alone; the per-ticket fingerprint synthetics carry no row id, so they
+/// match on (type, kind, ticket) against twins YOUNGER than the scanned
+/// world's vintage (`since`) — an older twin announced a delta an
+/// earlier scan already consumed, and suppressing on it would hide a
+/// genuinely new external mutation.
+fn ring_covers_change(ring: &VecDeque<SequencedChange>, change: &Change, since: u64) -> bool {
+    match change.ty {
+        ChangeType::Task => ring.iter().any(|event| {
+            event.change.ty == ChangeType::Task
+                && event.change.id == change.id
+                && (change.kind == "created"
+                    || (event.change.kind == change.kind && event.change.rev == change.rev))
+        }),
+        ChangeType::Comment | ChangeType::Question => {
+            if change.id.is_empty() {
+                ring.iter().any(|event| {
+                    event.seq > since
+                        && event.change.ty == change.ty
+                        && event.change.kind == change.kind
+                        && event.change.ticket == change.ticket
+                })
+            } else {
+                ring.iter().any(|event| {
+                    event.change.ty == change.ty
+                        && event.change.kind == change.kind
+                        && event.change.id == change.id
+                })
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Allocate the next event seq from the `counters` table (the
+/// `Store::next_id` transaction shape; the row is created on first use —
+/// no schema migration, ids persist across restarts).
+fn allocate_seq(conn: &mut Connection) -> Result<u64, TicketError> {
+    conn.execute("BEGIN IMMEDIATE", ())?;
+    let result = (|| {
+        conn.execute(
+            "INSERT INTO counters(name, value) VALUES (?1, 0) ON CONFLICT DO NOTHING",
+            params![EVENT_COUNTER],
+        )?;
+        conn.query_row(
+            "UPDATE counters SET value = value + 1 WHERE name = ?1 RETURNING value",
+            params![EVENT_COUNTER],
+            |row| row.get::<_, i64>(0),
+        )
+    })();
+    match result {
+        Ok(seq) => {
+            conn.execute("COMMIT", ())?;
+            Ok(seq as u64)
+        }
+        Err(err) => {
+            let _ = conn.execute("ROLLBACK", ());
+            Err(err.into())
+        }
+    }
+}
+
+/// The watcher: one task per hub, ticking every [`WATCH_TICK`] on the
+/// blocking pool (the queries are sync rusqlite; the async workers never
+/// touch SQLite). Runs until the process exits with the runtime.
+fn spawn_watcher(hub: Arc<EventHub>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(WATCH_TICK);
+        loop {
+            ticker.tick().await;
+            let tick_hub = Arc::clone(&hub);
+            let _ = tokio::task::spawn_blocking(move || tick_hub.poll_external_changes()).await;
+        }
+    });
+}
+
+// --- the endpoint ---------------------------------------------------------------
+
+/// `GET /api/events` (X-Ticket-Project respected): the per-project SSE
+/// feed. Headers per the spec (`text/event-stream` from the responder,
+/// `Cache-Control: no-cache` added here), a `hello` with the snapshot
+/// tag + fallback contract, `Last-Event-ID` ring replay + forced
+/// reconcile, live broadcast forwarding with lag→`gap`, and a clean end
+/// on server shutdown.
+pub(super) async fn events_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let code = match super::api::project_code(&headers) {
+        Ok(code) => code,
+        Err(err) => return super::api::error_response(err),
+    };
+    let project = match state.project(code.as_deref()) {
+        Ok(project) => project,
+        Err(err) => return super::api::error_response(err),
+    };
+    let (root, shortcode) = {
+        let resolved = project
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (resolved.root.clone(), resolved.shortcode.clone())
+    };
+    let hub = match ensure_hub(&root) {
+        Ok(hub) => hub,
+        Err(err) => return super::api::error_response(err),
+    };
+
+    // Subscribe FIRST, snapshot the ring SECOND: events landing between
+    // the two exist in both, and the stream's seq floor (`last_sent`)
+    // suppresses the duplicate copy. One `latest_seq` read serves both
+    // the hello id and the fresh-client floor (an event landing between
+    // two reads could otherwise strand itself above the resume point).
+    let rx = hub.subscribe();
+    let snapshot = hub.snapshot_tag();
+    let last_event_id = last_event_id(&headers);
+    let (last_sent, mut pending): (u64, VecDeque<SseEvent>) = match last_event_id {
+        // Reconnect: replay the ring after the client's id, flag an
+        // honest gap whenever the ring cannot cover that id (underflow,
+        // a future id, a restart reset), and force the reconcile sweep
+        // (covers everything older than the ring). The sweep sleeps the
+        // commit↦emit grace, so it rides the blocking pool like every
+        // other sync store touch.
+        Some(resume) => {
+            // A future id (a crafted value, or a database restored with
+            // a higher counter) would floor-silence the stream forever:
+            // clamp it to the newest allocated seq and say so.
+            let newest = hub.newest_seq();
+            let (resume, ahead) = if resume > newest {
+                (newest, true)
+            } else {
+                (resume, false)
+            };
+            let replay = hub.ring_after(resume);
+            let mut frames: VecDeque<SseEvent> = replay
+                .iter()
+                .map(|event| frame_for(event.seq, &event.change))
+                .collect();
+            if hub.ring_oldest() > resume.saturating_add(1) {
+                frames.push_front(gap_frame(GapReason::Underflow));
+            } else if replay.is_empty() && resume < newest {
+                // Continuity break: the ring is empty but seqs up to
+                // `newest` were allocated (a server restart or hub reset
+                // wiped the in-memory history) — the resume point cannot
+                // be replayed; refetch.
+                frames.push_front(gap_frame(GapReason::Reset));
+            }
+            if ahead {
+                frames.push_front(gap_frame(GapReason::Ahead));
+            }
+            let sweep_hub = Arc::clone(&hub);
+            let _ = tokio::task::spawn_blocking(move || sweep_hub.reconcile_now()).await;
+            (reconnect_floor(resume, &replay), frames)
+        }
+        // Fresh client: hello only; everything already in the ring is
+        // pre-connect state the client fetches on mount.
+        None => (hub.latest_seq(), VecDeque::new()),
+    };
+
+    // The hello frame (id = the connect-time seq floor, so an automatic
+    // EventSource reconnect resumes exactly after it).
+    pending.push_front(hello_frame(last_sent, &shortcode, snapshot));
+
+    let shutdown = state.shutdown_signal();
+    let stream = stream::unfold(
+        StreamState {
+            rx,
+            shutdown,
+            pending,
+            last_sent,
+        },
+        |mut stream_state| async move {
+            if let Some(frame) = stream_state.pending.pop_front() {
+                return Some((Ok::<_, Infallible>(frame), stream_state));
+            }
+            loop {
+                tokio::select! {
+                    // Shutdown ends the stream cleanly: the body
+                    // completes, the connection closes, the drain never
+                    // waits on a live SSE client.
+                    changed = stream_state.shutdown.changed() => {
+                        match changed {
+                            Err(_sender_gone) => return None,
+                            Ok(()) => {
+                                if *stream_state.shutdown.borrow() {
+                                    return None;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    received = stream_state.rx.recv() => match live_frame(received, &mut stream_state.last_sent) {
+                        LiveFrame::End => return None,
+                        LiveFrame::Skip => continue,
+                        LiveFrame::Frame(frame) => return Some((Ok(frame), stream_state)),
+                    },
+                }
+            }
+        },
+    );
+
+    let mut response = Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(heartbeat_from_env())
+                .text("ticket"),
+        )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// The pull-state of one SSE connection (the `unfold` accumulator).
+struct StreamState {
+    rx: broadcast::Receiver<SequencedChange>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    pending: VecDeque<SseEvent>,
+    last_sent: u64,
+}
+
+/// What the live loop does with one broadcast recv result (the pure half
+/// of the stream's select arm — unit-tested because forcing a real
+/// receiver lag over loopback would need more events than kernel socket
+/// buffers can absorb).
+#[derive(Debug)]
+enum LiveFrame {
+    /// A frame to send.
+    Frame(SseEvent),
+    /// Suppress (the replayed twin of an already-sent seq).
+    Skip,
+    /// End the stream.
+    End,
+}
+
+fn live_frame(
+    received: Result<SequencedChange, broadcast::error::RecvError>,
+    last_sent: &mut u64,
+) -> LiveFrame {
+    match received {
+        Ok(event) => {
+            if event.seq <= *last_sent {
+                LiveFrame::Skip // the replayed twin of this frame
+            } else {
+                *last_sent = event.seq;
+                LiveFrame::Frame(frame_for(event.seq, &event.change))
+            }
+        }
+        // The slow-client contract: no unbounded buffering — a gap event
+        // (the client's reconcile nudge: refetch), then the live tail
+        // continues from what the channel retained.
+        Err(broadcast::error::RecvError::Lagged(missed)) => {
+            LiveFrame::Frame(gap_frame(GapReason::Lagged(missed)))
+        }
+        Err(broadcast::error::RecvError::Closed) => LiveFrame::End,
+    }
+}
+
+/// The reconnect arm's dedupe floor: replay frames bypass the live
+/// loop's `last_sent` update, so a broadcast frame that landed between
+/// `subscribe()` and `ring_after()` (it sits in the receiver queue AND
+/// in the replay) must raise the floor before the live loop starts —
+/// otherwise the client receives it twice (replay + live). The
+/// fresh-client arm is immune by construction: its floor IS the
+/// `latest_seq()` the subscribe/race window lives below.
+fn reconnect_floor(resume: u64, replay: &[SequencedChange]) -> u64 {
+    replay.last().map_or(resume, |event| event.seq.max(resume))
+}
+
+/// The client's `Last-Event-ID`, when present and numeric (anything else
+/// is treated as absent — the reconnect mechanism must never strand a
+/// client over a malformed id).
+fn last_event_id(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("last-event-id")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// `$TICKET_SSE_HEARTBEAT_MS` (integration-test hook); default
+/// [`HEARTBEAT`]. Unset or unparseable falls back silently.
+fn heartbeat_from_env() -> Duration {
+    std::env::var("TICKET_SSE_HEARTBEAT_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(HEARTBEAT)
+}
+
+/// One SSE frame: `id: <seq>` + `event: <type>` + the JSON payload.
+fn frame_for(seq: u64, change: &Change) -> SseEvent {
+    SseEvent::default()
+        .id(seq.to_string())
+        .event(change.ty.as_str())
+        .data(change.payload())
+}
+
+/// The hello frame: the connect-time snapshot tag and the SPA fallback
+/// contract (TCK-0023 consumes it; documented here because the endpoint
+/// is this ticket's deliverable).
+fn hello_frame(seq: u64, shortcode: &str, snapshot: Option<String>) -> SseEvent {
+    let mut map = Map::new();
+    map.insert("type".into(), json!("hello"));
+    map.insert("project".into(), json!(shortcode));
+    match snapshot {
+        Some(tag) => {
+            map.insert("snapshot".into(), json!(tag));
+        }
+        None => {
+            map.insert("snapshot".into(), Value::Null);
+        }
+    }
+    map.insert(
+        "fallback".into(),
+        json!({
+            "poll_ms": HELLO_FALLBACK_MS,
+            "note": "if EventSource stays down, refetch the active view on this cadence",
+        }),
+    );
+    SseEvent::default()
+        .id(seq.to_string())
+        .event("hello")
+        .data(Value::Object(map).to_string())
+}
+
+/// Why a `gap` frame was sent — every variant tells the client the same
+/// thing (the identity stream may be incomplete; refetch), but the
+/// payload names the cause honestly.
+enum GapReason {
+    /// The live channel dropped `missed` frames (slow consumer).
+    Lagged(u64),
+    /// The replay ring does not reach back to `Last-Event-ID` (the
+    /// retained tail still replays after the gap).
+    Underflow,
+    /// `Last-Event-ID` is ahead of the newest allocated seq — the stream
+    /// resumes from newest instead (a crafted id or a database restored
+    /// with a higher counter must not silence it forever).
+    Ahead,
+    /// The ring cannot continue from `Last-Event-ID` at all: a restart
+    /// or reset emptied it while seqs up to the resume point existed.
+    Reset,
+}
+
+/// The gap frame — the slow/reconnecting client's reconcile nudge: the
+/// payload's identity events may be incomplete; refetch. Carries no id,
+/// so the client's `Last-Event-ID` stays at its last real event (the
+/// reconnect replay covers the ring from there).
+fn gap_frame(reason: GapReason) -> SseEvent {
+    let mut map = Map::new();
+    map.insert("type".into(), json!("gap"));
+    match reason {
+        GapReason::Lagged(missed) => {
+            map.insert("missed".into(), json!(missed));
+        }
+        GapReason::Underflow => {
+            map.insert(
+                "reason".into(),
+                json!("replay buffer does not reach Last-Event-ID"),
+            );
+        }
+        GapReason::Ahead => {
+            map.insert(
+                "reason".into(),
+                json!("Last-Event-ID is ahead of the newest event; resumed from newest"),
+            );
+        }
+        GapReason::Reset => {
+            map.insert(
+                "reason".into(),
+                json!("event history was reset before Last-Event-ID; resume point unverifiable"),
+            );
+        }
+    }
+    SseEvent::default()
+        .event("gap")
+        .data(Value::Object(map).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::comments::Anchor;
+    use crate::model::TicketStatus;
+    use crate::store::{ContentTarget, NewQuestion, NewTicket, Store};
+
+    /// Payloads carry identity, present fields only.
+    #[test]
+    fn change_payloads_carry_identity_not_content() {
+        let store = Store::open(tempfile::tempdir().expect("tempdir").path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        let task = Change::task("created", &ticket);
+        let payload: Value = serde_json::from_str(&task.payload()).expect("payload json");
+        assert_eq!(payload["type"], "task");
+        assert_eq!(payload["id"], "TCK-0001");
+        assert_eq!(payload["kind"], "created");
+        assert_eq!(payload["rev"], ticket.revision.as_str());
+
+        let comment = Change::comment("deleted", "c-000123", "TCK-0042");
+        let payload: Value = serde_json::from_str(&comment.payload()).expect("payload json");
+        assert_eq!(payload["type"], "comment");
+        assert_eq!(payload["ticket"], "TCK-0042");
+        assert!(payload.get("rev").is_none());
+
+        let sync = Change::sync(1, 2, 3);
+        let payload: Value = serde_json::from_str(&sync.payload()).expect("json");
+        assert_eq!(payload["summary"]["conflicts"], 1);
+        assert_eq!(payload["summary"]["missing"], 2);
+        assert_eq!(payload["summary"]["extra"], 3);
+    }
+
+    /// The emit hook without an installed registry is a silent no-op (the
+    /// CLI's steady state): any resolved handle works, only `root` is
+    /// read.
+    #[test]
+    fn emit_without_a_registry_is_a_noop() {
+        if HUBS.get().is_some() {
+            return; // another test in this process installed it
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let resolved = ResolvedProject {
+            shortcode: "TCK".into(),
+            root: dir.path().to_path_buf(),
+            task_dir: dir.path().join("docs/tasks"),
+            store: Store::open(dir.path()).expect("store"),
+        };
+        emit(&resolved, Change::theme("created", "x"));
+    }
+
+    /// Seq allocation persists across hub lifetimes (restart-safe ids)
+    /// and never touches the seeded counters' rows.
+    #[test]
+    fn seq_allocation_persists_across_hub_instances() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Store::open(dir.path()).expect("store");
+        let hub = EventHub::new(dir.path()).expect("hub");
+        hub.emit(Change::theme("created", "a"));
+        hub.emit(Change::theme("deleted", "a"));
+        assert_eq!(hub.latest_seq(), 2);
+        assert_eq!(hub.ring_after(0).len(), 2);
+        drop(hub);
+        // A "restart": the new hub resumes the counter, does not re-emit
+        // seq 1.
+        let hub = EventHub::new(dir.path()).expect("hub");
+        assert_eq!(hub.latest_seq(), 0);
+        hub.emit(Change::theme("created", "b"));
+        assert_eq!(hub.ring_after(0)[0].seq, 3);
+        // The seeded counters are untouched; the event row exists once.
+        let conn =
+            Connection::open(dir.path().join(TICKET_DIR_NAME).join(TICKET_DB_FILE)).expect("conn");
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM counters ORDER BY name")
+            .expect("stmt")
+            .query_map([], |row| row.get(0))
+            .expect("rows")
+            .flatten()
+            .collect();
+        assert!(names.contains(&"event".to_string()));
+        assert!(names.contains(&"ticket".to_string()));
+    }
+
+    /// The ring evicts oldest beyond capacity and `ring_after` slices.
+    #[test]
+    fn ring_evicts_beyond_capacity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Store::open(dir.path()).expect("store");
+        let hub = EventHub::new(dir.path()).expect("hub");
+        for index in 0..(RING_CAPACITY as u64 + 10) {
+            hub.emit(Change::theme("created", &index.to_string()));
+        }
+        assert_eq!(hub.ring_after(0).len(), RING_CAPACITY);
+        assert_eq!(hub.ring_oldest(), 11);
+        let tail = hub.ring_after(RING_CAPACITY as u64);
+        assert_eq!(tail.len(), 10);
+        assert_eq!(tail.last().expect("newest").seq, RING_CAPACITY as u64 + 10);
+    }
+
+    /// Ring dedupe: the in-process twin suppresses the synthetic (task
+    /// twins match id + revision + kind; child twins match identity).
+    #[test]
+    fn ring_dedupe_matches_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Store::open(dir.path()).expect("store");
+        let hub = EventHub::new(dir.path()).expect("hub");
+        hub.emit(Change::task_synthetic(
+            "TCK-0001".into(),
+            "abc".into(),
+            "deleted",
+        ));
+        {
+            let inner = hub
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert!(ring_covers_change(
+                &inner.ring,
+                &Change::task_synthetic("TCK-0001".into(), "abc".into(), "deleted"),
+                0,
+            ));
+            // Same row, different kind (an update after the delete is
+            // impossible, but the match must stay exact anyway).
+            assert!(!ring_covers_change(
+                &inner.ring,
+                &Change::task_synthetic("TCK-0001".into(), "abc".into(), "updated"),
+                0,
+            ));
+            // Different revision: a genuinely new state.
+            assert!(!ring_covers_change(
+                &inner.ring,
+                &Change::task_synthetic("TCK-0001".into(), "abd".into(), "deleted"),
+                0,
+            ));
+            // A purge twin carries no revision — it never matches a
+            // revision-carrying twin of the same id.
+            assert!(!ring_covers_change(
+                &inner.ring,
+                &Change::task_purged("TCK-0001"),
+                0,
+            ));
+        }
+        hub.emit(Change::task_purged("TCK-0002"));
+        hub.emit(Change::comment("created", "c-000001", "TCK-0001"));
+        let inner = hub
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(ring_covers_change(
+            &inner.ring,
+            &Change::task_purged("TCK-0002"),
+            0,
+        ));
+        assert!(ring_covers_change(
+            &inner.ring,
+            &Change::comment("created", "c-000001", "TCK-0001"),
+            0,
+        ));
+        assert!(!ring_covers_change(
+            &inner.ring,
+            &Change::comment("deleted", "c-000001", "TCK-0001"),
+            0,
+        ));
+    }
+
+    /// External (other-connection) comment/question MUTATIONS surface as
+    /// per-ticket synthetics with the op's kind — exactly one event per
+    /// op, no row id — while a pure insert still announces exactly one
+    /// `created` WITH the row id, and an in-process twin suppresses the
+    /// synthetic for the same op (API parity).
+    #[test]
+    fn child_fingerprints_surface_external_mutations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        store
+            .set_ticket_content(&ticket.id, ContentTarget::Desc, "hello line\n")
+            .expect("desc");
+        let from = Anchor::parse("L1-C1").expect("from");
+        let to = Anchor::parse("L1-C5").expect("to");
+        let (comment, _) = store
+            .add_comment(
+                &ticket.id,
+                ContentTarget::Desc,
+                from,
+                to,
+                None,
+                "original note",
+            )
+            .expect("comment");
+        let questions = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "ship it?".into(),
+                    suggestions: vec!["yes".into(), "no".into()],
+                }],
+            )
+            .expect("questions");
+        let question = &questions[0].question;
+        // The hub's boot snapshot covers the rows above; everything the
+        // store writes from here on is "external" (another connection).
+        let hub = EventHub::new(dir.path()).expect("hub");
+
+        // One op per forced reconcile: exactly one event, the op's kind,
+        // the ticket named, no row id (aggregates cannot name one).
+        let mut before = hub.latest_seq();
+        store
+            .edit_comment(&ticket.id, &comment.id, "edited, rather longer note")
+            .expect("edit");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "one event for an external comment edit");
+        assert_eq!(events[0].change.ty, ChangeType::Comment);
+        assert_eq!(events[0].change.kind, "updated");
+        assert_eq!(events[0].change.ticket.as_deref(), Some(ticket.id.as_str()));
+        assert!(events[0].change.id.is_empty());
+
+        before = hub.latest_seq();
+        store
+            .set_comment_status(&ticket.id, &comment.id, false)
+            .expect("close");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "closed");
+
+        before = hub.latest_seq();
+        store
+            .set_comment_status(&ticket.id, &comment.id, true)
+            .expect("reopen");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "reopened");
+
+        before = hub.latest_seq();
+        store
+            .remove_comment(&ticket.id, &comment.id)
+            .expect("remove");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "deleted");
+
+        before = hub.latest_seq();
+        store
+            .answer_question(&ticket.id, &question.id, "yes, after review")
+            .expect("answer");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "one event for an external answer");
+        assert_eq!(events[0].change.ty, ChangeType::Question);
+        assert_eq!(events[0].change.kind, "answered");
+        assert_eq!(events[0].change.ticket.as_deref(), Some(ticket.id.as_str()));
+        assert!(events[0].change.id.is_empty());
+
+        before = hub.latest_seq();
+        store
+            .approve_suggestion(&ticket.id, &question.id, 1)
+            .expect("approve");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "approved");
+
+        before = hub.latest_seq();
+        store
+            .resolve_question(&ticket.id, &question.id)
+            .expect("resolve");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "resolved");
+
+        // A pure insert stays exact: one `created` carrying the row id —
+        // no id-less fingerprint echo (API parity for external adds).
+        before = hub.latest_seq();
+        let (late, _) = store
+            .add_comment(
+                &ticket.id,
+                ContentTarget::Desc,
+                from,
+                to,
+                None,
+                "a late external comment",
+            )
+            .expect("late comment");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "created");
+        assert_eq!(events[0].change.id, late.id);
+
+        // Parity: an in-process twin (younger than the scanned world's
+        // vintage) suppresses the synthetic for the same op.
+        before = hub.latest_seq();
+        hub.emit(Change::comment("updated", &late.id, &ticket.id));
+        store
+            .edit_comment(&ticket.id, &late.id, "twin-suppressed rewrite")
+            .expect("edit");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(
+            events.len(),
+            1,
+            "the synthetic twin must be suppressed by the in-process event"
+        );
+        assert_eq!(events[0].change.id, late.id);
+    }
+
+    /// The reconnect arm's invariant: a frame landing between
+    /// `subscribe()` and `ring_after()` is delivered by neither path
+    /// twice — the replay raises the dedupe floor to its own last seq,
+    /// so the queued broadcast twin is Skip'ed (pinned structurally; the
+    /// sub-ms window resisted a 700-reconnect soak).
+    #[test]
+    fn reconnect_replay_raises_the_dedupe_floor() {
+        let replay = vec![
+            SequencedChange {
+                seq: 5,
+                change: Change::theme("created", "a"),
+            },
+            SequencedChange {
+                seq: 6,
+                change: Change::theme("deleted", "a"),
+            },
+        ];
+        let mut last_sent = reconnect_floor(4, &replay);
+        assert_eq!(last_sent, 6, "the floor covers the replayed seqs");
+        assert!(matches!(
+            live_frame(Ok(replay[1].clone()), &mut last_sent),
+            LiveFrame::Skip
+        ));
+        let fresh = SequencedChange {
+            seq: 7,
+            change: Change::theme("created", "b"),
+        };
+        assert!(matches!(
+            live_frame(Ok(fresh), &mut last_sent),
+            LiveFrame::Frame(_)
+        ));
+        assert_eq!(last_sent, 7);
+        // Nothing to replay: the floor stays at the resume id.
+        assert_eq!(reconnect_floor(4, &[]), 4);
+    }
+
+    /// Malformed Last-Event-ID values are ignored (reconnect robustness).
+    #[test]
+    fn malformed_last_event_id_is_ignored() {
+        let mut headers = HeaderMap::new();
+        headers.insert("last-event-id", "12".parse().expect("header value"));
+        assert_eq!(last_event_id(&headers), Some(12));
+        headers.insert("last-event-id", "junk".parse().expect("header value"));
+        assert_eq!(last_event_id(&headers), None);
+    }
+
+    /// The live loop's recv mapping: new seqs frame, replayed twins skip,
+    /// lag becomes the gap nudge, a closed channel ends the stream.
+    #[test]
+    fn live_frame_maps_recv_results() {
+        let event = SequencedChange {
+            seq: 7,
+            change: Change::theme("created", "x"),
+        };
+        let mut last_sent = 6u64;
+        match live_frame(Ok(event.clone()), &mut last_sent) {
+            LiveFrame::Frame(_) => {}
+            other => panic!("expected a frame, got {other:?}"),
+        }
+        assert_eq!(last_sent, 7);
+        // The replayed twin: already at or below the floor.
+        assert!(matches!(
+            live_frame(Ok(event), &mut last_sent),
+            LiveFrame::Skip
+        ));
+        // A slow client lags: the gap nudge, and the floor keeps its
+        // last REAL event (the reconnect replay point stays honest).
+        let before = last_sent;
+        assert!(matches!(
+            live_frame(Err(broadcast::error::RecvError::Lagged(9)), &mut last_sent),
+            LiveFrame::Frame(_)
+        ));
+        assert_eq!(last_sent, before);
+        assert!(matches!(
+            live_frame(Err(broadcast::error::RecvError::Closed), &mut last_sent),
+            LiveFrame::End
+        ));
+    }
+}

@@ -137,6 +137,10 @@ pub fn api_router() -> axum::Router<AppState> {
         )
         .route("/search", axum::routing::get(search))
         .route("/sync", axum::routing::get(sync_audit).post(sync_run))
+        .route(
+            "/events",
+            axum::routing::get(super::events::events_endpoint),
+        )
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
@@ -169,8 +173,9 @@ fn output_response(out: &Output) -> Response {
 }
 
 /// An error: house envelope with the kind's HTTP mapping. Server-side
-/// failures are traced (the body still carries the envelope).
-fn error_response(err: TicketError) -> Response {
+/// failures are traced (the body still carries the envelope). Shared
+/// with the SSE endpoint ([`super::events`]).
+pub(super) fn error_response(err: TicketError) -> Response {
     let status = http_status(err.kind);
     if status.is_server_error() {
         tracing::error!("api handler error: {err}");
@@ -189,8 +194,9 @@ fn json_response(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-/// The `X-Ticket-Project` selection, when present.
-fn project_code(headers: &HeaderMap) -> Result<Option<String>, TicketError> {
+/// The `X-Ticket-Project` selection, when present. Shared with the SSE
+/// endpoint ([`super::events`]).
+pub(super) fn project_code(headers: &HeaderMap) -> Result<Option<String>, TicketError> {
     let Some(value) = headers.get("x-ticket-project") else {
         return Ok(None);
     };

@@ -24,6 +24,11 @@
 
 mod api;
 mod assets;
+/// The SSE change feed (TCK-0021). `pub(crate)` so the command cores
+/// (`task`, `comments`, `questions`, `theme`, `sync`) can call the
+/// post-commit [`events::emit`] hook — the server-side no-op-that-wakes
+/// the same cores the CLI runs headless.
+pub(crate) mod events;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -88,6 +93,10 @@ pub struct AppState {
     /// `$TICKET_SERVE_SLOW_MS` graceful-drain test hook (see
     /// [`api`]); `None` in normal runs.
     pub(crate) stub_delay: Option<Duration>,
+    /// The SSE shutdown signal (TCK-0021): `true` once ctrl_c/SIGTERM
+    /// arrives, so `/api/events` streams end cleanly and the graceful
+    /// drain never waits out its deadline on a live connection.
+    shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 impl AppState {
@@ -97,6 +106,7 @@ impl AppState {
         boot_cwd: PathBuf,
         assets: Assets,
         stub_delay: Option<Duration>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
         let code = primary.shortcode.clone();
         let mut cache = HashMap::new();
@@ -107,7 +117,13 @@ impl AppState {
             boot_cwd,
             assets,
             stub_delay,
+            shutdown,
         }
+    }
+
+    /// A clone of the SSE shutdown signal (see [`events`]).
+    pub(crate) fn shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown.clone()
     }
 
     /// The project a request addresses: `code` (from `X-Ticket-Project`)
@@ -239,6 +255,20 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     // delivered signal to all registered handles.
     let stopper = shutdown_signal();
     let watchdog = shutdown_signal();
+    // TCK-0021: the third registered instance flips the SSE shutdown
+    // watch so `/api/events` streams end on the signal — otherwise a
+    // live connection would hold the graceful drain until the 2 s
+    // deadline forces the exit (still bounded, but never clean).
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let stream_stopper = shutdown_signal();
+    tokio::spawn(async move {
+        stream_stopper.await;
+        let _ = shutdown_tx.send(true);
+    });
+    // The event-hub registry (TCK-0021): installed at boot so the
+    // `*_with` cores' emit hook is live before the first request; the
+    // hubs themselves appear lazily (see `events`).
+    events::install_registry();
 
     // Startup log (stderr — stdout stays clean for the `--json` envelope;
     // logged in the TCK-0019 journal). Line 2 lists the OTHER known
@@ -257,6 +287,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         boot_cwd,
         Assets::from_env(),
         api::stub_delay_from_env(),
+        shutdown_rx,
     );
     let app = router(state);
 

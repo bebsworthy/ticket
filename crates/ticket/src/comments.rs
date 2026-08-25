@@ -41,6 +41,7 @@ use crate::hashes::{canonicalize_document, doc_hash};
 use crate::model::{Comment, Ticket};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
+use crate::server::events;
 use crate::store::{CommentFilter, ContentTarget};
 
 // --- re-anchoring engine (TCK-0014, SPEC §4.2) -----------------------------------
@@ -664,6 +665,10 @@ pub fn add_with(
     let (comment, mismatch) = resolved
         .store
         .add_comment(id, target, from, to, src_hint, text)?;
+    events::emit(
+        resolved,
+        events::Change::comment("created", &comment.id, &comment.ticket),
+    );
     let ticket = require_ticket(resolved, id)?;
     let mut out = Output::new(
         render::comment_block(&comment, &ticket),
@@ -742,6 +747,14 @@ pub fn set_status_with(
     reopen: bool,
 ) -> Result<Output, TicketError> {
     let comment = resolved.store.set_comment_status(id, cid, reopen)?;
+    events::emit(
+        resolved,
+        events::Change::comment(
+            if reopen { "reopened" } else { "closed" },
+            &comment.id,
+            &comment.ticket,
+        ),
+    );
     let ticket = require_ticket(resolved, id)?;
     let verb = if reopen { "reopened" } else { "closed" };
     Ok(Output::new(
@@ -769,6 +782,10 @@ pub fn edit_with(
     }
     let text = trim_trailing_newlines(text);
     let comment = resolved.store.edit_comment(id, cid, text)?;
+    events::emit(
+        resolved,
+        events::Change::comment("updated", &comment.id, &comment.ticket),
+    );
     let ticket = require_ticket(resolved, id)?;
     Ok(Output::new(
         render::comment_block(&comment, &ticket),
@@ -784,6 +801,10 @@ pub fn remove_with(
     cid: &str,
 ) -> Result<Output, TicketError> {
     let comment = resolved.store.remove_comment(id, cid)?;
+    events::emit(
+        resolved,
+        events::Change::comment("deleted", &comment.id, &comment.ticket),
+    );
     let ticket = require_ticket(resolved, id)?;
     Ok(Output::new(
         format!(

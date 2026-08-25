@@ -1,0 +1,1426 @@
+//! TCK-0021 end-to-end tests for the SSE change feed (`GET /api/events`)
+//! through the real server binary, with a recorder SSE client over a
+//! plain socket (no EventSource, no pty — the journal's note). Hermetic:
+//! tempdir projects, injected `$TICKET_REGISTRY` + `$TICKET_SPA_DIR`,
+//! `--port 0`, `--no-open`; timing assertions use generous margins (the
+//! CI-safety rule).
+//!
+//! The client speaks real HTTP/1.1 and decodes chunked transfer (the
+//! streaming body's only HTTP/1.1 encoding), so what these tests pin is
+//! the wire contract an `EventSource` actually sees: `hello`, identity
+//! events for API (direct) and CLI-subprocess (watcher-synthetic)
+//! writes — including comment/question MUTATIONS (the per-ticket child
+//! fingerprints) — per-ticket ordering, `Last-Event-ID` replay (and its
+//! honest gaps: underflow, a future id, a restart reset), heartbeat
+//! comments, idle silence, and clean stream drops on SIGTERM.
+//!
+//! One deliberate omission (documented in the module docs of
+//! `src/server/events.rs`): forcing a REAL broadcast lag over loopback
+//! would need more unread events than the kernel socket buffers absorb;
+//! the `ev: gap` mapping is unit-tested instead.
+
+mod common;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tempfile::{tempdir, TempDir};
+
+use common::api::{run_cli, Reply};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+
+// --- hermetic server fixture -----------------------------------------------------
+
+/// A running `ticket serve` with env control for the SSE test hooks.
+struct SseServer {
+    child: Child,
+    port: u16,
+    root: PathBuf,
+    registry_file: PathBuf,
+    /// A second registered project's root, for the multi-project test.
+    alp_root: Option<PathBuf>,
+    _stderr: BufReader<ChildStderr>,
+    _project: TempDir,
+    _registry: TempDir,
+    _spa: TempDir,
+}
+
+impl Drop for SseServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Spawn `ticket serve` on a fresh registered project. `extra_env`
+/// carries the test hooks (`$TICKET_SSE_HEARTBEAT_MS`).
+fn spawn_server(extra_env: &[(&str, &str)]) -> SseServer {
+    let registry = tempdir().expect("registry tempdir");
+    let project = tempdir().expect("project tempdir");
+    let spa = tempdir().expect("spa tempdir");
+    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
+    let registry_file = registry.path().join("projects.toml");
+    let init = run_cli(&registry_file, project.path(), ["init", "TCK"], None);
+    assert_eq!(
+        init.status.code(),
+        Some(0),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let mut command = Command::new(BIN);
+    command
+        .env("TICKET_REGISTRY", &registry_file)
+        .env("TICKET_SPA_DIR", spa.path())
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("spawn ticket serve");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let mut reader = BufReader::new(stderr);
+    let mut startup = String::new();
+    reader.read_line(&mut startup).expect("startup line");
+    assert!(
+        startup.contains("ticket serve · TCK · http://127.0.0.1:"),
+        "bad startup line: {startup:?}"
+    );
+    let port: u16 = startup
+        .rsplit(':')
+        .next()
+        .and_then(|tail| tail.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
+    let mut registry_line = String::new();
+    reader.read_line(&mut registry_line).expect("registry line");
+    assert!(registry_line.starts_with("registry: "));
+
+    SseServer {
+        child,
+        port,
+        root: project.path().to_path_buf(),
+        registry_file,
+        alp_root: None,
+        _stderr: reader,
+        _project: project,
+        _registry: registry,
+        _spa: spa,
+    }
+}
+
+/// One CLI command in the served project (subprocess — the
+/// cross-process write source).
+fn cli(server: &SseServer, args: &[&str], stdin: Option<&str>) {
+    let output = run_cli(&server.registry_file, &server.root, args, stdin);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "cli {args:?} failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// One API write through the served project's HTTP surface.
+fn api(server: &SseServer, method: &str, path: &str, body: Value) -> Reply {
+    let reply = common::api::request(
+        server.port,
+        method,
+        path,
+        &[("content-type", "application/json")],
+        Some(&body.to_string()),
+    );
+    assert!(
+        reply.status == 200 || reply.status == 409,
+        "{method} {path} -> {} : {}",
+        reply.status,
+        reply.body_str()
+    );
+    reply
+}
+
+/// Seed one ticket (`TCK-0001`) with a desc line, one comment
+/// (`c-000001`) and one two-suggestion question (`q-000001`) via CLI
+/// subprocess writes — the agent-in-terminal Q&A substrate the child
+/// mutation tests mutate afterwards.
+fn seed_child_rows(server: &SseServer) -> String {
+    cli(server, &["task", "new", "Q&A flow"], None);
+    cli(
+        server,
+        &["task", "TCK-0001", "desc", "set"],
+        Some("hello line\n"),
+    );
+    cli(
+        server,
+        &[
+            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "L1-C5",
+        ],
+        Some("original note"),
+    );
+    cli(
+        server,
+        &["task", "TCK-0001", "question", "add"],
+        Some(r#"{"question":"ship it?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
+    );
+    "TCK-0001".to_string()
+}
+
+/// Wait for one per-ticket synthetic child event (the fingerprint
+/// aggregates carry the ticket, never a row id) and assert the ≤1 s
+/// budget — the watcher's 250 ms cadence plus the commit↦emit grace.
+fn expect_child_event(
+    client: &mut SseClient,
+    event: &str,
+    kind: &str,
+    ticket: &str,
+    started: Instant,
+) {
+    let frame = client
+        .next_named(event, Duration::from_secs(2))
+        .unwrap_or_else(|| panic!("no {event} event for kind {kind:?}"));
+    let data = frame.data_json();
+    assert_eq!(data["kind"], kind, "{event} payload: {data}");
+    assert_eq!(data["ticket"], ticket, "{event} payload: {data}");
+    assert!(
+        data.get("id").is_none(),
+        "per-ticket synthetics carry no row id: {data}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{event} {kind} took {:?} to surface",
+        started.elapsed()
+    );
+}
+
+// --- the restart fixture ------------------------------------------------------------
+
+/// One `ticket serve` generation over EXISTING registry/project/SPA
+/// dirs (the restart test's second process gets a fresh event hub:
+/// empty ring, persistent `counters`).
+struct ServeGeneration {
+    child: Child,
+    port: u16,
+    _stderr: BufReader<ChildStderr>,
+}
+
+impl Drop for ServeGeneration {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_generation(registry_file: &Path, root: &Path, spa: &Path) -> ServeGeneration {
+    let mut command = Command::new(BIN);
+    command
+        .env("TICKET_REGISTRY", registry_file)
+        .env("TICKET_SPA_DIR", spa)
+        .current_dir(root)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn ticket serve");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let mut reader = BufReader::new(stderr);
+    let mut startup = String::new();
+    reader.read_line(&mut startup).expect("startup line");
+    assert!(
+        startup.contains("ticket serve · TCK · http://127.0.0.1:"),
+        "bad startup line: {startup:?}"
+    );
+    let port: u16 = startup
+        .rsplit(':')
+        .next()
+        .and_then(|tail| tail.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
+    ServeGeneration {
+        child,
+        port,
+        _stderr: reader,
+    }
+}
+
+// --- the recorder SSE client ------------------------------------------------------
+
+/// One parsed SSE frame (`id:`/`event:`/`data:` lines + comments).
+#[derive(Debug, Clone)]
+struct Frame {
+    id: Option<u64>,
+    event: Option<String>,
+    data: Option<String>,
+    comment: bool,
+}
+
+impl Frame {
+    fn data_json(&self) -> Value {
+        serde_json::from_str(self.data.as_deref().expect("data line")).expect("frame data json")
+    }
+}
+
+/// One phase of incremental chunked decoding.
+#[derive(PartialEq)]
+enum ChunkPhase {
+    /// Expecting a `<hex-size>\r\n` header line.
+    Header,
+    /// Inside chunk data (`chunk_remaining` bytes left).
+    Data,
+    /// Expecting the chunk's trailing CRLF.
+    Crlf,
+}
+
+/// A plain-socket SSE reader: real HTTP/1.1, incremental chunked
+/// decoding, frame splitting on blank lines — the EventSource view of
+/// the endpoint without a browser.
+struct SseClient {
+    reader: BufReader<TcpStream>,
+    stream: TcpStream,
+    chunked: bool,
+    phase: ChunkPhase,
+    /// Raw (still framed) bytes read off the socket.
+    raw: Vec<u8>,
+    /// Decode cursor into `raw`.
+    cursor: usize,
+    /// Bytes remaining in the current chunk.
+    chunk_remaining: usize,
+    /// Decoded body bytes not yet split into frames.
+    pending: Vec<u8>,
+    eof: bool,
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+impl SseClient {
+    fn connect(port: u16, extra_headers: &[(&str, &str)]) -> SseClient {
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        let mut writer = stream.try_clone().expect("clone for writing");
+        let mut request = String::from("GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        for (name, value) in extra_headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        writer.write_all(request.as_bytes()).expect("write request");
+        let reader = BufReader::new(stream);
+
+        let mut client = SseClient {
+            reader,
+            stream: writer,
+            chunked: false,
+            phase: ChunkPhase::Header,
+            raw: Vec::new(),
+            cursor: 0,
+            chunk_remaining: 0,
+            pending: Vec::new(),
+            eof: false,
+            status: 0,
+            headers: Vec::new(),
+        };
+        client.read_head();
+        client
+    }
+
+    /// Read the response head (through the blank line), leaving body
+    /// bytes in `raw`.
+    fn read_head(&mut self) {
+        loop {
+            let mut line = String::new();
+            self.reader.read_line(&mut line).expect("head line");
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if self.status == 0 {
+                self.status = line
+                    .split(' ')
+                    .nth(1)
+                    .and_then(|code| code.parse().ok())
+                    .unwrap_or_else(|| panic!("bad status line: {line:?}"));
+            } else if let Some((name, value)) = line.split_once(':') {
+                self.headers
+                    .push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+            }
+        }
+        self.chunked = self
+            .headers
+            .iter()
+            .any(|(name, value)| name == "transfer-encoding" && value.contains("chunked"));
+        // Pull whatever body bytes arrived with the head.
+        self.pull_raw(Instant::now() + Duration::from_millis(2000));
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default()
+    }
+
+    /// Read more socket bytes into `raw` (false on timeout or EOF).
+    fn pull_raw(&mut self, deadline: Instant) -> bool {
+        if self.eof {
+            return false;
+        }
+        let wait = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or(Duration::from_millis(1));
+        let _ = self.stream.set_read_timeout(Some(wait));
+        let mut buffer = [0u8; 8192];
+        match self.reader.read(&mut buffer) {
+            Ok(0) => {
+                self.eof = true;
+                false
+            }
+            Ok(count) => {
+                self.raw.extend_from_slice(&buffer[..count]);
+                true
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                false
+            }
+            Err(err) => panic!("sse socket read: {err}"),
+        }
+    }
+
+    /// Move raw chunked/plain bytes into `pending`.
+    fn decode_available(&mut self) {
+        if !self.chunked {
+            self.pending.extend_from_slice(&self.raw[self.cursor..]);
+            self.cursor = self.raw.len();
+            return;
+        }
+        loop {
+            match self.phase {
+                ChunkPhase::Header => {
+                    let Some(newline) = self.raw[self.cursor..]
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                    else {
+                        return;
+                    };
+                    let line_end = self.cursor + newline;
+                    let header = String::from_utf8_lossy(&self.raw[self.cursor..line_end])
+                        .trim()
+                        .to_string();
+                    self.cursor = line_end + 1;
+                    let size_text = header.split(';').next().unwrap_or("").trim().to_string();
+                    let size = usize::from_str_radix(&size_text, 16).unwrap_or(0);
+                    if size == 0 {
+                        self.eof = true; // terminal chunk: the body is done
+                        return;
+                    }
+                    self.chunk_remaining = size;
+                    self.phase = ChunkPhase::Data;
+                }
+                ChunkPhase::Data => {
+                    let available = self.raw.len() - self.cursor;
+                    if available == 0 {
+                        return;
+                    }
+                    let take = available.min(self.chunk_remaining);
+                    let range = self.cursor..self.cursor + take;
+                    self.pending.extend_from_slice(&self.raw[range]);
+                    self.cursor += take;
+                    self.chunk_remaining -= take;
+                    if self.chunk_remaining == 0 {
+                        // The chunk's trailing CRLF has its own phase: a
+                        // read boundary between data and CRLF must never
+                        // be misread as an empty (terminal) size line.
+                        self.phase = ChunkPhase::Crlf;
+                    }
+                }
+                ChunkPhase::Crlf => {
+                    if self.raw.len() < self.cursor + 2 {
+                        return;
+                    }
+                    self.cursor += 2;
+                    self.phase = ChunkPhase::Header;
+                }
+            }
+        }
+    }
+
+    /// The next complete frame, or `None` on timeout / a stream that
+    /// ended with nothing pending.
+    fn next_frame(&mut self, timeout: Duration) -> Option<Frame> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.decode_available();
+            if let Some(index) = find_frame_end(&self.pending) {
+                let frame_bytes: Vec<u8> = self.pending.drain(..index + 2).collect();
+                return Some(parse_frame(&frame_bytes));
+            }
+            if self.eof && self.pending.is_empty() {
+                return None;
+            }
+            if !self.pull_raw(deadline) {
+                self.decode_available();
+                if let Some(index) = find_frame_end(&self.pending) {
+                    let frame_bytes: Vec<u8> = self.pending.drain(..index + 2).collect();
+                    return Some(parse_frame(&frame_bytes));
+                }
+                return None; // timed out (or EOF with no complete frame)
+            }
+        }
+    }
+
+    /// Whether the stream ends (EOF) within `timeout` — the shutdown
+    /// contract: the connection drops, it does not hang.
+    fn ends_within(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.eof {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.pull_raw(deadline);
+        }
+    }
+
+    /// Wait for the next frame whose `event:` equals `name`.
+    fn next_named(&mut self, name: &str, timeout: Duration) -> Option<Frame> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or(Duration::from_millis(1));
+            match self.next_frame(remaining) {
+                Some(frame) if frame.event.as_deref() == Some(name) => return Some(frame),
+                Some(_other) => continue,
+                None => return None,
+            }
+        }
+    }
+}
+
+/// The blank line ending one frame (axum writes `\n` line endings; a
+/// defensive `\r\n\r\n` match is included).
+fn find_frame_end(pending: &[u8]) -> Option<usize> {
+    pending
+        .windows(2)
+        .position(|window| window == b"\n\n")
+        .or_else(|| pending.windows(4).position(|window| window == b"\r\n\r\n"))
+}
+
+fn parse_frame(bytes: &[u8]) -> Frame {
+    let text = String::from_utf8_lossy(bytes);
+    let mut frame = Frame {
+        id: None,
+        event: None,
+        data: None,
+        comment: false,
+    };
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with(':') {
+            frame.comment = true;
+        } else if let Some(value) = line.strip_prefix("id: ") {
+            frame.id = value.trim().parse().ok();
+        } else if let Some(value) = line.strip_prefix("event: ") {
+            frame.event = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("data: ") {
+            frame.data = Some(value.trim().to_string());
+        }
+    }
+    frame
+}
+
+#[cfg(unix)]
+fn send_sigterm(child: &Child) {
+    let ok = Command::new("kill")
+        .args(["-s", "TERM", &child.id().to_string()])
+        .status()
+        .expect("spawn kill");
+    assert!(ok.success(), "kill -TERM failed");
+}
+
+#[cfg(unix)]
+fn wait_within(child: &mut Child, limit: Duration) -> i32 {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait().expect("try_wait") {
+            Some(status) => return status.code().unwrap_or(-1),
+            None if Instant::now() > deadline => panic!("server did not exit within {limit:?}"),
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+// --- tests -------------------------------------------------------------------------
+
+/// The endpoint's headers, the hello contract (snapshot tag + SPA
+/// fallback), and identity events for API writes — including the
+/// comment/question dedupe (no redundant synthetic `task updated` for
+/// the same write) and the 405 on non-GET.
+#[test]
+fn hello_contract_and_api_write_events() {
+    let server = spawn_server(&[]);
+    let mut client = SseClient::connect(server.port, &[]);
+
+    assert_eq!(client.status, 200);
+    assert!(
+        client
+            .header("content-type")
+            .starts_with("text/event-stream"),
+        "content-type: {}",
+        client.header("content-type")
+    );
+    assert_eq!(client.header("cache-control"), "no-cache");
+
+    let hello = client
+        .next_frame(Duration::from_secs(2))
+        .expect("hello frame");
+    assert_eq!(hello.event.as_deref(), Some("hello"));
+    let data = hello.data_json();
+    assert_eq!(data["type"], "hello");
+    assert_eq!(data["project"], "TCK");
+    assert!(data["snapshot"].is_null(), "empty project: {data}");
+    assert_eq!(data["fallback"]["poll_ms"], 10_000, "{data}");
+    assert!(hello.id.is_some(), "hello carries the resume id");
+
+    // A create, a metadata update, a content write.
+    let created = api(
+        &server,
+        "POST",
+        "/api/tasks",
+        json!({"title": "SSE one", "status": "todo"}),
+    );
+    let id = created.json()["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("task created event");
+    let data = frame.data_json();
+    assert_eq!(data["type"], "task");
+    assert_eq!(data["kind"], "created");
+    assert_eq!(data["id"], id.as_str());
+    assert!(data["rev"].is_string());
+    assert!(frame.id.is_some(), "identity events carry id:");
+
+    api(
+        &server,
+        "PATCH",
+        &format!("/api/tasks/{id}"),
+        json!({"title": "SSE one renamed"}),
+    );
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("task updated event");
+    assert_eq!(frame.data_json()["kind"], "updated");
+
+    api(
+        &server,
+        "PUT",
+        &format!("/api/tasks/{id}/desc"),
+        json!({"content": "line one\n"}),
+    );
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("task updated event after content write");
+    assert_eq!(frame.data_json()["kind"], "updated");
+
+    // A comment on that content: the direct comment event, and NO
+    // follow-up synthetic task event for the same write (the revision
+    // pair covers the modified_at bump) — the quiet window proves it.
+    api(
+        &server,
+        "POST",
+        &format!("/api/tasks/{id}/comments"),
+        json!({"target": "desc", "from": "L1-C1", "to": "L1-C5", "text": "note"}),
+    );
+    let frame = client
+        .next_named("comment", Duration::from_secs(2))
+        .expect("comment created event");
+    let data = frame.data_json();
+    assert_eq!(data["kind"], "created");
+    assert_eq!(data["ticket"], id.as_str());
+    assert_eq!(data["id"], "c-000001");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no synthetic task event may follow an in-process comment"
+    );
+
+    // A question: the direct event only, same reasoning.
+    api(
+        &server,
+        "POST",
+        &format!("/api/tasks/{id}/questions"),
+        json!({"question": "ship it?", "suggestions": [{"text": "yes"}]}),
+    );
+    let frame = client
+        .next_named("question", Duration::from_secs(2))
+        .expect("question created event");
+    assert_eq!(frame.data_json()["kind"], "created");
+    assert_eq!(frame.data_json()["id"], "q-000001");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no synthetic task event may follow an in-process question"
+    );
+
+    // Themes and links carry identity too.
+    api(
+        &server,
+        "POST",
+        "/api/themes",
+        json!({"name": "SSE Feature"}),
+    );
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("theme created event");
+    assert_eq!(frame.data_json()["id"], "sse-feature");
+
+    api(&server, "POST", "/api/tasks", json!({"title": "SSE two"}));
+    let other = "TCK-0002";
+    let _ = client.next_named("task", Duration::from_secs(2));
+    api(
+        &server,
+        "POST",
+        &format!("/api/tasks/{id}/links"),
+        json!({"kind": "related", "other": other}),
+    );
+    let mut linked = Vec::new();
+    while linked.len() < 2 {
+        let frame = client
+            .next_named("link", Duration::from_secs(2))
+            .expect("link events for both endpoints");
+        linked.push(
+            frame.data_json()["ticket"]
+                .as_str()
+                .expect("ticket")
+                .to_string(),
+        );
+    }
+    linked.sort();
+    assert_eq!(linked, vec![id.clone(), other.to_string()]);
+
+    // Non-GET on the events route: the house 405 envelope.
+    let reply = common::api::request(server.port, "POST", "/api/events", &[], Some("{}"));
+    assert_eq!(reply.status, 405);
+    assert_eq!(reply.json()["error"]["code"], "method-not-allowed");
+}
+
+/// Cross-process writes surface within the budget: each CLI write is
+/// detected by the 250 ms watcher (acceptance: ~300 ms; asserted well
+/// under 1 s), including the soft-delete path (`deleted_at`, not
+/// `modified_at`).
+#[test]
+fn cli_subprocess_writes_surface_quickly() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "CLI one"], None);
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    let started = Instant::now();
+    cli(&server, &["task", "new", "CLI two"], None);
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("synthetic created event");
+    assert_eq!(frame.data_json()["kind"], "created");
+    assert_eq!(frame.data_json()["id"], "TCK-0002");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "external write took {elapsed:?} to surface"
+    );
+
+    let started = Instant::now();
+    cli(&server, &["task", "TCK-0001", "move", "doing"], None);
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("synthetic updated event");
+    assert_eq!(frame.data_json()["kind"], "updated");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "external move took {:?} to surface",
+        started.elapsed()
+    );
+
+    // An external comment: the rowid sweep announces the comment (the
+    // ticket row's revision did not move — comment ops bump only
+    // modified_at — so there is no task event to expect).
+    cli(
+        &server,
+        &["task", "TCK-0001", "desc", "set"],
+        Some("hello line\n"),
+    );
+    cli(
+        &server,
+        &[
+            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "L1-C1",
+        ],
+        Some("external note"),
+    );
+    let frame = client
+        .next_named("comment", Duration::from_secs(2))
+        .expect("external comment event");
+    assert_eq!(frame.data_json()["kind"], "created");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no task event accompanies an external comment (revision unmoved)"
+    );
+
+    // An external soft delete surfaces as `deleted` even though the
+    // store never bumps modified_at for it.
+    cli(&server, &["task", "TCK-0002", "delete"], None);
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("synthetic deleted event");
+    assert_eq!(frame.data_json()["kind"], "deleted");
+    assert_eq!(frame.data_json()["id"], "TCK-0002");
+}
+
+/// The agent-in-terminal Q&A flow (Run 2 finding 1): CLI-subprocess
+/// comment/question MUTATIONS — `comment edit|close|reopen|remove`,
+/// `question answer|approve|resolve` — each surface as ONE per-ticket
+/// event within the 1 s budget (child ops never bump the ticket
+/// revision, so the child-fingerprint sweep owns them).
+#[test]
+fn cli_child_mutations_surface_quickly() {
+    let server = spawn_server(&[]);
+    let id = seed_child_rows(&server);
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    let mut op = |args: &[&str], event: &str, kind: &str| {
+        let started = Instant::now();
+        cli(&server, args, None);
+        expect_child_event(&mut client, event, kind, &id, started);
+        assert!(
+            client.next_frame(Duration::from_millis(600)).is_none(),
+            "one op = one event (no duplicate for {kind})"
+        );
+    };
+
+    op(
+        &[
+            "task",
+            "TCK-0001",
+            "comment",
+            "edit",
+            "c-000001",
+            "--text",
+            "edited note, now longer",
+        ],
+        "comment",
+        "updated",
+    );
+    op(
+        &["task", "TCK-0001", "comment", "close", "c-000001"],
+        "comment",
+        "closed",
+    );
+    op(
+        &["task", "TCK-0001", "comment", "reopen", "c-000001"],
+        "comment",
+        "reopened",
+    );
+    op(
+        &["task", "TCK-0001", "comment", "remove", "c-000001"],
+        "comment",
+        "deleted",
+    );
+    op(
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "answer",
+            "q-000001",
+            "--text",
+            "yes, after review",
+        ],
+        "question",
+        "answered",
+    );
+    op(
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "approve",
+            "q-000001",
+            "--suggestion",
+            "1",
+        ],
+        "question",
+        "approved",
+    );
+    op(
+        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        "question",
+        "resolved",
+    );
+}
+
+/// API parity for child mutations (finding 1's flip side): the direct
+/// in-process event is the ONLY event — the fingerprint sweep's
+/// synthetic twin is suppressed by the ring (the quiet windows).
+#[test]
+fn api_child_mutations_stay_single_events() {
+    let server = spawn_server(&[]);
+    let id = seed_child_rows(&server);
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    api(
+        &server,
+        "PATCH",
+        "/api/tasks/TCK-0001/comments/c-000001",
+        json!({ "text": "api edited, rather longer" }),
+    );
+    let frame = client
+        .next_named("comment", Duration::from_secs(2))
+        .expect("direct comment updated event");
+    let data = frame.data_json();
+    assert_eq!(data["kind"], "updated");
+    assert_eq!(data["id"], "c-000001");
+    assert_eq!(data["ticket"], id.as_str());
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "the watcher must not add a synthetic twin for an in-process edit"
+    );
+
+    api(
+        &server,
+        "PATCH",
+        "/api/tasks/TCK-0001/comments/c-000001",
+        json!({ "status": "closed" }),
+    );
+    let frame = client
+        .next_named("comment", Duration::from_secs(2))
+        .expect("direct comment closed event");
+    assert_eq!(frame.data_json()["kind"], "closed");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no synthetic twin after an in-process close"
+    );
+
+    api(
+        &server,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000001/answer",
+        json!({ "text": "api answer, sufficiently long" }),
+    );
+    let frame = client
+        .next_named("question", Duration::from_secs(2))
+        .expect("direct question answered event");
+    let data = frame.data_json();
+    assert_eq!(data["kind"], "answered");
+    assert_eq!(data["id"], "q-000001");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no synthetic twin after an in-process answer"
+    );
+}
+
+/// A `Last-Event-ID` AHEAD of the newest seq (Run 2 finding 3) must not
+/// silence the connection forever: the id clamps to newest, the server
+/// says so with an honest gap frame, and live events flow afterwards.
+#[test]
+fn future_last_event_id_clamps_and_streams() {
+    let server = spawn_server(&[]);
+    let mut seeding = SseClient::connect(server.port, &[]);
+    let _ = seeding.next_frame(Duration::from_secs(2)); // hello (+ hub creation)
+    drop(seeding);
+    api(&server, "POST", "/api/tasks", json!({ "title": "one" }));
+    api(&server, "POST", "/api/tasks", json!({ "title": "two" }));
+    // Two events exist: the newest allocated seq is 2.
+
+    let mut client = SseClient::connect(server.port, &[("last-event-id", "999999")]);
+    let hello = client.next_frame(Duration::from_secs(2)).expect("hello");
+    assert_eq!(hello.id, Some(2), "the resume floor clamps to newest");
+    let gap = client
+        .next_frame(Duration::from_secs(2))
+        .expect("gap frame");
+    assert_eq!(gap.event.as_deref(), Some("gap"));
+    let data = gap.data_json();
+    assert!(
+        data["reason"]
+            .as_str()
+            .expect("reason")
+            .starts_with("Last-Event-ID is ahead"),
+        "gap payload: {data}"
+    );
+    assert!(
+        gap.id.is_none(),
+        "a gap carries no id (the client keeps its last real event)"
+    );
+
+    // The old failure mode: every live event sat at/below the future
+    // floor and was Skip'ed forever. Now they flow.
+    api(&server, "POST", "/api/tasks", json!({ "title": "three" }));
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("live events flow after the clamp");
+    assert_eq!(frame.data_json()["id"], "TCK-0003");
+    assert!(frame.id.unwrap_or(0) > 2, "seqs continue past the clamp");
+}
+
+/// A stale resume after a server restart (Run 2 finding 4): the new
+/// hub's ring is empty and the underflow check cannot fire, so the old
+/// code silently streamed nothing. Now the reconnect gets an honest gap
+/// (the refetch nudge — writes from the downtime are NOT replayable),
+/// the forced reconcile runs, and live events continue on the persisted
+/// seq line.
+#[cfg(unix)]
+#[test]
+fn stale_resume_after_restart_gets_gap_and_lives() {
+    let registry = tempdir().expect("registry tempdir");
+    let project = tempdir().expect("project tempdir");
+    let spa = tempdir().expect("spa tempdir");
+    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
+    let registry_file = registry.path().join("projects.toml");
+    run_cli(&registry_file, project.path(), ["init", "TCK"], None);
+
+    // Generation one: two events (seqs 1 and 2) land in the ring and
+    // the persistent counter.
+    let mut first = spawn_generation(&registry_file, project.path(), spa.path());
+    let mut seeding = SseClient::connect(first.port, &[]);
+    let _ = seeding.next_frame(Duration::from_secs(2)); // hello
+    for title in ["before restart one", "before restart two"] {
+        let reply = common::api::request(
+            first.port,
+            "POST",
+            "/api/tasks",
+            &[("content-type", "application/json")],
+            Some(&format!(r#"{{"title":"{title}"}}"#)),
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        let frame = seeding
+            .next_named("task", Duration::from_secs(2))
+            .expect("pre-restart event");
+        assert!(frame.id.unwrap_or(0) <= 2);
+    }
+    drop(seeding);
+
+    // A clean stop, a write DURING downtime (no listener → no events,
+    // but the world moves), and a fresh process on the same dirs.
+    send_sigterm(&first.child);
+    let code = wait_within(&mut first.child, Duration::from_secs(2));
+    assert_eq!(code, 0);
+    drop(first);
+    run_cli(
+        &registry_file,
+        project.path(),
+        ["task", "new", "written during downtime"],
+        None,
+    );
+
+    let second = spawn_generation(&registry_file, project.path(), spa.path());
+    let mut client = SseClient::connect(second.port, &[("last-event-id", "1")]);
+    let hello = client.next_frame(Duration::from_secs(2)).expect("hello");
+    assert_eq!(hello.id, Some(1), "the stale resume id stays the floor");
+    let gap = client
+        .next_frame(Duration::from_secs(2))
+        .expect("gap frame");
+    assert_eq!(gap.event.as_deref(), Some("gap"));
+    let data = gap.data_json();
+    assert!(
+        data["reason"].as_str().expect("reason").contains("reset"),
+        "gap payload: {data}"
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "the boot-baselined reconcile adds nothing beyond the gap nudge"
+    );
+
+    // Live events continue on the persisted seq line (next is 3).
+    let reply = common::api::request(
+        second.port,
+        "POST",
+        "/api/tasks",
+        &[("content-type", "application/json")],
+        Some(r#"{"title":"after restart"}"#),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let frame = client
+        .next_named("task", Duration::from_secs(2))
+        .expect("live events flow after the restart gap");
+    assert_eq!(frame.data_json()["id"], "TCK-0004");
+    assert_eq!(
+        frame.id,
+        Some(3),
+        "seqs continue from the persisted counter"
+    );
+}
+
+/// Per-ticket ordering across BOTH write sources: six sequential
+/// mutations (alternating API/CLI), each waited for before the next —
+/// the ticket revision recorded after each mutation must be exactly
+/// what its event carries, in order. (Unwaited bursts may legitimately
+/// coalesce intermediate states between watcher ticks — identity events
+/// promise the final state, never every intermediate.)
+#[test]
+fn per_ticket_ordering_across_api_and_cli() {
+    let server = spawn_server(&[]);
+    let created = api(
+        &server,
+        "POST",
+        "/api/tasks",
+        json!({"title": "ordering target"}),
+    );
+    let id = created.json()["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    for round in 0..6u32 {
+        let status = if round % 4 == 1 { "doing" } else { "todo" };
+        if round % 2 == 0 {
+            api(
+                &server,
+                "PATCH",
+                &format!("/api/tasks/{id}"),
+                json!({"title": format!("v{round}")}),
+            );
+        } else {
+            cli(&server, &["task", &id, "move", status], None);
+        }
+        let shown =
+            common::api::request(server.port, "GET", &format!("/api/tasks/{id}"), &[], None);
+        let expected_rev = shown.json()["data"]["ticket"]["revision"]
+            .as_str()
+            .expect("revision")
+            .to_string();
+        let frame = client
+            .next_named("task", Duration::from_secs(3))
+            .expect("one event per waited mutation");
+        let data = frame.data_json();
+        assert_eq!(data["id"], id.as_str());
+        assert_eq!(data["kind"], "updated");
+        assert_eq!(
+            data["rev"].as_str().expect("rev"),
+            expected_rev,
+            "round {round}: the event must carry the mutation's revision, in order"
+        );
+    }
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no stray events after the six mutations"
+    );
+}
+
+/// 100 rapid writes across both sources: a live reader loses nothing
+/// (every id exactly once — the dedupe contract), and a `Last-Event-ID`
+/// reconnect replays the full set from the ring.
+#[test]
+fn hundred_rapid_writes_no_loss_and_replay() {
+    let server = spawn_server(&[]);
+    let mut client = SseClient::connect(server.port, &[]);
+    let hello = client.next_frame(Duration::from_secs(2)).expect("hello");
+    let resume = hello.id.expect("hello id");
+
+    const TOTAL: usize = 100;
+    let mut expected = std::collections::HashSet::new();
+    for index in 0..TOTAL {
+        let title = format!("rapid {index:03}");
+        if index % 5 == 0 {
+            // CLI-subprocess write (watcher-synthetic events).
+            cli(&server, &["task", "new", &title], None);
+        } else {
+            // API write (direct in-process events).
+            let created = api(&server, "POST", "/api/tasks", json!({ "title": title }));
+            let _ = created;
+        }
+        expected.insert(format!("TCK-{:0>4}", index + 1));
+    }
+
+    let mut seen: Vec<String> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while seen.len() < TOTAL {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or(Duration::from_millis(1));
+        let frame = client
+            .next_named("task", remaining)
+            .expect("100 created events");
+        assert_eq!(frame.data_json()["kind"], "created");
+        seen.push(frame.data_json()["id"].as_str().expect("id").to_string());
+    }
+    let unique: std::collections::HashSet<_> = seen.iter().cloned().collect();
+    assert_eq!(unique.len(), TOTAL, "ids must be unique (no duplicates)");
+    let expected: Vec<String> = expected.into_iter().collect();
+    for id in &expected {
+        assert!(seen.contains(id), "lost event for {id}");
+    }
+
+    // The reconnect replay: from the hello's id, the whole run is in the
+    // ring (100 < 1000), no gap frame, no duplicates.
+    let mut replayed = SseClient::connect(server.port, &[("last-event-id", &resume.to_string())]);
+    let _ = replayed.next_frame(Duration::from_secs(2)).expect("hello");
+    let mut replay_ids: Vec<String> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while replay_ids.len() < TOTAL {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or(Duration::from_millis(1));
+        let frame = replayed.next_frame(remaining).expect("replayed events");
+        assert_ne!(frame.event.as_deref(), Some("gap"), "ring covers the run");
+        if frame.event.as_deref() == Some("task") {
+            replay_ids.push(frame.data_json()["id"].as_str().expect("id").to_string());
+        }
+    }
+    let unique: std::collections::HashSet<_> = replay_ids.iter().cloned().collect();
+    assert_eq!(unique.len(), TOTAL);
+    for id in &expected {
+        assert!(replay_ids.contains(id), "replay lost {id}");
+    }
+}
+
+/// `Last-Event-ID` mid-stream reconnect: events missed while offline
+/// replay exactly once, then the live tail continues.
+#[test]
+fn last_event_id_reconnect_mid_stream() {
+    let server = spawn_server(&[]);
+    let mut first = SseClient::connect(server.port, &[]);
+    let _ = first.next_frame(Duration::from_secs(2)); // hello
+
+    for index in 0..3 {
+        api(
+            &server,
+            "POST",
+            "/api/tasks",
+            json!({"title": format!("offline {index}")}),
+        );
+        let frame = first
+            .next_named("task", Duration::from_secs(2))
+            .expect("event before the drop");
+        let _ = frame;
+    }
+    let resume = 3u64; // the third event's seq (1-based, nothing else emitted)
+    drop(first); // the connection dies mid-stream
+
+    // Two writes while nobody listens: the hub + ring persist.
+    for index in 3..5 {
+        api(
+            &server,
+            "POST",
+            "/api/tasks",
+            json!({"title": format!("offline {index}")}),
+        );
+    }
+
+    let mut second = SseClient::connect(server.port, &[("last-event-id", &resume.to_string())]);
+    let hello = second.next_frame(Duration::from_secs(2)).expect("hello");
+    // The floor covers the replayed seqs too (the double-delivery fix):
+    // the replay is about to deliver 4 and 5, so an EventSource that
+    // auto-reconnects off this hello resumes after 5, not after 3.
+    assert_eq!(hello.id, Some(5), "hello carries the post-replay floor");
+
+    let mut replayed = Vec::new();
+    while replayed.len() < 2 {
+        let frame = second
+            .next_frame(Duration::from_secs(3))
+            .expect("replayed events");
+        if frame.event.as_deref() == Some("task") {
+            replayed.push(frame.data_json()["id"].as_str().expect("id").to_string());
+        }
+    }
+    assert_eq!(replayed, vec!["TCK-0004", "TCK-0005"]);
+
+    // The live tail continues after the replay.
+    api(&server, "POST", "/api/tasks", json!({"title": "back live"}));
+    let frame = second
+        .next_named("task", Duration::from_secs(2))
+        .expect("live event after replay");
+    assert_eq!(frame.data_json()["id"], "TCK-0006");
+}
+
+/// The idle stream is silent (the watcher's cheap `data_version` path
+/// emits nothing when nothing changed).
+#[test]
+fn idle_stream_emits_nothing() {
+    let server = spawn_server(&[]);
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+    assert!(
+        client.next_frame(Duration::from_millis(1500)).is_none(),
+        "an idle stream must stay silent (default heartbeat is 15 s)"
+    );
+}
+
+/// The heartbeat comment (interval injected via the test hook): bare
+/// `:` comments, no data, repeating.
+#[test]
+fn heartbeat_comments_arrive() {
+    let server = spawn_server(&[("TICKET_SSE_HEARTBEAT_MS", "300")]);
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+    let first = client
+        .next_frame(Duration::from_secs(2))
+        .expect("first heartbeat");
+    assert!(first.comment, "heartbeat is a comment frame");
+    assert!(first.data.is_none());
+    assert!(first.event.is_none());
+    let second = client
+        .next_frame(Duration::from_secs(2))
+        .expect("second heartbeat");
+    assert!(second.comment);
+}
+
+/// SIGTERM ends every open stream (clean EOF, no hang) and the server
+/// exits 0 — the graceful drain never waits out its deadline on a live
+/// SSE connection.
+#[cfg(unix)]
+#[test]
+fn shutdown_drops_streams_cleanly() {
+    let mut server = spawn_server(&[]);
+    let mut one = SseClient::connect(server.port, &[]);
+    let mut two = SseClient::connect(server.port, &[]);
+    let _ = one.next_frame(Duration::from_secs(2));
+    let _ = two.next_frame(Duration::from_secs(2));
+
+    let signalled = Instant::now();
+    send_sigterm(&server.child);
+
+    assert!(
+        one.ends_within(Duration::from_secs(2)),
+        "first stream did not end on shutdown"
+    );
+    assert!(
+        two.ends_within(Duration::from_secs(2)),
+        "second stream did not end on shutdown"
+    );
+    let code = wait_within(&mut server.child, Duration::from_secs(2));
+    assert_eq!(code, 0);
+    assert!(
+        signalled.elapsed() < Duration::from_millis(1900),
+        "exit took {:?} after SIGTERM — over the 2 s budget",
+        signalled.elapsed()
+    );
+}
+
+/// `X-Ticket-Project` selects the feed: events are per project, two
+/// clients on the same project both converge, and the other project's
+/// writes stay invisible.
+#[test]
+fn project_header_selects_an_isolated_feed() {
+    // A second project in the server's registry.
+    let registry = tempdir().expect("registry tempdir");
+    let project = tempdir().expect("project tempdir");
+    let alp = tempdir().expect("alp tempdir");
+    let spa = tempdir().expect("spa tempdir");
+    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
+    let registry_file = registry.path().join("projects.toml");
+    run_cli(&registry_file, project.path(), ["init", "TCK"], None);
+    run_cli(&registry_file, alp.path(), ["init", "ALP"], None);
+
+    let mut command = Command::new(BIN);
+    command
+        .env("TICKET_REGISTRY", &registry_file)
+        .env("TICKET_SPA_DIR", spa.path())
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn serve");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut reader = BufReader::new(stderr);
+    let mut startup = String::new();
+    reader.read_line(&mut startup).expect("startup line");
+    let port: u16 = startup
+        .rsplit(':')
+        .next()
+        .and_then(|tail| tail.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no port: {startup:?}"));
+    let mut registry_line = String::new();
+    reader.read_line(&mut registry_line).expect("registry line");
+
+    let mut server = SseServer {
+        child,
+        port,
+        root: project.path().to_path_buf(),
+        registry_file,
+        alp_root: None,
+        _stderr: reader,
+        _project: project,
+        _registry: registry,
+        _spa: spa,
+    };
+    // Redirect the served root at ALP for CLI writes (the ALP tempdir
+    // must outlive `server`; SseServer owns its tempdirs, so write via
+    // alp's own root through the registry).
+    let alp_root = alp.keep();
+    server.alp_root = Some(alp_root);
+
+    let mut one = SseClient::connect(server.port, &[("x-ticket-project", "ALP")]);
+    let hello = one.next_frame(Duration::from_secs(3)).expect("hello");
+    assert_eq!(hello.data_json()["project"], "ALP");
+    let mut two = SseClient::connect(server.port, &[("x-ticket-project", "ALP")]);
+    let _ = two.next_frame(Duration::from_secs(3)).expect("hello");
+
+    // A CLI write IN ALP: both ALP clients see it within the budget.
+    let alp_registry = server.registry_file.clone();
+    let started = Instant::now();
+    let alp_root = server.alp_root.clone().expect("alp root");
+    let output = run_cli(&alp_registry, &alp_root, ["task", "new", "in alp"], None);
+    assert_eq!(output.status.code(), Some(0));
+    let frame = one
+        .next_named("task", Duration::from_secs(2))
+        .expect("alp event on client one");
+    assert_eq!(frame.data_json()["id"], "ALP-0001");
+    let frame = two
+        .next_named("task", Duration::from_secs(2))
+        .expect("alp event on client two");
+    assert_eq!(frame.data_json()["id"], "ALP-0001");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // A write in the PRIMARY project: invisible on the ALP feed.
+    let reply = common::api::request(
+        server.port,
+        "POST",
+        "/api/tasks",
+        &[("content-type", "application/json")],
+        Some(r#"{"title":"in tck"}"#),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    assert!(
+        one.next_frame(Duration::from_millis(800)).is_none(),
+        "cross-project events must not leak into another project's feed"
+    );
+}
+
+/// An unknown project code answers with the house NotFound envelope,
+/// like every other /api surface.
+#[test]
+fn unknown_project_is_the_house_not_found() {
+    let server = spawn_server(&[]);
+    let mut client = SseClient::connect(server.port, &[("x-ticket-project", "NOPE")]);
+    assert_eq!(client.status, 404);
+    let reply_body = read_rest_as_json(&mut client);
+    assert_eq!(reply_body["error"]["code"], "not-found");
+}
+
+/// Drain an error (non-streaming) response as JSON — the envelope is a
+/// plain body.
+fn read_rest_as_json(client: &mut SseClient) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !client.eof && Instant::now() < deadline {
+        client.pull_raw(deadline);
+    }
+    client.decode_available();
+    serde_json::from_slice(&client.pending).expect("envelope json")
+}

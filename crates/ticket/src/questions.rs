@@ -30,6 +30,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::mirror;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
+use crate::server::events;
 use crate::store::{NewQuestion, QuestionFilter, QuestionView};
 use crate::task::drift_warnings;
 
@@ -100,6 +101,12 @@ pub fn add_with(
 ) -> Result<Output, TicketError> {
     let batch = parse_batch(stdin)?;
     let inserted = resolved.store.add_questions(id, &batch)?;
+    for view in &inserted {
+        events::emit(
+            resolved,
+            events::Change::question("created", &view.question.id, &view.question.ticket),
+        );
+    }
     let open = count_open(resolved, id)?;
     let added = inserted.len();
     let markdown = format!(
@@ -171,10 +178,14 @@ pub fn answer_with(
     // commands' rule): interior newlines are the answer's content.
     let text = text.trim_end_matches(['\n', '\r']);
     let updated = resolved.store.answer_question(id, qid, text)?;
+    events::emit(
+        resolved,
+        events::Change::question("answered", &updated.question.id, &updated.question.ticket),
+    );
     mutation_output(resolved, id, updated)
 }
 
-/// The `question approve` core: prints the updated question block.
+/// `question approve` core: prints the updated question block.
 pub fn approve_with(
     resolved: &mut ResolvedProject,
     id: &str,
@@ -182,16 +193,24 @@ pub fn approve_with(
     suggestion: usize,
 ) -> Result<Output, TicketError> {
     let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
+    events::emit(
+        resolved,
+        events::Change::question("approved", &updated.question.id, &updated.question.ticket),
+    );
     mutation_output(resolved, id, updated)
 }
 
-/// The `question resolve` core: prints the updated question block.
+/// `question resolve` core: prints the updated question block.
 pub fn resolve_with(
     resolved: &mut ResolvedProject,
     id: &str,
     qid: &str,
 ) -> Result<Output, TicketError> {
     let updated = resolved.store.resolve_question(id, qid)?;
+    events::emit(
+        resolved,
+        events::Change::question("resolved", &updated.question.id, &updated.question.ticket),
+    );
     mutation_output(resolved, id, updated)
 }
 

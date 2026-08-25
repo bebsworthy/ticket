@@ -50,8 +50,16 @@ strsim = "0.11"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 # Multi-thread runtime + ctrl_c/SIGTERM (signal) + TcpListener (net) +
 # shutdown deadline (time) + select!/#[tokio::test] (macros) — deliberately
-# NOT "full".
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
+# NOT "full". `sync` added by TCK-0021: the SSE change feed's broadcast
+# channel + watch shutdown signal (the sanctioned tool for the job; the
+# TCK-0019 fixer had avoided it via dual listeners).
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync"] }
+# SSE stream source (TCK-0021): axum's `Sse` responder bounds on
+# futures_core::Stream, and Rust only lets a crate name traits it declares
+# — `futures_util::stream::unfold` builds the per-connection stream.
+# Already in the dependency graph via axum-core with these exact features,
+# so this line compiles nothing new.
+futures-util = { version = "0.3", default-features = false }
 # SPA asset embedding (folder resolves against this manifest dir:
 # crates/ticket/spa/dist). Release builds embed; DEBUG builds read the
 # folder from disk at runtime — which is why hermetic server tests inject

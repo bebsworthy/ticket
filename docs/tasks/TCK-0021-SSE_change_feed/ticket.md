@@ -1,13 +1,13 @@
 ---
 id: TCK-0021
 title: SSE change feed
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: adda9ed294ff43ed
+modified: 2026-08-25T20:12:57Z
+closed: 2026-08-25T20:12:57Z
+revision: 78325c093aa91646
 blocks: []
 related: []
 ---

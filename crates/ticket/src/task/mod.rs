@@ -36,6 +36,7 @@ use crate::mirror;
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
+use crate::server::events;
 use crate::store::{
     invalid_link_kind, invalid_status, ContentTarget, DeletedFilter, LinkEntries, LinkEntry,
     LinkKind, NewTicket, TicketFilter, TicketPatch,
@@ -126,6 +127,7 @@ pub fn new_with(
         release: release.map(i64::from),
     };
     let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
+    events::emit(resolved, events::Change::task("created", &ticket));
     let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
@@ -225,6 +227,9 @@ pub fn update_with(
     // commits (the import decision needs the pre-mutation revision).
     let mut report = mirror::import_pass(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
+    if old != new {
+        events::emit(resolved, events::Change::task("updated", &new));
+    }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
     mutation_output(resolved, &old, &new).map(|out| {
         out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
@@ -251,6 +256,9 @@ pub fn move_with(
     };
     let mut report = mirror::import_pass(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
+    if old != new {
+        events::emit(resolved, events::Change::task("updated", &new));
+    }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
     mutation_output(resolved, &old, &new).map(|out| {
         out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
@@ -335,6 +343,9 @@ pub fn edit_with(
     let write = resolved
         .store
         .set_ticket_description(id, &new_description)?;
+    if write.old != write.new {
+        events::emit(resolved, events::Change::task("updated", &write.new));
+    }
     let post = mirror::regenerate_ticket(resolved, id)?;
     // The post-op pass owns the final report; only the pre-pass's imports
     // (and the editor's own notes) ride along.
@@ -494,6 +505,9 @@ pub fn content_with(
                 resolved.store.set_ticket_content(id, target, &joined)?
             };
             let (old, new, reanchor) = (write.old, write.new, write.reanchor);
+            if old != new {
+                events::emit(resolved, events::Change::task("updated", &new));
+            }
             let mut report = mirror::regenerate_ticket(resolved, id)?;
             report.imported.extend(pre_report.imported);
             // (TCK-0014 moved re-anchoring INTO the store transaction above —
@@ -666,6 +680,7 @@ pub fn delete_with(
         // (the link ops regenerate both endpoints; purge owes the same).
         let linked = resolved.store.ticket_links(id)?;
         let report = resolved.store.purge_ticket(id)?;
+        events::emit(resolved, events::Change::task_purged(id));
         mirror::purge_ticket(resolved, id)?;
         let mut survivors: Vec<String> = linked
             .blocks
@@ -679,6 +694,11 @@ pub fn delete_with(
         let mut regen = mirror::RegenReport::default();
         for survivor in &survivors {
             regen.merge(&mirror::regenerate_ticket(resolved, survivor)?);
+        }
+        // The purge's cascade removed the survivors' link edges — their
+        // derived views changed, so they get link events too.
+        for survivor in &survivors {
+            events::emit(resolved, events::Change::link(survivor));
         }
         return Ok(Output::new(
             format!(
@@ -702,6 +722,7 @@ pub fn delete_with(
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
     let ticket = resolved.store.soft_delete_ticket(id)?;
+    events::emit(resolved, events::Change::task("deleted", &ticket));
     let mut report = mirror::regenerate_ticket(resolved, id)?;
     report.imported.extend(pre.imported);
     let changed = render::changed_entries(&before, &ticket);
@@ -747,6 +768,7 @@ pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, 
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
     let ticket = resolved.store.restore_ticket(id)?;
+    events::emit(resolved, events::Change::task("restored", &ticket));
     let mut report = mirror::regenerate_ticket(resolved, id)?;
     report.imported.extend(pre.imported);
     mutation_output(resolved, &before, &ticket).map(|out| {
@@ -822,6 +844,12 @@ pub fn link_with(
         LinkAction::Add => resolved.store.link_add(id, kind, other)?,
         LinkAction::Remove => resolved.store.link_remove(id, kind, other)?,
     };
+    // Both endpoints' derived views changed (the stored edge is one row,
+    // `blocked_by` is derived on read) — one link event per endpoint.
+    events::emit(resolved, events::Change::link(&change.from));
+    if change.to != change.from {
+        events::emit(resolved, events::Change::link(&change.to));
+    }
     // Regenerate the seam for each side and fold BOTH reports: a conflict
     // on either endpoint's file warns and exits 2 (the DB edge itself
     // stays committed).

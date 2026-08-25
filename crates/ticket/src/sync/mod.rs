@@ -57,6 +57,7 @@ use crate::mirror::import::{
 use crate::mirror::{self, classify_mirror_file, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
 use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::server::events;
 use crate::store::{DeletedFilter, TicketFilter};
 use crate::tty;
 
@@ -342,6 +343,15 @@ pub fn sync_full(
                 recompute_after_resolution(resolved, all, &mut imported, &mut adopted)?;
         }
     }
+
+    // The run's summary event (TCK-0021): imports and adoptions above
+    // went through the store helpers directly, so their rows surface as
+    // watcher synthetics; this event announces the pass itself.
+    let (conflict_count, missing_count, extra_count, _clean) = audit.counts();
+    events::emit(
+        resolved,
+        events::Change::sync(conflict_count, missing_count, extra_count),
+    );
 
     build_report(
         resolved,

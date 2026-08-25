@@ -1181,6 +1181,7 @@ dependencies = [
  "clap",
  "dialoguer",
  "fs2",
+ "futures-util",
  "mime_guess",
  "predicates",
  "rusqlite",

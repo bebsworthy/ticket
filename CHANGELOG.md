@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0021 — SSE change feed.** `GET /api/events` streams live change
+  events so the SPA reflects CLI activity without refresh: in-process
+  writes broadcast from the mutation cores' post-commit (non-blocking;
+  no-op headless), external writes detected by a 250 ms
+  `PRAGMA data_version` poller on a dedicated read connection reconciling
+  revision maps plus per-ticket comment/question fingerprints — external
+  edits, closes, answers, approvals, and resolves all surface ≤1 s with
+  op-matching kinds. `Last-Event-ID` resume replays from a persistent-seq
+  1000-entry ring with honest `gap` frames (ahead/reset/lagged/underflow)
+  and reconcile nudges; 15 s heartbeats; per-project isolation; slow
+  clients get gap+refetch instead of unbounded buffering; shutdown drops
+  streams cleanly. 631 tests total.
 - **TCK-0020 — JSON API.** The REST surface mirroring the CLI 1:1: projects,
   tasks CRUD + content, comments, questions (lifecycle), links, themes,
   search, and sync — every handler calls the same command cores the CLI
