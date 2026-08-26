@@ -3,10 +3,11 @@
 A deliberately simple task tracker for personal, single-user projects, optimized
 as the primary tracking interface for LLM coding agents: one binary, one embedded
 SQLite database per project, and a git-friendly markdown mirror.
-Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **M3 shipped**
-(core CLI + storage + mirror sync engine + comments, questions, full-text
-search, and the web UI — Kanban board, editor, anchored comments, Q&A panel,
-theme manager — served from the single binary).
+Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **v1 shipped**
+(all four milestones — core CLI + storage + mirror sync engine, comments,
+questions, full-text search, the web UI served from the single binary, and the
+optional local-embedding `similar` search behind `--features embeddings`).
+Build notes (SPA ↔ binary choreography): [docs/build.md](docs/build.md).
 
 ## Build / install (from source, MSRV Rust 1.85)
 
@@ -34,7 +35,13 @@ ticket theme add "Tech debt"                                  # registry-guarded
 ticket task PRJ-0001 comment add --target desc --from L2-C1 --to L2-C10 \
                                                 <<< 'Anchored remark (stdin)'
 ticket task PRJ-0001 question add <<< '{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}'
-ticket task PRJ-0001 question approve q-000001 --suggestion 1
+
+# the question loop (agents ask, humans answer in `ticket serve` or the CLI):
+ticket task PRJ-0001 question approve q-000001 --suggestion 1   # or a free answer:
+ticket task PRJ-0001 question answer  q-000001 --text "Do A first."
+ticket task PRJ-0001 question list --status answered            # the agent's inbox
+ticket task PRJ-0001 question resolve q-000001                  # acted on it — loop closed
+
 ticket search emitter             # FTS5: title/desc/spec/comments/questions
 ```
 
@@ -89,5 +96,8 @@ non-TTY detection defaults, `--agent/--instructions/--yes` for scripts,
 `ticket skill uninstall` strips the block.
 
 - Gates: `just check` — `cargo test` · `cargo clippy --all-targets -- -D warnings`
-  · `cargo fmt --check` (+ `just check-goldens`; same commands in
-  `.github/workflows/ci.yml`).
+  · `cargo fmt --check` · `just check-goldens` **+ `just check-spa`** (tsc,
+  vitest, the real SPA build, bundle budget; Playwright e2e in CI — the full §10
+  gate list, same commands in `.github/workflows/ci.yml`). Optional feature:
+  `cargo build --features embeddings` for `ticket index build` / `ticket similar`
+  (local embedding model, ~24 MB, downloaded on first build).

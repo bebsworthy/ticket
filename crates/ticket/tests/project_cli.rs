@@ -35,7 +35,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .code(0)
         .stdout(contains("initialized project TCK"))
         .stdout(contains(".ticket/config.toml"))
-        .stdout(contains("schema 2"));
+        .stdout(contains("schema 3"));
     assert!(path.join(".ticket").join("config.toml").is_file());
     assert!(path.join(".ticket").join("ticket.db").is_file());
     assert!(path.join("docs").join("tasks").is_dir());
@@ -346,4 +346,57 @@ fn concurrent_binary_init_of_different_projects_keeps_both_entries() {
         "both entries survive:\n{text}"
     );
     assert!(text.contains("PAA") && text.contains("PBB"));
+}
+
+// --- TCK-0031: killed init can never leave a partial config --------------------
+
+/// The TCK-0008 forward note, closed by TCK-0031: `config.toml` lands via
+/// temp + atomic rename, so an init killed between the temp write and the
+/// rename leaves NO config at all (never a partial one), and a plain
+/// re-run of init recovers cleanly — the poison hook is the documented
+/// TCK-0010-style test-only crash point.
+#[test]
+fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
+    let (registry, _project, path) = sandbox();
+    let bin = env!("CARGO_BIN_EXE_ticket");
+
+    // Killed init: abort after the temp file is written, before the rename.
+    let status = std::process::Command::new(bin)
+        .args(["init", "TCK"])
+        .current_dir(&path)
+        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        .env("TICKET_TEST_POISON_CONFIG", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(
+        !status.success(),
+        "the poisoned init must die, got {status}"
+    );
+    let config = path.join(".ticket").join("config.toml");
+    assert!(
+        !config.exists(),
+        "no partial config.toml may exist after a killed init"
+    );
+
+    // Plain re-run recovers: exit 0, whole config on disk, project usable.
+    ticket(&registry)
+        .current_dir(&path)
+        .args(["init", "TCK"])
+        .assert()
+        .code(0)
+        .stdout(contains("initialized project TCK"));
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        text.contains("shortcode = \"TCK\""),
+        "whole config:\n{text}"
+    );
+    assert!(text.contains("version = "));
+    ticket(&registry)
+        .current_dir(&path)
+        .args(["project", "show"])
+        .assert()
+        .code(0)
+        .stdout(contains("TCK"));
 }

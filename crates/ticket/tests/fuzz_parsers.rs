@@ -1,0 +1,243 @@
+//! TCK-0031 parser fuzzing — the STABLE-build harness (LOGGED decision:
+//! no nightly toolchain is installed on this machine and the ticket's
+//! rules forbid installing one, so the `cargo-fuzz` targets live ready in
+//! `fuzz/` and the 10⁶-iteration acceptance substance is met HERE, under
+//! plain `cargo test`, with a DETERMINISTIC PRNG so any failure is
+//! exactly reproducible from the logged seed).
+//!
+//! Targets (the spec's list): `parse_ticket_md` (frontmatter YAML edges
+//! included — serde_yaml under `deny_unknown_fields`, strict `---`
+//! scanning, id/dir matching) and `parse_spec_md` (UTF-8 + newline
+//! canonicalization). Inputs are built three ways: token-soup assembly
+//! from a frontmatter-shaped dictionary, structured mutation of REAL
+//! rendered tickets (`mirror::render_ticket_md` over generated rows),
+//! and byte-level mutations of both.
+//!
+//! Invariants (the acceptance): NO panic, NO hang (inputs are bounded;
+//! the parsers are linear), and the result is always `Ok` or an error
+//! carrying a POSITION (a line/column from serde_yaml, a byte offset
+//! from the UTF-8 check) or one of the two known non-positional classes
+//! (the strict `---` scan, the id/dir mismatch — semantic verdicts that
+//! have no position to name).
+
+use ticket::mirror::render_ticket_md;
+use ticket::model::Ticket;
+
+/// Deterministic xorshift64* — one small, seedable generator, no deps.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed | 1)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+    fn byte(&mut self) -> u8 {
+        (self.next_u64() >> 32) as u8
+    }
+}
+
+/// The frontmatter-shaped dictionary (spec: "arbitrary bytes with a
+/// frontmatter-shaped dictionary").
+const TOKENS: &[&str] = &[
+    "---",
+    "---\n",
+    "\n---\n",
+    "id: TCK-0001",
+    "title:",
+    "title: Fix: bug",
+    "title: 'quoted'",
+    "title: 123",
+    "title: true",
+    "title: null",
+    "title: ~",
+    "title: 07:30",
+    "title: 1_000",
+    "title: [bracket]",
+    "title: {map}",
+    "title: a: b",
+    "status: todo",
+    "status: done",
+    "status: bogus",
+    "status:",
+    "theme: core",
+    "theme:",
+    "release: 2",
+    "release: -1",
+    "release: 1.5",
+    "release: '2'",
+    "created: 2026-08-24T10:00:00Z",
+    "modified: 2026-08-24",
+    "closed:",
+    "closed: ~",
+    "revision: deadbeefdeadbeef",
+    "blocks: [TCK-0002, TCK-0003]",
+    "blocks: []",
+    "related:",
+    "deleted:",
+    "deleted: 2026-08-24T10:00:00Z",
+    "unknown_key: value",
+    "# Description",
+    "\n# Description\n",
+    "body text\n",
+    "\ta tab\t",
+    "  spaces  ",
+    "\u{00e9}caf\u{00e9}",
+    "\u{4e2d}\u{6587}",
+    "\u{1f600} emoji",
+    "\u{0}",
+    "\u{7f}",
+    "\u{feff}BOM",
+    "\r\n",
+    "\r",
+    "\"",
+    "'",
+    "\\",
+    "|",
+    "*item*",
+    "- dash",
+    "> quote",
+    "%yaml",
+    "&anchor",
+    "*alias",
+    "!!str x",
+    "? key",
+    ": value",
+    "- \u{85}",
+    "\u{2028}",
+    "\u{85}",
+    "\u{a0}",
+];
+
+/// A realistic rendered seed (the parser's happy path — mutations of it
+/// explore the edges around valid).
+fn seed_ticket(index: u64) -> Vec<u8> {
+    let ticket = Ticket {
+        id: "TCK-0001".to_string(),
+        num: 1,
+        title: format!("Fuzz seed {index}"),
+        status: "doing".to_string(),
+        theme: Some("core".to_string()),
+        release: Some(2),
+        created_at: "2026-08-24T10:00:00Z".to_string(),
+        modified_at: "2026-08-24T11:00:00Z".to_string(),
+        closed_at: None,
+        desc_hash: "0123456789abcdef".to_string(),
+        spec_hash: "fedcba9876543210".to_string(),
+        revision: "0123456789abcdef".to_string(),
+        description: format!("Seed description {index}.\nSecond line.\n"),
+        spec: String::new(),
+        deleted_at: None,
+    };
+    render_ticket_md(&ticket, &["TCK-0002".to_string()], &[]).into_bytes()
+}
+
+/// Assemble a token-soup input (`n` dictionary tokens, newline-glued).
+fn soup(rng: &mut Rng, n: usize) -> Vec<u8> {
+    let mut out = String::new();
+    for _ in 0..n {
+        out.push_str(rng.pick(TOKENS));
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// Structured mutation: replace/delete/insert random slices.
+fn mutate(rng: &mut Rng, bytes: &mut Vec<u8>) {
+    for _ in 0..=rng.below(4) {
+        if bytes.is_empty() {
+            bytes.push(rng.byte());
+            continue;
+        }
+        let start = rng.below(bytes.len());
+        let len = rng.below((bytes.len() - start).min(24) + 1);
+        match rng.below(3) {
+            0 => {
+                let choice = rng.pick(TOKENS).as_bytes().to_vec();
+                bytes.splice(start..start + len, choice);
+            }
+            1 => {
+                bytes.drain(start..start + len);
+            }
+            _ => {
+                bytes.insert(start, rng.byte());
+            }
+        }
+    }
+}
+
+/// The known non-positional error classes (semantic verdicts); every
+/// other error must name a position (line/column/offset).
+fn positioned_or_known(message: &str) -> bool {
+    message.contains("line")
+        || message.contains("column")
+        || message.contains("offset")
+        || message.contains("position")
+        || message.contains("frontmatter must start with a '---' line")
+        || message.contains("frontmatter is unterminated")
+        || message.contains("does not match its directory id")
+        // serde_yaml's multi-document rejection names the cause precisely
+        // but carries no location — a known non-positional class.
+        || message.contains("more than one document")
+}
+
+fn fuzz_iteration(rng: &mut Rng, index: u64) {
+    let mut bytes = match rng.below(3) {
+        0 => {
+            let tokens = rng.below(14) + 1;
+            soup(rng, tokens)
+        }
+        1 => seed_ticket(index),
+        _ => {
+            let mut seeded = seed_ticket(index);
+            mutate(rng, &mut seeded);
+            seeded
+        }
+    };
+    if rng.below(2) == 0 {
+        mutate(rng, &mut bytes);
+    }
+    bytes.truncate(4096); // bounded input: no hang surface
+    match ticket::mirror::import::parse_ticket_md(&bytes, "TCK-0001") {
+        Ok(_) => {}
+        Err(err) => assert!(
+            positioned_or_known(&err.message),
+            "error without a position or known class: {err:?} on input:\n{}",
+            String::from_utf8_lossy(&bytes)
+        ),
+    }
+    // parse_spec_md: UTF-8 or a positioned error, always.
+    match ticket::mirror::import::parse_spec_md(&bytes) {
+        Ok(_) => {}
+        Err(err) => assert!(
+            err.message.contains("offset"),
+            "spec.md error without an offset: {err:?}"
+        ),
+    }
+}
+
+/// 10⁶ iterations, deterministic (seed logged here; a failure replays
+/// exactly with the printed index). The whole run is one test so the
+/// budget stays inside the normal suite's time.
+#[test]
+fn fuzz_parsers_one_million_iterations_no_panic_positioned_errors() {
+    const ITERATIONS: u64 = 1_000_000;
+    // The seed is part of the contract: a failure prints its iteration
+    // index and this seed reproduces it exactly.
+    let mut rng = Rng::new(0x0031_2026_0827_dead);
+    for index in 0..ITERATIONS {
+        fuzz_iteration(&mut rng, index);
+    }
+}

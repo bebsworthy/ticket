@@ -56,6 +56,7 @@
 
 pub mod import;
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -149,6 +150,60 @@ pub fn locate_ticket(resolved: &ResolvedProject, id: &str) -> Result<TicketMirro
     })
 }
 
+/// [`locate_ticket`] for every id at once — the batch-callers' form
+/// (`ticket sync`'s audit/import/repair passes). ONE whole-table read of
+/// `mirror_state` (path-ordered, grouped by owning directory) replaces
+/// one prefix scan per ticket, which made those passes O(tickets ×
+/// rows): the TCK-0031 perf fixture (10k tickets, 30k rows) put that
+/// quadratic in the minutes. Per-ticket semantics are byte-identical to
+/// [`locate_ticket`] (same prefix match on the directory name, same
+/// path ordering, same disk-existence check and filesystem-scan
+/// fallback).
+pub fn locate_tickets(
+    resolved: &ResolvedProject,
+    ids: &[String],
+) -> Result<HashMap<String, TicketMirror>, TicketError> {
+    let rel_task = relative_task_dir(resolved)?;
+    let task_prefix = format!("{rel_task}/");
+    let mut by_dir: HashMap<String, Vec<MirrorState>> = HashMap::new();
+    for state in resolved.store.mirror_states()? {
+        if let Some((dir, _file)) = state.path.rsplit_once('/') {
+            by_dir.entry(dir.to_string()).or_default().push(state);
+        }
+    }
+    let mut located = HashMap::with_capacity(ids.len());
+    for id in ids {
+        let owned = format!("{id}-");
+        let mut states: Vec<MirrorState> = by_dir
+            .iter()
+            .filter(|(dir, _)| {
+                dir.starts_with(&task_prefix) && dir[task_prefix.len()..].starts_with(&owned)
+            })
+            .flat_map(|(_, rows)| rows.iter().cloned())
+            .collect();
+        states.sort_by(|a, b| a.path.cmp(&b.path));
+        let rel_dir = state_dir_of(&states)
+            .filter(|dir| resolved.root.join(dir).is_dir())
+            .map(|dir| dir.to_string_lossy().into_owned());
+        let rel_dir = match rel_dir {
+            Some(dir) => Some(dir),
+            None => scan_owned_dirs(resolved, &rel_task, id)?
+                .into_iter()
+                .next()
+                .map(|name| format!("{rel_task}/{name}")),
+        };
+        located.insert(
+            id.clone(),
+            TicketMirror {
+                rel_task: rel_task.clone(),
+                rel_dir,
+                states,
+            },
+        );
+    }
+    Ok(located)
+}
+
 /// The per-file verdict of comparing disk bytes against the recorded
 /// hashes — the classification the pre-write guard and the sync audit run
 /// (hand-edit → drifted; delete a mirror file → drifted; delete the whole
@@ -192,6 +247,17 @@ pub fn classify_mirror_file(
     mirror: &TicketMirror,
     name: &str,
 ) -> Result<FileAudit, TicketError> {
+    classify_mirror_file_at(&resolved.root, mirror, name)
+}
+
+/// [`classify_mirror_file`] taking the project root directly — the
+/// thread-parallel batch callers (the sync audit) share only `&Path`,
+/// never the non-`Sync` [`ResolvedProject`].
+pub fn classify_mirror_file_at(
+    root: &Path,
+    mirror: &TicketMirror,
+    name: &str,
+) -> Result<FileAudit, TicketError> {
     let suffix = format!("/{name}");
     let recorded: Vec<&str> = mirror
         .states
@@ -205,7 +271,7 @@ pub fn classify_mirror_file(
         // missing file can never destroy a hand edit, SPEC §5.2.1).
         return Ok(FileAudit::Missing);
     };
-    let abs = resolved.root.join(format!("{rel_dir}/{name}"));
+    let abs = root.join(format!("{rel_dir}/{name}"));
     match std::fs::read(&abs) {
         Ok(bytes) => {
             let hash = file_hash(&bytes);
@@ -1083,6 +1149,7 @@ pub fn regenerate_questions(
 pub fn repair_missing_files(
     resolved: &ResolvedProject,
     id: &str,
+    mirror: &TicketMirror,
 ) -> Result<Vec<String>, TicketError> {
     let ticket = resolved.store.get_ticket(id)?.ok_or_else(|| {
         TicketError::new(
@@ -1093,7 +1160,6 @@ pub fn repair_missing_files(
             ),
         )
     })?;
-    let mirror = locate_ticket(resolved, id)?;
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(Vec::new()); // whole-directory case: caller regenerates
     };
@@ -1102,7 +1168,7 @@ pub fn repair_missing_files(
     let generated_at = now_utc();
     let mut created = Vec::new();
     for name in MIRROR_FILES {
-        if classify_mirror_file(resolved, &mirror, name)? != FileAudit::Missing {
+        if classify_mirror_file(resolved, mirror, name)? != FileAudit::Missing {
             continue;
         }
         let content = match name {
@@ -1310,6 +1376,14 @@ fn write_mirror_file(
             ),
         )
     })?;
+    // Test-only crash hook #2 (TCK-0031 kill-point matrix): with
+    // `TICKET_TEST_POISON_MIRROR_STATE=<file>` the process aborts AFTER
+    // the atomic rename but BEFORE the `mirror_state` upsert — the file
+    // is newer than its record (spec row: "mirror write ↔ mirror_state
+    // update"), the exact window the audit's drift classification faces.
+    if std::env::var("TICKET_TEST_POISON_MIRROR_STATE").as_deref() == Ok(name) {
+        std::process::abort();
+    }
     let rel_path = format!("{rel_dir}/{name}");
     resolved
         .store

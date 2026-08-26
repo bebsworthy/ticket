@@ -1,0 +1,48 @@
+[package]
+name = "ticket-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+# TCK-0031: cargo-fuzz targets, READY but not built in CI (no nightly
+# toolchain on the dev machine; the rules forbid installing one). The
+# 10^6-iteration acceptance substance is met by the deterministic
+# stable-test harness in crates/ticket/tests/fuzz_parsers.rs. When a
+# nightly toolchain exists:
+#   rustup component add cargo-fuzz --toolchain nightly
+#   cargo +nightly fuzz run parse_ticket_md -- -max_total_time=120
+#   cargo +nightly fuzz run parse_spec_md -- -max_total_time=120
+#   cargo +nightly fuzz run frontmatter_yaml -- -max_total_time=120
+# Corpus/artifacts/target dirs are gitignored (see the root .gitignore);
+# seed with the golden mirror fixtures under crates/ticket/tests/golden
+# and the rendered tickets the stable harness mutes.
+
+[dependencies.ticket]
+path = "../crates/ticket"
+
+[[bin]]
+name = "parse_ticket_md"
+path = "fuzz_targets/parse_ticket_md.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_spec_md"
+path = "fuzz_targets/parse_spec_md.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frontmatter_yaml"
+path = "fuzz_targets/frontmatter_yaml.rs"
+test = false
+doc = false
+bench = false

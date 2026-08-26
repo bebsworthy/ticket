@@ -263,13 +263,21 @@ fn decode_row(row: &EmbeddingRow) -> Result<(Vec<f32>, f32), TicketError> {
 
 /// Cosine similarity with defensive norms: `dot / (|a||b|)`; a
 /// zero-norm vector scores 0.0 (never NaN). Caller guarantees equal
-/// lengths.
+/// lengths. Non-finite inputs (a corrupt f32 BLOB — NaN/Inf components,
+/// the TCK-0030 F1 blob class, hardened by TCK-0031) get the same
+/// treatment as zero-norm: score 0.0, never NaN — `total_cmp` ranks NaN
+/// FIRST, so a single corrupt vector must never win the table.
 fn cosine(a: &[f32], norm_a: f32, b: &[f32], norm_b: f32) -> f32 {
-    if norm_a == 0.0 || norm_b == 0.0 {
+    if norm_a == 0.0 || norm_b == 0.0 || !norm_a.is_finite() || !norm_b.is_finite() {
         return 0.0;
     }
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-    dot / (norm_a * norm_b)
+    let score = dot / (norm_a * norm_b);
+    if score.is_finite() {
+        score
+    } else {
+        0.0
+    }
 }
 
 /// Euclidean norm of a stored vector.
@@ -372,6 +380,15 @@ mod tests {
         assert!((cosine(&a, a_norm, &c, c_norm) - 0.0).abs() < 1e-6);
         // Zero vector: 0.0, never NaN.
         assert_eq!(cosine(&z, z_norm, &a, a_norm), 0.0);
+        // Non-finite vectors (TCK-0031 hardening): same 0.0 treatment —
+        // total_cmp ranks NaN first, so this is what keeps corrupt blobs
+        // from winning the table.
+        let (n, n_norm) = unit([f32::NAN, 1.0, 0.0]);
+        assert!(n_norm.is_nan());
+        assert_eq!(cosine(&n, n_norm, &a, a_norm), 0.0);
+        let (i, i_norm) = unit([f32::INFINITY, 0.0, 1.0]);
+        assert!(i_norm.is_infinite());
+        assert_eq!(cosine(&i, i_norm, &a, a_norm), 0.0);
     }
 
     #[test]

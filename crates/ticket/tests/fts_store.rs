@@ -97,9 +97,9 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 // --- schema / migration ------------------------------------------------------
 
 #[test]
-fn fresh_database_is_schema_v2_with_an_empty_fts_table() {
+fn fresh_database_is_schema_v3_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -159,7 +159,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
 
     // Reopen: migration step 2 recreates the table and backfills.
     let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
     for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
         assert_eq!(
             ids(&store, query),
@@ -178,7 +178,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
     let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"

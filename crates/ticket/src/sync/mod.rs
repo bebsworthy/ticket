@@ -54,7 +54,7 @@ use crate::hashes::file_hash;
 use crate::mirror::import::{
     decide_drifted_file, AdoptionNote, ConflictRecord, DriftDecision, ImportNote,
 };
-use crate::mirror::{self, classify_mirror_file, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
+use crate::mirror::{self, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
 use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::server::events;
@@ -164,23 +164,33 @@ pub fn sync_with(
 /// surface (or `ticket sync`) instead of importing.
 pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, TicketError> {
     let audit = run_audit(resolved, all)?;
+    let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
+    let located = mirror::locate_tickets(resolved, &ids)?;
     let mut conflicts: Vec<ConflictRecord> = Vec::new();
     for entry in &audit.tickets {
-        let mirror = locate_ticket(resolved, &entry.ticket.id)?;
+        let mirror = match located.get(&entry.ticket.id) {
+            Some(mirror) => mirror.clone(),
+            None => locate_ticket(resolved, &entry.ticket.id)?, // unreachable; no-panic path
+        };
         let Some(dir) = &mirror.rel_dir else {
             continue; // whole directory gone: audit/repair territory
         };
+        // The verdicts run_audit already computed (MIRROR_FILES order) —
+        // re-classifying would re-read and re-hash every file a second
+        // time (the TCK-0031 perf fixture made that doubling visible).
+        let verdicts = [entry.files[0].1, entry.files[1].1, entry.files[2].1];
         // The static set first — `questions.md` edits and
         // deleted-with-recorded-hash files, the same records the mutating
         // pass's walk reports (a present drifted ticket.md/spec.md never
         // comes out of it; the decision below owns those).
         conflicts.extend(mirror::import::static_conflicts(
-            resolved,
+            &resolved.root,
             &mirror,
             &entry.ticket,
+            verdicts,
         )?);
-        for name in ["ticket.md", "spec.md"] {
-            if classify_mirror_file(resolved, &mirror, name)? != FileAudit::Drifted {
+        for (index, name) in ["ticket.md", "spec.md"].iter().enumerate() {
+            if verdicts[index] != FileAudit::Drifted {
                 continue;
             }
             let rel_path = format!("{dir}/{name}");
@@ -276,8 +286,15 @@ pub fn sync_full(
         repaired = run_repair(resolved, &audit)?;
         audit = run_audit(resolved, all)?;
     }
-    let mut conflicts = run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
-    audit = run_audit(resolved, all)?;
+    let (mut conflicts, imports_changed) =
+        run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
+    // The post-import re-audit is needed only when the import phase
+    // actually changed the world (imports, adoptions, regeneration
+    // writes) — a clean sync keeps the audit it already paid for
+    // (TCK-0031 perf: the unconditional re-read doubled the audit cost).
+    if imports_changed {
+        audit = run_audit(resolved, all)?;
+    }
 
     // TCK-0018 phase: flags → picker. Each side names its paths against
     // the CURRENT conflict set; a path named by both flags is refused
@@ -575,7 +592,7 @@ fn recompute_after_resolution(
     adopted: &mut Vec<AdoptionNote>,
 ) -> Result<(Audit, Vec<ConflictRecord>), TicketError> {
     let audit = run_audit(resolved, all)?;
-    let conflicts = run_imports_and_adoptions(resolved, &audit, imported, adopted)?;
+    let (conflicts, _) = run_imports_and_adoptions(resolved, &audit, imported, adopted)?;
     Ok((run_audit(resolved, all)?, conflicts))
 }
 
@@ -589,27 +606,39 @@ fn run_imports_and_adoptions(
     audit: &Audit,
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
-) -> Result<Vec<ConflictRecord>, TicketError> {
+) -> Result<(Vec<ConflictRecord>, bool), TicketError> {
     let mut conflicts: Vec<ConflictRecord> = Vec::new();
+    let mut changed = false;
+    let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
+    let located = mirror::locate_tickets(resolved, &ids)?;
     for entry in &audit.tickets {
-        let mirror = locate_ticket(resolved, &entry.ticket.id)?;
+        let mirror = match located.get(&entry.ticket.id) {
+            Some(mirror) => mirror.clone(),
+            None => locate_ticket(resolved, &entry.ticket.id)?, // unreachable; no-panic path
+        };
         let Some(rel_dir) = &mirror.rel_dir else {
             continue; // whole directory gone: audit/repair territory
         };
-        let importable_drift = ["ticket.md", "spec.md"].iter().any(|name| {
-            classify_mirror_file(resolved, &mirror, name)
-                .is_ok_and(|state| state == FileAudit::Drifted)
-                && resolved.root.join(format!("{rel_dir}/{name}")).exists()
-        });
+        // The audit's own verdicts (MIRROR_FILES order) — no re-reading.
+        let verdicts = [entry.files[0].1, entry.files[1].1, entry.files[2].1];
+        let importable_drift = ["ticket.md", "spec.md"]
+            .iter()
+            .enumerate()
+            .any(|(index, name)| {
+                verdicts[index] == FileAudit::Drifted
+                    && resolved.root.join(format!("{rel_dir}/{name}")).exists()
+            });
         if importable_drift {
             let report = mirror::regenerate_ticket(resolved, &entry.ticket.id)?;
+            changed |= !report.imported.is_empty() || !report.written.is_empty();
             imported.extend(report.imported);
             conflicts.extend(report.conflicts);
         } else {
             conflicts.extend(mirror::import::static_conflicts(
-                resolved,
+                &resolved.root,
                 &mirror,
                 &entry.ticket,
+                verdicts,
             )?);
         }
     }
@@ -637,11 +666,14 @@ fn run_imports_and_adoptions(
             continue; // recorded state exists; stays extra
         }
         match mirror::import::adopt_dir(resolved, &rel_task, &name, &id)? {
-            mirror::import::AdoptOutcome::Adopted(note) => adopted.push(note),
+            mirror::import::AdoptOutcome::Adopted(note) => {
+                changed = true;
+                adopted.push(note);
+            }
             mirror::import::AdoptOutcome::Conflict(record) => conflicts.push(record),
         }
     }
-    Ok(conflicts)
+    Ok((conflicts, changed))
 }
 
 /// The audit pass itself: classify every ticket in scope, then detect
@@ -656,43 +688,58 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         ..TicketFilter::default()
     };
     let mut audit = Audit::default();
-    for ticket in resolved.store.list_tickets(&scope)? {
-        let mirror = locate_ticket(resolved, &ticket.id)?;
-        let dir_gone = mirror.rel_dir.is_none();
-        // The directory the audit reports: the on-disk one, or (gone) the
-        // registered prefix, or the name regeneration would create.
-        let rel_dir = match (&mirror.rel_dir, mirror.states.first()) {
-            (Some(dir), _) => dir.clone(),
-            (None, Some(state)) => state
-                .path
-                .rsplit_once('/')
-                .map(|(dir, _)| dir.to_string())
-                .unwrap_or_else(|| mirror.rel_task.clone()),
-            (None, None) => {
-                format!("{}/{}", mirror.rel_task, expected_dir_name(&ticket))
-            }
+    let tickets = resolved.store.list_tickets(&scope)?;
+    let ids: Vec<String> = tickets.iter().map(|ticket| ticket.id.clone()).collect();
+    // One whole-table mirror_state read for the whole audit (the
+    // per-ticket prefix scan was O(tickets x rows) — the TCK-0031 perf
+    // fixture put 10k tickets x 30k rows in the minutes).
+    let located = mirror::locate_tickets(resolved, &ids)?;
+    // The classification is file-I/O bound — one read + one sha256 per
+    // mirror file — and tickets are independent, so the reads fan out
+    // across cores (TCK-0031 perf: 30k sequential double reads was ~9 s
+    // on the 10k fixture; each file is now read ONCE, serving both the
+    // verdict and the stale count). Errors propagate in ticket order.
+    // Pair every ticket with its prelocated mirror BEFORE threading (an
+    // id locate_tickets somehow missed falls back to the real single
+    // locator here, on the main thread, where the store is reachable).
+    let mut pairs: Vec<(Ticket, crate::mirror::TicketMirror)> = Vec::with_capacity(tickets.len());
+    for ticket in tickets {
+        let mirror = match located.get(&ticket.id) {
+            Some(mirror) => mirror.clone(),
+            None => locate_ticket(resolved, &ticket.id)?, // unreachable by construction
         };
-        let mut entry = TicketAudit {
-            files: MIRROR_FILES
-                .iter()
-                .map(|name| {
-                    let state = classify_mirror_file(resolved, &mirror, name)?;
-                    Ok((format!("{rel_dir}/{name}"), state))
-                })
-                .collect::<Result<Vec<_>, TicketError>>()?,
-            state: "clean",
-            ticket,
-            rel_dir,
-            dir_gone,
-        };
-        entry.state = if entry.files.iter().any(|(_, s)| *s == FileAudit::Drifted) {
-            "conflict"
-        } else if dir_gone || entry.files.iter().any(|(_, s)| *s == FileAudit::Missing) {
-            "missing"
-        } else {
-            "clean"
-        };
-        audit.stale += stale_file_count(resolved, &mirror, &entry.ticket);
+        pairs.push((ticket, mirror));
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let chunk_size = pairs.len().div_ceil(workers).max(1);
+    let root = resolved.root.clone();
+    let results: Vec<Result<(TicketAudit, usize), TicketError>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in pairs.chunks(chunk_size) {
+            let root = &root;
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .map(|(ticket, mirror)| audit_one_ticket(root, mirror, ticket))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut out = Vec::new();
+        for handle in handles {
+            out.extend(
+                handle
+                    .join()
+                    .expect("an audit worker thread must not panic"),
+            );
+        }
+        out
+    });
+    for result in results {
+        let (entry, stale) = result?;
+        audit.stale += stale;
         audit.tickets.push(entry);
     }
 
@@ -732,33 +779,118 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
 /// healed crash window (the DB moved, the file write never landed, the
 /// bytes still equal an older generation). Clean by classification, never
 /// attention; the next ordinary write refreshes the rows.
-fn stale_file_count(
-    resolved: &ResolvedProject,
+/// One ticket's audit entry + stale-file count, from ONE read per mirror
+/// file (the parallel worker body — pure given `root`, the prelocated
+/// [`mirror::TicketMirror`] set, and the ticket row; never the non-`Sync`
+/// store). Verdict semantics are [`classify_mirror_file_at`]'s; the stale
+/// count is the old `stale_file_count`'s (bytes match a recorded hash
+/// whose revision predates the current one — the crash-window heal case).
+fn audit_one_ticket(
+    root: &Path,
     mirror: &crate::mirror::TicketMirror,
     ticket: &Ticket,
-) -> usize {
-    let Some(rel_dir) = &mirror.rel_dir else {
-        return 0;
+) -> Result<(TicketAudit, usize), TicketError> {
+    let dir_gone = mirror.rel_dir.is_none();
+    // The directory the audit reports: the on-disk one, or (gone) the
+    // registered prefix, or the name regeneration would create.
+    let rel_dir = match (&mirror.rel_dir, mirror.states.first()) {
+        (Some(dir), _) => dir.clone(),
+        (None, Some(state)) => state
+            .path
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.to_string())
+            .unwrap_or_else(|| mirror.rel_task.clone()),
+        (None, None) => format!("{}/{}", mirror.rel_task, expected_dir_name(ticket)),
     };
-    MIRROR_FILES
-        .iter()
-        .filter(|name| {
-            let suffix = format!("/{name}");
-            let Ok(bytes) = std::fs::read(resolved.root.join(format!("{rel_dir}/{name}"))) else {
-                return false;
-            };
-            let hash = crate::hashes::file_hash(&bytes);
-            let matching: Vec<&crate::model::MirrorState> = mirror
-                .states
-                .iter()
-                .filter(|state| state.path.ends_with(&suffix) && state.hash == hash)
-                .collect();
-            !matching.is_empty()
-                && matching
-                    .iter()
-                    .all(|state| state.ticket_revision != ticket.revision)
-        })
-        .count()
+    let mut files: Vec<(String, FileAudit)> = Vec::with_capacity(MIRROR_FILES.len());
+    let mut stale = 0usize;
+    let mut any_drifted = false;
+    let mut any_missing = false;
+    if dir_gone {
+        // classify_mirror_file's contract: no directory on disk at all —
+        // every file is Missing (repair recreates the whole directory;
+        // reading paths under the expected name would misclassify the
+        // recorded rows as deleted-with-hash drift).
+        for name in MIRROR_FILES {
+            files.push((format!("{rel_dir}/{name}"), FileAudit::Missing));
+        }
+        return Ok((
+            TicketAudit {
+                files,
+                state: "missing",
+                ticket: ticket.clone(),
+                rel_dir,
+                dir_gone,
+            },
+            stale,
+        ));
+    }
+    for name in MIRROR_FILES {
+        let rel_path = format!("{rel_dir}/{name}");
+        let suffix = format!("/{name}");
+        let recorded: Vec<&str> = mirror
+            .states
+            .iter()
+            .filter(|state| state.path.ends_with(&suffix))
+            .map(|state| state.hash.as_str())
+            .collect();
+        let verdict = match std::fs::read(root.join(&rel_path)) {
+            Ok(bytes) => {
+                let hash = crate::hashes::file_hash(&bytes);
+                if recorded.contains(&hash.as_str()) {
+                    let matching: Vec<&crate::model::MirrorState> = mirror
+                        .states
+                        .iter()
+                        .filter(|state| state.path.ends_with(&suffix) && state.hash == hash)
+                        .collect();
+                    if !matching.is_empty()
+                        && matching
+                            .iter()
+                            .all(|state| state.ticket_revision != ticket.revision)
+                    {
+                        stale += 1;
+                    }
+                    FileAudit::Clean
+                } else {
+                    any_drifted = true;
+                    FileAudit::Drifted
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if recorded.is_empty() {
+                    any_missing = true;
+                    FileAudit::Missing
+                } else {
+                    any_drifted = true;
+                    FileAudit::Drifted
+                }
+            }
+            Err(err) => {
+                return Err(TicketError::new(
+                    crate::error::ErrorKind::Io,
+                    format!("cannot read the mirror file {rel_path}: {err}"),
+                ));
+            }
+        };
+        files.push((rel_path, verdict));
+    }
+    let state = if any_drifted {
+        "conflict"
+    } else if dir_gone || any_missing {
+        "missing"
+    } else {
+        "clean"
+    };
+    Ok((
+        TicketAudit {
+            files,
+            state,
+            ticket: ticket.clone(),
+            rel_dir,
+            dir_gone,
+        },
+        stale,
+    ))
 }
 
 /// Directory names directly under `dir`, sorted. A missing `dir` (task
@@ -842,15 +974,32 @@ pub fn ticket_dir_id(name: &str) -> Option<String> {
 /// touched. Returns the paths created.
 fn run_repair(resolved: &ResolvedProject, audit: &Audit) -> Result<Vec<String>, TicketError> {
     let mut created = Vec::new();
-    for entry in &audit.tickets {
-        if entry.state != "missing" {
-            continue;
-        }
+    let repairable: Vec<&TicketAudit> = audit
+        .tickets
+        .iter()
+        .filter(|entry| entry.state == "missing")
+        .collect();
+    if repairable.is_empty() {
+        return Ok(created);
+    }
+    let ids: Vec<String> = repairable
+        .iter()
+        .map(|entry| entry.ticket.id.clone())
+        .collect();
+    let located = mirror::locate_tickets(resolved, &ids)?;
+    for entry in repairable {
+        let Some(mirror) = located.get(&entry.ticket.id) else {
+            continue; // unreachable; nothing repairable without a location
+        };
         if entry.dir_gone {
             let report = mirror::regenerate_ticket(resolved, &entry.ticket.id)?;
             created.extend(report.written);
         } else {
-            created.extend(mirror::repair_missing_files(resolved, &entry.ticket.id)?);
+            created.extend(mirror::repair_missing_files(
+                resolved,
+                &entry.ticket.id,
+                mirror,
+            )?);
         }
     }
     Ok(created)

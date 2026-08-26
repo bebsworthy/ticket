@@ -107,6 +107,17 @@ pub fn read_config(root: &Path) -> Result<Option<ProjectConfig>, TicketError> {
 /// Write `config.toml` **create-only**: succeeds only when the file did not
 /// exist before (init never rewrites an existing config — SPEC §8). The
 /// `.ticket/` parent is created if missing.
+///
+/// The bytes land via **temp file + atomic rename** (TCK-0031 hardening of
+/// the TCK-0008 forward note): a killed init can never leave a partial
+/// `config.toml` behind — readers observe no-config or whole-config, and a
+/// re-run of init succeeds because the destination never came into
+/// existence. The destination's pre-existence is checked (not raced with
+/// `O_EXCL`): a concurrent double-init on one project is outside the
+/// single-user tool's world, and the create-only *contract* (never rewrite,
+/// friendly conflict error) is preserved for every sequential caller. A
+/// crash before the rename strands only a `.tmp` sibling (harmless; the
+/// `.ticket/` dir is runtime data).
 pub fn write_config_new(root: &Path, config: &ProjectConfig) -> Result<(), TicketError> {
     let dir = root.join(TICKET_DIR_NAME);
     std::fs::create_dir_all(&dir).map_err(|err| {
@@ -115,43 +126,63 @@ pub fn write_config_new(root: &Path, config: &ProjectConfig) -> Result<(), Ticke
             format!(
                 "cannot create ticket directory {}: {err} — check that the path exists \
                  and is writable",
-                dir.display()
+                dir.display(),
             ),
         )
     })?;
     let path = config_path(root);
+    if path.exists() {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{} already exists — init never rewrites an existing config (delete \
+                 .ticket/ manually if you really want to reinitialize)",
+                path.display(),
+            ),
+        ));
+    }
     let text = toml::to_string(config).map_err(|err| {
         TicketError::new(
             ErrorKind::Storage,
             format!("cannot serialize config for {}: {err}", path.display()),
         )
     })?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                TicketError::new(
-                    ErrorKind::Conflict,
-                    format!(
-                        "{} already exists — init never rewrites an existing config \
-                         (delete .ticket/ manually if you really want to reinitialize)",
-                        path.display()
-                    ),
-                )
-            } else {
-                TicketError::new(
-                    ErrorKind::Io,
-                    format!("cannot write {}: {err}", path.display()),
-                )
-            }
-        })?;
-    use std::io::Write;
-    file.write_all(text.as_bytes()).map_err(|err| {
+    // Same discipline as the mirror writer (SPEC §5.2): a NamedTempFile in
+    // the destination directory (same filesystem) at 0644, persisted over
+    // the destination — old-or-new, never partial.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o644));
+    }
+    let mut temp = builder.tempfile_in(&dir).map_err(|err| {
         TicketError::new(
             ErrorKind::Io,
-            format!("cannot write {}: {err}", path.display()),
+            format!("cannot create a temp file in {}: {err}", dir.display()),
+        )
+    })?;
+    use std::io::Write;
+    temp.write_all(text.as_bytes()).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot write the temp file for {}: {err}", path.display()),
+        )
+    })?;
+    // Test-only crash hook (the TCK-0010 `TICKET_TEST_POISON_MIRROR`
+    // pattern, folded here by TCK-0031): with `TICKET_TEST_POISON_CONFIG`
+    // set, the process aborts after the temp file is written but before
+    // the rename — the exact killed-init window this rewrite exists for.
+    // The abandoned `.tmp` sibling is the only artifact; the destination
+    // was never created, so a re-run of init succeeds cleanly.
+    if std::env::var("TICKET_TEST_POISON_CONFIG").is_ok() {
+        std::process::abort();
+    }
+    temp.persist(&path).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot move the temp file onto {}: {err}", path.display()),
         )
     })?;
     Ok(())

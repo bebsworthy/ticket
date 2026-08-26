@@ -1731,3 +1731,189 @@ fn read_rest_as_json(client: &mut SseClient) -> Value {
     client.decode_available();
     serde_json::from_slice(&client.pending).expect("envelope json")
 }
+
+// --- TCK-0031: external registry writes reach connected views ---------------------
+
+/// The GATE-3 MEDIUM staleness finding, closed: an external (CLI-process)
+/// theme write — the exact case that left a CONNECTED theme manager stale
+/// forever — surfaces as an id-less `theme` synthetic within the watcher
+/// budget, for every mutation kind (rename = mass move, add/delete =
+/// count move). The client refetches `/api/themes`; no SPA change was
+/// needed.
+#[test]
+fn external_theme_writes_reach_connected_views() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "Theme probe"], None);
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    // External rename (same length change AND different length both move
+    // the FNV mass — use a same-length one to pin the hash, not lengths).
+    let started = Instant::now();
+    cli(
+        &server,
+        &["theme", "rename", "core", "--name", "Kernl"],
+        None,
+    );
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("theme event for the external rename");
+    assert_eq!(frame.data_json()["kind"], "updated");
+    assert!(
+        frame.data_json().get("id").is_none(),
+        "the aggregate synthetic carries no slug: {}",
+        frame.data_json()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "external rename took {:?} to surface",
+        started.elapsed()
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(700)).is_none(),
+        "one rename = one event, no synthetic duplicate"
+    );
+
+    cli(&server, &["theme", "add", "Fresh coat"], None);
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("theme event for the external add");
+    assert_eq!(frame.data_json()["kind"], "created");
+
+    cli(&server, &["theme", "delete", "fresh-coat"], None);
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("theme event for the external delete");
+    assert_eq!(frame.data_json()["kind"], "deleted");
+    assert!(
+        client.next_frame(Duration::from_millis(700)).is_none(),
+        "no further theme events"
+    );
+}
+
+/// The link twin: external CLI link add/remove surfaces as one `changed`
+/// event PER ENDPOINT (both tickets' fingerprints moved) — the same
+/// two-event shape the in-process API ops emit.
+#[test]
+fn external_link_writes_reach_connected_views() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "Link one"], None);
+    cli(&server, &["task", "new", "Link two"], None);
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    let started = Instant::now();
+    cli(
+        &server,
+        &["task", "TCK-0001", "link", "add", "related", "TCK-0002"],
+        None,
+    );
+    let mut linked = Vec::new();
+    while linked.len() < 2 {
+        let frame = client
+            .next_named("link", Duration::from_secs(2))
+            .expect("link events for both endpoints");
+        assert_eq!(frame.data_json()["kind"], "changed");
+        linked.push(
+            frame.data_json()["ticket"]
+                .as_str()
+                .expect("ticket")
+                .to_string(),
+        );
+    }
+    linked.sort();
+    assert_eq!(linked, vec!["TCK-0001".to_string(), "TCK-0002".to_string()]);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "external link took {:?} to surface",
+        started.elapsed()
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(700)).is_none(),
+        "no duplicate link events"
+    );
+
+    cli(
+        &server,
+        &["task", "TCK-0001", "link", "remove", "related", "TCK-0002"],
+        None,
+    );
+    let mut unlinked = Vec::new();
+    while unlinked.len() < 2 {
+        let frame = client
+            .next_named("link", Duration::from_secs(2))
+            .expect("link events for both endpoints on removal");
+        unlinked.push(
+            frame.data_json()["ticket"]
+                .as_str()
+                .expect("ticket")
+                .to_string(),
+        );
+    }
+    unlinked.sort();
+    assert_eq!(
+        unlinked,
+        vec!["TCK-0001".to_string(), "TCK-0002".to_string()]
+    );
+}
+
+/// API parity holds for the new fingerprints: an in-process theme rename
+/// and an in-process link add stay SINGLE events (one per endpoint for
+/// the link) — the watcher's synthetic is deduped against the ring twin.
+#[test]
+fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
+    let server = spawn_server(&[]);
+    api(
+        &server,
+        "POST",
+        "/api/tasks",
+        json!({"title": "Parity one"}),
+    );
+    api(
+        &server,
+        "POST",
+        "/api/tasks",
+        json!({"title": "Parity two"}),
+    );
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+                                                       // Drain the two task-created events the connects straddle.
+    let _ = client.next_named("task", Duration::from_secs(2));
+    let _ = client.next_named("task", Duration::from_secs(2));
+
+    api(
+        &server,
+        "PATCH",
+        "/api/themes/core",
+        json!({"name": "Renamed live"}),
+    );
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("in-process theme event");
+    assert_eq!(frame.data_json()["id"], "core");
+    assert!(
+        client.next_frame(Duration::from_millis(700)).is_none(),
+        "no synthetic duplicate after the in-process twin"
+    );
+
+    api(
+        &server,
+        "POST",
+        "/api/tasks/TCK-0001/links",
+        json!({"kind": "related", "other": "TCK-0002"}),
+    );
+    let mut linked = Vec::new();
+    while linked.len() < 2 {
+        let frame = client
+            .next_named("link", Duration::from_secs(2))
+            .expect("in-process link events");
+        linked.push(frame.data_json()["ticket"].as_str().unwrap().to_string());
+    }
+    assert!(
+        client.next_frame(Duration::from_millis(700)).is_none(),
+        "no synthetic duplicates after the in-process link twins"
+    );
+}

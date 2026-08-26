@@ -1,0 +1,374 @@
+//! TCK-0031 performance budgets (SPEC §10 "the local tool feels
+//! instant"): `show` < 50 ms · `list` < 100 ms · `search` < 150 ms ·
+//! `sync` (clean audit) < 2 s, each asserted at the GENEROUS ±3× ceiling
+//! (runner noise tolerance — the journal's "guardrails, not tuning").
+//! Measured wall times are printed for the journal; a failure means
+//! investigate-and-fix, never a silent ceiling bump.
+//!
+//! The 10k-ticket fixture is GENERATED into a tempdir by the helper
+//! below (never committed; realistic bodies = lorem + duplicated
+//! real-spec sample lines; comments/questions on 20%) and shared by all
+//! `perf_*` tests through one process-wide [`OnceLock`]. The mirror
+//! files are materialized once via `ticket sync --repair` so the sync
+//! budget measures a real clean audit over 30k files.
+//!
+//! Run: `cargo test --release perf_ -- --ignored` (CI: the `perf` job).
+//! The budgets are USER-FACING numbers — the release binary is what a
+//! user runs, so the leg measures the release profile (LOGGED: a debug
+//! run measures the compiler's intermediate, not the product; the
+//! debug-build sync audit additionally exposed a real O(n^2) over
+//! mirror_state, fixed by `mirror::locate_tickets` in this same ticket).
+//! Wall times include process spawn and SQLite open — what a real agent
+//! pays per call.
+
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use tempfile::{tempdir, TempDir};
+
+use ticket::comments::Anchor;
+use ticket::model::TicketStatus;
+use ticket::project::commands::init_with;
+use ticket::project::registry::Registry;
+use ticket::project::resolution::resolve_with;
+use ticket::store::{ContentTarget, NewQuestion, NewTicket};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+const TICKETS: usize = 10_000;
+
+/// The budgets: (measured ceiling, the ±3× assertion ceiling).
+const SHOW: Duration = Duration::from_millis(50);
+const LIST: Duration = Duration::from_millis(100);
+const SEARCH: Duration = Duration::from_millis(150);
+const SYNC: Duration = Duration::from_millis(2_000);
+
+// --- the fixture ----------------------------------------------------------------
+
+/// Realistic body text: lorem lines plus fragments duplicated from this
+/// repository's own spec prose (the journal's "real-spec samples").
+const SPEC_SAMPLES: &[&str] = &[
+    "The registry maps shortcodes to project paths.",
+    "Hand-edits are detected, never destroyed.",
+    "Anchors pin the document hash, not the line numbers.",
+    "One binary, one embedded SQLite database per project.",
+    "The mirror is a readable, git-friendly projection of the database.",
+    "Questions are answered asynchronously by the human.",
+    "Every mutation prints the updated entity.",
+    "Stable section order, always-visible ID, token-lean tables.",
+];
+const LOREM: &[&str] = &[
+    "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+    "Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+    "Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.",
+    "Nisi ut aliquip ex ea commodo consequat duis aute irure dolor.",
+    "In reprehenderit in voluptate velit esse cillum dolore eu fugiat.",
+];
+
+/// The shared fixture world (tempdirs kept alive for the process).
+struct Fixture {
+    _home: TempDir,
+    _registry: TempDir,
+    _project: TempDir,
+    registry_file: PathBuf,
+    root: PathBuf,
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let started = Instant::now();
+        let home = tempdir().expect("home tempdir");
+        let registry = tempdir().expect("registry tempdir");
+        let project = tempdir().expect("project tempdir");
+        let registry_file = registry.path().join("projects.toml");
+        let root = project.path().to_path_buf();
+        let mut reg = Registry::at(&registry_file).expect("registry create");
+        let root_str = root.to_string_lossy().into_owned();
+        init_with(
+            "PRF",
+            Some(root_str.as_str()),
+            None,
+            false,
+            home.path(),
+            &std::env::temp_dir(),
+            &mut reg,
+        )
+        .expect("fixture init");
+
+        let resolved = resolve_with(None, &root, &reg).expect("fixture resolve");
+        let store = &resolved.store;
+        let statuses = [
+            TicketStatus::Idea,
+            TicketStatus::Backlog,
+            TicketStatus::Todo,
+            TicketStatus::Doing,
+            TicketStatus::Done,
+            TicketStatus::Canceled,
+        ];
+        for index in 0..TICKETS {
+            let title = format!(
+                "{} ticket {:05} of the performance fixture",
+                LOREM[index % LOREM.len()]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("Lorem"),
+                index
+            );
+            let ticket = store
+                .create_ticket(
+                    "PRF",
+                    NewTicket {
+                        title,
+                        status: statuses[index % statuses.len()],
+                        theme: Some(str::to_string(match index % 3 {
+                            0 => "core",
+                            1 => "cli",
+                            _ => "storage",
+                        })),
+                        release: Some((index % 4) as i64),
+                    },
+                )
+                .expect("fixture ticket");
+            let id = ticket.id.clone();
+            // Realistic description: 3-9 mixed lines.
+            let desc: String = (0..3 + index % 7)
+                .map(|line| {
+                    if (index + line) % 2 == 0 {
+                        SPEC_SAMPLES[(index + line) % SPEC_SAMPLES.len()]
+                    } else {
+                        LOREM[(index + line) % LOREM.len()]
+                    }
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            store
+                .set_ticket_content(&id, ContentTarget::Desc, &desc)
+                .expect("fixture desc");
+            if index % 5 == 0 {
+                let spec: String = (0..4 + index % 9)
+                    .map(|line| format!("Plan line {line:02}: {}\n", LOREM[line % LOREM.len()]))
+                    .collect();
+                store
+                    .set_ticket_content(&id, ContentTarget::Spec, &spec)
+                    .expect("fixture spec");
+            }
+            // 20%: one anchored comment.
+            if index % 5 == 0 {
+                store
+                    .add_comment(
+                        &id,
+                        ContentTarget::Desc,
+                        Anchor { line: 1, char: 1 },
+                        Anchor { line: 1, char: 6 },
+                        None,
+                        &format!(
+                            "Fixture comment {index}: {}",
+                            SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
+                        ),
+                    )
+                    .expect("fixture comment");
+            }
+            // 20%: one question with suggestions.
+            if index % 5 == 2 {
+                store
+                    .add_questions(
+                        &id,
+                        &[NewQuestion {
+                            question: format!(
+                                "Fixture question {index}: {}",
+                                SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
+                            ),
+                            suggestions: vec!["yes".to_string(), "no".to_string()],
+                        }],
+                    )
+                    .expect("fixture question");
+            }
+        }
+        drop(resolved);
+        eprintln!(
+            "perf fixture: {TICKETS} tickets generated in {:?} (temp, never committed)",
+            started.elapsed()
+        );
+        let fixture = Fixture {
+            _home: home,
+            _registry: registry,
+            _project: project,
+            registry_file,
+            root,
+        };
+        // Leave the database checkpointed and warm: the bulk generation
+        // leaves a large WAL whose FIRST reader pays one-time recovery
+        // (~0.4 s at this scale — measured, not guessed). Budgets are
+        // steady-state per-call costs, so the fixture pays that once here
+        // (the same way a real project's next command after a bulk import
+        // would).
+        let warm = Command::new(BIN)
+            .env("HOME", fixture._home.path())
+            .env("TICKET_REGISTRY", &fixture.registry_file)
+            .env(
+                "TICKET_EMBED_MODELS_DIR",
+                fixture._home.path().join("models"),
+            )
+            .env_remove("TICKET_PROJECT")
+            .current_dir(&fixture.root)
+            .args(["list"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("warmup run");
+        assert_eq!(
+            warm.status.code(),
+            Some(0),
+            "fixture warmup failed: {}",
+            String::from_utf8_lossy(&warm.stderr)
+        );
+        eprintln!(
+            "perf fixture: warmed + WAL checkpointed in {:?} total",
+            started.elapsed()
+        );
+        fixture
+    })
+}
+
+/// One CLI run in the fixture world, returning (elapsed, exit code).
+/// A non-zero exit prints the command's output for diagnosis.
+fn timed(args: &[&str]) -> (Duration, i32) {
+    let f = fixture();
+    let started = Instant::now();
+    let output = Command::new(BIN)
+        .env("HOME", f._home.path())
+        .env("TICKET_REGISTRY", &f.registry_file)
+        .env("TICKET_EMBED_MODELS_DIR", f._home.path().join("models"))
+        .env_remove("TICKET_PROJECT")
+        .current_dir(&f.root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("ticket run finished");
+    let code = output.status.code().unwrap_or(-1);
+    if code != 0 {
+        eprintln!(
+            "perf command {args:?} exited {code}:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    (started.elapsed(), code)
+}
+
+/// Assert a budget at the ±3× ceiling and print the measured number.
+fn assert_budget(what: &str, measured: Duration, budget: Duration) {
+    println!(
+        "perf {what}: {:?} (budget {budget:?}, ceiling {:?})",
+        measured,
+        budget * 3
+    );
+    assert!(
+        measured < budget * 3,
+        "{what} took {measured:?} — over the ±3× ceiling of {:?} (budget {budget:?}); \
+         investigate the regression and record evidence, never widen silently",
+        budget * 3
+    );
+}
+
+/// Materialize the 30k mirror files once (not itself a budget — the
+/// generation path), so the sync test audits a real fully-mirrored tree.
+#[test]
+#[ignore]
+fn perf_fixture_materializes_the_mirror() {
+    let (elapsed, code) = timed(&["sync", "--repair"]);
+    assert_eq!(code, 0, "sync --repair must succeed");
+    println!("perf fixture mirror materialization: {elapsed:?}");
+    // And prove the audit is now clean.
+    let (elapsed, code) = timed(&["sync"]);
+    assert_eq!(code, 0);
+    println!("perf post-repair audit: {elapsed:?}");
+}
+
+#[test]
+#[ignore]
+fn perf_show_under_budget() {
+    let (elapsed, code) = timed(&["task", "PRF-5000"]);
+    assert_eq!(code, 0);
+    assert_budget("show", elapsed, SHOW);
+}
+
+#[test]
+#[ignore]
+fn perf_list_under_budget() {
+    let (elapsed, code) = timed(&["list"]);
+    assert_eq!(code, 0);
+    assert_budget("list", elapsed, LIST);
+}
+
+#[test]
+#[ignore]
+fn perf_search_under_budget() {
+    let (elapsed, code) = timed(&["search", "fixture performance"]);
+    assert_eq!(code, 0);
+    assert_budget("search", elapsed, SEARCH);
+}
+
+#[test]
+#[ignore]
+fn perf_sync_clean_audit_under_budget() {
+    // The audit must be CLEAN first (the materialization test ran in CI
+    // order; locally a fresh run repairs here too).
+    let (_, repair_code) = timed(&["sync", "--repair"]);
+    assert_eq!(repair_code, 0);
+    let (elapsed, code) = timed(&["sync"]);
+    assert_eq!(code, 0, "the audit must be clean for the budget run");
+    assert_budget("sync clean-audit", elapsed, SYNC);
+}
+
+/// Diagnostic (not a budget): EXPLAIN the hot plans on the fixture so a
+/// regression has evidence. Prints the query plans and per-phase timings.
+#[test]
+#[ignore]
+fn perf_probe_plans() {
+    use std::process::Command as C;
+    let f = fixture();
+    let explain = |sql: &str| {
+        let out = C::new("sqlite3")
+            .arg(f.root.join(".ticket/ticket.db"))
+            .arg(format!("EXPLAIN QUERY PLAN {sql};"))
+            .output()
+            .expect("sqlite3");
+        println!("PLAN {sql}\n{}", String::from_utf8_lossy(&out.stdout));
+    };
+    explain("SELECT id FROM tickets ORDER BY num LIMIT 50");
+    explain("SELECT id, num, title FROM tickets WHERE deleted_at IS NULL ORDER BY num LIMIT 50");
+    let out = C::new("sqlite3")
+        .arg(f.root.join(".ticket/ticket.db"))
+        .arg("SELECT COUNT(*) FROM tickets; SELECT COUNT(*) FROM mirror_state;")
+        .output()
+        .unwrap();
+    println!("counts: {}", String::from_utf8_lossy(&out.stdout).trim());
+    let out = C::new("sqlite3")
+        .arg(f.root.join(".ticket/ticket.db"))
+        .arg("PRAGMA index_list(tickets);")
+        .output()
+        .unwrap();
+    println!("indexes:\n{}", String::from_utf8_lossy(&out.stdout));
+    // Phase timings through the real binary, repeated for stability.
+    for args in [
+        vec!["task", "PRF-5000"],
+        vec!["list"],
+        vec!["search", "fixture"],
+    ] {
+        let mut best = Duration::from_secs(99);
+        for _ in 0..3 {
+            let (elapsed, code) = timed(&args);
+            assert_eq!(code, 0);
+            best = best.min(elapsed);
+        }
+        println!("best of 3 for {args:?}: {best:?}");
+    }
+}

@@ -1,13 +1,13 @@
 ---
 id: TCK-0031
 title: v1 hardening
-status: backlog
+status: done
 theme: quality
 release: 4
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: a4483aae01382485
+modified: 2026-08-26T21:56:46Z
+closed: 2026-08-26T21:56:46Z
+revision: 32656ea24377ef6f
 blocks: []
 related: []
 ---

@@ -344,12 +344,16 @@ open questions: 2 (q-000045, q-000049) · open comments: 1
 - **Q&A panel** — read questions, approve suggestions, write free answers (§4.3 lifecycle).
 - **Link management**, **theme CRUD**.
 
-Known v1 limitation (scheduled fix in M4 hardening): SSE announcements cover
-ticket/comment/question mutations, but external CLI writes to **themes and
-links** emit no event, and the fallback poll only runs while a view is
-paused — a connected view (e.g. the theme manager) can therefore stay stale
-after an external theme/link write until reload. Server data is always
-correct on fetch.
+Cross-process staleness (closed in M4 hardening, TCK-0031): SSE
+announcements cover ticket/comment/question mutations directly, and the
+server's reconcile sweep additionally fingerprints the **theme registry
+and the link tables** — external CLI writes to themes and links surface
+as id-less `theme`/`link` events within one watcher tick (~250 ms), so a
+connected view (e.g. the theme manager) converges without reload. The
+fingerprints are aggregates: they cannot name the changed slug or the
+other endpoint (clients refetch), and a change netting to an identical
+aggregate inside one tick stays for the paused-only fallback poll. Server
+data is always correct on fetch.
 
 ---
 
@@ -400,6 +404,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.3.5 (2026-08-27, TCK-0031):** §7: the external theme/link staleness limitation (0.3.4) closed — the SSE watcher's reconcile now fingerprints the theme registry and the link tables, so external CLI theme/link writes announce like every other cross-process write. Wording updated in place.
 - **0.3.4 (2026-08-26, GATE-3):** §7: known v1 limitation recorded — external CLI theme/link writes emit no SSE event and the fallback poll only runs while paused, so a connected view can stay stale until reload (fix scheduled in M4 hardening). No behavior change.
 - **0.3.3 (2026-08-25, TCK-0013):** §6 tree: `comment add` takes its body on stdin with an optional `--src-text` cross-check (ticket-spec-wins over the `--stdin-text` sketch, GATE-1 adjudication); anchor positions are `L-C` char-based.
 - **0.3.2 (2026-08-24, TCK-0006):** §6 tree: `desc append` added (symmetric with `spec append`; both bodies are stdin channels). `--allow-empty` documented for set/append.

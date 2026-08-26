@@ -121,3 +121,39 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: e2e smoke (ticket serve + built dist)
         run: npm run test:e2e
+
+  # Performance budgets (TCK-0031): the 10k-ticket fixture is GENERATED
+  # into a tempdir by the test helper (never committed); the perf_* tests
+  # assert show<50ms · list<100ms · search<150ms · sync<2s at the ±3x
+  # ceilings and print the measured numbers. Guardrails, not tuning — a
+  # failure means investigate, never silently widen.
+  perf:
+    name: perf budgets (10k fixture)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test --release perf_ -- --ignored (generated fixture, generous ceilings)
+        run: cargo test --release perf_ -- --ignored
+
+  # cargo-dist dry run (TCK-0031, Q-031): distribution is POSTPONED, but
+  # the packaging config stays committed and exercised — `cargo dist
+  # plan` computes the release manifest without building or publishing
+  # anything, so a rotting config fails here instead of surprising a
+  # future release day. There is deliberately NO publish job.
+  dist-dry-run:
+    name: cargo dist plan (dry run, no publishing)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install the pinned cargo-dist
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh \
+            | sh
+      - name: cargo dist plan (manifest only)
+        run: |
+          cargo dist plan --output-format=json > dist-plan.json
+          python3 -c "import json; m = json.load(open('dist-plan.json')); \
+            print('dist plan ok:', [a['name'] for a in m.get('artifacts', [])])"

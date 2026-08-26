@@ -615,3 +615,59 @@ fn ticket_browser_injection_receives_the_url() {
     let code = wait_within(&mut server.child, Duration::from_secs(2));
     assert_eq!(code, 0);
 }
+
+// --- TCK-0031 W1 verification: the early-signal window is closed -------------------
+
+/// TCK-0019's W1 (a signal right after the startup line hit the default
+/// disposition pre-hardening — observed 3/25 runs) vs TCK-0020's fix
+/// (the shutdown handlers are constructed BEFORE the startup log is
+/// printed): signal at the fastest the harness can react — the instant
+/// the startup line arrives — across a burst, and every run must be
+/// CAPTURED: graceful drain, exit 0, exactly one `ticket serve stopped`.
+/// Residual (documented, benign): a signal before serve() constructs the
+/// handlers kills a process that owns no announced listener yet — nothing
+/// to drain, no hang, no zombie.
+#[test]
+#[cfg(unix)]
+fn signal_immediately_after_the_startup_line_is_always_captured() {
+    for run in 0..10 {
+        let registry = tempdir().expect("registry tempdir");
+        let project = tempdir().expect("project tempdir");
+        let spa = tempdir().expect("spa tempdir");
+        write_spa(spa.path());
+        init_project(
+            &registry.path().join("projects.toml"),
+            project.path(),
+            "TCK",
+        );
+        let mut child = Command::new(BIN)
+            .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+            .env("TICKET_SPA_DIR", spa.path())
+            .current_dir(&project)
+            .args(["serve", "--port", "0", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve");
+        let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+        let mut startup = String::new();
+        stderr.read_line(&mut startup).expect("startup line");
+        assert!(startup.contains("ticket serve · TCK · http://127.0.0.1:"));
+        // Fastest possible reaction: signal NOW, before anything else.
+        send_sigterm(&child);
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).expect("read stdout");
+        let status = child.wait().expect("wait");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "run {run}: a signal right after the startup line must drain \
+             cleanly; stdout: {out:?}"
+        );
+        assert_eq!(
+            out, "ticket serve stopped\n",
+            "run {run}: exactly the one stop line"
+        );
+    }
+}

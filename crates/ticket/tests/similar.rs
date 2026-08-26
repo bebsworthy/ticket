@@ -1165,3 +1165,73 @@ fn api_twin_answers_200_on_a_fresh_index() {
         "no warnings key when fresh: {raw}"
     );
 }
+
+// --- TCK-0031 F1 hardening: corrupt non-finite blobs never win --------------------
+
+/// A corrupt f32 BLOB (NaN / Inf components — the TCK-0030 F1 class)
+/// scores 0.0 exactly like a zero-norm vector: never NaN, never ranked
+/// above a real match (`total_cmp` puts NaN FIRST, so the unhardened
+/// cosine made one corrupt row win the whole table).
+#[test]
+fn corrupt_nan_and_inf_blobs_score_zero_and_never_rank_first() {
+    let world = seeded_world();
+    let store = &world.resolved.store;
+    store
+        .create_ticket(
+            "SIM",
+            NewTicket {
+                title: "Corrupt blob ticket".to_string(),
+                status: TicketStatus::Todo,
+                theme: Some("core".to_string()),
+                release: Some(1),
+            },
+        )
+        .expect("corrupt ticket");
+    let identity = world.spec.identity_sha().to_string();
+    let revision = store
+        .get_ticket("SIM-0007")
+        .expect("ticket")
+        .expect("present")
+        .revision;
+    let nan_chunk = "corrupt nan chunk";
+    let inf_chunk = "corrupt inf chunk";
+    let nan_blob = encode_vec(&[f32::NAN, 1.0, 0.0]);
+    let inf_blob = encode_vec(&[f32::INFINITY, 0.0, 1.0]);
+    let nan_hash = file_hash(nan_chunk.as_bytes());
+    let inf_hash = file_hash(inf_chunk.as_bytes());
+    let rows = vec![
+        NewEmbeddingChunk {
+            source: "title",
+            chunk_idx: 0,
+            text: nan_chunk,
+            text_hash: &nan_hash,
+            vec: &nan_blob,
+        },
+        NewEmbeddingChunk {
+            source: "title",
+            chunk_idx: 1,
+            text: inf_chunk,
+            text_hash: &inf_hash,
+            vec: &inf_blob,
+        },
+    ];
+    store
+        .replace_ticket_embeddings("SIM-0007", &revision, &identity, 3, &rows)
+        .expect("seed corrupt vectors");
+
+    let out = world.similar("SIM-0001", 0);
+    let rows = out.data["rows"].as_array().expect("rows");
+    let corrupt = rows
+        .iter()
+        .find(|row| row["id"] == "SIM-0007")
+        .expect("corrupt row still scored (0.0, not dropped)");
+    close_to(corrupt["score"].as_f64().unwrap(), 0.0, "NaN/Inf score");
+    assert_eq!(rows[0]["id"], json_id("SIM-0002"), "the real match wins");
+    let rendered = out.data.to_string();
+    assert!(!rendered.contains("NaN") && !rendered.contains("inf"));
+}
+
+/// `json_id` — a tiny helper so the assertion above reads as intent.
+fn json_id(id: &str) -> Value {
+    Value::String(id.to_string())
+}

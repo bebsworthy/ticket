@@ -1,8 +1,32 @@
 [workspace]
 resolver = "2"
 members = ["crates/ticket"]
+# TCK-0031: the cargo-fuzz targets (nightly-only; see fuzz/Cargo.toml)
+# are excluded so plain cargo never descends into them.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
+
+# cargo-dist packaging config (TCK-0031, Q-031: distribution POSTPONED —
+# this config is committed so it rots visibly in CI instead of in
+# someone's memory; the `dist-dry-run` CI job runs `cargo dist plan`
+# (the dry run: computes the release manifest, builds nothing, publishes
+# nothing). No publishing job, no installers hosted anywhere; when
+# distribution is un-postponed, review this table and the workflow then.
+[workspace.metadata.dist]
+cargo-dist-version = "0.32.0"
+rust-toolchain-version = "1.85"
+ci = ["github"]
+installers = []
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+publish-jobs = []
+create-release = false
+pr-run-mode = "plan"

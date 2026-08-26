@@ -5,6 +5,26 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M3 complete (GATE-3 PASS, 2026-08-26)
 
+- **TCK-0031 — v1 hardening.** The closing pass: crash-recovery proofs
+  (six kill-point rows — DB-commit/mirror-write, mirror-write/state,
+  counter/insert, txn begin/commit with a real foreign-process crasher,
+  temp-write/rename, lost+found ordering — every one heals to a clean
+  `ticket sync` with zero data loss), a POSIX e2e walk of the whole
+  concept (CLI + spawned-server human side + pty conflict-picker leg),
+  a deterministic 2×10⁶-iteration parser fuzz harness (plus ready
+  cargo-fuzz targets), and CI-enforced perf budgets on a generated
+  10k-ticket fixture — which flushed out and fixed three real defects:
+  an O(n²) mirror_state locator, an O(hits²) search grouping loop, and a
+  missing `tickets.num` index (append-only schema v3); clean-audit sync
+  went 229 s → ~4.5 s. Folded the banked list: atomic config write on
+  init, server-side reconcile fingerprints so external theme/link writes
+  now reach connected views (the GATE-3 staleness finding — zero SPA
+  changes), the W1 early-signal race verified closed, and corrupt
+  NaN/Inf vectors can no longer win `similar`. Docs: build.md
+  (choreography + the stale-index redeploy seam), README v1 status, and
+  a plan-only `cargo dist` CI leg (no publishing, Q-031). 690 Rust
+  (default) + 720 (feature-on) + 203 vitest + 39 Playwright + 6 perf
+  tests. **All 31 tickets done — v1 feature-complete.**
 - **TCK-0030 — `ticket similar`.** The similarity query over TCK-0029's
   index (optional `embeddings` feature): `ticket similar <ID> [--limit]`
   scores every other live ticket as the max cosine between chunk vectors

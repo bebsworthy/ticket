@@ -134,6 +134,17 @@ pub(crate) fn migrations() -> &'static [Migration] {
             sql: fts::SCHEMA_V2_DDL,
             post_fn: Some(fts::backfill_v2),
         },
+        Migration {
+            // TCK-0031 perf budget: `ticket list`'s `ORDER BY num LIMIT ?`
+            // had no index to walk, so every list scanned + sorted the
+            // whole table (description/spec bodies included) — 440 ms on
+            // the 10k fixture in RELEASE. The index turns the window into
+            // an early-stopping scan. Append-only: one new index, no
+            // destructive DDL.
+            version: 3,
+            sql: "CREATE INDEX IF NOT EXISTS idx_tickets_num ON tickets(num);",
+            post_fn: None,
+        },
     ]
 }
 

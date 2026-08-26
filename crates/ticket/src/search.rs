@@ -221,16 +221,22 @@ pub fn search_with_limited(
 
     // Group by ticket keeping ranked order: hits arrive ordered by
     // (score, ticket, source), so the first row seen per ticket is its best
-    // hit and the ticket order is best-first.
+    // hit and the ticket order is best-first. The id->slot index keeps the
+    // grouping O(hits) — a linear `Vec::find` per hit was O(hits^2), which
+    // the TCK-0031 perf fixture's degenerate match-everything query put
+    // at half a second over 10k tickets (the TCK-0028 lesson, again).
     let mut grouped: Vec<TicketResult> = Vec::new();
+    let mut slot_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for hit in hits {
-        if let Some(result) = grouped.iter_mut().find(|r| r.id == hit.ticket_id) {
-            result.hits.push(hit);
-        } else {
-            grouped.push(TicketResult {
-                id: hit.ticket_id.clone(),
-                hits: vec![hit],
-            });
+        match slot_of.get(&hit.ticket_id) {
+            Some(&slot) => grouped[slot].hits.push(hit),
+            None => {
+                slot_of.insert(hit.ticket_id.clone(), grouped.len());
+                grouped.push(TicketResult {
+                    id: hit.ticket_id.clone(),
+                    hits: vec![hit],
+                });
+            }
         }
     }
     let total = grouped.len();

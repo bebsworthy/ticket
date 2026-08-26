@@ -83,26 +83,28 @@
 //!
 //! ## Known blind spots (documented)
 //!
-//! External (CLI-subprocess) `link`/`theme` writes touch no ticket row
-//! and insert no comment/question row, so the 250 ms reconcile cannot
-//! see them (the spec prescribes ticket + child sweeps; link edges and
-//! theme rows live outside both). They are covered by the SPA fallback
-//! poll (`fallback_ms`) — a refetch converges within one poll — and by
-//! the ring replay on the next reconnect. External restores and purges
-//! ARE detected (the ticket diff sees the row's tombstone flip and the
-//! row's disappearance), and external comment/question mutations ARE
-//! detected (the per-ticket child fingerprints — see
-//! [`HubInner::comment_prints`]). The fingerprints' residues: they
-//! are aggregates, so they cannot name the changed row (the synthetic
-//! carries the ticket, and the client refetches its comment/question
-//! list); an edit that leaves every counted dimension unchanged
-//! (same-length text, same statuses) stays invisible until the fallback
-//! poll — the same final-state-only promise the identity events make;
-//! and an EDIT of a comment inserted and edited inside ONE window is
-//! invisible (the insert text is unknowable from the aggregate — only
-//! the zero-at-insert dimensions of a swept row announce flips), while
-//! a question's full lifecycle in-window announces every stage (every
-//! question dimension has a known zero-at-insert value).
+//! External (CLI-subprocess) `link`/`theme` writes were the GATE-3 MEDIUM
+//! blind spot — they touch no ticket row and insert no comment/question
+//! row, so the reconcile could not see them and a CONNECTED view (theme
+//! manager) stayed stale until reload (the fallback poll only runs while
+//! paused). TCK-0031 closed it: the reconcile now also diffs a
+//! registry-wide theme fingerprint and per-ticket link fingerprints
+//! ([`HubInner::theme_print`], [`HubInner::link_prints`]) — external
+//! theme/link writes synthesize id-less `theme`/`link` events exactly
+//! like the child-table synthetics, deduped against the in-process
+//! twins by the same ring floors. Their residues: the theme aggregate
+//! cannot name the slug and the link aggregate cannot name the other
+//! endpoint (clients refetch `/api/themes` / the ticket family); a
+//! change that nets to an identical aggregate inside one 250 ms window
+//! (add+remove of the same edge, a hash-collision-zero theme edit) stays
+//! silent until the fallback poll or the next real change; and an EDIT
+//! of a comment inserted and edited inside ONE window remains invisible
+//! (the insert text is unknowable from the aggregate), while a
+//! question's full lifecycle in-window announces every stage. External
+//! restores and purges ARE detected (the ticket diff sees the row's
+//! tombstone flip and the row's disappearance), and external
+//! comment/question mutations ARE detected (the per-ticket child
+//! fingerprints — see [`HubInner::comment_prints`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -468,6 +470,17 @@ struct HubInner {
     /// [`HubInner::comment_prints`] for questions (answers, approvals,
     /// resolutions — status/flag flips on existing rows).
     question_prints: HashMap<String, QuestionPrint>,
+    /// The registry-wide theme fingerprint and the per-ticket link
+    /// fingerprints (TCK-0031): external CLI theme/link writes touch no
+    /// ticket row and no comment/question row, so these two aggregates
+    /// are what lets the reconcile see them at all — the GATE-3 MEDIUM
+    /// staleness finding (a connected theme manager stayed stale forever
+    /// because no swept table moved and the fallback poll only runs
+    /// while paused). Same shape as the child prints above: diffed on
+    /// every `data_version` bump, synthetic id-less events, deduped
+    /// against the ring's in-process twins.
+    theme_print: ThemePrint,
+    link_prints: HashMap<String, LinkPrint>,
     /// The ring-seq vintage of the reconcile maps above: a ring twin at
     /// or below it belongs to a delta an earlier scan already consumed,
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
@@ -520,6 +533,8 @@ impl EventHub {
         let comment_prints = scan_comment_prints(&conn, 0, watermark_comment_rowid);
         let mut question_prints = scan_question_prints(&conn, 0, watermark_question_rowid);
         merge_approved_counts(&conn, &mut question_prints, 0, watermark_question_rowid);
+        let theme_print = scan_theme_print(&conn);
+        let link_prints = scan_link_prints(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -534,6 +549,8 @@ impl EventHub {
                 watermark_question_rowid,
                 comment_prints,
                 question_prints,
+                theme_print,
+                link_prints,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
@@ -899,6 +916,56 @@ impl EventHub {
         }
         inner.question_prints = prints;
 
+        // 4. Themes (TCK-0031): registry-wide fingerprint diff — external
+        //    `theme add/rename/delete` writes touch nothing the sweeps
+        //    above can see. The synthetic is id-less (the aggregate cannot
+        //    name the slug); the client refetches /api/themes. The
+        //    in-process API twins carry the slug and suppress the
+        //    synthetic through the same `since` floor as the children.
+        let themes = scan_theme_print(&inner.conn);
+        if let Some(kind) = themes.delta_kind(&inner.theme_print) {
+            candidates.push(Candidate {
+                change: Change {
+                    ty: ChangeType::Theme,
+                    kind,
+                    id: String::new(),
+                    ticket: None,
+                    rev: None,
+                    summary: None,
+                },
+                since: floor,
+            });
+        }
+        inner.theme_print = themes;
+
+        // 5. Links (TCK-0031): per-ticket fingerprints over both edge
+        //    tables — each endpoint of a moved edge gets its own
+        //    `changed` synthetic, exactly the two-event shape the
+        //    in-process link ops emit (`Change::link`), so the client's
+        //    existing invalidation (ticket family + badge + board) applies
+        //    unchanged.
+        let links = scan_link_prints(&inner.conn);
+        let mut moved: Vec<String> = inner
+            .link_prints
+            .keys()
+            .chain(links.keys())
+            .filter(|ticket| {
+                let old = inner.link_prints.get(*ticket).copied().unwrap_or_default();
+                let new = links.get(*ticket).copied().unwrap_or_default();
+                new.changed(&old)
+            })
+            .cloned()
+            .collect();
+        moved.sort();
+        moved.dedup();
+        for ticket in &moved {
+            candidates.push(Candidate {
+                change: Change::link(ticket),
+                since: floor,
+            });
+        }
+        inner.link_prints = links;
+
         // The maps now describe this scan's world (the lock was held
         // throughout, so the ring could not move under the read).
         inner.reconciled_seq = inner
@@ -1106,6 +1173,138 @@ impl QuestionPrint {
     }
 }
 
+/// The registry-wide theme fingerprint (TCK-0031, closing the GATE-3
+/// MEDIUM staleness finding): themes are not ticket-scoped and have no
+/// child rows, so this is ONE aggregate over the whole table — the row
+/// count plus an order-independent mass (the wrapping sum of a per-row
+/// FNV-1a hash over `slug · name · description · color`). Every theme
+/// mutation moves it: create/delete move the count, and a
+/// rename/description/color edit moves the mass (the hash, unlike a
+/// length sum, catches same-length renames). Residue (documented): the
+/// aggregate cannot name the slug, so the synthetic is id-less and the
+/// client refetches `/api/themes`; and a theoretical hash-collision net
+/// of zero within one 250 ms window stays invisible — the fallback poll
+/// and the next real change cover it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ThemePrint {
+    count: i64,
+    mass: i64,
+}
+
+impl ThemePrint {
+    /// The synthetic kind for the `old → self` delta: count up = a theme
+    /// was created, count down = deleted, anything else that moved = an
+    /// edit (rename/description/color — the mass decides).
+    fn delta_kind(&self, old: &Self) -> Option<&'static str> {
+        if self.count > old.count {
+            Some("created")
+        } else if self.count < old.count {
+            Some("deleted")
+        } else if self.mass != old.mass {
+            Some("updated")
+        } else {
+            None
+        }
+    }
+}
+
+/// FNV-1a 64 over the row's identity fields (one theme row's contribution
+/// to the [`ThemePrint`] mass). Not a hash contract — just a cheap
+/// injective-enough mixer whose SUM is order-independent.
+fn theme_row_hash(slug: &str, name: &str, description: Option<&str>, color: Option<&str>) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for field in [Some(slug), Some(name), description, color] {
+        for byte in field.unwrap_or("").as_bytes().iter().copied().chain([0x1f]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash as i64
+}
+
+/// The whole-registry [`ThemePrint`] (one small scan of a personal-scale
+/// table, run only on a `data_version` bump).
+fn scan_theme_print(conn: &Connection) -> ThemePrint {
+    let mut print = ThemePrint::default();
+    let Ok(mut stmt) = conn.prepare("SELECT slug, name, description, color FROM themes") else {
+        return print;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    }) else {
+        return print;
+    };
+    for (slug, name, description, color) in rows.flatten() {
+        print.count += 1;
+        print.mass = print.mass.wrapping_add(theme_row_hash(
+            &slug,
+            &name,
+            description.as_deref(),
+            color.as_deref(),
+        ));
+    }
+    print
+}
+
+/// The per-ticket link fingerprint (TCK-0031, same finding): each edge of
+/// `blocks`/`related` contributes to BOTH endpoints, so the print counts
+/// every rowid touching the ticket plus the max rowid. Add/remove are the
+/// only link mutations and both move at least one dimension (a remove
+/// drops the count; an add raises the max rowid — and when it does not,
+/// the count rose). Residue (documented): add-then-remove of the SAME
+/// edge inside one 250 ms window nets to an identical print — a true
+/// no-op — and stays silent; the per-ticket aggregate cannot name the
+/// other endpoint, so the client refetches the ticket family.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LinkPrint {
+    edges: i64,
+    max_rowid: i64,
+}
+
+impl LinkPrint {
+    /// Any movement at all is a link change (see the struct docs for why
+    /// count+max is sufficient for the add/remove-only mutation set).
+    fn changed(&self, old: &Self) -> bool {
+        self != old
+    }
+}
+
+/// Every ticket's [`LinkPrint`] over both edge tables (one UNION ALL
+/// GROUP BY — small tables, one per `data_version` bump).
+fn scan_link_prints(conn: &Connection) -> HashMap<String, LinkPrint> {
+    let mut prints = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0) FROM ( \
+           SELECT blocker AS ticket, rowid FROM blocks \
+           UNION ALL SELECT blocked AS ticket, rowid FROM blocks \
+           UNION ALL SELECT a AS ticket, rowid FROM related \
+           UNION ALL SELECT b AS ticket, rowid FROM related \
+         ) GROUP BY ticket",
+    ) else {
+        return prints;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            LinkPrint {
+                edges: row.get(1)?,
+                max_rowid: row.get(2)?,
+            },
+        ))
+    }) else {
+        return prints;
+    };
+    for (ticket, print) in rows.flatten() {
+        prints.insert(ticket, print);
+    }
+    prints
+}
+
 /// The per-ticket comment fingerprints over one rowid range
 /// (`after < rowid <= before`; `after = 0` means "from the beginning"):
 /// one GROUP BY query, run only on a `data_version` bump. The DIFF range
@@ -1308,7 +1507,7 @@ fn ring_covers_change(
                 && (change.kind == "created"
                     || (event.change.kind == change.kind && event.change.rev == change.rev))
         }),
-        ChangeType::Comment | ChangeType::Question => {
+        ChangeType::Comment | ChangeType::Question | ChangeType::Theme | ChangeType::Link => {
             if change.id.is_empty() {
                 ring.iter().any(|event| {
                     let floor = if event.change.id.is_empty() {

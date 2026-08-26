@@ -146,12 +146,19 @@ here (through the journal + reviewer curation), never in someone's memory.**
   `invalidate()` takes the unscoped path and strips the scope itself.
   New project-scoped queries that bypass this will pass cold-load tests
   and bleed cross-project on warm switch — the GATE-3 blind-spot class.
-- **Connected-SPA staleness blind spot** (GATE-3 finding, → TCK-0031):
-  external CLI writes to themes/links emit no SSE event, and the
-  fallback poll only runs while a view is paused — a *connected* view
-  (theme manager) stays stale until reload. Documented in SPEC §7; the
-  fix (reconcile fingerprints or a connected poll) is TCK-0031 scope.
-  Do not claim "poll covers it" in tests or prose until then.
+- **Connected-SPA staleness blind spot** (GATE-3 finding → fixed in
+  TCK-0031): external CLI writes to themes/links used to emit no SSE
+  event, and the fallback poll only runs while a view is paused — a
+  *connected* view (theme manager) stayed stale until reload. TCK-0031
+  closed it SERVER-side: the watcher's reconcile fingerprints the theme
+  registry (count + FNV mass) and the link tables (per-ticket count +
+  max rowid), synthesizing id-less `theme`/`link` events that ride the
+  existing client invalidation map — no SPA change. LESSON: when a
+  display-freshness gap is caused by a missing server announcement,
+  prefer extending the announce side over adding client polls; the
+  invalidation map already knew what to do with the event. Residual
+  (documented in `server/events.rs`): aggregates cannot name the row;
+  same-tick net-zero changes wait for the paused-only fallback poll.
 
 - **Env exports come BEFORE the first binary invocation in ANY script**
   (TCK-0029 lesson, twice-bitten: implementer INCIDENT + verifier F8): a

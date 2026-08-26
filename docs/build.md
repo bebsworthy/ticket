@@ -48,6 +48,34 @@ reads are traversal-guarded (normal path components only). The `spa/`
 dev loop itself is `npm run dev` inside `spa/` — vite proxies `/api` to
 `ticket serve` on 127.0.0.1:7878 for hot-reload against the real API.
 
+## Byte-deterministic dist rebuilds
+
+A fresh `npm run build` on an unchanged `spa/` source tree reproduces the
+committed `crates/ticket/spa/dist/` **byte-identically** (verified at
+every milestone gate since TCK-0023: `git status` shows no dist entries
+after a rebuild). This is what makes the committed dist trustworthy: the
+rust gates always run against bytes that a CI rebuild can confirm, and a
+reviewer can diff a dist change back to the SPA-source change that
+caused it. If a rebuild ever produces a different hash for the same
+sources, treat it as a build bug, not churn.
+
+## The stale-index redeploy seam (known, accepted)
+
+The one caching seam in the serve design (TCK-0019 finding, carried on
+record through TCK-0023/GATE-3, named here by TCK-0031): **the exact `/`
+route serves `index.html` with `max-age=300`** (deep routes are
+`no-cache`), while vite's `emptyOutDir` **wipes the old hashed assets
+when a rebuild rehashes their filenames**. A browser holding a ≤300 s
+old `/` can therefore request a just-wiped `assets/index-<oldhash>.js`
+after a redeploy and 404 until the index cache expires (a hard refresh
+heals immediately). Blast radius is one local tool for at most five
+minutes after a redeploy of a debug-build `$TICKET_SPA_DIR` or a
+release-binary swap; v1 accepts it. If it ever matters, the fix is one
+of: serve `/` with `no-cache` (deep routes already do), or keep the
+previous asset generation alongside the new one for one cache window —
+both one-line-ish, deliberately not spent now (Q-031 spirit: nothing
+ships here that is not needed).
+
 ## CI / release choreography
 
 The `spa` CI job (TCK-0023) mirrors `just check-spa` plus the browser
@@ -65,10 +93,19 @@ The rust `gate` job stays pure cargo (the committed dist serves it), and
 the release flow is the same ordering: build the SPA into the embed
 folder, then `cargo build --release` embeds those bytes.
 
+Also in CI (TCK-0031): the `perf` job runs `cargo test --release perf_ -- --ignored`
+(budgets over a generated 10k-ticket fixture — guardrails, not tuning),
+and the `dist-dry-run` job runs `cargo dist plan` against the committed
+`[workspace.metadata.dist]` config — manifest only, **no publishing**
+(Q-031: distribution postponed; the config rots visibly instead of in
+someone's memory).
+
 ## Local gates
 
 `just check` = cargo test / clippy / fmt / goldens **+ `just check-spa`**
 (npm ci, tsc, vitest, build, bundle budget). `just check-spa` sources nvm
 (node is not on the default PATH — CONVENTIONS). The Playwright e2e is
 `npm run test:e2e` inside `spa/` after a `cargo build` (CI runs it; it is
-not part of `just check` to keep the gate browser-free).
+not part of `just check` to keep the gate browser-free). The perf
+budgets are `cargo test --release perf_ -- --ignored` (CI's `perf` job; locally
+on-demand — the 10k fixture takes a couple of minutes to generate).

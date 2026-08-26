@@ -817,20 +817,21 @@ fn map_store_error(
 /// pass attempts its import ([`import_drifted_file`]) and the read-only
 /// audit previews the same decision ([`decide_drifted_file`]).
 pub(crate) fn static_conflicts(
-    resolved: &ResolvedProject,
+    root: &std::path::Path,
     mirror: &super::TicketMirror,
     ticket: &Ticket,
+    verdicts: [super::FileAudit; 3],
 ) -> Result<Vec<ConflictRecord>, TicketError> {
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(Vec::new());
     };
     let mut records = Vec::new();
-    for name in super::MIRROR_FILES {
-        if super::classify_mirror_file(resolved, mirror, name)? != super::FileAudit::Drifted {
+    for (index, name) in super::MIRROR_FILES.iter().enumerate() {
+        if verdicts[index] != super::FileAudit::Drifted {
             continue;
         }
         let rel_path = format!("{rel_dir}/{name}");
-        let abs = resolved.root.join(&rel_path);
+        let abs = root.join(&rel_path);
         if !abs.exists() {
             records.push(ConflictRecord {
                 path: rel_path,
@@ -842,7 +843,7 @@ pub(crate) fn static_conflicts(
             });
             continue;
         }
-        if name != "questions.md" {
+        if *name != "questions.md" {
             // Present drifted ticket.md/spec.md: the import decision owns
             // these (see the doc comment) — nothing to record here.
             continue;
