@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSseParser, ProjectFeed } from "../src/events/feed.svelte.ts";
-import { resetQueries, trackMounted, useQuery } from "../src/state/queries.svelte.ts";
+import { resetQueries, trackMounted, useQuery, projectKey } from "../src/state/queries.svelte.ts";
 import { invalidate } from "../src/state/queries.svelte.ts";
 import { sseStream } from "./helpers.ts";
 
@@ -331,6 +331,22 @@ describe("queries cache: invalidation semantics", () => {
       return {};
     });
     expect(unmountedCalls).toBe(2);
+  });
+
+  it("project-scoped keys invalidate by their RESOURCE path (GATE-3 warm-switch hardening)", async () => {
+    // projectKey prefixes the project code; SSE/local invalidation sites
+    // keep naming plain paths — the scope is stripped before matching, so
+    // one invalidate covers every project's entries.
+    expect(projectKey("AAA", "/api/tasks?status=open")).toBe("AAA|/api/tasks?status=open");
+    expect(projectKey(null, "/api/health")).toBe("/api/health");
+    const a = probe(projectKey("AAA", "/api/tasks?status=open"));
+    const b = probe(projectKey("BBB", "/api/tasks?status=open"));
+    const wide = probe(projectKey("AAA", "/api/health"));
+    invalidate("/api/tasks");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(a.calls()).toBe(2); // scope-stripped prefix hit
+    expect(b.calls()).toBe(2); // …for every project
+    expect(wide.calls()).toBe(1); // unrelated path untouched
   });
 
   it("exact invalidate only hits the precise key (no prefix bleed)", async () => {

@@ -8,14 +8,14 @@
   // SSE events invalidate the /api/questions family, so the inbox and the
   // badge stay live across tabs and CLI subprocesses.
   import { questionsInbox } from "../api/questions.ts";
-  import { useQuery } from "../state/queries.svelte.ts";
+  import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ageOf, detailFocusLink, inboxExcerpt } from "../lib/questions.ts";
   import type { QuestionInboxData } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
 
   const inbox = useQuery<QuestionInboxData>(
-    "/api/questions?status=open&status=answered",
+    projectKey(code, "/api/questions?status=open&status=answered"),
     () => questionsInbox(["open", "answered"]),
   );
 

@@ -4,6 +4,17 @@
 // task -> that ticket + the board list; comment/question -> the ticket;
 // theme -> themes; sync -> everything visible.
 //
+// Project scoping (GATE-3 hardening, banked by TCK-0027/0028): queries the
+// server answers PER PROJECT (X-Ticket-Project — board lists, themes,
+// questions, badges, the ticket family) are keyed `"<code>|<path>"` via
+// projectKey(), so a warm in-SPA project switch can never serve another
+// project's cached rows (the route remounts views, but the OLD keys live
+// on — pre-scoping they were identical strings, so the fresh view rendered
+// the prior project's data with no refetch). Registry/server-wide queries
+// (/api/health, /api/projects) stay unscoped. `invalidate`/prefix matching
+// strips the scope first, so every invalidation site keeps naming plain
+// resource paths.
+//
 // Svelte 5 runes in a .svelte.ts module: per-key entries are class
 // instances with $state fields, so any component reading `entry.data`
 // re-renders on refetch. Entries stay cached after unmount (instant
@@ -21,6 +32,18 @@ export class QueryEntry<T = unknown> {
     readonly key: string,
     readonly fetcher: () => Promise<T>,
   ) {}
+}
+
+/** Key a project-scoped resource: `"<code>|<path>"` (`code` null = the
+ * unscoped registry/server-wide surface). */
+export function projectKey(code: string | null, path: string): string {
+  return code === null ? path : `${code}|${path}`;
+}
+
+/** The resource path of a key (the scope prefix, if any, stripped). */
+function keyPath(key: string): string {
+  const bar = key.indexOf("|");
+  return bar === -1 ? key : key.slice(bar + 1);
 }
 
 const cache = new Map<string, QueryEntry<unknown>>();
@@ -64,14 +87,17 @@ export function trackMounted<T>(q: QueryEntry<T>, isMounted: boolean): void {
 }
 
 /**
- * Invalidate cached queries whose key matches `prefix` (exact when
- * `exact`); mounted matches refetch immediately (SSE -> visible views),
- * unmounted matches just go stale (refetched on next mount... the cache
- * entry is dropped, keeping it simple and always-fresh).
+ * Invalidate cached queries whose resource path matches `prefix` (exact
+ * when `exact`; project scope prefixes are stripped first, so a prefix
+ * like "/api/tasks" hits every project's entries); mounted matches refetch
+ * immediately (SSE -> visible views), unmounted matches just go stale
+ * (refetched on next mount... the cache entry is dropped, keeping it
+ * simple and always-fresh).
  */
 export function invalidate(prefix: string, exact = false): void {
   for (const [key, q] of cache) {
-    const hit = exact ? key === prefix : key.startsWith(prefix);
+    const path = keyPath(key);
+    const hit = exact ? path === prefix : path.startsWith(prefix);
     if (!hit) continue;
     if (q.mounted) {
       q.loading = true;

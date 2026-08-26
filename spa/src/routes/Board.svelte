@@ -12,7 +12,7 @@
   import { untrack } from "svelte";
   import { taskUpdate, tasksList } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
-  import { invalidate, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
+  import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
   import type { TaskListData, ThemeRow, Ticket } from "../api/types.ts";
   import {
@@ -70,12 +70,14 @@
 
   // --- queries ------------------------------------------------------------------------
 
-  const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
+  const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
 
   // The two group lists swap entries when the filter key changes (the
   // effect re-runs on filters); entries mount/unmount so SSE invalidation
   // refetches exactly the live ones. untrack: the setup must not depend
-  // on the entries' own loading/data churn.
+  // on the entries' own loading/data churn. Keys carry the project code
+  // (GATE-3 hardening): a warm switch mounts fresh, project-scoped
+  // entries instead of the prior project's cached rows.
   let openQuery = $state<QueryEntry<TaskListData> | null>(null);
   let closedQuery = $state<QueryEntry<TaskListData> | null>(null);
 
@@ -84,11 +86,13 @@
     const closedParams = boardListQuery(filters, "closed");
     let cleanup = (): void => {};
     untrack(() => {
-      const nextOpen = useQuery<TaskListData>(boardListKey(filters, "open"), () =>
-        tasksList(openParams),
+      const nextOpen = useQuery<TaskListData>(
+        projectKey(projectCode, boardListKey(filters, "open")),
+        () => tasksList(openParams),
       );
-      const nextClosed = useQuery<TaskListData>(boardListKey(filters, "closed"), () =>
-        tasksList(closedParams),
+      const nextClosed = useQuery<TaskListData>(
+        projectKey(projectCode, boardListKey(filters, "closed")),
+        () => tasksList(closedParams),
       );
       openQuery = nextOpen;
       closedQuery = nextClosed;
@@ -329,6 +333,7 @@
           {#each col.tickets as ticket (ticket.id)}
             <TicketCard
               {ticket}
+              code={projectCode}
               themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
               themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
               onDragStart={onDragStart}

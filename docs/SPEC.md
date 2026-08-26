@@ -344,6 +344,13 @@ open questions: 2 (q-000045, q-000049) · open comments: 1
 - **Q&A panel** — read questions, approve suggestions, write free answers (§4.3 lifecycle).
 - **Link management**, **theme CRUD**.
 
+Known v1 limitation (scheduled fix in M4 hardening): SSE announcements cover
+ticket/comment/question mutations, but external CLI writes to **themes and
+links** emit no event, and the fallback poll only runs while a view is
+paused — a connected view (e.g. the theme manager) can therefore stay stale
+after an external theme/link write until reload. Server data is always
+correct on fetch.
+
 ---
 
 ## 8. Init & idempotency
@@ -393,6 +400,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.3.4 (2026-08-26, GATE-3):** §7: known v1 limitation recorded — external CLI theme/link writes emit no SSE event and the fallback poll only runs while paused, so a connected view can stay stale until reload (fix scheduled in M4 hardening). No behavior change.
 - **0.3.3 (2026-08-25, TCK-0013):** §6 tree: `comment add` takes its body on stdin with an optional `--src-text` cross-check (ticket-spec-wins over the `--stdin-text` sketch, GATE-1 adjudication); anchor positions are `L-C` char-based.
 - **0.3.2 (2026-08-24, TCK-0006):** §6 tree: `desc append` added (symmetric with `spec append`; both bodies are stdin channels). `--allow-empty` documented for set/append.
 - **0.3.1 (2026-08-24, TCK-0005):** §4.1 prose aligned with the byte-exact revision formula: adding a comment changes neither the document hashes nor `revision` (comments live outside the ticket row; anchors pin the document hash). Formula unchanged.

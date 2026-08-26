@@ -9,6 +9,8 @@
 
   let { code }: { code: string } = $props();
 
+  // Registry-wide (not project-scoped — see the GATE-3 projectKey note in
+  // state/queries.svelte.ts).
   const projects = useQuery<ProjectRow[]>("/api/projects", projectsList);
 
   $effect(() => {

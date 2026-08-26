@@ -138,3 +138,17 @@ here (through the journal + reviewer curation), never in someone's memory.**
   `source ~/.nvm/nvm.sh && nvm use default --silent`
   (verify with `node --version`). npm installs stay inside the spike/ or
   spa/ project dirs — never global.
+
+- **SPA query-cache keys are project-scoped** (GATE-3): every
+  project-scoped `useQuery` key goes through `projectKey(code, path)`
+  (`"CODE|path"`) in `spa/src/state/queries.svelte.ts` — a warm
+  project switch must never render another project's cached rows.
+  `invalidate()` takes the unscoped path and strips the scope itself.
+  New project-scoped queries that bypass this will pass cold-load tests
+  and bleed cross-project on warm switch — the GATE-3 blind-spot class.
+- **Connected-SPA staleness blind spot** (GATE-3 finding, → TCK-0031):
+  external CLI writes to themes/links emit no SSE event, and the
+  fallback poll only runs while a view is paused — a *connected* view
+  (theme manager) stays stale until reload. Documented in SPEC §7; the
+  fix (reconcile fingerprints or a connected poll) is TCK-0031 scope.
+  Do not claim "poll covers it" in tests or prose until then.

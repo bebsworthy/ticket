@@ -13,13 +13,13 @@
   import { themeAdd, themeDelete, themeRename, themesList } from "../api/registry.ts";
   import { tasksList } from "../api/tasks.ts";
   import { ApiError } from "../api/envelope.ts";
-  import { invalidate, useQuery } from "../state/queries.svelte.ts";
+  import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import type { Ticket, ThemeRow } from "../api/types.ts";
   import { themeSlugPreview } from "../lib/themeSlug.ts";
 
   let { code }: { code: string } = $props();
 
-  const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
+  const themes = useQuery<ThemeRow[]>(projectKey(code, "/api/themes"), themesList);
 
   $effect(() => {
     themes.mounted = true;

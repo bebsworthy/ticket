@@ -1,11 +1,11 @@
 # Autonomous Execution State
 
-updated: 2026-08-26T19:10:00Z
-current: GATE-3
+updated: 2026-08-26T20:30:00Z
+current: TCK-0029
 phase: P0
 attempts: {implement: 0, fix: 0}
 cutover: done (post-TCK-0017 chore commit, 2026-08-25; 31/31 adopted, links 38/38, second sync clean)
-gates: {G1: done, G2: done, G3: pending, G4: pending}
+gates: {G1: done, G2: done, G3: done, G4: pending}
 blocked: none
 
 ## History
@@ -44,6 +44,7 @@ blocked: none
 | TCK-0026 | PASS (journal Run 2; 652/0 + 154/154 vitest + 19/19→21/21 Playwright; anchor equivalence 15/16 hostile span classes deep-equal CLI extraction incl. mid-surrogate starts; overlays/lifecycle/SSE live-probed) | 0 (advisory cycle: alignLeaf entity-branch ordering [port bug] + below-fold composer + dirty-close + overlap cycling) | feat(TCK-0026) | commenting UI live: CommentableDoc for read view + preview pane, selection→anchor composer, nested highlights + thread popovers, drifted notices, SSE-live; forward: API ?all=1 candidate |
 | TCK-0027 | PASS (journal Run 4; 657/0 + 183/183 vitest + 31/31 Playwright ×3 questions spec; mutation-pair matrix at 150/50/0ms cadence all announced; loop 3/3 real UI; cold-load two-project clean) | 1 (F1 HIGH server SSE multi-delta loss [delta ranking + seed absorb + ring-floor race] + F2 cold-load project race + F3 chip → three-layer events.rs fix, sync project derivation, dedupe, ticket_deleted) | feat(TCK-0027) | Q&A panel live: ticket tab + project inbox + badge + focus pulse, sanctioned GET /api/questions (repeatable status, ticket_deleted), THE LOOP e2e both directions; forward → GATE-3: /api Cache-Control no-store; warm-switch cache keys by project code |
 | TCK-0028 | PASS (journal Run 4; 665/0 ×4 runs + 201/201 vitest + 39/39 Playwright; 3200-deep chain GET 200 OK exact path 588ms process alive; deep cycle-closing add 200/31ms; slug twin 30/30 adversarial unicode; no-store scoped exactly incl. SSE/assets) | 1 (F1 HIGH chain-GET stack overflow aborting serve at ~1450-deep → iterative walk; fixer's live probe found the SAME abort in reaches via deep cycle-closing add → frame-stack rewrite, scope approved; F3 picker stale-flight folded) | feat(TCK-0028) | themes+links UI live: theme manager (usage, live slug preview twin, immutable-slug edit modal, 409 referrers rendered), picker (200ms debounce network-counted, kbd nav, per-kind exclusion, tombstones, suggestions-first), cycle banner verbatim via data.warning, GET /api/tasks/:id/chain + chain line, /api Cache-Control no-store folded; interrupted dispatch recovered by continuation implementer (3rd) |
+| GATE-3 | PASS (journal Run 1; gates green ×2 runs around hardening; full CLI↔web loop probe end-to-end; cross-surface invariants live; two-project cold-load clean; dogfood audit read-only 31/0/0/0) | — (in-gate hardening: warm-switch cross-project cache bleed — project-scoped query keys, reproduced-then-fixed, +2 vitest) | chore(GATE-3) | M3 releasable; connected-SPA staleness on external theme/link writes → TCK-0031 (SPEC §7 0.3.4); M4 brief adjustments recorded (embedding seams: no modified_at/revision bumps, no dist/node touch; iterative traversals; ?all=1 judgment folded into 0030) |
 
 ## Deviations
 

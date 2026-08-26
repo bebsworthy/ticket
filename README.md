@@ -3,9 +3,10 @@
 A deliberately simple task tracker for personal, single-user projects, optimized
 as the primary tracking interface for LLM coding agents: one binary, one embedded
 SQLite database per project, and a git-friendly markdown mirror.
-Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **M2 shipped**
+Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **M3 shipped**
 (core CLI + storage + mirror sync engine + comments, questions, full-text
-search; M3 adds the web UI).
+search, and the web UI — Kanban board, editor, anchored comments, Q&A panel,
+theme manager — served from the single binary).
 
 ## Build / install (from source, MSRV Rust 1.85)
 
@@ -61,6 +62,23 @@ ticket sync --keep-db  PRJ-0001:ticket.md                # the database wins (ha
                                                           #  archived to .ticket/lost+found/)
 ticket sync --repair    # recreate ONLY missing files/dirs
 ```
+
+## Web UI
+
+```sh
+ticket serve                  # http://localhost:7878 (embedded SPA, no node needed)
+```
+
+One binary serves everything: a Kanban board (drag or keyboard-move between
+columns), a detail/editor view with live canonical preview, anchored
+commenting on the rendered document, the Q&A panel (approve agent questions,
+answer, and the agent reads the answer from the CLI), and the theme manager
+(rename-safe slugs, reference-guarded deletes). All views update live across
+tabs via SSE. The same HTTP surface is a JSON API under `/api/*` — the SPA
+and any script share it; responses use the same `{"ok":…}` envelope as
+`--json` (needs-attention conflicts arrive as 409 with the resolution
+commands in the payload). `ticket serve` is read-only for the repo: it
+mutates only the project's own database.
 
 ## Skill install
 

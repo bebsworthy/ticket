@@ -13,7 +13,7 @@
   // collapsed columns cost no fetches.
   import { untrack } from "svelte";
   import { taskShow } from "../api/tasks.ts";
-  import { useQuery } from "../state/queries.svelte.ts";
+  import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import type { TaskShowData, Ticket } from "../api/types.ts";
   import type { DragGrab } from "../lib/boardModel.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -22,6 +22,7 @@
 
   let {
     ticket,
+    code,
     themeName = null,
     themeColor = null,
     onDragStart,
@@ -31,6 +32,9 @@
     onCopyId,
   }: {
     ticket: Ticket;
+    /** The board's project code — the badge query is project-scoped
+     * (GATE-3 hardening: keyed by code, never a foreign project's row). */
+    code: string;
     /** The theme row's display fields (Board's registry lookup); the chip
      * labels with the NAME so renames show immediately (SSE refetch),
      * falling back to the slug when the registry has not loaded. */
@@ -46,12 +50,17 @@
     onCopyId: (ticket: Ticket) => void;
   } = $props();
 
-  // The badge key captures the id ONCE (cards are keyed by id — a
-  // same-instance id change is not a supported transition); `untrack`
-  // makes the init-time capture explicit (same pattern as Detail.svelte).
+  // The badge key captures the id and project ONCE (cards are keyed by
+  // id — a same-instance id change is not a supported transition);
+  // `untrack` makes the init-time capture explicit (same pattern as
+  // Detail.svelte).
   const ticketId = untrack(() => ticket.id);
+  const projectCode = untrack(() => code);
 
-  const details = useQuery<TaskShowData>(`/api/badges/${ticketId}`, () => taskShow(ticketId));
+  const details = useQuery<TaskShowData>(
+    projectKey(projectCode, `/api/badges/${ticketId}`),
+    () => taskShow(ticketId),
+  );
 
   $effect(() => {
     details.mounted = true;

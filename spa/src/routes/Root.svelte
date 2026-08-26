@@ -8,6 +8,8 @@
   import { router } from "../lib/router.svelte.ts";
   import type { HealthData, ProjectRow } from "../api/types.ts";
 
+  // Registry/server-wide queries (NOT project-scoped — deliberately
+  // un-keyed by project; the GATE-3 scoping covers per-project rows only).
   const status = useQuery<HealthData>("/api/health", health);
   const projects = useQuery<ProjectRow[]>("/api/projects", projectsList);
 

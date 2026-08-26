@@ -440,6 +440,130 @@ describe("App route smoke (jsdom)", () => {
     }
   });
 
+  it("a WARM in-SPA project switch renders the FRESH project's data (project-scoped query keys)", async () => {
+    // GATE-3 hardening regression (banked by TCK-0027/0028): switching
+    // projects inside the SPA remounts the views but KEEPS the cache —
+    // and the project-scoped queries used to live under IDENTICAL keys
+    // ("/api/tasks?status=open", "/api/themes", "/api/questions…",
+    // "/api/badges/<id>"), so the fresh view rendered the PRIOR
+    // project's cached rows with no refetch (board, themes, inbox, and
+    // the nav badge alike). Keys carry the project code now; the warm
+    // switch must fetch and render only the new project's world.
+    const twoProjectFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input), "http://spa.local");
+      const project =
+        ((init?.headers as Record<string, string> | undefined)?.["X-Ticket-Project"]) ?? null;
+      const respond = (body: unknown) => Promise.resolve(ok(body));
+      const group = (id: string, title: string) => ({
+        rows: [ticket(id, title, "todo")],
+        total: 1,
+        shown: 1,
+        truncated: false,
+        limit: 50,
+      });
+      const empty = { rows: [], total: 0, shown: 0, truncated: false, limit: 50 };
+      if (url.pathname === "/api/events") return Promise.resolve(sseStream());
+      if (url.pathname === "/api/tasks") {
+        const status = url.searchParams.getAll("status")[0];
+        if (status === "closed") return respond(empty);
+        return respond(
+          project === "ALP" ? group("ALP-0001", "Alpine only ticket") : group("TCK-0001", "Primary ticket"),
+        );
+      }
+      if (url.pathname.startsWith("/api/tasks/")) {
+        // The per-card badge fetch (task show) — answer for either id.
+        const id = url.pathname.split("/")[3] ?? "";
+        return respond({
+          ticket: ticket(id, id.startsWith("ALP") ? "Alpine only ticket" : "Primary ticket", "todo"),
+          links: { id, blocks: [], blocked_by: [], related: [] },
+          open_questions: 0,
+          open_question_ids: [],
+          open_comments: 0,
+          open_comment_ids: [],
+          comments: [],
+          deleted: false,
+        });
+      }
+      if (url.pathname === "/api/themes") {
+        return respond(
+          project === "ALP"
+            ? [{ slug: "alpine-theme", name: "Alpine Theme", description: null, color: null, tickets: 1 }]
+            : [{ slug: "web-ui", name: "Web UI", description: null, color: null, tickets: 1 }],
+        );
+      }
+      if (url.pathname === "/api/questions") {
+        const base = {
+          date: "2026-08-24T18:00:00Z",
+          status: "open",
+          question: "Which project is this?",
+          suggestions: [],
+          answer: null,
+          ticket_deleted: false,
+        };
+        const rows =
+          project === "ALP"
+            ? [{ ...base, id: "q-000001", ticket: "ALP-0001", ticket_title: "Alpine only ticket" }]
+            : [];
+        return respond({ rows, total: rows.length, shown: rows.length });
+      }
+      if (url.pathname === "/api/health") {
+        return respond({
+          project: "TCK",
+          root: "/tmp/hermetic-x",
+          task_dir: "/tmp/hermetic-x/docs/tasks",
+          tickets: 1,
+          themes: 1,
+          versions: { app: "0.4.0", schema: 3, md_fmt: 2 },
+        });
+      }
+      if (url.pathname === "/api/projects") {
+        return respond([
+          { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1 },
+          { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1 },
+        ]);
+      }
+      return Promise.resolve(ok({ unexpected: url.pathname }));
+    };
+    vi.stubGlobal("fetch", vi.fn(twoProjectFetch));
+
+    // 1. Warm the PRIMARY's caches (board lists, themes, badge, a card
+    //    badge fetch) — all mounted, data present, nothing refetching.
+    await goto("/TCK");
+    const target = mountApp();
+    await waitForNode('[data-id="TCK-0001"]');
+    expect(target.textContent).toContain("Primary ticket");
+    await goto("/TCK/themes");
+    await waitForNode('[data-testid="themes-table"]');
+    expect(target.textContent).toContain("Web UI");
+
+    // 2. THE WARM SWITCH — the same App instance stays mounted; only the
+    //    route moves (the switcher's router.go stand-in).
+    await goto("/ALP");
+    await waitForNode('[data-id="ALP-0001"]');
+    const board = target.querySelector('[data-testid="board"]');
+    expect(board?.textContent).toContain("Alpine only ticket");
+    expect(board?.textContent).not.toContain("TCK-");
+    expect(board?.textContent).not.toContain("Primary ticket");
+
+    // 3. The themes registry is the FRESH project's (the manager mounts a
+    //    NEW project-scoped entry, not the warm one).
+    await goto("/ALP/themes");
+    await waitForNode('[data-testid="themes-table"]');
+    const table = await waitForCount('[data-testid="themes-table"]', '[data-testid="themes-row"]', 1);
+    expect(table.textContent).toContain("Alpine Theme");
+    expect(table.textContent).not.toContain("Web UI");
+
+    // 4. The inbox and the nav badge (remounted per project) answer with
+    //    ALP's rows only.
+    await goto("/ALP/q");
+    const list = await waitForNode('[data-testid="inbox-list"]');
+    expect(list.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(1);
+    expect(list.textContent).toContain("ALP-0001");
+    expect(list.textContent).not.toContain("Primary");
+    const badge = target.querySelector('[data-testid="nav-questions-badge"]');
+    expect(badge?.textContent).toContain("Q 1");
+  });
+
   it("the questions inbox empty state teaches the loop", async () => {
     // Serve an empty inbox for this one mount.
     const emptyFetch = (input: RequestInfo | URL): Promise<Response> => {

@@ -3,8 +3,19 @@
 Format: one line per ticket, newest first. Dates are UTC. The spec's changelog
 lives in `docs/SPEC.md`; this file tracks the product.
 
-## Unreleased — M3 complete (GATE-3 pending, 2026-08-26)
+## Unreleased — M3 complete (GATE-3 PASS, 2026-08-26)
 
+- **GATE-3 — M3 milestone review.** All gates re-run green (665 Rust ·
+  clippy/fmt/goldens/MSRV clean · 203 vitest · 39 Playwright · budget
+  77.5 KB gz); whole-product probes passed (the full CLI↔web loop,
+  cross-surface SSE invariants, back/forward cache behavior, two-project
+  cold-load). In-gate hardening: SPA query-cache keys are now
+  project-scoped (`projectKey(code, path)`) — a warm project switch can
+  no longer render another project's cached rows (reproduced live first:
+  full board bleed; regression-covered). On record → TCK-0031: connected
+  views can stay stale after external CLI theme/link writes (no SSE event
+  and the fallback poll only runs while paused — SPEC §7 documents it).
+  README gained the Web UI section; M3 status shipped.
 - **TCK-0028 — Themes and links UI.** Management surfaces for the two
   registries, live: a theme manager at `/:code/themes` (table with live
   usage counts, create with a client-side slug preview that mirrors the

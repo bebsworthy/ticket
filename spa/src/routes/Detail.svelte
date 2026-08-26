@@ -14,7 +14,7 @@
   import { contentGet, contentSet, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
   import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
-  import { useQuery, invalidate } from "../state/queries.svelte.ts";
+  import { useQuery, invalidate, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
   import type {
     ContentData,
@@ -59,33 +59,44 @@
     feed,
   }: { code: string; id: string; feed: ProjectFeed } = $props();
 
-  // Query keys capture the id ONCE (the shell remounts this component per
-  // navigation via `{#key route}`); `untrack` keeps the capture explicit.
+  // Query keys capture the id and project ONCE (the shell remounts this
+  // component per navigation via `{#key route}`); `untrack` keeps the
+  // capture explicit. Keys are project-scoped (GATE-3 hardening) — the
+  // ticket family is inherently id-scoped (ids embed the shortcode), but
+  // uniform projectKey'd entries close the class for every surface.
   const ticketId = untrack(() => id);
+  const projectCode = untrack(() => code);
+  const key = (path: string): string => projectKey(projectCode, path);
 
-  const show = useQuery<TaskShowData>(`/api/tasks/${ticketId}`, () => taskShow(ticketId));
-  const desc = useQuery<ContentData>(`/api/tasks/${ticketId}/desc`, () => contentGet(ticketId, "desc"));
-  const spec = useQuery<ContentData>(`/api/tasks/${ticketId}/spec`, () => contentGet(ticketId, "spec"));
-  const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
+  const show = useQuery<TaskShowData>(key(`/api/tasks/${ticketId}`), () => taskShow(ticketId));
+  const desc = useQuery<ContentData>(key(`/api/tasks/${ticketId}/desc`), () =>
+    contentGet(ticketId, "desc"),
+  );
+  const spec = useQuery<ContentData>(key(`/api/tasks/${ticketId}/spec`), () =>
+    contentGet(ticketId, "spec"),
+  );
+  const themes = useQuery<ThemeRow[]>(key("/api/themes"), themesList);
   // The transitive blocked-by path (TCK-0028): the sidebar's chain line.
   // Keyed under the ticket family so every task/link invalidation (SSE and
   // local — refreshLinks sweeps the `/api/tasks/<id>` prefix) refetches it.
-  const chain = useQuery<TaskChainData>(`/api/tasks/${ticketId}/chain`, () => taskChain(ticketId));
+  const chain = useQuery<TaskChainData>(key(`/api/tasks/${ticketId}/chain`), () =>
+    taskChain(ticketId),
+  );
 
   // The Questions tab's three status lists (the ticket-scoped route takes
   // ONE status per call — the CLI `--status` surface). Keys live under the
   // ticket family prefix, so the feed's question events (and every local
   // mutation's invalidation sweep) refetch all three.
   const qOpen = useQuery<QuestionListData>(
-    `/api/tasks/${ticketId}/questions?status=open`,
+    key(`/api/tasks/${ticketId}/questions?status=open`),
     () => questionsList(ticketId, "open"),
   );
   const qAnswered = useQuery<QuestionListData>(
-    `/api/tasks/${ticketId}/questions?status=answered`,
+    key(`/api/tasks/${ticketId}/questions?status=answered`),
     () => questionsList(ticketId, "answered"),
   );
   const qResolved = useQuery<QuestionListData>(
-    `/api/tasks/${ticketId}/questions?status=resolved`,
+    key(`/api/tasks/${ticketId}/questions?status=resolved`),
     () => questionsList(ticketId, "resolved"),
   );
 
