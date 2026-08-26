@@ -47,15 +47,19 @@ export interface TaskListData {
   limit: number;
 }
 
-export interface LinkEntry {
-  id: string;
-  title: string;
+/** The show payload's links: three PLAIN ID ARRAYS (task/mod.rs
+ * links_json — the {id,title} rows are the CLI `links` view only, not a
+ * wire shape; titles resolve client-side where needed). */
+export interface LinkIds {
+  blocks: string[];
+  blocked_by: string[];
+  related: string[];
 }
 
 /** `GET /api/tasks/{id}` data. */
 export interface TaskShowData {
   ticket: Ticket;
-  links: { id: string; blocks: LinkEntry[]; blocked_by: LinkEntry[]; related: LinkEntry[] };
+  links: LinkIds;
   open_comments: number;
   open_questions: number;
   open_question_ids: string[];
@@ -69,6 +73,32 @@ export interface ContentData {
   target: "desc" | "spec";
   hash: string;
   content: string;
+}
+
+/** The re-anchor report riding content writes (TCK-0014; present only
+ * when the write examined comments — `considered > 0`). */
+export interface ReanchorCounts {
+  considered: number;
+  reanchored: number;
+  fuzzy: number;
+  drifted: number;
+}
+
+/** `PUT /api/tasks/{id}/desc|spec` data (task/mod.rs content_with) — the
+ * mutation summary's JSON twin (the SPA formats the same line the CLI
+ * prints; `warnings`/`notes` merge in on the drift channel). */
+export interface ContentSetData {
+  target: "desc" | "spec";
+  op: "set" | "append";
+  old_lines: number;
+  new_lines: number;
+  old_hash: string;
+  new_hash: string;
+  old_revision: string;
+  new_revision: string;
+  reanchor?: ReanchorCounts;
+  warnings?: string[];
+  notes?: string[];
 }
 
 // --- comments -------------------------------------------------------------------------

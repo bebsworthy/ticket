@@ -124,6 +124,23 @@ export class ProjectFeed {
   private controller: AbortController | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Live-view observers (TCK-0025: the editor's external-change etiquette
+  // needs the raw identity events for the open ticket, which invalidation
+  // alone cannot distinguish from the view's own writes). Invalidation
+  // still runs for every listener.
+  private readonly listeners = new Set<(event: SseEvent) => void>();
+
+  /** Observe this feed's events; the return value unsubscribes. */
+  subscribe(listener: (event: SseEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(event: SseEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
 
   constructor(options: FeedOptions = {}) {
     // `fetch.bind(window)`: the detached native called as
@@ -232,9 +249,11 @@ export class ProjectFeed {
       this.paused = false;
       this.stopPolling();
       this.onEvent?.(parsed);
+      this.notify(parsed);
       return;
     }
     this.onEvent?.(parsed);
+    this.notify(parsed);
     if (parsed.type === "gap") {
       refetchVisible();
       return;

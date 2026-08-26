@@ -2,7 +2,7 @@
 // (crates/ticket/src/server/api.rs).
 
 import { request, withQuery } from "./envelope.ts";
-import type { ContentData, TaskListData, TaskShowData, Ticket } from "./types.ts";
+import type { ContentData, ContentSetData, TaskListData, TaskShowData, Ticket } from "./types.ts";
 
 export interface TaskListQuery {
   status?: string[];
@@ -54,7 +54,11 @@ export function contentGet(id: string, target: ContentTarget): Promise<ContentDa
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/${target}`);
 }
 
-export function contentSet(id: string, target: ContentTarget, content: string): Promise<unknown> {
+export function contentSet(
+  id: string,
+  target: ContentTarget,
+  content: string,
+): Promise<ContentSetData> {
   return request("PUT", `/api/tasks/${encodeURIComponent(id)}/${target}`, { content });
 }
 

@@ -34,14 +34,26 @@ export function parseRoute(pathname: string): Route {
 class Router {
   route = $state<Route>(parseRoute(location.pathname));
 
+  // A dirty-editor leave guard (TCK-0025): consulted on programmatic
+  // navigation only (beforeunload covers reload/close). Returning false
+  // cancels the go(); popstate/back cannot be cancelled and stays
+  // unguarded — LOGGED as a v1 boundary.
+  private leaveGuard: (() => boolean) | null = null;
+
   constructor() {
     window.addEventListener("popstate", () => {
       this.route = parseRoute(location.pathname);
     });
   }
 
+  /** Install/replace the leave guard (null clears — route teardown). */
+  setLeaveGuard(guard: (() => boolean) | null): void {
+    this.leaveGuard = guard;
+  }
+
   /** Programmatic navigation (pushState + notify). */
   go(path: string): void {
+    if (this.leaveGuard !== null && !this.leaveGuard()) return;
     history.pushState(null, "", path);
     this.route = parseRoute(location.pathname);
   }

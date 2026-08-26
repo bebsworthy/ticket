@@ -1,21 +1,27 @@
-// Links resource — the TCK-0020 route table.
+// Links resource — the TCK-0020 route table (POST/DELETE only: link
+// LISTS are not a wire resource — they ride the `task show` payload as
+// plain id arrays, see api/types.ts LinkIds).
 
 import { request } from "./envelope.ts";
-import type { LinkEntry } from "./types.ts";
 
-export type LinkKindName = "blocks" | "related";
+/** The `LinkKind::parse` spellings (`blocked-by` is accepted sugar — the
+ * store inserts/looks up the stored `(other, id)` edge). */
+export type LinkKindName = "blocks" | "blocked-by" | "related";
 
-export interface LinksData {
-  id: string;
-  blocks: LinkEntry[];
-  blocked_by: LinkEntry[];
-  related: LinkEntry[];
+/** A completed link mutation (task::link_with JSON): stored-edge terms;
+ * `cycle` appears only when a `blocks` add closed a cycle. */
+export interface LinkChangeData {
+  action: "added" | "removed";
+  from: string;
+  kind: "blocks" | "related";
+  to: string;
+  cycle?: string[];
 }
 
-export function linkAdd(id: string, kind: LinkKindName, other: string): Promise<unknown> {
+export function linkAdd(id: string, kind: LinkKindName, other: string): Promise<LinkChangeData> {
   return request("POST", `/api/tasks/${encodeURIComponent(id)}/links`, { kind, other });
 }
 
-export function linkRemove(id: string, kind: LinkKindName, other: string): Promise<unknown> {
+export function linkRemove(id: string, kind: LinkKindName, other: string): Promise<LinkChangeData> {
   return request("DELETE", `/api/tasks/${encodeURIComponent(id)}/links`, { kind, other });
 }

@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0025 — Ticket editor.** The detail/edit surface: source textarea +
+  live preview split rendering the **canonicalized** draft (CRLF/BOM/
+  trailing-newline rules visible before saving), metadata sidebar with
+  immediate optimistic PATCHes, and a shared relations panel (picker with
+  search, kind select, verbatim cycle warnings) that TCK-0028 embeds.
+  Explicit saves round-trip byte-exact, surface the re-anchor/drifted
+  comment counts from the mutation summary, and never lose keystrokes
+  (localStorage crash guard per ticket+tab; errors keep the draft). SSE
+  etiquette: clean panes refetch silently, dirty panes get a sticky
+  "changed externally" banner with reload-sources — never auto-merge.
+  Advisory cycle fixed a real pre-existing SSE defect (first child-event
+  flip after an insert batch from empty was swallowed by baseline lag —
+  plus its phantom-echo twin). 652 Rust + 133 vitest + 15 Playwright
+  tests.
 - **TCK-0024 — Kanban board.** The default view: four open columns (idea /
   backlog / todo / doing) plus a collapsed-by-default Closed group with
   counts (localStorage toggle), cards carrying theme chip, open-question

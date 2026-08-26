@@ -1,0 +1,304 @@
+// The detail editor route (TCK-0025) over jsdom, at the component level:
+// the save flow (PUT body = the draft, toast = the formatted summary,
+// crash-guard cleared, revision display updated), the SSE external-change
+// banner while dirty (draft untouched; reload-sources adopts), and the
+// optimistic sidebar PATCH (persist / 422 rollback). The feed is a REAL
+// ProjectFeed over a controllable SSE stream — the same contract the
+// spawned-server e2e drives end to end.
+
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Detail from "../src/routes/Detail.svelte";
+import { ProjectFeed } from "../src/events/feed.svelte.ts";
+import { resetQueries } from "../src/state/queries.svelte.ts";
+import { setActiveProject } from "../src/api/project.ts";
+import type { Ticket } from "../src/api/types.ts";
+import { jsonResponse, mountInto, ok } from "./helpers.ts";
+
+// --- the mocked world -----------------------------------------------------------------
+
+const ID = "EDT-0001";
+
+function baseTicket(overrides: Partial<Ticket> = {}): Ticket {
+  return {
+    id: ID,
+    num: 1,
+    title: "Round trip target",
+    status: "todo",
+    theme: null,
+    release: null,
+    created_at: "2026-08-24T18:00:00Z",
+    modified_at: "2026-08-24T18:00:00Z",
+    closed_at: null,
+    desc_hash: "aaaa1111aaaa1111",
+    spec_hash: "bbbb2222bbbb2222",
+    revision: "77bd0231e0f5aa42",
+    description: "",
+    spec: "",
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+let ticket = baseTicket();
+let descContent = "# Original\n\nbody\n";
+let specContent = "# Spec\n\nbody\n";
+const puts: Array<{ path: string; body: string }> = [];
+const patches: Array<{ path: string; body: string }> = [];
+let putMode: "ok" | "invalid" = "ok";
+let patchMode: "ok" | "invalid" = "ok";
+
+function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://spa.local");
+  const path = url.pathname;
+  const method = init?.method ?? "GET";
+  if (path === `/api/tasks/${ID}` && method === "GET") {
+    return Promise.resolve(
+      ok({
+        ticket,
+        links: { blocks: [], blocked_by: [], related: [] },
+        open_comments: 0,
+        open_questions: 2,
+        open_question_ids: [],
+        open_comment_ids: [],
+        comments: [],
+        deleted: false,
+      }),
+    );
+  }
+  if (path === `/api/tasks/${ID}/desc`) {
+    if (method === "PUT") {
+      puts.push({ path, body: String(init?.body) });
+      if (putMode === "invalid") {
+        return Promise.resolve(
+          jsonResponse(
+            { ok: false, error: { code: "invalid", message: "refusing empty document (use --allow-empty)", details: null } },
+            422,
+          ),
+        );
+      }
+      const content = (JSON.parse(String(init?.body)) as { content: string }).content;
+      descContent = content;
+      ticket = baseTicket({
+        revision: "e0f5aa42e0f5aa42",
+        desc_hash: "c3d40001c3d40001",
+        description: content,
+      });
+      return Promise.resolve(
+        ok({
+          target: "desc",
+          op: "set",
+          old_lines: 3,
+          new_lines: 4,
+          old_hash: "aaaa1111aaaa1111",
+          new_hash: "c3d40001c3d40001",
+          old_revision: "77bd0231e0f5aa42",
+          new_revision: "e0f5aa42e0f5aa42",
+          reanchor: { considered: 2, reanchored: 2, fuzzy: 1, drifted: 0 },
+        }),
+      );
+    }
+    return Promise.resolve(ok({ target: "desc", hash: ticket.desc_hash, content: descContent }));
+  }
+  if (path === `/api/tasks/${ID}/spec`) {
+    return Promise.resolve(ok({ target: "spec", hash: ticket.spec_hash, content: specContent }));
+  }
+  if (path === `/api/tasks/${ID}` && method === "PATCH") {
+    patches.push({ path, body: String(init?.body) });
+    if (patchMode === "invalid") {
+      return Promise.resolve(
+        jsonResponse(
+          { ok: false, error: { code: "invalid", message: 'invalid status "wat"', details: null } },
+          422,
+        ),
+      );
+    }
+    const patch = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    ticket = baseTicket({ ...ticket, ...patch } as Partial<Ticket>);
+    return Promise.resolve(ok({ ticket, changed: patch }));
+  }
+  if (path === "/api/themes") {
+    return Promise.resolve(ok([{ slug: "web-ui", name: "Web UI", description: null, color: null, tickets: 1 }]));
+  }
+  return Promise.resolve(ok({ unexpected: path, method }));
+}
+
+// --- the controllable SSE stream --------------------------------------------------------
+
+let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+function sseRespond(): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      controller.enqueue(encoder.encode('event: hello\ndata: {"type":"hello","project":"EDT","snapshot":null,"fallback":{"poll_ms":10000}}\n\n'));
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function sseDeliver(payload: string): void {
+  streamController?.enqueue(new TextEncoder().encode(`event: task\ndata: ${payload}\n\n`));
+}
+
+async function waitFor(predicate: () => void): Promise<void> {
+  await vi.waitFor(
+    () => {
+      flushSync();
+      predicate();
+    },
+    { timeout: 2000 },
+  );
+}
+
+function typeInto(selector: string, value: string): void {
+  const area = document.querySelector<HTMLTextAreaElement>(selector);
+  if (!area) throw new Error(`missing ${selector}`);
+  area.value = value;
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+beforeEach(() => {
+  resetQueries();
+  setActiveProject("EDT");
+  localStorage.clear();
+  ticket = baseTicket();
+  descContent = "# Original\n\nbody\n";
+  specContent = "# Spec\n\nbody\n";
+  puts.length = 0;
+  patches.length = 0;
+  putMode = "ok";
+  patchMode = "ok";
+  streamController = null;
+  vi.stubGlobal("fetch", vi.fn(apiFetch));
+});
+
+afterEach(() => {
+  teardown();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+let teardown = (): void => {};
+
+function mountDetail(feed: ProjectFeed): HTMLElement {
+  const harness = mountInto(Detail, { code: "EDT", id: ID, feed });
+  teardown = harness.destroy;
+  return harness.target;
+}
+
+describe("the detail editor route", () => {
+  it("save PUTs the draft, toasts the summary with re-anchor counts, clears the guard", async () => {
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
+    });
+    // NOTE: the DOM textarea API value NORMALIZES CRLF to LF on every read
+    // (HTML spec) — a textarea-sourced draft can never carry CRLF; the
+    // CRLF crash-guard restore path is covered in editor.test.ts, and e2e
+    // injects a CRLF draft through the localStorage guard for the
+    // canonicalization round-trip.
+    const draft = "# Edited\n\n```rust\nfn main() {}\n```\n";
+    typeInto('[data-testid="editor-source"]', draft);
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe(draft); // crash guard live
+
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]')!.click();
+    await waitFor(() => {
+      if (puts.length !== 1) throw new Error("no PUT yet");
+    });
+    expect(puts[0]!.body).toBe(JSON.stringify({ content: draft })); // the RAW draft bytes
+    await waitFor(() => {
+      const toast = target.querySelector('[data-testid="editor-toast"]');
+      if (!toast) throw new Error("no toast");
+      expect(toast.textContent).toBe(
+        "desc: 3 → 4 lines · hash aaaa→c3d4 · rev 77bd0231→e0f5aa42" +
+          " · comments: 2 re-anchored (1 fuzzy), 0 drifted",
+      );
+    });
+    // Clean again: Save disabled, the crash guard cleared, rev display new.
+    await waitFor(() => {
+      const save = target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]');
+      if (!save?.disabled) throw new Error("save not disabled");
+    });
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBeNull();
+    expect(target.querySelector('[data-testid="meta-revision"]')?.textContent).toBe("e0f5aa42");
+  });
+
+  it("a failed save keeps the draft (never lose keystrokes)", async () => {
+    putMode = "invalid";
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
+    });
+    typeInto('[data-testid="editor-source"]', "precious draft\n");
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]')!.click();
+    await waitFor(() => {
+      const toast = target.querySelector('[data-testid="editor-toast"]');
+      if (!toast?.textContent?.includes("draft kept")) throw new Error("no failure toast");
+    });
+    const area = target.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
+    expect(area.value).toBe("precious draft\n");
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("precious draft\n");
+  });
+
+  it("SSE for the open ticket while dirty: banner + draft intact; reload sources adopts", async () => {
+    const feed = new ProjectFeed({ fetchImpl: async () => sseRespond() });
+    feed.start("EDT");
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
+    });
+    typeInto('[data-testid="editor-source"]', "my local draft\n");
+    expect(target.querySelector('[data-testid="external-change"]')).toBeNull();
+
+    // An external task event (CLI write): the desc content changes too.
+    descContent = "rewritten by someone else\n";
+    ticket = baseTicket({ revision: "deadbeefdeadbeef", description: descContent });
+    sseDeliver('{"type":"task","kind":"updated","id":"EDT-0001","rev":"deadbeefdeadbeef"}');
+
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="external-change"]')) throw new Error("no banner");
+    });
+    const area = target.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
+    expect(area.value).toBe("my local draft\n"); // never auto-merged
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("my local draft\n");
+
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-reload"]')!.click();
+    await waitFor(() => {
+      const after = target.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
+      if (after.value !== "rewritten by someone else\n") throw new Error("not reloaded");
+    });
+    expect(target.querySelector('[data-testid="external-change"]')).toBeNull();
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBeNull();
+    feed.stop();
+  });
+
+  it("sidebar PATCH is optimistic with rollback on failure", async () => {
+    patchMode = "invalid";
+    const target = mountDetail(new ProjectFeed());
+    const select = await (async () => {
+      await waitFor(() => {
+        if (!target.querySelector('[data-testid="meta-status"]')) throw new Error("not loaded");
+      });
+      return target.querySelector<HTMLSelectElement>('[data-testid="meta-status"]')!;
+    })();
+    expect(select.value).toBe("todo");
+    select.value = "doing";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    await waitFor(() => {
+      if (patches.length !== 1) throw new Error("no PATCH");
+    });
+    expect(patches[0]!.body).toBe(JSON.stringify({ status: "doing" })); // the CLI patch shape
+    await waitFor(() => {
+      // Rolled back: the select snapped onto the server's truth.
+      const after = target.querySelector<HTMLSelectElement>('[data-testid="meta-status"]')!;
+      if (after.value !== "todo") throw new Error("not rolled back");
+      const toast = target.querySelector('[data-testid="editor-toast"]');
+      if (!toast?.textContent?.includes('invalid status "wat"')) throw new Error("no toast");
+    });
+  });
+});

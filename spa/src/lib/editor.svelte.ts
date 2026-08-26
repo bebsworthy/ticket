@@ -1,0 +1,235 @@
+// The editor's state core (TCK-0025): the per-tab draft/dirty/stale
+// machine, the localStorage crash guard, the mutation-summary formatter,
+// and the sidebar PATCH currency guard. Pure functions + one runes class
+// (the QueryEntry pattern: $state fields on a class in a .svelte.ts
+// module); Detail.svelte only wires them to queries and DOM.
+//
+// Canonicalization REUSES the ADR port's twin (lib/markdown/anchor.ts
+// canonicalizeDocument — byte-parity with hashes::canonicalize_document,
+// spot-tested in TCK-0023): the preview renders the canonical draft and
+// dirty is a CANONICAL comparison, so what the user sees in the preview
+// is exactly what a save lands. There is no second canonicalizer.
+//
+// Concurrency etiquette (SPEC §10 last-write-wins v1): SSE events for the
+// open ticket while a pane is CLEAN silently refetch (the pane adopts the
+// fresh bytes); while DIRTY the draft is NEVER auto-merged — the pane
+// flags `stale` and the route offers "reload sources". The metadata
+// sidebar is always live (PATCH immediate, optimistic + rollback, guarded
+// against out-of-order responses exactly like the board's moves).
+
+import { canonicalizeDocument } from "./markdown/anchor.ts";
+import type { ContentSetData, Ticket } from "../api/types.ts";
+
+// --- the draft crash guard -----------------------------------------------------------
+
+export type EditorTab = "desc" | "spec";
+
+/** localStorage key per ticket+tab (crash guard; cleared on save/revert). */
+export function draftKey(id: string, tab: EditorTab): string {
+  return `ticket.spa.draft.${id}.${tab}`;
+}
+
+export function loadDraft(id: string, tab: EditorTab): string | null {
+  try {
+    return localStorage.getItem(draftKey(id, tab));
+  } catch {
+    return null; // storage unavailable (private mode) — the editor still works
+  }
+}
+
+export function persistDraft(id: string, tab: EditorTab, text: string): void {
+  try {
+    localStorage.setItem(draftKey(id, tab), text);
+  } catch {
+    // never lose keystrokes over storage
+  }
+}
+
+export function clearDraft(id: string, tab: EditorTab): void {
+  try {
+    localStorage.removeItem(draftKey(id, tab));
+  } catch {
+    // ignore
+  }
+}
+
+// --- the mutation summary (byte-matches render::content_summary) ----------------------
+
+/** The PUT data's wire type lives with the other api/types; re-exported
+ * here so editor callers need only this module. */
+export type { ContentSetData } from "../api/types.ts";
+
+/**
+ * The post-save toast line — the same bytes the CLI prints
+ * (`render::content_summary`), rebuilt from the PUT's JSON data so the
+ * toast is uniform across channels:
+ * `spec: 12 → 14 lines · hash a1b2→c3d4 · rev 77bd0231→e0f5aa42`
+ * plus ` · comments: N re-anchored (M fuzzy), K drifted` when the write
+ * examined comments (the TCK-0014 report).
+ */
+export function formatContentSummary(data: ContentSetData): string {
+  let line =
+    `${data.target}: ${data.old_lines} → ${data.new_lines} lines` +
+    ` · hash ${data.old_hash.slice(0, 4)}→${data.new_hash.slice(0, 4)}` +
+    ` · rev ${data.old_revision.slice(0, 8)}→${data.new_revision.slice(0, 8)}`;
+  const reanchor = data.reanchor;
+  if (reanchor && reanchor.considered > 0) {
+    line += ` · comments: ${reanchor.reanchored} re-anchored (${reanchor.fuzzy} fuzzy), ${reanchor.drifted} drifted`;
+  }
+  return line;
+}
+
+/** `render::canonical_line_count` twin: `\n` count of a canonical doc. */
+export function canonicalLineCount(doc: string): number {
+  let lines = 0;
+  for (let i = 0; i < doc.length; i++) {
+    if (doc.charCodeAt(i) === 10) lines += 1;
+  }
+  return lines;
+}
+
+// --- the per-tab pane ----------------------------------------------------------------
+
+/**
+ * One editor pane's state. `draft` is the textarea's bytes (may be
+ * non-canonical — CRLF, BOM, missing trailing LF); `base` is the last
+ * known SERVER canonical content; `stale` is the external-change banner.
+ */
+export class EditorPane {
+  draft = $state("");
+  base = $state("");
+  stale = $state(false);
+
+  private loaded = false;
+
+  constructor(
+    readonly id: string,
+    readonly tab: EditorTab,
+  ) {
+    // Crash guard first: a stored draft survives into the session (the
+    // server content becomes its baseline when it lands).
+    const stored = loadDraft(id, tab);
+    if (stored !== null) this.draft = stored;
+  }
+
+  /** The canonical form of the draft — what the preview renders. */
+  get canonical(): string {
+    return canonicalizeDocument(this.draft);
+  }
+
+  /** Dirty is a CANONICAL comparison (the twin): CRLF-only edits are not
+   * changes — a save of them would land identical bytes. */
+  get dirty(): boolean {
+    return this.canonical !== this.base;
+  }
+
+  get lines(): number {
+    return canonicalLineCount(this.canonical);
+  }
+
+  /** Keystrokes: update the draft + the crash guard. */
+  setDraft(text: string): void {
+    this.draft = text;
+    if (canonicalizeDocument(text) !== this.base) persistDraft(this.id, this.tab, text);
+    else clearDraft(this.id, this.tab);
+  }
+
+  /**
+   * Server content landed (query fetch/refetch). Clean pane → adopt
+   * (silent refetch). Dirty pane → NEVER merge: the baseline moves (dirty
+   * is now "differs from the latest server bytes") and the stale banner
+   * is sticky until the user saves, reverts, or reloads sources.
+   */
+  onServerContent(content: string): void {
+    if (!this.loaded) {
+      this.base = content;
+      if (this.draft === "") this.draft = content;
+      this.loaded = true;
+      return;
+    }
+    if (this.dirty) {
+      this.base = content; // the draft is untouched; the banner stays
+      return;
+    }
+    this.draft = content; // clean: silent refetch adopt
+    this.base = content;
+    this.stale = false; // converged with the server — nothing to warn about
+  }
+
+  /** SSE task/comment/question for the open ticket: banner only while dirty. */
+  onExternalEvent(): void {
+    if (this.dirty) this.stale = true;
+  }
+
+  /** A successful PUT: the server now holds the draft's canonical bytes. */
+  markSaved(): void {
+    this.base = this.canonical;
+    this.stale = false;
+    clearDraft(this.id, this.tab);
+  }
+
+  /** Revert / reload sources: discard the draft onto the last server bytes. */
+  revert(): void {
+    this.draft = this.base;
+    this.stale = false;
+    clearDraft(this.id, this.tab);
+  }
+}
+
+// --- the sidebar's currency-guarded PATCHes -------------------------------------------
+
+export type MetaField = "status" | "theme" | "release";
+export type MetaValue = string | number | null;
+export type MetaOverrides = Partial<Record<MetaField, MetaValue>>;
+
+/** Per-field dispatched-PATCH sequences (boardModel's moveSeqs, per field). */
+export type MetaSeqs = Record<string, number>;
+
+/** Dispatch side: claim the next sequence for a PATCH on `field`. */
+export function claimMetaPatch(seqs: MetaSeqs, field: MetaField): number {
+  const next = (seqs[field] ?? 0) + 1;
+  seqs[field] = next;
+  return next;
+}
+
+/** Is `seq` still the newest dispatched PATCH for `field`? */
+export function isCurrentMetaPatch(seqs: MetaSeqs, field: MetaField, seq: number): boolean {
+  return seqs[field] === seq;
+}
+
+/** The displayed ticket: the fetched row with pending optimistic edits layered. */
+export function layerMeta(ticket: Ticket, overrides: MetaOverrides): Ticket {
+  const next = { ...ticket };
+  // Per-field assignment keeps the Ticket field types (a spread would
+  // widen them to MetaValue); callers only store field-valid values.
+  if (overrides.status !== undefined) next.status = overrides.status as string;
+  if (overrides.theme !== undefined) next.theme = overrides.theme as string | null;
+  if (overrides.release !== undefined) next.release = overrides.release as number | null;
+  return next;
+}
+
+/**
+ * Success side, under arrival reordering (the board's reordering guard
+ * for fields): merge the PATCH's authoritative row, release this field's
+ * override, and RE-LAYER any other field's still-pending override (its
+ * response owns that field) — a superseded response is dropped (null).
+ */
+export function applyMetaResponse(
+  overrides: MetaOverrides,
+  seqs: MetaSeqs,
+  field: MetaField,
+  seq: number,
+  server: Ticket,
+): { ticket: Ticket; overrides: MetaOverrides } | null {
+  if (!isCurrentMetaPatch(seqs, field, seq)) return null;
+  const nextOverrides: MetaOverrides = { ...overrides };
+  delete nextOverrides[field];
+  return { ticket: layerMeta(server, nextOverrides), overrides: nextOverrides };
+}
+
+/** Failure side (still current): release the override — the select snaps back. */
+export function rollbackMetaPatch(overrides: MetaOverrides, field: MetaField): MetaOverrides {
+  const next: MetaOverrides = { ...overrides };
+  delete next[field];
+  return next;
+}

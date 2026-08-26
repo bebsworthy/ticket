@@ -30,10 +30,13 @@
 //!   bump reconciles: a full-world ticket diff (see
 //!   [`HubInner::known_tickets`] for why this replaces the spec-sketch
 //!   `modified_at > last_seen` query) plus, for the child tables,
-//!   insert-only rowid sweeps (new rows announce exactly) and per-ticket
-//!   fingerprints over the pre-existing rows (edits/status flips/
-//!   removals — child ops never bump the ticket revision, so the diff
-//!   cannot see them) → synthetic events.
+//!   insert-only rowid sweeps (new rows announce exactly, and seed their
+//!   tickets' fingerprint baselines in the same pass — so the first
+//!   post-insert mutation diffs against the inserted rows, not against
+//!   a baseline that lacks them) and per-ticket fingerprints over the
+//!   rows at or below the watermark (edits/status flips/removals —
+//!   child ops never bump the ticket revision, so the diff cannot see
+//!   them) → synthetic events.
 //! - **Dedupe:** the server's own writes bump the watcher's data_version
 //!   too, so reconciliation cross-checks each candidate against the
 //!   replay ring before synthesizing — an in-process event suppresses
@@ -436,14 +439,19 @@ struct HubInner {
     /// rowid is a clean high-water mark).
     watermark_comment_rowid: i64,
     watermark_question_rowid: i64,
-    /// Per-ticket fingerprints of the comment rows that existed at the
-    /// last sweep (`rowid <= watermark`) — cheap SQL aggregates that move
-    /// on every child mutation the ticket diff cannot see (edits, status
-    /// flips, removals: TCK-0013/0015 keep the ticket revision unchanged
-    /// for child ops). New rows are excluded on purpose: the insert
-    /// sweep announces them exactly, and excluding them keeps a pure
-    /// insert from dirtying the fingerprint (API parity — no second,
-    /// row-less event after the in-process `created` twin).
+    /// Per-ticket fingerprints of the comment rows at or below the
+    /// watermark — cheap SQL aggregates that move on every child
+    /// mutation the ticket diff cannot see (edits, status flips,
+    /// removals: TCK-0013/0015 keep the ticket revision unchanged for
+    /// child ops). Rows ABOVE the watermark are excluded from the DIFF
+    /// on purpose: the insert sweep announces them exactly, and
+    /// excluding them keeps a pure insert from dirtying the fingerprint
+    /// (API parity — no second, row-less event after the in-process
+    /// `created` twin). The rows the sweep announces are SEED-ed into
+    /// this map in the same pass (see [`seed_comment_prints`]), so the
+    /// baseline always describes the announced world — the first
+    /// post-insert mutation diffs against the inserted rows instead of
+    /// being swallowed as the "new" baseline.
     comment_prints: HashMap<String, CommentPrint>,
     /// [`HubInner::comment_prints`] for questions (answers, approvals,
     /// resolutions — status/flag flips on existing rows).
@@ -486,9 +494,9 @@ impl EventHub {
                 row.get(0)
             })
             .unwrap_or(0);
-        let comment_prints = scan_comment_prints(&conn, watermark_comment_rowid);
-        let mut question_prints = scan_question_prints(&conn, watermark_question_rowid);
-        merge_approved_counts(&conn, &mut question_prints, watermark_question_rowid);
+        let comment_prints = scan_comment_prints(&conn, 0, watermark_comment_rowid);
+        let mut question_prints = scan_question_prints(&conn, 0, watermark_question_rowid);
+        merge_approved_counts(&conn, &mut question_prints, 0, watermark_question_rowid);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -736,10 +744,22 @@ impl EventHub {
         // 2. Comments. New rows announce exactly via the rowid sweep; the
         //    fingerprint over PRE-EXISTING rows catches the mutations the
         //    ticket diff cannot see (edit/close/reopen/remove never bump
-        //    the revision). Tickets only in the new map are pure inserts
-        //    (the sweep owns them); tickets only in the old map lost
-        //    their rows to a purge (the ticket diff owns those).
-        let prints = scan_comment_prints(&inner.conn, inner.watermark_comment_rowid);
+        //    the revision). The sweep and the fingerprint baseline are
+        //    one step: the rows the sweep announces are folded into the
+        //    STORED baseline in the same pass (seeded at their as-swept
+        //    state), so the next diff runs against the announced world.
+        //    Without the seeding the baseline lags one sweep behind the
+        //    watermark, and the first scan after an insert batch is the
+        //    lagging one: a ticket booted from empty reaches it with no
+        //    baseline entry, so its first post-insert mutation is
+        //    swallowed as the "new" baseline (TCK-0025's Run 2 finding),
+        //    while a ticket with older rows echoes the inserts themselves
+        //    as a phantom `updated`. The high-water mark is read FIRST
+        //    and bounds both the sweep and the seed, keeping the pass
+        //    airtight: rows committed after the read stay beyond the
+        //    watermark for the next sweep; rows committed before it are
+        //    swept and seeded together.
+        let mut prints = scan_comment_prints(&inner.conn, 0, inner.watermark_comment_rowid);
         for (ticket, print) in &prints {
             let kind = inner
                 .comment_prints
@@ -752,29 +772,31 @@ impl EventHub {
                 });
             }
         }
+        let next = max_rowid(&inner.conn, "comments").unwrap_or(inner.watermark_comment_rowid);
+        if next > inner.watermark_comment_rowid {
+            for (id, ticket) in
+                sweep_ids(&inner.conn, "comments", inner.watermark_comment_rowid, next)
+            {
+                candidates.push(Candidate {
+                    change: Change::comment("created", &id, &ticket),
+                    since: 0,
+                });
+            }
+            seed_comment_prints(
+                &mut prints,
+                &inner.conn,
+                inner.watermark_comment_rowid,
+                next,
+            );
+            inner.watermark_comment_rowid = next;
+        }
         inner.comment_prints = prints;
-        let comments = sweep_ids(&inner.conn, "comments", inner.watermark_comment_rowid);
-        for (id, ticket) in comments {
-            candidates.push(Candidate {
-                change: Change::comment("created", &id, &ticket),
-                since: 0,
-            });
-        }
-        if let Ok(max) =
-            inner
-                .conn
-                .query_row("SELECT COALESCE(MAX(rowid), 0) FROM comments", (), |row| {
-                    row.get::<_, i64>(0)
-                })
-        {
-            inner.watermark_comment_rowid = inner.watermark_comment_rowid.max(max);
-        }
 
         // 3. Questions — same shape (answer/approve/resolve are status
         //    and flag flips on existing rows; `question approve` also
         //    flips a `suggestions.approved` flag, folded in separately).
-        let mut prints = scan_question_prints(&inner.conn, inner.watermark_question_rowid);
-        merge_approved_counts(&inner.conn, &mut prints, inner.watermark_question_rowid);
+        let mut prints = scan_question_prints(&inner.conn, 0, inner.watermark_question_rowid);
+        merge_approved_counts(&inner.conn, &mut prints, 0, inner.watermark_question_rowid);
         for (ticket, print) in &prints {
             let kind = inner
                 .question_prints
@@ -787,23 +809,28 @@ impl EventHub {
                 });
             }
         }
+        let next = max_rowid(&inner.conn, "questions").unwrap_or(inner.watermark_question_rowid);
+        if next > inner.watermark_question_rowid {
+            for (id, ticket) in sweep_ids(
+                &inner.conn,
+                "questions",
+                inner.watermark_question_rowid,
+                next,
+            ) {
+                candidates.push(Candidate {
+                    change: Change::question("created", &id, &ticket),
+                    since: 0,
+                });
+            }
+            seed_question_prints(
+                &mut prints,
+                &inner.conn,
+                inner.watermark_question_rowid,
+                next,
+            );
+            inner.watermark_question_rowid = next;
+        }
         inner.question_prints = prints;
-        let questions = sweep_ids(&inner.conn, "questions", inner.watermark_question_rowid);
-        for (id, ticket) in questions {
-            candidates.push(Candidate {
-                change: Change::question("created", &id, &ticket),
-                since: 0,
-            });
-        }
-        if let Ok(max) =
-            inner
-                .conn
-                .query_row("SELECT COALESCE(MAX(rowid), 0) FROM questions", (), |row| {
-                    row.get::<_, i64>(0)
-                })
-        {
-            inner.watermark_question_rowid = inner.watermark_question_rowid.max(max);
-        }
 
         // The maps now describe this scan's world (the lock was held
         // throughout, so the ring could not move under the read).
@@ -816,19 +843,31 @@ impl EventHub {
     }
 }
 
-/// Rows of an insert-only child table beyond `after`, in rowid order:
-/// `(id, ticket)`.
-fn sweep_ids(conn: &Connection, table: &str, after: i64) -> Vec<(String, String)> {
-    let sql = format!("SELECT id, ticket FROM {table} WHERE rowid > ?1 ORDER BY rowid");
+/// Rows of an insert-only child table in `after < rowid <= before`, in
+/// rowid order: `(id, ticket)`. The upper bound is the high-water mark
+/// read BEFORE the sweep runs, so a row committed after that read stays
+/// beyond the watermark for the next pass — nothing slips under the
+/// advancing mark unswept.
+fn sweep_ids(conn: &Connection, table: &str, after: i64, before: i64) -> Vec<(String, String)> {
+    let sql =
+        format!("SELECT id, ticket FROM {table} WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid");
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return Vec::new();
     };
-    let Ok(rows) = stmt.query_map([after], |row| {
+    let Ok(rows) = stmt.query_map([after, before], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     }) else {
         return Vec::new();
     };
     rows.flatten().collect()
+}
+
+/// The table's current rowid high-water mark (`None` only on a query
+/// error — the caller treats that as "nothing new to sweep" and keeps
+/// the old watermark, so the next pass retries).
+fn max_rowid(conn: &Connection, table: &str) -> Option<i64> {
+    let sql = format!("SELECT COALESCE(MAX(rowid), 0) FROM {table}");
+    conn.query_row(&sql, (), |row| row.get::<_, i64>(0)).ok()
 }
 
 /// The full ticket world for the reconcile diff: id → (revision,
@@ -896,6 +935,17 @@ impl CommentPrint {
             None
         }
     }
+
+    /// Fold a DISJOINT row range's aggregate into this print (the
+    /// baseline seeding): counted fields add, the rowid high-water mark
+    /// maxes.
+    fn absorb(&mut self, other: Self) {
+        self.count += other.count;
+        self.max_rowid = self.max_rowid.max(other.max_rowid);
+        self.text_len += other.text_len;
+        self.closed += other.closed;
+        self.removed += other.removed;
+    }
 }
 
 /// [`CommentPrint`] for questions: status counts, the approved-
@@ -925,25 +975,44 @@ impl QuestionPrint {
             None
         }
     }
+
+    /// [`CommentPrint::absorb`] for questions (the approved count adds
+    /// too — the seeding range is disjoint from the diff range).
+    fn absorb(&mut self, other: Self) {
+        self.count += other.count;
+        self.max_rowid = self.max_rowid.max(other.max_rowid);
+        self.answered += other.answered;
+        self.resolved += other.resolved;
+        self.approved += other.approved;
+        self.answer_len += other.answer_len;
+    }
 }
 
-/// The per-ticket comment fingerprints over the rows that existed at
-/// the last sweep (`rowid <= watermark`): one GROUP BY query, run only
-/// on a `data_version` bump. New rows are excluded on purpose — the
-/// insert sweep announces them exactly, and excluding them keeps a pure
-/// insert from dirtying the fingerprint (API parity: no second, row-less
-/// event after the in-process `created` twin).
-fn scan_comment_prints(conn: &Connection, watermark: i64) -> HashMap<String, CommentPrint> {
+/// The per-ticket comment fingerprints over one rowid range
+/// (`after < rowid <= before`; `after = 0` means "from the beginning"):
+/// one GROUP BY query, run only on a `data_version` bump. The DIFF range
+/// ends at the old watermark — new rows are excluded on purpose, because
+/// the insert sweep announces them exactly and excluding them keeps a
+/// pure insert from dirtying the fingerprint (API parity: no second,
+/// row-less event after the in-process `created` twin). The SAME query
+/// over the sweep range (`watermark < rowid <= next`) is the baseline
+/// SEED (see [`seed_comment_prints`]): its aggregates fold into the
+/// stored prints so the next diff already includes the announced rows.
+fn scan_comment_prints(
+    conn: &Connection,
+    after: i64,
+    before: i64,
+) -> HashMap<String, CommentPrint> {
     let mut prints = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
          COALESCE(SUM(LENGTH(text)), 0), COALESCE(SUM(status = 'closed'), 0), \
          COALESCE(SUM(deleted_at IS NOT NULL), 0) \
-         FROM comments WHERE rowid <= ?1 GROUP BY ticket",
+         FROM comments WHERE rowid > ?1 AND rowid <= ?2 GROUP BY ticket",
     ) else {
         return prints;
     };
-    let Ok(rows) = stmt.query_map([watermark], |row| {
+    let Ok(rows) = stmt.query_map([after, before], |row| {
         Ok((
             row.get::<_, String>(0)?,
             CommentPrint {
@@ -963,19 +1032,46 @@ fn scan_comment_prints(conn: &Connection, watermark: i64) -> HashMap<String, Com
     prints
 }
 
+/// Fold the sweep range's per-ticket aggregates into the scan's print
+/// map — the baseline seeding that keeps the stored prints level with
+/// the watermark the same pass advanced: tickets whose FIRST rows were
+/// just swept gain their baseline entry here (their next mutation diffs
+/// against it instead of being swallowed as the "new" baseline), and
+/// tickets with older rows absorb the new mass (a later forced re-scan
+/// cannot echo the inserts as a phantom `updated`).
+fn seed_comment_prints(
+    prints: &mut HashMap<String, CommentPrint>,
+    conn: &Connection,
+    after: i64,
+    before: i64,
+) {
+    for (ticket, seed) in scan_comment_prints(conn, after, before) {
+        match prints.get_mut(&ticket) {
+            Some(print) => print.absorb(seed),
+            None => {
+                prints.insert(ticket, seed);
+            }
+        }
+    }
+}
+
 /// [`scan_comment_prints`] for the questions table (the answer-text
 /// mass counts `answer_text`, NULL before the first answer).
-fn scan_question_prints(conn: &Connection, watermark: i64) -> HashMap<String, QuestionPrint> {
+fn scan_question_prints(
+    conn: &Connection,
+    after: i64,
+    before: i64,
+) -> HashMap<String, QuestionPrint> {
     let mut prints = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
          COALESCE(SUM(status = 'answered'), 0), COALESCE(SUM(status = 'resolved'), 0), \
          COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0) \
-         FROM questions WHERE rowid <= ?1 GROUP BY ticket",
+         FROM questions WHERE rowid > ?1 AND rowid <= ?2 GROUP BY ticket",
     ) else {
         return prints;
     };
-    let Ok(rows) = stmt.query_map([watermark], |row| {
+    let Ok(rows) = stmt.query_map([after, before], |row| {
         Ok((
             row.get::<_, String>(0)?,
             QuestionPrint {
@@ -996,24 +1092,47 @@ fn scan_question_prints(conn: &Connection, watermark: i64) -> HashMap<String, Qu
     prints
 }
 
+/// [`seed_comment_prints`] for questions (the seeding range's approved
+/// counts are merged over the same bounds, disjoint from the diff
+/// range's — the absorbed counts add exactly once).
+fn seed_question_prints(
+    prints: &mut HashMap<String, QuestionPrint>,
+    conn: &Connection,
+    after: i64,
+    before: i64,
+) {
+    let mut seeds = scan_question_prints(conn, after, before);
+    merge_approved_counts(conn, &mut seeds, after, before);
+    for (ticket, seed) in seeds {
+        match prints.get_mut(&ticket) {
+            Some(print) => print.absorb(seed),
+            None => {
+                prints.insert(ticket, seed);
+            }
+        }
+    }
+}
+
 /// Fold the approved-suggestion counts into the question prints (one
-/// more GROUP BY over `suggestions`): `question approve` flips an
-/// `approved` flag without moving anything the questions aggregates
-/// count — unless the question was open, in which case it also sets
-/// `answered`, and the delta ranks the approval the specific cause.
+/// more GROUP BY over `suggestions`, bounded to the same rowid range):
+/// `question approve` flips an `approved` flag without moving anything
+/// the questions aggregates count — unless the question was open, in
+/// which case it also sets `answered`, and the delta ranks the approval
+/// the specific cause.
 fn merge_approved_counts(
     conn: &Connection,
     prints: &mut HashMap<String, QuestionPrint>,
-    watermark: i64,
+    after: i64,
+    before: i64,
 ) {
     let Ok(mut stmt) = conn.prepare(
         "SELECT q.ticket, COUNT(*) FROM suggestions s \
          JOIN questions q ON q.id = s.question \
-         WHERE s.approved = 1 AND q.rowid <= ?1 GROUP BY q.ticket",
+         WHERE s.approved = 1 AND q.rowid > ?1 AND q.rowid <= ?2 GROUP BY q.ticket",
     ) else {
         return;
     };
-    let Ok(rows) = stmt.query_map([watermark], |row| {
+    let Ok(rows) = stmt.query_map([after, before], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     }) else {
         return;
@@ -1738,6 +1857,182 @@ mod tests {
             "the synthetic twin must be suppressed by the in-process event"
         );
         assert_eq!(events[0].change.id, late.id);
+    }
+
+    /// The insert-sweep/baseline invariant (TCK-0025's Run 2 finding):
+    /// the rows a sweep announces are seeded into the fingerprint
+    /// baseline in the SAME pass, so (a) the FIRST mutation after an
+    /// insert batch from empty announces exactly one event with the op's
+    /// kind — the old reconcile scanned fingerprints with the OLD
+    /// watermark in the pass that advanced it, so the ticket's first
+    /// post-batch scan only recorded the baseline and swallowed the
+    /// delta; (b) a pure insert still yields exactly one `created` — a
+    /// forced re-scan (an unrelated `data_version` bump) echoes nothing,
+    /// both for a ticket booted from empty and for one with older rows
+    /// (the old code echoed a phantom `updated` there); (c) the
+    /// in-process `created` twin keeps suppressing the sweep's synthetic
+    /// (API parity).
+    #[test]
+    fn insert_batch_seeds_baselines_for_the_next_flip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        store
+            .set_ticket_content(&ticket.id, ContentTarget::Desc, "hello line\n")
+            .expect("desc");
+        // The hub boots BEFORE any comment/question exists: the ticket
+        // enters the world with no fingerprint baseline.
+        let hub = EventHub::new(dir.path()).expect("hub");
+        let from = Anchor::parse("L1-C1").expect("from");
+        let to = Anchor::parse("L1-C5").expect("to");
+
+        // (a)+(b) The insert batch from empty (the store is another
+        // connection — the external write source).
+        for text in ["first note", "second note"] {
+            store
+                .add_comment(&ticket.id, ContentTarget::Desc, from, to, None, text)
+                .expect("comment");
+        }
+        let questions = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "ship it?".into(),
+                    suggestions: vec!["yes".into()],
+                }],
+            )
+            .expect("questions");
+        store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "really?".into(),
+                    suggestions: vec!["yes".into()],
+                }],
+            )
+            .expect("questions");
+        let mut before = hub.latest_seq();
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        let announced: Vec<(&str, &str)> = events
+            .iter()
+            .map(|event| (event.change.ty.as_str(), event.change.kind))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![
+                ("comment", "created"),
+                ("comment", "created"),
+                ("question", "created"),
+                ("question", "created"),
+            ],
+            "the batch announces exactly the four inserts"
+        );
+        assert_eq!(events[0].change.id, "c-000001");
+        assert_eq!(events[2].change.id, "q-000001");
+
+        // (b) A forced re-scan with no further writes: silence.
+        before = hub.latest_seq();
+        hub.reconcile_now();
+        assert_eq!(
+            hub.ring_after(before).len(),
+            0,
+            "a pure insert may not echo on a later scan"
+        );
+
+        // (a) THE FIRST FLIP after the batch (no scan in between — the
+        // swallowed window): exactly one `closed` synthetic.
+        before = hub.latest_seq();
+        store
+            .set_comment_status(&ticket.id, "c-000001", false)
+            .expect("close");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "the first comment flip must announce");
+        assert_eq!(events[0].change.ty, ChangeType::Comment);
+        assert_eq!(events[0].change.kind, "closed");
+        assert_eq!(events[0].change.ticket.as_deref(), Some(ticket.id.as_str()));
+        assert!(events[0].change.id.is_empty());
+
+        // The question twin of the same window: `answer` announces.
+        before = hub.latest_seq();
+        store
+            .answer_question(&ticket.id, &questions[0].question.id, "yes, after review")
+            .expect("answer");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "the first question flip must announce");
+        assert_eq!(events[0].change.ty, ChangeType::Question);
+        assert_eq!(events[0].change.kind, "answered");
+        assert_eq!(events[0].change.ticket.as_deref(), Some(ticket.id.as_str()));
+
+        // Later flips keep announcing (the old failure's tail behavior).
+        before = hub.latest_seq();
+        store
+            .resolve_question(&ticket.id, &questions[0].question.id)
+            .expect("resolve");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "resolved");
+
+        // (b) A pure insert on the now-baselined ticket: one `created`,
+        // and the forced re-scan after it stays silent (the old code
+        // emitted a phantom `updated` — the baseline lag echo).
+        before = hub.latest_seq();
+        let (late, _) = store
+            .add_comment(
+                &ticket.id,
+                ContentTarget::Desc,
+                from,
+                to,
+                None,
+                "a late external comment",
+            )
+            .expect("late comment");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "created");
+        assert_eq!(events[0].change.id, late.id);
+        before = hub.latest_seq();
+        hub.reconcile_now();
+        assert_eq!(
+            hub.ring_after(before).len(),
+            0,
+            "no phantom fingerprint echo after a pure insert"
+        );
+
+        // (c) API parity: an in-process `created` twin (the store write
+        // commits, then the core emits) suppresses the sweep's synthetic
+        // for the same row; the seeding keeps the next diff clean.
+        before = hub.latest_seq();
+        let (twin, _) = store
+            .add_comment(
+                &ticket.id,
+                ContentTarget::Desc,
+                from,
+                to,
+                None,
+                "an in-process comment",
+            )
+            .expect("twin comment");
+        hub.emit(Change::comment("created", &twin.id, &ticket.id));
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "the twin is the only event");
+        assert_eq!(events[0].change.id, twin.id);
+        assert_eq!(events[0].change.kind, "created");
     }
 
     /// The reconnect arm's invariant: a frame landing between

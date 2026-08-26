@@ -1,0 +1,306 @@
+// Editor e2e (TCK-0025) — the MUTATING half for the detail editor, on a
+// SPAWNED `ticket serve` over a HERMETIC temp project (never the dogfood
+// repo; same shape as e2e/board.spec.ts): a throwaway $HOME, a seeded
+// fixture, the built debug binary serving the BUILT dist.
+//
+// Covers:
+//  - round-trip: a draft (typed markdown incl. a fenced block + Tab-key
+//    insert) saves and reloads byte-equal CANONICAL (asserted via API GET
+//    against the expected canonical string) with a matching preview; the
+//    CRLF/BOM/trailing-newline canonicalization proof goes through the
+//    localStorage crash guard — the DOM textarea API value NORMALIZES
+//    CRLF on every read (HTML spec), so no typed/pasted CRLF can ever
+//    reach the draft state from the textarea itself.
+//  - external change: a CLI-subprocess desc write while the pane is dirty
+//    → the SSE banner, draft intact, reload-sources adopts; the sidebar
+//    revision is live throughout.
+//  - the save toast surfaces the re-anchor counts (fixture ticket has a
+//    comment anchored to the edited doc).
+//  - the relations picker add/remove, reflected in the panel AND in the
+//    other tab's board badge via SSE.
+//  - the dirty guards (tab switch + route leave, native confirm).
+
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
+const repoRoot = resolve(here, "..", "..");
+const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
+const bin = join(repoRoot, "target", "debug", "ticket");
+const port = Number(process.env.TICKET_E2E_EDITOR_PORT ?? 7888);
+const base = `http://127.0.0.1:${port}`;
+
+if (!existsSync(bin)) throw new Error("editor e2e needs `cargo build` first");
+if (!existsSync(join(dist, "index.html"))) throw new Error("editor e2e needs `npm run build` first");
+
+/** The client canonicalizer's expectation (TCK-0005: CRLF/CR → LF, strip a
+ * leading BOM, exactly one trailing LF, empty stays empty). */
+function canonical(text: string): string {
+  let out = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (out.startsWith("﻿")) out = out.slice(1);
+  out = out.replace(/\n+$/, "");
+  return out === "" ? "" : `${out}\n`;
+}
+
+test.describe.configure({ mode: "serial" });
+
+test.describe("editor (spawned server, hermetic temp project)", () => {
+  let home = "";
+  let project = "";
+  let server: ChildProcess;
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    return execFileSync(bin, args, {
+      cwd: project,
+      env: { ...process.env, HOME: home },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      ...(options.input !== undefined ? { input: options.input } : {}),
+    });
+  }
+
+  /** API GET of a served desc (byte-assertions against the real server). */
+  async function descGet(id: string): Promise<{ hash: string; content: string }> {
+    const response = await fetch(`${base}/api/tasks/${id}/desc`);
+    expect(response.ok).toBeTruthy();
+    const body = (await response.json()) as { data: { hash: string; content: string } };
+    return body.data;
+  }
+
+  test.beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "ticket-editor-e2e-home-"));
+    project = join(home, "proj");
+    mkdirSync(project, { recursive: true });
+    cli(["init", "EDT", "--path", project]);
+
+    cli(["task", "new", "Round trip target", "--status", "todo"]); // EDT-0001
+    cli(["task", "new", "Comment host", "--status", "todo"]); // EDT-0002
+    cli(["task", "new", "Link source", "--status", "todo"]); // EDT-0003
+    cli(["task", "new", "Link target", "--status", "todo"]); // EDT-0004
+    // EDT-0002 carries a comment anchored to desc line 5 — the re-anchor
+    // report the save toast must surface.
+    cli(["task", "EDT-0002", "desc", "set"], {
+      input: "# Comment host\n\nLine A above the anchor.\n\nThe anchored sentence lives here.\n\nAfter line.\n",
+    });
+    cli(
+      ["task", "EDT-0002", "comment", "add", "--target", "desc", "--from", "L5-C1", "--to", "L5-C34"],
+      { input: "Please double-check this sentence." },
+    );
+
+    server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
+      cwd: project,
+      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    server.stdout?.on("data", () => undefined);
+    server.stderr?.on("data", () => undefined);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        const response = await fetch(`${base}/api/health`);
+        if (response.ok) break;
+      } catch {
+        // not up yet
+      }
+      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
+      await new Promise((resolve_) => setTimeout(resolve_, 200));
+    }
+  });
+
+  test.afterAll(async () => {
+    server?.kill("SIGTERM");
+    await new Promise((resolve_) => {
+      const timer = setTimeout(resolve_, 2000);
+      server?.once("exit", () => {
+        clearTimeout(timer);
+        resolve_(null);
+      });
+    });
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  test("round-trip: typed markdown (fence + Tab) then a CRLF/BOM draft — server holds the exact canonical bytes", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/EDT/t/EDT-0001`);
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    await expect(page.getByTestId("editor-save")).toBeDisabled(); // clean on load
+
+    // Typed/filled markdown incl. a fenced code block; Tab inserts a tab.
+    const typed = "# Edited\n\nintro\n\n```rust\nfn main() {}\n```\n";
+    await source.fill(typed);
+    await source.press("Tab"); // caret at end → one trailing tab byte
+    await expect(page.getByTestId("editor-save")).toBeEnabled();
+    await page.getByTestId("editor-save").click();
+    const toast = page.getByTestId("editor-toast");
+    await expect(toast.first()).toContainText("desc: ");
+
+    const expectedTyped = canonical(`${typed}\t`);
+    const served = await descGet("EDT-0001");
+    expect(served.content).toBe(expectedTyped); // byte-equal canonical
+    // Preview renders the canonical form's code fence.
+    await expect(page.getByTestId("editor-preview").locator("pre code")).toHaveText("fn main() {}");
+    await page.reload();
+    await expect(page.getByTestId("editor-source")).toHaveValue(expectedTyped);
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+
+    // The CRLF/BOM/trailing-newline proof, injected through the crash
+    // guard (the textarea's API value can never carry CRLF — see header).
+    const dirty = "﻿CRLF\r\nlines\r\n\r\n\n\n";
+    await page.evaluate((draft) => {
+      localStorage.setItem("ticket.spa.draft.EDT-0001.desc", draft);
+    }, dirty);
+    await page.reload();
+    await expect(page.getByTestId("editor-save")).toBeEnabled();
+    await expect(page.getByTestId("editor-preview").locator(".md-render")).toContainText("CRLF");
+    await page.getByTestId("editor-save").click();
+    await expect(page.getByTestId("editor-toast").first()).toContainText("desc: ");
+    const servedCanonical = await descGet("EDT-0001");
+    expect(servedCanonical.content).toBe("CRLF\nlines\n"); // exactly the twin's bytes
+    await page.reload();
+    await expect(page.getByTestId("editor-source")).toHaveValue("CRLF\nlines\n");
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+  });
+
+  test("external CLI write while dirty: banner + draft intact; reload sources adopts; sidebar stays live", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/EDT/t/EDT-0001`);
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    const revBefore = await page.getByTestId("meta-revision").textContent();
+
+    await source.fill("my precious local draft\n");
+    await expect(page.getByTestId("editor-save")).toBeEnabled();
+
+    // A CLI subprocess rewrites the same document (cross-process SSE).
+    cli(["task", "EDT-0001", "desc", "set"], { input: "external rewrite\n" });
+
+    const banner = page.getByTestId("external-change");
+    await expect(banner).toBeVisible({ timeout: 4000 });
+    await expect(source).toHaveValue("my precious local draft\n"); // untouched
+    // The sidebar refetched with the external write (always live).
+    await expect
+      .poll(async () => page.getByTestId("meta-revision").textContent(), { timeout: 4000 })
+      .not.toBe(revBefore);
+
+    await page.getByTestId("editor-reload").click();
+    await expect(source).toHaveValue("external rewrite\n"); // adopted
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+  });
+
+  test("saving a doc a comment anchors to shows the re-anchor counts (⌘S)", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/EDT/t/EDT-0002`);
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    const revBefore = await page.getByTestId("meta-revision").textContent();
+    const current = (await descGet("EDT-0002")).content;
+    // Insert a paragraph ABOVE the anchored sentence (line 5) — the anchor
+    // must shift (exact re-anchor, no drift).
+    const edited = current.replace(
+      "Line A above the anchor.\n",
+      "Line A above the anchor.\n\nInserted by e2e.\n",
+    );
+    await source.fill(edited);
+    await page.keyboard.press("ControlOrMeta+s"); // the keyboard save path
+    await expect(page.getByTestId("editor-toast").first()).toContainText(
+      "desc: 7 → 9 lines",
+    );
+    await expect(page.getByTestId("editor-toast").first()).toContainText(
+      "comments: 1 re-anchored (0 fuzzy), 0 drifted",
+    );
+    // The served bytes are canonical and the revision/hash display moved.
+    expect((await descGet("EDT-0002")).content).toBe(edited);
+    await expect
+      .poll(async () => page.getByTestId("meta-revision").textContent())
+      .not.toBe(revBefore);
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+  });
+
+  test("relations picker add/remove reflected in the panel and the board badge (SSE)", async ({
+    page,
+    browser,
+  }) => {
+    const context2 = await browser.newContext();
+    const page2 = await context2.newPage();
+    try {
+      // The other tab watches the board BEFORE the mutation. (EDT-0003
+      // blocks EDT-0004, so the blocked indicator belongs to EDT-0004.)
+      await page2.goto(`${base}/EDT`);
+      const boardCard = page2.locator('[data-id="EDT-0004"]');
+      await expect(boardCard).toBeVisible();
+      await expect(boardCard.locator('[data-testid="blocked-indicator"]')).toHaveCount(0);
+
+      await page.goto(`${base}/EDT/t/EDT-0003`);
+      await page.getByTestId("relations-add").click();
+      await page.getByTestId("relations-picker-kind").selectOption("blocks");
+      const search = page.getByTestId("relations-picker-search");
+      await search.fill("EDT-0004"); // id-shaped needle (the exact-id probe)
+      await page
+        .getByTestId("relations-picker-result")
+        .filter({ hasText: "EDT-0004" })
+        .first()
+        .click();
+
+      // The panel shows the chip…
+      await expect(
+        page.getByTestId("relations-blocks").locator('[data-testid="relations-chip"][data-id="EDT-0004"]'),
+      ).toBeVisible();
+      // …and the OTHER TAB's board badge flips via SSE.
+      await expect(boardCard.locator('[data-testid="blocked-indicator"]')).toBeVisible({
+        timeout: 4000,
+      });
+
+      // Remove flows back the same way.
+      await page.locator('[data-testid="relations-remove"][data-id="EDT-0004"]').click();
+      await expect(
+        page.getByTestId("relations-blocks").locator('[data-testid="relations-chip"]'),
+      ).toHaveCount(0);
+      await expect(boardCard.locator('[data-testid="blocked-indicator"]')).toHaveCount(0, {
+        timeout: 4000,
+      });
+    } finally {
+      await context2.close();
+    }
+  });
+
+  test("dirty guards: tab switch and route leave confirm; dismiss keeps the editor", async ({ page }) => {
+    await page.goto(`${base}/EDT/t/EDT-0001`);
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    await source.fill("unsaved on purpose\n");
+
+    // Dismiss the tab-switch confirm → the desc tab stays.
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.getByTestId("tab-spec").click();
+    await expect(page.getByTestId("editor-source")).toHaveAttribute("data-tab", "desc");
+
+    // Accept → the switch happens (the desc draft is kept per tab).
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByTestId("tab-spec").click();
+    await expect(page.getByTestId("editor-source")).toHaveAttribute("data-tab", "spec");
+
+    // The spec pane is clean; going back to desc restores the draft.
+    await expect(page.getByTestId("editor-save")).toBeDisabled();
+    await page.getByTestId("tab-desc").click();
+    await expect(source).toHaveValue("unsaved on purpose\n");
+
+    // Route leave guard: dismiss keeps the editor; accept navigates.
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.getByTestId("nav-board").click();
+    await expect(page.getByTestId("detail")).toBeVisible();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByTestId("nav-board").click();
+    await expect(page.getByTestId("board")).toBeVisible();
+  });
+});

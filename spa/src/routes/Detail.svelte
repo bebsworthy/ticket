@@ -1,41 +1,271 @@
 <script lang="ts">
-  // Detail route (/:code/t/:id) — meta via GET /api/tasks/{id}, desc and
-  // spec rendered through MarkdownView (the ported position-tracking
-  // renderer). The "check sync" probe surfaces the conflict UI: a seeded
-  // 409 (ok:true) renders data.conflicts[].commands verbatim as copyable
-  // code lines; drift-warning 409s (no conflicts) render the warnings.
-  import { contentGet, taskShow } from "../api/tasks.ts";
-  import { syncAudit } from "../api/registry.ts";
-  import { useQuery } from "../state/queries.svelte.ts";
-  import { ConflictError } from "../api/envelope.ts";
-  import type { ContentData, TaskShowData } from "../api/types.ts";
-  import MarkdownView from "../components/MarkdownView.svelte";
-  import StatusBadge from "../components/StatusBadge.svelte";
-  import ThemeChip from "../components/ThemeChip.svelte";
-  import ConflictCommands from "../components/ConflictCommands.svelte";
+  // Detail route (/:code/t/:id) — the ticket editor (TCK-0025): a tabbed
+  // source/preview split over the CANONICALIZED draft (the ADR port's
+  // canonicalizeDocument twin — what the preview shows is what a save
+  // lands), explicit Save (PUT desc|spec) with the mutation-summary toast
+  // (incl. the re-anchor counts), a localStorage crash guard, and the
+  // last-write-wins concurrency etiquette (clean pane → silent refetch,
+  // dirty pane → sticky "changed externally" banner, sidebar always live
+  // via optimistic PATCHes with rollback + the board's currency guard).
+  // The relations panel is the shared RelationsPanel (TCK-0028 embeds the
+  // same component); the Questions tab is a count stub for TCK-0027.
   import { untrack } from "svelte";
+  import { contentGet, contentSet, taskShow, taskUpdate } from "../api/tasks.ts";
+  import { themesList, syncAudit } from "../api/registry.ts";
+  import { useQuery, invalidate } from "../state/queries.svelte.ts";
+  import { ConflictError } from "../api/envelope.ts";
+  import type { ContentData, ContentSetData, TaskShowData, ThemeRow } from "../api/types.ts";
+  import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
+  import { router } from "../lib/router.svelte.ts";
+  import { STATUS_ORDER } from "../lib/statusColor.ts";
+  import {
+    EditorPane,
+    applyMetaResponse,
+    claimMetaPatch,
+    formatContentSummary,
+    isCurrentMetaPatch,
+    layerMeta,
+    rollbackMetaPatch,
+    type MetaField,
+    type MetaOverrides,
+    type MetaValue,
+  } from "../lib/editor.svelte.ts";
+  import MarkdownView from "../components/MarkdownView.svelte";
+  import RelationsPanel from "../components/RelationsPanel.svelte";
+  import ConflictCommands from "../components/ConflictCommands.svelte";
 
-  let { code, id }: { code: string; id: string } = $props();
+  let {
+    code,
+    id,
+    feed,
+  }: { code: string; id: string; feed: ProjectFeed } = $props();
 
-  // Query keys capture `id` ONCE (the shell remounts this component per
-  // navigation via `{#key route}` — a same-instance id change is not a
-  // supported transition). `untrack` makes the init-time capture explicit
-  // instead of a state_referenced_locally warning.
+  // Query keys capture the id ONCE (the shell remounts this component per
+  // navigation via `{#key route}`); `untrack` keeps the capture explicit.
   const ticketId = untrack(() => id);
 
   const show = useQuery<TaskShowData>(`/api/tasks/${ticketId}`, () => taskShow(ticketId));
   const desc = useQuery<ContentData>(`/api/tasks/${ticketId}/desc`, () => contentGet(ticketId, "desc"));
   const spec = useQuery<ContentData>(`/api/tasks/${ticketId}/spec`, () => contentGet(ticketId, "spec"));
+  const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
 
   $effect(() => {
-    for (const entry of [show, desc, spec]) entry.mounted = true;
+    for (const entry of [show, desc, spec, themes]) entry.mounted = true;
     return () => {
-      for (const entry of [show, desc, spec]) entry.mounted = false;
+      for (const entry of [show, desc, spec, themes]) entry.mounted = false;
     };
   });
 
-  // The sync probe: 409 ok:true -> ConflictError with the byte-pinned
-  // commands; 200 -> a quiet "clean" line; other errors surface raw.
+  // --- the editor panes ------------------------------------------------------------
+
+  const panes = {
+    desc: new EditorPane(ticketId, "desc"),
+    spec: new EditorPane(ticketId, "spec"),
+  };
+
+  // Server content -> panes: clean pane adopts (silent refetch), dirty
+  // pane never merges (the sticky stale banner is the offer to reload).
+  $effect(() => {
+    const content = desc.data?.content;
+    if (content !== undefined) panes.desc.onServerContent(content);
+  });
+  $effect(() => {
+    const content = spec.data?.content;
+    if (content !== undefined) panes.spec.onServerContent(content);
+  });
+
+  type Tab = "desc" | "spec" | "questions";
+  let tab = $state<Tab>("desc");
+
+  const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
+
+  function switchTab(next: Tab): void {
+    if (next === tab) return;
+    if (
+      tab !== "questions" &&
+      panes[tab].dirty &&
+      !confirm(`the ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
+    ) {
+      return;
+    }
+    tab = next;
+  }
+
+  // --- toasts ------------------------------------------------------------------------
+
+  let toasts = $state<{ id: number; text: string }[]>([]);
+  let toastSeq = 0;
+
+  function toast(text: string): void {
+    const entry = { id: ++toastSeq, text };
+    toasts = [...toasts, entry];
+    setTimeout(() => {
+      toasts = toasts.filter((row) => row.id !== entry.id);
+    }, 6000);
+  }
+
+  // --- the save flow ------------------------------------------------------------------
+
+  let saving = $state(false);
+
+  async function save(pane: EditorPane): Promise<void> {
+    if (saving || !pane.dirty) return;
+    saving = true;
+    try {
+      let data: ContentSetData;
+      try {
+        data = await contentSet(ticketId, pane.tab, pane.draft);
+      } catch (error) {
+        if (error instanceof ConflictError) {
+          // 409 ok:true — the write COMMITTED with drift remaining: the
+          // payload is the content data plus the drift warnings.
+          data = error.data as unknown as ContentSetData;
+          for (const warning of error.data.warnings ?? []) toast(warning);
+        } else {
+          // NEVER lose keystrokes: the draft (and its crash guard) stays.
+          toast(`save failed — draft kept: ${(error as Error).message}`);
+          return;
+        }
+      }
+      pane.markSaved();
+      knownRevs.add(data.new_revision); // suppress our own SSE echo
+      toast(formatContentSummary(data));
+      if (show.data) {
+        const ticket = show.data.ticket;
+        show.data = {
+          ...show.data,
+          ticket: {
+            ...ticket,
+            revision: data.new_revision,
+            ...(pane.tab === "desc"
+              ? { desc_hash: data.new_hash }
+              : { spec_hash: data.new_hash }),
+          },
+        };
+      }
+      invalidate(`/api/tasks/${ticketId}`); // authoritative refresh everywhere
+    } finally {
+      saving = false;
+    }
+  }
+
+  function reloadSources(pane: EditorPane): void {
+    invalidate(`/api/tasks/${ticketId}`);
+    pane.revert(); // base already holds the latest server bytes
+  }
+
+  // --- keyboard: ⌘S / Esc / Tab-in-source ----------------------------------------------
+
+  function onWindowKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (activePane?.dirty && !saving) void save(activePane);
+    }
+  }
+
+  function onBeforeUnload(event: BeforeUnloadEvent): void {
+    if (panes.desc.dirty || panes.spec.dirty) {
+      event.preventDefault();
+      event.returnValue = ""; // the legacy trigger for the native dialog
+    }
+  }
+
+  function onSourceKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLTextAreaElement }): void {
+    const pane = activePane;
+    if (!pane) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.currentTarget.blur();
+      return;
+    }
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      // Plain textarea floor (spec: mono + tab support): insert a literal
+      // tab at the caret; the canonicalizer owns every other byte rule.
+      event.preventDefault();
+      const area = event.currentTarget;
+      const start = area.selectionStart;
+      pane.setDraft(area.value.slice(0, start) + "\t" + area.value.slice(area.selectionEnd));
+      requestAnimationFrame(() => {
+        area.selectionStart = start + 1;
+        area.selectionEnd = start + 1;
+      });
+    }
+  }
+
+  // --- SSE etiquette (last-write-wins v1) ----------------------------------------------
+
+  // Revisions this view WROTE (PUT/PATCH responses + the loaded row): a
+  // task event carrying one is our own echo — the refetch it triggers is
+  // enough, never a "changed externally" banner.
+  const knownRevs = new Set<string>();
+
+  $effect(() => {
+    const revision = show.data?.ticket.revision;
+    if (revision) knownRevs.add(revision);
+  });
+
+  $effect(() => {
+    return feed.subscribe((event: SseEvent) => {
+      const forThisTicket =
+        (event.type === "task" && event.id === ticketId) ||
+        ((event.type === "comment" || event.type === "question") && event.ticket === ticketId);
+      if (!forThisTicket) return;
+      if (event.type === "task" && event.rev !== undefined && knownRevs.has(event.rev)) return;
+      panes.desc.onExternalEvent();
+      panes.spec.onExternalEvent();
+    });
+  });
+
+  // --- route-leave dirty guard ----------------------------------------------------------
+
+  $effect(() => {
+    router.setLeaveGuard(() => {
+      if (!panes.desc.dirty && !panes.spec.dirty) return true;
+      return confirm("this ticket has unsaved edits — leave? (kept as a draft)");
+    });
+    return () => router.setLeaveGuard(null);
+  });
+
+  // --- metadata sidebar: immediate PATCH, optimistic + rollback, guarded -----------------
+
+  let metaOverrides = $state<MetaOverrides>({});
+  let metaSeqs: Record<string, number> = {};
+
+  let ticket = $derived(show.data ? layerMeta(show.data.ticket, metaOverrides) : null);
+
+  async function patchMeta(field: MetaField, value: MetaValue): Promise<void> {
+    if (!ticket) return;
+    if ((ticket[field] as MetaValue) === value) return; // no-op select flip
+    const seq = claimMetaPatch(metaSeqs, field); // this PATCH's guard token
+    metaOverrides = { ...metaOverrides, [field]: value };
+    try {
+      // The raw merge-patch body IS the CLI patch (null clears optionals).
+      const result = await taskUpdate(ticketId, JSON.stringify({ [field]: value }));
+      knownRevs.add(result.ticket.revision);
+      const applied = applyMetaResponse(metaOverrides, metaSeqs, field, seq, result.ticket);
+      if (!applied) return; // superseded: the newer PATCH owns the merge
+      metaOverrides = applied.overrides;
+      if (show.data) show.data = { ...show.data, ticket: applied.ticket };
+    } catch (error) {
+      if (!isCurrentMetaPatch(metaSeqs, field, seq)) return;
+      metaOverrides = rollbackMetaPatch(metaOverrides, field); // snap back
+      if (error instanceof ConflictError) {
+        invalidate(`/api/tasks/${ticketId}`);
+        toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
+      } else {
+        toast((error as Error).message);
+      }
+    }
+  }
+
+  // --- the sync probe (kept from TCK-0023's shell) ----------------------------------------
+
   let syncConflict = $state<{ commands: string[]; reason: string } | null>(null);
   let syncState = $state<"idle" | "checking" | "clean" | "warned" | "error">("idle");
   let syncError = $state<string | null>(null);
@@ -53,7 +283,9 @@
         const first = error.conflicts[0];
         syncConflict = {
           commands: error.commands,
-          reason: first ? `${first.path} — ${first.reason}` : (error.data.warnings ?? []).join("; "),
+          reason: first
+            ? `${first.path} — ${first.reason}`
+            : (error.data.warnings ?? []).join("; "),
         };
       } else {
         syncState = "error";
@@ -61,110 +293,498 @@
       }
     }
   }
+
+  function refreshLinks(): void {
+    invalidate(`/api/tasks/${ticketId}`);
+    invalidate(`/api/badges/${ticketId}`);
+  }
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} onbeforeunload={onBeforeUnload} />
+
 <section class="detail" data-testid="detail">
-  {#if show.error}
+  {#if show.error && !show.data}
     <p class="error" data-testid="detail-error">{(show.error as Error).message}</p>
-  {:else if show.data}
-    {@const ticket = show.data.ticket}
-    <header class="meta">
-      <h1 data-testid="detail-title">{ticket.title}</h1>
-      <p class="facts">
-        <span class="id">{ticket.id}</span>
-        <StatusBadge status={ticket.status} />
-        {#if ticket.theme}
-          <ThemeChip slug={ticket.theme} />
-        {/if}
-        {#if ticket.release !== null}
-          <span>release {ticket.release}</span>
-        {/if}
-        <span>{show.data.open_comments} open comments</span>
-        <span>{show.data.open_questions} open questions</span>
-      </p>
-    </header>
+  {:else if ticket && show.data}
+    <div class="grid">
+      <div class="main">
+        <header class="head">
+          <p class="ident">
+            <span class="id">{ticketId}</span>
+            <select
+              data-testid="header-status"
+              aria-label="status"
+              value={ticket.status}
+              onchange={(event) => void patchMeta("status", event.currentTarget.value)}
+            >
+              {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
+                <option value={ticket.status}>{ticket.status}</option>
+              {/if}
+              {#each STATUS_ORDER as status (status)}
+                <option value={status}>{status}</option>
+              {/each}
+            </select>
+          </p>
+          <h1 data-testid="detail-title">{ticket.title}</h1>
+          <p class="facts">
+            <span>{show.data.open_comments} open comments</span>
+            <span>{show.data.open_questions} open questions</span>
+          </p>
+        </header>
 
-    <div class="sync" data-testid="sync-probe">
-      <button type="button" onclick={() => void checkSync()} disabled={syncState === "checking"}>
-        {syncState === "checking" ? "checking…" : "check sync"}
-      </button>
-      {#if syncState === "clean"}
-        <span class="clean">clean — no conflicts</span>
-      {/if}
-      {#if syncState === "error"}
-        <span class="error">{syncError}</span>
-      {/if}
+        <div class="tabs" data-testid="editor-tabs">
+          <button
+            type="button"
+            data-testid="tab-desc"
+            class:active={tab === "desc"}
+            onclick={() => switchTab("desc")}
+          >
+            Description{#if panes.desc.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if panes.desc.stale}<span class="mark stale" title="changed externally">!</span>{/if}
+          </button>
+          <button
+            type="button"
+            data-testid="tab-spec"
+            class:active={tab === "spec"}
+            onclick={() => switchTab("spec")}
+          >
+            Spec{#if panes.spec.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if panes.spec.stale}<span class="mark stale" title="changed externally">!</span>{/if}
+          </button>
+          <button
+            type="button"
+            data-testid="tab-questions"
+            class:active={tab === "questions"}
+            onclick={() => switchTab("questions")}
+          >
+            Questions ({show.data.open_questions})
+          </button>
+        </div>
+
+        {#if activePane}
+          {#if activePane.stale}
+            <div class="external" data-testid="external-change">
+              <span>ticket changed externally — your draft is untouched; reload to see</span>
+              <button type="button" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
+                reload sources
+              </button>
+            </div>
+          {/if}
+
+          <div class="split" data-testid="editor-split">
+            <textarea
+              class="source"
+              data-testid="editor-source"
+              data-tab={activePane.tab}
+              spellcheck="false"
+              placeholder="markdown source"
+              value={activePane.draft}
+              oninput={(event) => activePane.setDraft(event.currentTarget.value)}
+              onkeydown={onSourceKeydown}
+            ></textarea>
+            <div class="preview" data-testid="editor-preview">
+              <MarkdownView source={activePane.canonical} />
+            </div>
+          </div>
+
+          <footer class="bar">
+            <button
+              type="button"
+              data-testid="editor-revert"
+              disabled={!activePane.dirty}
+              onclick={() => activePane.revert()}
+            >
+              Revert
+            </button>
+            <button
+              type="button"
+              data-testid="editor-save"
+              disabled={!activePane.dirty || saving}
+              onclick={() => void save(activePane)}
+            >
+              {saving ? "saving…" : "Save ⌘S"}
+            </button>
+            <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+            {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
+          </footer>
+          {#if desc.error && activePane.tab === "desc"}
+            <p class="error">{(desc.error as Error).message}</p>
+          {/if}
+          {#if spec.error && activePane.tab === "spec"}
+            <p class="error">{(spec.error as Error).message}</p>
+          {/if}
+        {:else}
+          <section class="stub" data-testid="questions-stub">
+            <p>
+              {show.data.open_questions} open question(s) — the questions view lands with
+              TCK-0027; the count rides the tab.
+            </p>
+          </section>
+        {/if}
+      </div>
+
+      <aside class="side" data-testid="detail-sidebar">
+        <h2>metadata</h2>
+        <label>
+          status
+          <select
+            data-testid="meta-status"
+            value={ticket.status}
+            onchange={(event) => void patchMeta("status", event.currentTarget.value)}
+          >
+            {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
+              <option value={ticket.status}>{ticket.status}</option>
+            {/if}
+            {#each STATUS_ORDER as status (status)}
+              <option value={status}>{status}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          theme
+          <select
+            data-testid="meta-theme"
+            value={ticket.theme ?? ""}
+            onchange={(event) => void patchMeta("theme", event.currentTarget.value || null)}
+          >
+            <option value="">— none —</option>
+            {#if ticket.theme && !themes.data?.some((row) => row.slug === ticket.theme)}
+              <option value={ticket.theme}>{ticket.theme}</option>
+            {/if}
+            {#each themes.data ?? [] as row (row.slug)}
+              <option value={row.slug}>{row.slug}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          release
+          <input
+            data-testid="meta-release"
+            type="number"
+            min="0"
+            placeholder="none"
+            value={ticket.release ?? ""}
+            onchange={(event) =>
+              void patchMeta(
+                "release",
+                event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+              )}
+          />
+        </label>
+        <dl class="dates">
+          <div>
+            <dt>created</dt>
+            <dd title={ticket.created_at}>{ticket.created_at.slice(0, 10)}</dd>
+          </div>
+          <div>
+            <dt>modified</dt>
+            <dd title={ticket.modified_at}>{ticket.modified_at.slice(0, 10)}</dd>
+          </div>
+          <div>
+            <dt>revision</dt>
+            <dd class="mono" data-testid="meta-revision" title={ticket.revision}>
+              {ticket.revision.slice(0, 8)}
+            </dd>
+          </div>
+          <div>
+            <dt>desc hash</dt>
+            <dd class="mono" data-testid="meta-desc-hash" title={ticket.desc_hash}>
+              {ticket.desc_hash.slice(0, 8)}
+            </dd>
+          </div>
+          <div>
+            <dt>spec hash</dt>
+            <dd class="mono" data-testid="meta-spec-hash" title={ticket.spec_hash}>
+              {ticket.spec_hash.slice(0, 8)}
+            </dd>
+          </div>
+        </dl>
+
+        <RelationsPanel id={ticketId} links={show.data.links} onChanged={refreshLinks} />
+
+        <section class="sync" data-testid="sync-probe">
+          <h2>sync</h2>
+          <button type="button" onclick={() => void checkSync()} disabled={syncState === "checking"}>
+            {syncState === "checking" ? "checking…" : "check sync"}
+          </button>
+          {#if syncState === "clean"}
+            <p class="clean">clean — no conflicts</p>
+          {/if}
+          {#if syncState === "error"}
+            <p class="error">{syncError}</p>
+          {/if}
+          {#if syncConflict}
+            <ConflictCommands commands={syncConflict.commands} reason={syncConflict.reason} />
+          {/if}
+        </section>
+      </aside>
     </div>
-    {#if syncConflict}
-      <ConflictCommands commands={syncConflict.commands} reason={syncConflict.reason} />
-    {/if}
-
-    <article>
-      <h2>description</h2>
-      {#if desc.data}
-        <MarkdownView source={desc.data.content} />
-      {:else if desc.error}
-        <p class="error">{(desc.error as Error).message}</p>
-      {/if}
-    </article>
-    <article>
-      <h2>spec</h2>
-      {#if spec.data}
-        <MarkdownView source={spec.data.content} />
-      {:else if spec.error}
-        <p class="error">{(spec.error as Error).message}</p>
-      {/if}
-    </article>
   {:else}
-    <p data-testid="detail-loading">loading {id}…</p>
+    <p data-testid="detail-loading">loading {ticketId}…</p>
   {/if}
+
+  <div class="toasts" aria-live="polite">
+    {#each toasts as entry (entry.id)}
+      <p class="toast" data-testid="editor-toast">{entry.text}</p>
+    {/each}
+  </div>
 </section>
 
 <style>
-  h1 {
-    font-size: var(--tk-font-size-lg);
-    margin: 0;
+  .grid {
+    align-items: start;
+    display: grid;
+    gap: var(--tk-space-5);
+    grid-template-columns: minmax(0, 1fr) 18rem;
   }
-  h2 {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    text-transform: lowercase;
+  @media (max-width: 60rem) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
-  .meta {
+  .head {
     border-bottom: 1px solid var(--tk-border);
-    margin-bottom: var(--tk-space-4);
+    margin-bottom: var(--tk-space-3);
     padding-bottom: var(--tk-space-3);
   }
-  .facts {
+  .ident {
     align-items: center;
     color: var(--tk-text-muted);
     display: flex;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-3);
+    margin: 0 0 var(--tk-space-2);
   }
   .id {
     font-family: var(--tk-font-mono);
   }
-  .sync {
-    align-items: center;
-    display: flex;
-    gap: var(--tk-space-3);
+  h1 {
+    font-size: var(--tk-font-size-lg);
+    margin: 0 0 var(--tk-space-2);
   }
-  .sync button {
+  .facts {
+    color: var(--tk-text-muted);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
+    margin: 0;
+  }
+  select,
+  .side input {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .tabs {
+    display: flex;
+    gap: var(--tk-space-2);
+    margin-bottom: var(--tk-space-3);
+  }
+  .tabs button {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .tabs button:hover {
+    color: var(--tk-text);
+  }
+  .tabs button.active {
+    border-bottom-color: var(--tk-accent);
+    color: var(--tk-text);
+  }
+  .mark.stale {
+    color: var(--tk-danger);
+    margin-left: var(--tk-space-1);
+  }
+  .mark.dirty {
+    color: var(--tk-status-doing);
+    margin-left: var(--tk-space-1);
+  }
+  .external {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-danger) 8%, transparent);
+    border: 1px solid var(--tk-danger);
+    border-radius: var(--tk-radius);
+    color: var(--tk-danger);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
+    justify-content: space-between;
+    margin-bottom: var(--tk-space-3);
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .external button {
+    background: none;
+    border: 1px solid var(--tk-danger);
+    border-radius: var(--tk-radius);
+    color: var(--tk-danger);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .split {
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    overflow: hidden;
+  }
+  @media (max-width: 45rem) {
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .source {
+    background: var(--tk-bg);
+    border: none;
+    border-right: 1px solid var(--tk-border);
+    color: var(--tk-text);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    line-height: 1.5;
+    min-height: 26rem;
+    padding: var(--tk-space-3);
+    resize: vertical;
+    white-space: pre;
+  }
+  .preview {
+    background: var(--tk-surface);
+    overflow-y: auto;
+    padding: var(--tk-space-3);
+    max-height: 40rem;
+  }
+  .bar {
+    align-items: center;
+    color: var(--tk-text-muted);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
+    margin-top: var(--tk-space-2);
+  }
+  .bar button {
     background: none;
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     cursor: pointer;
     font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-3);
+  }
+  .bar button[data-testid="editor-save"]:not(:disabled) {
+    border-color: var(--tk-accent);
+  }
+  .bar button:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .unsaved {
+    color: var(--tk-status-doing);
+  }
+  .stub {
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin-top: var(--tk-space-3);
+    padding: var(--tk-space-4);
+  }
+  .side {
+    border-left: 1px solid var(--tk-border);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-3);
+    padding-left: var(--tk-space-4);
+  }
+  @media (max-width: 60rem) {
+    .side {
+      border-left: none;
+      padding-left: 0;
+    }
+  }
+  .side h2 {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    text-transform: lowercase;
+  }
+  .side label {
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-direction: column;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+  }
+  .dates {
+    display: flex;
+    flex-direction: column;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+    margin: 0;
+  }
+  .dates div {
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: space-between;
+  }
+  .dates dt {
+    color: var(--tk-text-muted);
+  }
+  .dates dd {
+    margin: 0;
+  }
+  .mono {
+    font-family: var(--tk-font-mono);
+  }
+  .sync {
+    border-top: 1px dashed var(--tk-border);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    padding-top: var(--tk-space-3);
+  }
+  .sync button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
     padding: 2px var(--tk-space-2);
+    width: max-content;
   }
   .clean {
     color: var(--tk-status-done);
     font-size: var(--tk-font-size-sm);
+    margin: 0;
   }
-  article {
-    margin-bottom: var(--tk-space-5);
-    max-width: 60rem;
+  .toasts {
+    bottom: var(--tk-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    position: fixed;
+    right: var(--tk-space-4);
+    z-index: 200;
+  }
+  .toast {
+    background: var(--tk-text);
+    border-radius: var(--tk-radius);
+    color: var(--tk-bg);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    max-width: 34rem;
+    overflow-wrap: anywhere;
+    padding: var(--tk-space-2) var(--tk-space-3);
   }
   .error {
     color: var(--tk-danger);

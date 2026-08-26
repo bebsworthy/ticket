@@ -933,6 +933,137 @@ fn api_child_mutations_stay_single_events() {
     );
 }
 
+/// TCK-0025's Run 2 finding (the first-flip swallow): an insert batch
+/// from empty announces every `created`, and the FIRST mutation after
+/// the batch announces exactly one event. The old reconcile scanned the
+/// child fingerprints with the OLD rowid watermark in the same pass
+/// whose insert sweep advanced it, so a ticket with no baseline print
+/// (booted from empty) had its first post-batch scan record the
+/// baseline and DROP the delta — `question add` ×2 then `answer q1`
+/// produced zero frames while every later flip announced.
+#[test]
+fn first_question_flip_after_insert_batch_is_announced() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "first flip"], None);
+    cli(
+        &server,
+        &["task", "TCK-0001", "desc", "set"],
+        Some("hello line\n"),
+    );
+
+    // Connect BEFORE any question exists: the hub's boot snapshot has
+    // no question baseline for the ticket.
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    // The insert batch from empty: two CLI `question add`s.
+    for prompt in ["ship it?", "really?"] {
+        cli(
+            &server,
+            &["task", "TCK-0001", "question", "add"],
+            Some(&format!(
+                r#"{{"question":"{prompt}","suggestions":[{{"text":"yes"}}]}}"#
+            )),
+        );
+    }
+    for id in ["q-000001", "q-000002"] {
+        let frame = client
+            .next_named("question", Duration::from_secs(2))
+            .unwrap_or_else(|| panic!("no created frame for {id}"));
+        let data = frame.data_json();
+        assert_eq!(data["kind"], "created", "{data}");
+        assert_eq!(data["id"], id, "{data}");
+    }
+
+    // THE probe: answer the first question → exactly ONE event (the
+    // old code delivered ZERO here), kind `answered`, the ticket named,
+    // no row id.
+    let started = Instant::now();
+    cli(
+        &server,
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "answer",
+            "q-000001",
+            "--text",
+            "yes, after review",
+        ],
+        None,
+    );
+    expect_child_event(&mut client, "question", "answered", "TCK-0001", started);
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "exactly one event for the first flip after the batch"
+    );
+
+    // Every later flip keeps announcing (the probe's tail).
+    let started = Instant::now();
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        None,
+    );
+    expect_child_event(&mut client, "question", "resolved", "TCK-0001", started);
+}
+
+/// The comments twin of the first-flip probe: `comment add` ×2 from
+/// empty, then `close` on the first → exactly one `closed` event (the
+/// swallow applied to the comment fingerprints the same way).
+#[test]
+fn first_comment_flip_after_insert_batch_is_announced() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "comment flip"], None);
+    cli(
+        &server,
+        &["task", "TCK-0001", "desc", "set"],
+        Some("hello line\n"),
+    );
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    for text in ["first note", "second note"] {
+        cli(
+            &server,
+            &[
+                "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1",
+                "--to", "L1-C5",
+            ],
+            Some(text),
+        );
+    }
+    for id in ["c-000001", "c-000002"] {
+        let frame = client
+            .next_named("comment", Duration::from_secs(2))
+            .unwrap_or_else(|| panic!("no created frame for {id}"));
+        let data = frame.data_json();
+        assert_eq!(data["kind"], "created", "{data}");
+        assert_eq!(data["id"], id, "{data}");
+    }
+
+    let started = Instant::now();
+    cli(
+        &server,
+        &["task", "TCK-0001", "comment", "close", "c-000001"],
+        None,
+    );
+    expect_child_event(&mut client, "comment", "closed", "TCK-0001", started);
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "exactly one event for the first comment flip after the batch"
+    );
+
+    let started = Instant::now();
+    cli(
+        &server,
+        &["task", "TCK-0001", "comment", "reopen", "c-000001"],
+        None,
+    );
+    expect_child_event(&mut client, "comment", "reopened", "TCK-0001", started);
+}
+
 /// A `Last-Event-ID` AHEAD of the newest seq (Run 2 finding 3) must not
 /// silence the connection forever: the id clamps to newest, the server
 /// says so with an honest gap frame, and live events flow afterwards.
