@@ -1,0 +1,657 @@
+// The Q&A surfaces (TCK-0027): the pure helpers (grouping/order, the
+// approve guard matrix, overwrite-confirm, badge count, excerpt/age,
+// deep-link params) plus the Detail Questions tab flows over jsdom —
+// approve/refetch, the guard error surfaced verbatim, multi-approve,
+// answer overwrite confirm, the guarded force-resolve, answered collapse,
+// resolved chips, and the focus-pulse deep link. The browser half (THE
+// LOOP with a real CLI) lives in e2e/questions.spec.ts.
+
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Detail from "../src/routes/Detail.svelte";
+import Questions from "../src/routes/Questions.svelte";
+import { ProjectFeed } from "../src/events/feed.svelte.ts";
+import { resetQueries } from "../src/state/queries.svelte.ts";
+import type { QuestionView, Ticket } from "../src/api/types.ts";
+import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import {
+  ageOf,
+  detailFocusLink,
+  groupQuestions,
+  inboxExcerpt,
+  isApprovable,
+  openQuestionCount,
+  parseQuestionsParams,
+  shouldConfirmAnswerOverwrite,
+} from "../src/lib/questions.ts";
+
+// --- pure helpers -----------------------------------------------------------------
+
+function view(partial: Partial<QuestionView>): QuestionView {
+  return {
+    id: "q-000001",
+    date: "2026-08-24T18:00:00Z",
+    status: "open",
+    question: "q?",
+    suggestions: [],
+    answer: null,
+    ...partial,
+  };
+}
+
+describe("groupQuestions", () => {
+  it("splits by status and orders each group oldest-first", () => {
+    const groups = groupQuestions([
+      view({ id: "q-000003", status: "resolved" }),
+      view({ id: "q-000002", status: "answered" }),
+      view({ id: "q-000005", status: "open" }),
+      view({ id: "q-000001", status: "open" }),
+      view({ id: "q-000004", status: "answered" }),
+    ]);
+    expect(groups.open.map((row) => row.id)).toEqual(["q-000001", "q-000005"]);
+    expect(groups.answered.map((row) => row.id)).toEqual(["q-000002", "q-000004"]);
+    expect(groups.resolved.map((row) => row.id)).toEqual(["q-000003"]);
+  });
+
+  it("dedupes a qid across groups, keeping the freshest by transition (the stale-open duplicate)", () => {
+    // The three-query merge frame: the open payload is stale (still
+    // holds q-000001) while the answered payload already refetched it —
+    // one card, the fresh ANSWERED row (the verifier's strict-mode
+    // duplicate: stale OPEN + fresh ANSWERED rendered simultaneously).
+    const staleOpen = view({ id: "q-000001", status: "open", question: "stale" });
+    const freshAnswered = view({
+      id: "q-000001",
+      status: "answered",
+      question: "fresh",
+      answer: { date: "2026-08-24T18:00:00Z", text: "yes" },
+    });
+    const groups = groupQuestions([staleOpen, freshAnswered]);
+    expect(groups.open).toHaveLength(0);
+    expect(groups.answered).toHaveLength(1);
+    expect(groups.answered[0]?.question).toBe("fresh");
+
+    // Order-independent, and resolved outranks answered the same way.
+    const flipped = groupQuestions([
+      freshAnswered,
+      view({ id: "q-000001", status: "resolved" }),
+    ]);
+    expect(flipped.answered).toHaveLength(0);
+    expect(flipped.resolved.map((row) => row.id)).toEqual(["q-000001"]);
+    // A duplicate never leaks into the other groups' counts.
+    expect([...flipped.open, ...flipped.answered, ...flipped.resolved]).toHaveLength(1);
+  });
+});
+
+describe("isApprovable (the guard matrix mirrored client-side)", () => {
+  const suggestions = [{ text: "A", approved: false }, { text: "B", approved: true }];
+
+  it("allows unapproved rows on open and answered questions", () => {
+    expect(isApprovable(view({ status: "open", suggestions }), 0)).toBe(true);
+    expect(isApprovable(view({ status: "answered", suggestions }), 0)).toBe(true);
+  });
+
+  it("refuses resolved questions (terminal) and already-approved rows", () => {
+    expect(isApprovable(view({ status: "resolved", suggestions }), 0)).toBe(false);
+    expect(isApprovable(view({ status: "answered", suggestions }), 1)).toBe(false);
+    expect(isApprovable(view({ status: "open", suggestions: [] }), 3)).toBe(false);
+  });
+});
+
+describe("shouldConfirmAnswerOverwrite", () => {
+  it("confirms only when an answer exists AND the draft changes it", () => {
+    expect(shouldConfirmAnswerOverwrite(null, "new")).toBe(false);
+    expect(shouldConfirmAnswerOverwrite("old", "old")).toBe(false); // identical: no-op
+    expect(shouldConfirmAnswerOverwrite("old", "new")).toBe(true);
+  });
+});
+
+describe("badge + inbox row math", () => {
+  it("openQuestionCount counts only open rows", () => {
+    const rows = [
+      { ...view({ id: "q-1", status: "open" }), ticket: "TCK-0001", ticket_title: "a", ticket_deleted: false },
+      { ...view({ id: "q-2", status: "answered" }), ticket: "TCK-0001", ticket_title: "a", ticket_deleted: false },
+      { ...view({ id: "q-3", status: "open" }), ticket: "TCK-0002", ticket_title: "b", ticket_deleted: false },
+    ];
+    expect(openQuestionCount(rows)).toBe(2);
+    expect(openQuestionCount([])).toBe(0);
+  });
+
+  it("excerpt flattens the first line and cuts with an ellipsis", () => {
+    expect(inboxExcerpt("one line\nsecond line")).toBe("one line");
+    expect(inboxExcerpt("  spaced   out  ")).toBe("spaced out");
+    expect(inboxExcerpt("x".repeat(100), 10)).toBe("xxxxxxxxxx…");
+  });
+
+  it("ageOf walks just-now → m → h → d → date", () => {
+    const now = Date.parse("2026-08-24T18:00:00Z");
+    expect(ageOf("2026-08-24T17:59:30Z", now)).toBe("just now");
+    expect(ageOf("2026-08-24T17:45:00Z", now)).toBe("15m");
+    expect(ageOf("2026-08-24T15:00:00Z", now)).toBe("3h");
+    expect(ageOf("2026-08-22T18:00:00Z", now)).toBe("2d");
+    expect(ageOf("2026-08-01T18:00:00Z", now)).toBe("2026-08-01");
+    expect(ageOf("not-a-date", now)).toBe("not-a-date");
+  });
+});
+
+describe("deep-link params", () => {
+  it("parses tab + focus and ignores unknown tabs", () => {
+    expect(parseQuestionsParams("?tab=questions&focus=q-000045")).toEqual({
+      tab: "questions",
+      focus: "q-000045",
+    });
+    expect(parseQuestionsParams("?tab=desc")).toEqual({ tab: null, focus: null });
+    expect(parseQuestionsParams("")).toEqual({ tab: null, focus: null });
+  });
+
+  it("detailFocusLink targets the tab with the pulse anchor", () => {
+    expect(detailFocusLink("TCK", "TCK-0042", "q-000045")).toBe(
+      "/TCK/t/TCK-0042?tab=questions&focus=q-000045",
+    );
+  });
+});
+
+// --- the Detail Questions tab over jsdom -------------------------------------------
+
+const ID = "QA-0001";
+
+function baseTicket(): Ticket {
+  return {
+    id: ID,
+    num: 1,
+    title: "Q&A host",
+    status: "todo",
+    theme: null,
+    release: null,
+    created_at: "2026-08-24T18:00:00Z",
+    modified_at: "2026-08-24T18:00:00Z",
+    closed_at: null,
+    desc_hash: "aaaa1111aaaa1111",
+    spec_hash: "bbbb2222bbbb2222",
+    revision: "77bd0231e0f5aa42",
+    description: "",
+    spec: "",
+    deleted_at: null,
+  };
+}
+
+// The server-side question world (mutated by the test's POST handling).
+const SUGGESTIONS = [
+  { text: "Every write", approved: false },
+  { text: "Debounced 500ms", approved: false },
+];
+let world: Record<"open" | "answered" | "resolved", QuestionView[]>;
+const posts: Array<{ path: string; body: string }> = [];
+let approveShouldFailWith: string | null = null;
+
+function resetWorld(): void {
+  world = {
+    open: [
+      {
+        id: "q-000001",
+        date: "2026-08-24T12:00:00Z",
+        status: "open",
+        question: "Should the mirror regenerate on every write?",
+        suggestions: SUGGESTIONS.map((s) => ({ ...s })),
+        answer: null,
+      },
+    ],
+    answered: [
+      {
+        id: "q-000002",
+        date: "2026-08-23T09:00:00Z",
+        status: "answered",
+        question: "Settled earlier?",
+        suggestions: [{ text: "yes", approved: true }],
+        answer: { date: "2026-08-24T14:10:00Z", text: "went with yes" },
+      },
+    ],
+    resolved: [
+      { id: "q-000003", date: "2026-08-22T09:00:00Z", status: "resolved", question: "done?", suggestions: [], answer: null },
+    ],
+  };
+}
+
+function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://spa.local");
+  const path = url.pathname;
+  const method = init?.method ?? "GET";
+  if (path === `/api/tasks/${ID}` && method === "GET") {
+    return Promise.resolve(
+      ok({
+        ticket: baseTicket(),
+        links: { blocks: [], blocked_by: [], related: [] },
+        open_comments: 0,
+        open_questions: world.open.length,
+        open_question_ids: world.open.map((row) => row.id),
+        open_comment_ids: [],
+        comments: [],
+        deleted: false,
+      }),
+    );
+  }
+  if (path === `/api/tasks/${ID}/desc`) {
+    return Promise.resolve(ok({ target: "desc", hash: "d1", content: "# d\n" }));
+  }
+  if (path === `/api/tasks/${ID}/spec`) {
+    return Promise.resolve(ok({ target: "spec", hash: "s1", content: "# s\n" }));
+  }
+  if (path === "/api/themes") return Promise.resolve(ok([]));
+  if (path === `/api/tasks/${ID}/questions` && method === "GET") {
+    const status = (url.searchParams.get("status") ?? "open") as keyof typeof world;
+    const rows = world[status] ?? [];
+    return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
+  }
+  if (method === "POST") {
+    posts.push({ path, body: String(init?.body) });
+    const approve = path.match(/\/questions\/(q-\d+)\/approve$/);
+    if (approve) {
+      const qid = approve[1] as string;
+      if (approveShouldFailWith) {
+        return Promise.resolve(
+          jsonResponse(
+            { ok: false, error: { code: "invalid", message: approveShouldFailWith, details: null } },
+            422,
+          ),
+        );
+      }
+      const suggestion = (JSON.parse(String(init?.body)) as { suggestion: number }).suggestion;
+      const target =
+        world.open.find((row) => row.id === qid) ?? world.answered.find((row) => row.id === qid);
+      if (!target) throw new Error(`unknown qid ${qid}`);
+      target.suggestions[suggestion - 1]!.approved = true;
+      target.status = "answered";
+      world.open = world.open.filter((row) => row.id !== qid);
+      if (!world.answered.some((row) => row.id === target.id)) world.answered.push(target);
+      world.answered.sort((a, b) => (a.id < b.id ? -1 : 1));
+      return Promise.resolve(ok(target));
+    }
+    const answer = path.match(/\/questions\/(q-\d+)\/answer$/);
+    if (answer) {
+      const target = world.open.find((row) => row.id === answer[1]);
+      if (!target) throw new Error("unknown qid");
+      const text = (JSON.parse(String(init?.body)) as { text: string }).text;
+      target.answer = { date: "2026-08-24T16:00:00Z", text };
+      target.status = "answered";
+      world.open = world.open.filter((row) => row !== target);
+      world.answered.push(target);
+      world.answered.sort((a, b) => (a.id < b.id ? -1 : 1));
+      return Promise.resolve(ok(target));
+    }
+    const resolve = path.match(/\/questions\/(q-\d+)\/resolve$/);
+    if (resolve) {
+      const target = world.answered.find((row) => row.id === resolve[1]);
+      if (!target) throw new Error("unknown qid");
+      target.status = "resolved";
+      world.answered = world.answered.filter((row) => row !== target);
+      world.resolved.push(target);
+      return Promise.resolve(ok(target));
+    }
+  }
+  return Promise.resolve(ok({ unexpected: path, method }));
+}
+
+async function waitFor(predicate: () => void): Promise<void> {
+  await vi.waitFor(
+    () => {
+      flushSync();
+      predicate();
+    },
+    { timeout: 2000 },
+  );
+}
+
+let teardown = (): void => {};
+// window.confirm stand-in: count the asks, answer from `next`.
+const confirmState = { count: 0, next: true };
+const confirmImpl = (): boolean => {
+  confirmState.count += 1;
+  return confirmState.next;
+};
+
+function mountDetail(search = ""): HTMLElement {
+  history.pushState(null, "", `/QA/t/${ID}${search}`);
+  const harness = mountInto(Detail, { code: "QA", id: ID, feed: new ProjectFeed() });
+  teardown = harness.destroy;
+  return harness.target;
+}
+
+beforeEach(() => {
+  resetQueries();
+  navigate("/QA/t/QA-0001");
+  localStorage.clear();
+  resetWorld();
+  posts.length = 0;
+  approveShouldFailWith = null;
+  confirmState.count = 0;
+  confirmState.next = true;
+  vi.stubGlobal("fetch", vi.fn(apiFetch));
+  vi.stubGlobal("confirm", confirmImpl);
+});
+
+afterEach(() => {
+  teardown();
+  teardown = (): void => {};
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("the Detail Questions tab", () => {
+  it("groups by status: open expanded, answered collapsed, resolved chips", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-card"]')) throw new Error("not loaded");
+    });
+    const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
+    expect(open?.getAttribute("data-status")).toBe("open");
+    expect(open?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded
+    expect(open?.querySelectorAll('[data-testid="question-approve"]')).toHaveLength(2);
+
+    const answered = target.querySelector(
+      '[data-testid="question-card"][data-qid="q-000002"]',
+    ) as HTMLElement;
+    expect(answered?.getAttribute("data-status")).toBe("answered");
+    expect(answered?.querySelector('[data-testid="question-text"]')).toBeNull(); // collapsed
+    (answered?.querySelector('[data-testid="question-expand"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (!answered.querySelector('[data-testid="question-text"]')) throw new Error("not expanded");
+    });
+    // The answered block: ✓ suggestion, answer blockquote, guarded resolve.
+    expect(answered.querySelector('[data-testid="suggestion-approved"]')).toBeTruthy();
+    expect(answered.querySelector('[data-testid="question-answer"]')?.textContent).toContain(
+      "went with yes",
+    );
+    expect(answered.querySelector('[data-testid="question-resolve"]')).toBeTruthy();
+    expect(answered.textContent).toContain("agent action — force close");
+
+    const chips = target.querySelectorAll('[data-testid="resolved-chip"]');
+    expect([...chips].map((chip) => chip.textContent)).toEqual(["q-000003"]);
+  });
+
+  it("approve POSTs the 1-based suggestion and refetches into answered", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+    });
+    (target.querySelector('[data-testid="question-approve"][data-suggestion="2"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (posts.filter((post) => post.path.endsWith("/approve")).length !== 1) throw new Error("no POST");
+    });
+    expect(posts.find((post) => post.path.endsWith("/approve"))?.body).toBe(
+      JSON.stringify({ suggestion: 2 }),
+    );
+    // The refetch lands the question in the ANSWERED group — and the card
+    // STAYS expanded across the regroup so the ✓ state is visible (the
+    // ticket's acceptance: "approve buttons show ✓ state").
+    await waitFor(() => {
+      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
+      if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
+    });
+    const card = target.querySelector(
+      '[data-testid="question-card"][data-qid="q-000001"]',
+    ) as HTMLElement;
+    expect(card.querySelector('[data-testid="question-text"]')).toBeTruthy();
+    expect(card.querySelector('[data-testid="suggestion-approved"]')).toBeTruthy();
+  });
+
+  it("surfaces the re-approve guard error VERBATIM (the house envelope message)", async () => {
+    approveShouldFailWith =
+      "suggestion 1 of question q-000001 is already approved (multi-select is legal — pick another, 1..=2)";
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+    });
+    (target.querySelector('[data-testid="question-approve"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      const error = target.querySelector('[data-testid="question-error"]');
+      if (!error?.textContent?.includes("already approved")) throw new Error("no error");
+    });
+    expect(target.querySelector('[data-testid="question-error"]')?.textContent).toContain(
+      "multi-select is legal",
+    );
+  });
+
+  it("multi-approve: a second, DIFFERENT suggestion stays legal", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+    });
+    // First approve moves it to answered; the card stays expanded (the
+    // local-mutation rule), so the second, DIFFERENT row is right there.
+    (target.querySelector('[data-testid="question-approve"][data-suggestion="1"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
+      if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
+    });
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-approve"][data-qid="q-000001"][data-suggestion="2"]')) {
+        throw new Error("second approve missing");
+      }
+    });
+    (target.querySelector('[data-testid="question-approve"][data-qid="q-000001"][data-suggestion="2"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
+      const marks = card?.querySelectorAll('[data-testid="suggestion-approved"]');
+      if (marks?.length !== 2) throw new Error("both not approved");
+    });
+    expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(2);
+  });
+
+  it("answer composer is prefilled and overwrites only behind the confirm", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]')) {
+        throw new Error("not loaded");
+      }
+    });
+    (target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    const area = (): HTMLTextAreaElement =>
+      target.querySelector('[data-testid="question-answer-text"][data-qid="q-000002"]')!;
+    await waitFor(() => {
+      if (area()?.value !== "went with yes") throw new Error("not prefilled");
+    });
+
+    // Decline the confirm: no POST, the answer stands.
+    confirmState.next = false;
+    area().value = "changed my mind";
+    area().dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    (target.querySelector('[data-testid="question-answer-save"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (confirmState.count !== 1) throw new Error("no confirm");
+    });
+    expect(posts.filter((post) => post.path.endsWith("/answer"))).toHaveLength(0);
+
+    // Accept: the overwrite lands.
+    confirmState.next = true;
+    (target.querySelector('[data-testid="question-answer-save"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (posts.filter((post) => post.path.endsWith("/answer")).length !== 1) throw new Error("no POST");
+    });
+    expect(posts.find((post) => post.path.endsWith("/answer"))?.body).toBe(
+      JSON.stringify({ text: "changed my mind" }),
+    );
+  });
+
+  it("a fresh open answer needs no confirm; empty text never POSTs", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-answer-text"][data-qid="q-000001"]')) {
+        throw new Error("not loaded");
+      }
+    });
+    const save = target.querySelector('[data-testid="question-answer-save"][data-qid="q-000001"]') as HTMLButtonElement;
+    save.click();
+    await waitFor(() => {
+      const error = target.querySelector('[data-testid="question-error"][data-qid="q-000001"]');
+      if (!error?.textContent?.includes("empty answer text")) throw new Error("no empty guard");
+    });
+    expect(posts.filter((post) => post.path.endsWith("/answer"))).toHaveLength(0);
+
+    const area = target.querySelector('[data-testid="question-answer-text"][data-qid="q-000001"]') as HTMLTextAreaElement;
+    area.value = "free answer";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    save.click();
+    await waitFor(() => {
+      if (posts.filter((post) => post.path.endsWith("/answer")).length !== 1) throw new Error("no POST");
+    });
+    expect(confirmState.count).toBe(0); // no existing answer → no confirm
+  });
+
+  it("resolve is confirm-guarded and collapses the card to a chip", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]')) {
+        throw new Error("not loaded");
+      }
+    });
+    // The answered card is collapsed — expand to reach the guarded action.
+    (target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-resolve"][data-qid="q-000002"]')) {
+        throw new Error("not expanded");
+      }
+    });
+    // Declining keeps the question answered.
+    confirmState.next = false;
+    (target.querySelector('[data-testid="question-resolve"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    expect(confirmState.count).toBe(1);
+    expect(posts.filter((post) => post.path.endsWith("/resolve"))).toHaveLength(0);
+
+    confirmState.next = true;
+    (target.querySelector('[data-testid="question-resolve"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (posts.filter((post) => post.path.endsWith("/resolve")).length !== 1) throw new Error("no POST");
+    });
+    await waitFor(() => {
+      if (target.querySelector('[data-testid="question-card"][data-qid="q-000002"]')) {
+        throw new Error("card still present");
+      }
+    });
+    const chips = target.querySelectorAll('[data-testid="resolved-chip"]');
+    expect([...chips].map((chip) => chip.textContent)).toContain("q-000002");
+  });
+
+  it("the focus deep link opens the tab, expands + pulses the question", async () => {
+    const target = mountDetail("?tab=questions&focus=q-000002");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="questions-tab"]')) throw new Error("tab not open");
+    });
+    // The editor did NOT mount (the deep link switched the tab).
+    expect(target.querySelector('[data-testid="editor-source"]')).toBeNull();
+    const card = target.querySelector('[data-testid="question-card"][data-qid="q-000002"]');
+    expect(card?.getAttribute("data-focused")).toBe("true");
+    expect(card?.className).toContain("focus-pulse");
+    expect(card?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded by focus
+  });
+});
+
+// --- the inbox route over jsdom -----------------------------------------------------
+
+describe("the inbox route", () => {
+  it("aggregates the mocked API: order, join fields, ages, statuses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ok({
+          rows: [
+            {
+              ...view({ id: "q-000002", status: "answered", question: "second one" }),
+              ticket: "TCK-0002",
+              ticket_title: "Beta",
+              ticket_deleted: false,
+            },
+            {
+              ...view({ id: "q-000001", status: "open", question: "first one" }),
+              ticket: "TCK-0001",
+              ticket_title: "Alpha",
+              ticket_deleted: false,
+            },
+          ],
+          total: 2,
+          shown: 2,
+        }),
+      ),
+    );
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) {
+        throw new Error("rows not rendered");
+      }
+    });
+    const rows = harness.target.querySelectorAll('[data-testid="inbox-row"]');
+    expect(rows[0]?.getAttribute("data-qid")).toBe("q-000002");
+    expect(rows[0]?.textContent).toContain("Beta");
+    expect(rows[0]?.getAttribute("data-status")).toBe("answered");
+    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
+    expect(rows[1]?.querySelector('[data-testid="inbox-excerpt"]')?.textContent).toBe("first one");
+    expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+  });
+
+  it("empty project renders the loop-teaching empty state verbatim", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ok({ rows: [], total: 0, shown: 0 })),
+    );
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-empty"]')) throw new Error("no empty");
+    });
+    // textContent whitespace follows the template's line wrapping —
+    // normalize before comparing against the spec's copy.
+    const text = (harness.target.querySelector('[data-testid="inbox-empty"]')?.textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    expect(text).toContain(
+      "No open questions. When your coding agent needs a decision, it runs",
+    );
+    expect(text).toContain("ticket task <ID> question add");
+    expect(text).toContain(
+      "questions land here, you approve a suggestion or write an answer, and the agent picks it up with",
+    );
+    expect(text).toContain("ticket task <ID> question list --status answered");
+    expect(harness.target.querySelector('[data-testid="inbox-list"]')).toBeNull();
+  });
+
+  it("marks soft-deleted tickets' rows with the deleted chip — live rows carry none", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ok({
+          rows: [
+            {
+              ...view({ id: "q-000001", status: "open", question: "live one" }),
+              ticket: "TCK-0001",
+              ticket_title: "Live host",
+              ticket_deleted: false,
+            },
+            {
+              ...view({ id: "q-000002", status: "answered", question: "on a deleted host" }),
+              ticket: "TCK-0002",
+              ticket_title: "Gone host",
+              ticket_deleted: true,
+            },
+          ],
+          total: 2,
+          shown: 2,
+        }),
+      ),
+    );
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) {
+        throw new Error("rows not rendered");
+      }
+    });
+    const chips = harness.target.querySelectorAll('[data-testid="inbox-deleted-chip"]');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]?.textContent).toBe("deleted");
+    expect(chips[0]?.closest('[data-testid="inbox-row"]')?.getAttribute("data-qid")).toBe(
+      "q-000002",
+    );
+  });
+});

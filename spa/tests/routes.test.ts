@@ -9,9 +9,8 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
 import { router } from "../src/lib/router.svelte.ts";
-import { setActiveProject } from "../src/api/project.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { jsonResponse, mountInto, ok, sseStream } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
 
 // --- the mocked world -------------------------------------------------------------
 
@@ -125,6 +124,34 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     const group = url.searchParams.getAll("status")[0];
     return respond(group === "closed" ? CLOSED : TASKS);
   }
+  if (path === "/api/questions") {
+    // The inbox (open+answered in one call) and the nav badge (open only).
+    const statuses = url.searchParams.getAll("status");
+    const open = {
+      id: "q-000001",
+      date: "2026-08-24T18:00:00Z",
+      status: "open",
+      question: "Which DB driver should the mirror use?",
+      suggestions: [{ text: "rusqlite", approved: false }],
+      answer: null,
+      ticket: "TCK-0001",
+      ticket_title: "Foundation",
+      ticket_deleted: false,
+    };
+    const answered = {
+      id: "q-000002",
+      date: "2026-08-23T18:00:00Z",
+      status: "answered",
+      question: "Settled already?",
+      suggestions: [],
+      answer: { date: "2026-08-24T10:00:00Z", text: "yes" },
+      ticket: "TCK-0003",
+      ticket_title: "Serve loop",
+      ticket_deleted: false,
+    };
+    const rows = statuses.includes("answered") ? [open, answered] : [open];
+    return respond({ rows, total: rows.length, shown: rows.length });
+  }
   if (path === "/api/tasks/TCK-0001") {
     return respond({
       ticket: TASKS.rows[0],
@@ -212,7 +239,7 @@ async function waitForCount(selector: string, inner: string, count: number): Pro
 
 beforeEach(() => {
   resetQueries();
-  setActiveProject(null);
+  navigate("/");
   healthFails = false;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
@@ -336,14 +363,95 @@ describe("App route smoke (jsdom)", () => {
     );
   });
 
-  it("the questions inbox shell lists open tickets and links to detail", async () => {
+  it("the questions inbox aggregates open+answered rows with focus deep links", async () => {
     await goto("/TCK/q");
     const target = mountApp();
     const list = await waitForNode('[data-testid="inbox-list"]');
-    const items = list.querySelectorAll("li");
-    expect(items.length).toBe(4);
-    const link = items[0]?.querySelector("a");
-    expect(link?.getAttribute("href")).toBe("/TCK/t/TCK-0001");
+    const rows = list.querySelectorAll('[data-testid="inbox-row"]');
+    expect(rows.length).toBe(2);
+    // Oldest first (id order), each row carrying its ticket join + excerpt.
+    expect(rows[0]?.getAttribute("data-qid")).toBe("q-000001");
+    expect(rows[0]?.getAttribute("data-status")).toBe("open");
+    expect(rows[0]?.textContent).toContain("TCK-0001");
+    expect(rows[0]?.textContent).toContain("Foundation");
+    expect(rows[0]?.textContent).toContain("Which DB driver");
+    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]');
+    expect(link?.getAttribute("href")).toBe("/TCK/t/TCK-0001?tab=questions&focus=q-000001");
+    expect(rows[1]?.getAttribute("data-status")).toBe("answered");
+    // The nav badge rides the same route's open-status count.
+    const badge = target.querySelector('[data-testid="nav-questions-badge"]');
+    expect(badge?.textContent).toContain("Q 1");
+  });
+
+  it("a COLD load of a non-primary project fires only that project's requests (the project-context race)", async () => {
+    // Two mocked projects answering DIFFERENT rows per X-Ticket-Project.
+    // The header must be derived from the route at REQUEST time (the
+    // route is module-initial state) — the setup-time fetches used to
+    // fire before any $effect could publish the project, so /ALP/q
+    // rendered the PRIMARY's rows with foreign links (Run 2 F2).
+    const calls: Array<{ path: string; project: string | null }> = [];
+    const twoProjectFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input), "http://spa.local");
+      const project =
+        ((init?.headers as Record<string, string> | undefined)?.["X-Ticket-Project"]) ?? null;
+      calls.push({ path: url.pathname + url.search, project });
+      if (url.pathname === "/api/events") return Promise.resolve(sseStream());
+      if (url.pathname === "/api/questions") {
+        const base = {
+          date: "2026-08-24T18:00:00Z",
+          status: "open",
+          question: "Which project is this?",
+          suggestions: [],
+          answer: null,
+          ticket_deleted: false,
+        };
+        const rows =
+          project === "ALP"
+            ? [{ ...base, id: "q-000001", ticket: "ALP-0001", ticket_title: "Alpine only" }]
+            : [{ ...base, id: "q-000009", ticket: "TCK-0001", ticket_title: "Primary leak" }];
+        return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
+      }
+      return Promise.resolve(ok({ unexpected: url.pathname }));
+    };
+    vi.stubGlobal("fetch", vi.fn(twoProjectFetch));
+
+    // The direct navigation — a cold full load of the INBOX route.
+    await goto("/ALP/q");
+    mountApp();
+    const list = await waitForNode('[data-testid="inbox-list"]');
+    const rows = list.querySelectorAll('[data-testid="inbox-row"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("ALP-0001");
+    expect(rows[0]?.textContent).toContain("Alpine only");
+    expect(list.textContent).not.toContain("Primary leak");
+    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/ALP/t/ALP-0001?tab=questions&focus=q-000001");
+
+    // EVERY request carried the route's project — none went header-less
+    // (the server's primary-default channel) or anywhere else.
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call.project, `${call.path} must carry the route's project`).toBe("ALP");
+    }
+  });
+
+  it("the questions inbox empty state teaches the loop", async () => {
+    // Serve an empty inbox for this one mount.
+    const emptyFetch = (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input), "http://spa.local");
+      if (url.pathname === "/api/questions") {
+        return Promise.resolve(ok({ rows: [], total: 0, shown: 0 }));
+      }
+      return apiFetch(input);
+    };
+    vi.stubGlobal("fetch", vi.fn(emptyFetch));
+    await goto("/TCK/q");
+    mountApp();
+    const empty = await waitForNode('[data-testid="inbox-empty"]');
+    const text = empty.textContent ?? "";
+    expect(text).toContain("No open questions.");
+    expect(text).toContain("ticket task <ID> question add");
+    expect(text).toContain("ticket task <ID> question list --status answered");
   });
 
   it("unknown routes render the not-found view (no crash)", async () => {

@@ -1,0 +1,129 @@
+// Pure helpers for the Q&A surfaces (TCK-0027): status grouping + ordering
+// for the ticket tab, the inbox row math (badge count, excerpt, age), the
+// answer-overwrite confirm decision, and the deep-link param handling
+// (`?tab=questions&focus=q-000045`). No fetches, no state — unit-tested
+// directly; Detail/Questions/App consume these.
+
+import type { QuestionInboxRow, QuestionView } from "../api/types.ts";
+
+/** The tab's three groups; each list oldest-first (id-ascending — the
+ * API's order, preserved as the stable sort key). */
+export interface QuestionGroups {
+  open: QuestionView[];
+  answered: QuestionView[];
+  resolved: QuestionView[];
+}
+
+/** Status-transition order (open → answered → resolved; questions never
+ * move backwards) — the freshness rank for cross-group dedupe. */
+const TRANSITION: Record<QuestionView["status"], number> = {
+  open: 0,
+  answered: 1,
+  resolved: 2,
+};
+
+/** Split (and order oldest-first within each status), DEDUPING qids
+ * ACROSS groups first: the tab merges three status-scoped queries that
+ * refetch independently on SSE invalidation, so one frame can hold a
+ * stale row (still OPEN in the not-yet-refetched group's payload)
+ * beside its fresh self (ANSWERED in the refetched one) — the same qid
+ * rendered twice. Questions never move backwards, so the later
+ * transition is the fresher row and wins. Input order is otherwise
+ * preserved, so any caller-supplied id-ascending list round-trips
+ * unchanged per group. */
+export function groupQuestions(rows: QuestionView[]): QuestionGroups {
+  const freshest = new Map<string, QuestionView>();
+  for (const row of rows) {
+    const seen = freshest.get(row.id);
+    if (seen === undefined || TRANSITION[row.status] > TRANSITION[seen.status]) {
+      freshest.set(row.id, row);
+    }
+  }
+  const groups: QuestionGroups = { open: [], answered: [], resolved: [] };
+  for (const row of freshest.values()) {
+    if (row.status === "open") groups.open.push(row);
+    else if (row.status === "answered") groups.answered.push(row);
+    else groups.resolved.push(row);
+  }
+  const oldestFirst = (a: QuestionView, b: QuestionView) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  groups.open.sort(oldestFirst);
+  groups.answered.sort(oldestFirst);
+  groups.resolved.sort(oldestFirst);
+  return groups;
+}
+
+/** Whether suggestion `index` (0-based) shows an [Approve] action: never on
+ * a resolved question (terminal in v1), never on an already-approved row
+ * (re-approving the SAME suggestion is the Invalid guard — multi-approve
+ * means DIFFERENT suggestions), never for an out-of-range index. */
+export function isApprovable(view: QuestionView, index: number): boolean {
+  const suggestion = view.suggestions[index];
+  return view.status !== "resolved" && suggestion !== undefined && !suggestion.approved;
+}
+
+/** The nav badge's open count ("Q N") from the inbox's open-status rows. */
+export function openQuestionCount(rows: QuestionInboxRow[]): number {
+  return rows.filter((row) => row.status === "open").length;
+}
+
+/** The inbox row's question excerpt: first line, whitespace-flattened,
+ * cut at `width` chars with an ellipsis (the render module's rule). */
+export function inboxExcerpt(text: string, width = 96): string {
+  const flat = text.split("\n")[0]!.replace(/\s+/g, " ").trim();
+  return flat.length <= width ? flat : `${flat.slice(0, width)}…`;
+}
+
+/** The inbox row's age: "just now" under a minute, then m/h/d, falling
+ * back to the date once a question is older than a week. */
+export function ageOf(dateIso: string, now = Date.now()): string {
+  const then = Date.parse(dateIso);
+  if (Number.isNaN(then)) return dateIso;
+  const minutes = Math.max(0, Math.floor((now - then) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days <= 7) return `${days}d`;
+  return dateIso.slice(0, 10);
+}
+
+/** The confirm-on-overwrite decision (v1 keeps ONE answer slot): confirm
+ * only when an answer EXISTS and the draft actually changes it — a
+ * byte-identical re-answer is a no-op, not an overwrite. */
+export function shouldConfirmAnswerOverwrite(
+  existingAnswer: string | null,
+  draft: string,
+): boolean {
+  return existingAnswer !== null && draft !== existingAnswer;
+}
+
+/** The deep-link shape the inbox hands the detail route. */
+export interface QuestionsDeepLink {
+  tab: "questions" | null;
+  focus: string | null;
+}
+
+/** `?tab=questions&focus=q-000045` — unknown tabs are ignored (the editor
+ * stays the landing tab). */
+export function parseQuestionsParams(search: string): QuestionsDeepLink {
+  const params = new URLSearchParams(search);
+  const tab = params.get("tab");
+  return {
+    tab: tab === "questions" ? "questions" : null,
+    focus: params.get("focus"),
+  };
+}
+
+/** The inbox row's deep link into the ticket's Questions tab with the
+ * focus pulse anchor. */
+export function detailFocusLink(code: string, ticket: string, qid: string): string {
+  return `/${code}/t/${encodeURIComponent(ticket)}?tab=questions&focus=${encodeURIComponent(qid)}`;
+}
+
+/** `2026-08-24T12:00:03Z` → `2026-08-24 12:00` (the spec sketch's header
+ * form). */
+export function shortDateTime(dateIso: string): string {
+  return dateIso.length >= 16 ? `${dateIso.slice(0, 10)} ${dateIso.slice(11, 16)}` : dateIso;
+}

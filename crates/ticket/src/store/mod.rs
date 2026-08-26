@@ -34,7 +34,9 @@ pub use fts::{
     SOURCE_TITLE,
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
-pub use questions::{format_question_id, NewQuestion, QuestionFilter, QuestionView};
+pub use questions::{
+    format_question_id, NewQuestion, ProjectQuestion, QuestionFilter, QuestionView,
+};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
     format_ticket_id, invalid_status, AdoptTicket, ContentTarget, ContentWrite, DeletedFilter,

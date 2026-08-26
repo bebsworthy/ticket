@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0027 — Q&A panel.** The human's answering surface — the concept's
+  centerpiece loop, live: agents ask via `question add`; questions land in
+  the ticket's Questions tab and the project-wide inbox (`/:code/q`,
+  oldest-first with ages, excerpts, and a nav badge) via a new
+  project-join API route; humans approve suggestions (multi-approve =
+  different suggestions) or write free answers (confirm-on-overwrite); the
+  CLI reflects web actions immediately and the web collapses resolved
+  questions via SSE — e2e-proven as one continuous CLI↔web loop, both
+  directions. Guards mirror the CLI byte-for-byte (same-suggestion
+  re-approve, resolved-final, resolve-on-open guidance); resolve is marked
+  as an agent action behind a confirm. Fix cycle hardened the SSE watcher
+  for rapid same-ticket mutations (every mutation now announces exactly
+  once at any cadence), fixed a cold-load project-context race, and added
+  a deleted-ticket chip to inbox rows. 657 Rust + 183 vitest + 31
+  Playwright tests.
 - **TCK-0026 — Anchored commenting UI.** The human's comment surface:
   select text on the rendered description/spec → floating action →
   composer quoting the selection with its `L-C` range → comment stored

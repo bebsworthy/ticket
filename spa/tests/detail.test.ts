@@ -11,9 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Detail from "../src/routes/Detail.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { setActiveProject } from "../src/api/project.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { jsonResponse, mountInto, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the mocked world -----------------------------------------------------------------
 
@@ -162,7 +161,7 @@ function typeInto(selector: string, value: string): void {
 
 beforeEach(() => {
   resetQueries();
-  setActiveProject("EDT");
+  navigate("/EDT/t/EDT-0001");
   localStorage.clear();
   ticket = baseTicket();
   descContent = "# Original\n\nbody\n";

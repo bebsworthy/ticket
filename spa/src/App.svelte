@@ -7,8 +7,11 @@
   // navigation (route objects are fresh per change), so per-route query
   // keys are always created with the current params.
   import { router } from "./lib/router.svelte.ts";
-  import { setActiveProject } from "./api/project.ts";
+  import { useQuery } from "./state/queries.svelte.ts";
   import { ProjectFeed } from "./events/feed.svelte.ts";
+  import { questionsInbox } from "./api/questions.ts";
+  import { openQuestionCount } from "./lib/questions.ts";
+  import type { QuestionInboxData } from "./api/types.ts";
   import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
   import Root from "./routes/Root.svelte";
   import Board from "./routes/Board.svelte";
@@ -23,11 +26,24 @@
 
   const feed = new ProjectFeed();
 
-  // Project context + feed follow the route (board/detail/themes/questions
-  // carry `code`; root/notfound have none — the picker decides there).
+  // The nav's "Q N" badge (TCK-0027): the project's OPEN question count,
+  // one fetch against the inbox route's open-status mode. The key sits in
+  // the /api/questions family, so question SSE events refresh it live.
+  // The fetch itself carries the route's project header without any
+  // effect ordering (api/project.ts derives it from the active route —
+  // the cold-load race fix, TCK-0027 Run 2 F2).
+  const openQuestions = useQuery<QuestionInboxData>(
+    "/api/questions?status=open",
+    () => questionsInbox(["open"]),
+  );
+  const questionBadge = $derived(openQuestionCount(openQuestions.data?.rows ?? []));
+
+  // Feed + badge mount-tracking follow the route (board/detail/themes/
+  // questions carry `code`; root/notfound have none — the picker decides
+  // there).
   $effect(() => {
     const active = code;
-    setActiveProject(active);
+    openQuestions.mounted = active !== null;
     if (active === null) feed.stop();
     else feed.start(active);
   });
@@ -71,6 +87,9 @@
           onclick={() => nav(`/${code}/q`)}
         >
           questions
+          {#if questionBadge > 0}
+            <span class="badge" data-testid="nav-questions-badge">Q {questionBadge}</span>
+          {/if}
         </button>
       </nav>
     {/if}
@@ -145,6 +164,16 @@
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     color: var(--tk-text);
+  }
+  .badge {
+    background: color-mix(in srgb, var(--tk-status-doing) 18%, transparent);
+    border: 1px solid var(--tk-status-doing);
+    border-radius: 999px;
+    color: var(--tk-status-doing);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    margin-left: var(--tk-space-1);
+    padding: 0 var(--tk-space-2);
   }
   .banner {
     font-size: var(--tk-font-size-sm);

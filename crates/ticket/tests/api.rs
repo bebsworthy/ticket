@@ -235,6 +235,124 @@ fn comments_and_questions_lifecycles() {
 }
 
 #[test]
+fn questions_inbox_project_wide_join() {
+    let server = api_server("TCK");
+    let port = server.port;
+
+    // An empty project answers with the house envelope, zero rows.
+    let empty = ok(port, "GET", "/api/questions", None);
+    assert_eq!(empty["total"], json!(0));
+    assert_eq!(empty["rows"].as_array().map(Vec::len), Some(0));
+
+    create(port, "Alpha ticket");
+    create(port, "Beta ticket");
+    create(port, "Gamma ticket");
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions",
+        Some(r#"{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0002/questions",
+        Some(r#"{"question":"Still open?"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0003/questions",
+        Some(r#"{"question":"Settled?"}"#),
+    );
+    // q-000001 answered via approve, q-000003 answered then resolved.
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000001/approve",
+        Some(r#"{"suggestion":1}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0003/questions/q-000003/answer",
+        Some(r#"{"text":"went with none"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0003/questions/q-000003/resolve",
+        None,
+    );
+
+    // Absent status = the CLI default `open`.
+    let open = ok(port, "GET", "/api/questions", None);
+    assert_eq!(open["total"], json!(1));
+    assert_eq!(open["rows"][0]["id"], json!("q-000002"));
+
+    // The inbox's ONE call: open + answered, oldest first, every row
+    // joined with its ticket id + title and carrying the SPEC §4.3 view.
+    let both = ok(
+        port,
+        "GET",
+        "/api/questions?status=open&status=answered",
+        None,
+    );
+    assert_eq!(both["total"], json!(2));
+    assert_eq!(both["shown"], json!(2));
+    assert_eq!(both["rows"][0]["id"], json!("q-000001"));
+    assert_eq!(both["rows"][0]["ticket"], json!("TCK-0001"));
+    assert_eq!(both["rows"][0]["ticket_title"], json!("Alpha ticket"));
+    assert_eq!(both["rows"][0]["suggestions"][0]["approved"], json!(true));
+    assert_eq!(both["rows"][1]["id"], json!("q-000002"));
+    assert_eq!(both["rows"][1]["ticket"], json!("TCK-0002"));
+    assert_eq!(both["rows"][1]["ticket_title"], json!("Beta ticket"));
+    // The soft-delete flag rides every row (Run 2 F3), false until a
+    // ticket is soft-deleted — asserted below on the deleted corner.
+    assert_eq!(both["rows"][0]["ticket_deleted"], json!(false));
+    assert_eq!(both["rows"][1]["ticket_deleted"], json!(false));
+
+    // Single-status and the resolved corner.
+    let answered = ok(port, "GET", "/api/questions?status=answered", None);
+    assert_eq!(answered["total"], json!(1));
+    assert_eq!(answered["rows"][0]["id"], json!("q-000001"));
+    let resolved = ok(port, "GET", "/api/questions?status=resolved", None);
+    assert_eq!(resolved["total"], json!(1));
+    assert_eq!(
+        resolved["rows"][0]["answer"]["text"],
+        json!("went with none")
+    );
+
+    // Strict query + the SHARED invalid-status message (question list's).
+    let (code, body) = status(port, "GET", "/api/questions?status=wat", None);
+    assert_eq!(code, 422);
+    assert_eq!(error_code(&body), "invalid");
+    assert!(body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("must be one of open|answered|resolved"));
+    let (code, body) = status(port, "GET", "/api/questions?bogus=1", None);
+    assert_eq!(code, 422);
+    assert!(body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("unknown query parameter"));
+
+    // Known path, wrong method: envelope 405.
+    let (code, body) = status(port, "POST", "/api/questions", Some("{}"));
+    assert_eq!(code, 405);
+    assert_eq!(error_code(&body), "method-not-allowed");
+
+    // A soft-deleted ticket's questions stay listed, the row flagged
+    // (the inbox's deleted chip, Run 2 F3).
+    ok(port, "DELETE", "/api/tasks/TCK-0002", None);
+    let after = ok(port, "GET", "/api/questions", None);
+    assert_eq!(after["total"], json!(1));
+    assert_eq!(after["rows"][0]["id"], json!("q-000002"));
+    assert_eq!(after["rows"][0]["ticket_deleted"], json!(true));
+}
+
+#[test]
 fn links_themes_list_and_search() {
     let server = api_server("TCK");
     let port = server.port;

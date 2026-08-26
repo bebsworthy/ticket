@@ -18,8 +18,10 @@
 // while retrying the stream; a received `hello` clears the banner.
 //
 // Invalidation map (journal): task -> the ticket family + the board list;
-// comment/question -> the ticket family; theme -> themes; link -> the
-// ticket family + board; sync -> banner + everything visible; gap ->
+// comment -> the ticket family; question -> the ticket family + that
+// ticket's badge + the /api/questions family (the project inbox and the
+// nav's "Q N" open count, TCK-0027); theme -> themes; link -> the ticket
+// family + board + badge; sync -> banner + everything visible; gap ->
 // everything visible. Board badges (TCK-0024: open-question counts +
 // blocked indicators ride per-card `task show` fetches cached under
 // `/api/badges/<id>`) add two edges: question and link events also
@@ -275,6 +277,10 @@ export class ProjectFeed {
         // events never touch them (comments are not questions).
         if (event.type === "question" && event.ticket) {
           invalidate(`/api/badges/${event.ticket}`);
+          // The Q&A surfaces (TCK-0027): the project-wide inbox + the nav's
+          // "Q N" badge ride the /api/questions family (prefix covers both
+          // status modes).
+          invalidate("/api/questions");
         }
         break;
       case "theme":

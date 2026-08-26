@@ -8,13 +8,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ConflictError, request, withQuery } from "../src/api/envelope.ts";
-import { setActiveProject } from "../src/api/project.ts";
-import { envelopeError, jsonResponse, ok } from "./helpers.ts";
+import { envelopeError, jsonResponse, navigate, ok } from "./helpers.ts";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  setActiveProject(null);
+  navigate("/"); // no project route: requests omit the header
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -50,15 +49,15 @@ describe("request: envelope unwrapping", () => {
     expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
   });
 
-  it("injects X-Ticket-Project from the active project context", async () => {
-    setActiveProject("TCK");
+  it("injects X-Ticket-Project derived from the active route (synchronously — the cold-load race fix)", async () => {
+    navigate("/TCK");
     fetchMock.mockResolvedValue(ok({}));
     await request("GET", "/api/tasks");
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(init.headers).toMatchObject({ "X-Ticket-Project": "TCK" });
   });
 
-  it("omits the header when no project is active", async () => {
+  it("omits the header when no project is active (root/notfound routes)", async () => {
     fetchMock.mockResolvedValue(ok({}));
     await request("GET", "/api/tasks");
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;

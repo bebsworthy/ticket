@@ -9,9 +9,8 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { setActiveProject } from "../src/api/project.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { jsonResponse, mountInto, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -223,7 +222,7 @@ beforeEach(() => {
   localStorage.clear();
   history.replaceState(null, "", "/TCK");
   resetQueries();
-  setActiveProject("TCK");
+  navigate("/TCK");
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
 

@@ -1064,6 +1064,182 @@ fn first_comment_flip_after_insert_batch_is_announced() {
     expect_child_event(&mut client, "comment", "reopened", "TCK-0001", started);
 }
 
+/// TCK-0027's Run 2 finding 1 (the loop's cadence repro): rapid
+/// same-ticket question mutations — each burst fired without waiting
+/// between its moves, so the 250 ms watcher legitimately sees several
+/// deltas in ONE fingerprint window — announce EVERY mutation exactly
+/// once, none consumed. Before the fix the ranked single kind (and the
+/// seed's absorb of just-inserted mutations, and the prior scan's
+/// same-kind ring twin) silently swallowed the losers: the feed stays
+/// "connected", so the SPA never learns (the loop's closing beat died
+/// here 9/25 rounds in the verifier's plain-HTTP repro). Bursts: add +
+/// answer; the loop's own add → API approve → CLI resolve; answer +
+/// resolve of a baselined question; approve + resolve of another.
+#[test]
+fn rapid_same_ticket_question_bursts_announce_every_op() {
+    let server = spawn_server(&[]);
+    seed_child_rows(&server);
+    // A second baselined open question for the approve+resolve burst.
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "add"],
+        Some(r#"{"question":"second baselined?","suggestions":[{"text":"yes"}]}"#),
+    );
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    /// Collect `count` question frames as a sorted (kind, has-id)
+    /// multiset — order across sources (in-process vs watcher) is not
+    /// deterministic, identity is.
+    fn collect(client: &mut SseClient, count: usize, what: &str) -> Vec<(String, bool)> {
+        let mut seen: Vec<(String, bool)> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while seen.len() < count {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or(Duration::from_millis(1));
+            let frame = client
+                .next_named("question", remaining)
+                .unwrap_or_else(|| panic!("{what}: only {seen:?} of {count} events"));
+            let data = frame.data_json();
+            assert_eq!(data["ticket"], "TCK-0001", "{what}: {data}");
+            seen.push((
+                data["kind"].as_str().expect("kind").to_string(),
+                data.get("id").is_some(),
+            ));
+        }
+        seen.sort();
+        seen
+    }
+
+    // Burst 1: CLI add + CLI answer inside one window — the exact-id
+    // `created` AND the flip (the old seed absorb consumed the flip).
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "add"],
+        Some(r#"{"question":"rushed one?"}"#),
+    );
+    cli(
+        &server,
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "answer",
+            "q-000003",
+            "--text",
+            "rushed answer",
+        ],
+        None,
+    );
+    assert_eq!(
+        collect(&mut client, 2, "add+answer"),
+        vec![("answered".into(), false), ("created".into(), true)],
+        "add+answer in one window: created AND answered, none consumed"
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "add+answer may not echo"
+    );
+
+    // Burst 2: THE LOOP's own cadence — CLI add, API approve (the
+    // in-process twin), CLI resolve: three mutations, three events (the
+    // synthetic `approved` suppresses against the in-process twin; the
+    // resolve must survive the approve in the same window).
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "add"],
+        Some(r#"{"question":"whole loop?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
+    );
+    api(
+        &server,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000004/approve",
+        json!({"suggestion": 1}),
+    );
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "resolve", "q-000004"],
+        None,
+    );
+    assert_eq!(
+        collect(&mut client, 3, "add+approve+resolve"),
+        vec![
+            ("approved".into(), true),
+            ("created".into(), true),
+            ("resolved".into(), false),
+        ],
+        "the whole loop in one window announces all three mutations once"
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "the loop burst may not echo"
+    );
+
+    // Burst 3: answer + resolve of the BASELINED q-000001 — the
+    // per-dimension diff must announce both kinds (the old ranked diff
+    // kept only `resolved`).
+    cli(
+        &server,
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "answer",
+            "q-000001",
+            "--text",
+            "answered at last",
+        ],
+        None,
+    );
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        None,
+    );
+    assert_eq!(
+        collect(&mut client, 2, "answer+resolve"),
+        vec![("answered".into(), false), ("resolved".into(), false)],
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "answer+resolve may not echo"
+    );
+
+    // Burst 4: approve + resolve of the BASELINED q-000002 — and the
+    // `resolved` here must not be swallowed by burst 3's `resolved` ring
+    // twin (the phase-1 floor predates the prior scan's own emissions —
+    // the consecutive same-kind window).
+    cli(
+        &server,
+        &[
+            "task",
+            "TCK-0001",
+            "question",
+            "approve",
+            "q-000002",
+            "--suggestion",
+            "1",
+        ],
+        None,
+    );
+    cli(
+        &server,
+        &["task", "TCK-0001", "question", "resolve", "q-000002"],
+        None,
+    );
+    assert_eq!(
+        collect(&mut client, 2, "approve+resolve"),
+        vec![("approved".into(), false), ("resolved".into(), false)],
+        "approve+resolve in one window, and after a prior resolve — none consumed"
+    );
+    assert!(
+        client.next_frame(Duration::from_millis(600)).is_none(),
+        "approve+resolve may not echo"
+    );
+}
+
 /// A `Last-Event-ID` AHEAD of the newest seq (Run 2 finding 3) must not
 /// silence the connection forever: the id clamps to newest, the server
 /// says so with an honest gap frame, and live events flow afterwards.

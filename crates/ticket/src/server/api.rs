@@ -126,6 +126,7 @@ pub fn api_router() -> axum::Router<AppState> {
             "/tasks/{id}/questions/{qid}/resolve",
             axum::routing::post(question_resolve),
         )
+        .route("/questions", axum::routing::get(questions_inbox))
         .route(
             "/tasks/{id}/links",
             axum::routing::post(link_add).delete(link_remove),
@@ -1248,6 +1249,32 @@ async fn question_resolve(
     }
     respond_with(&state, &headers, move |resolved| {
         questions::resolve_with(resolved, &id, &qid)
+    })
+    .await
+}
+
+/// `GET /api/questions?status=open|answered|resolved` (TCK-0027) — the
+/// PROJECT-WIDE inbox join: every ticket's questions (server-side join
+/// with the ticket id + title), oldest first, one call for the inbox.
+/// `status` is repeatable like the flags (`?status=open&status=answered`
+/// is the inbox's pair); absent = the CLI default `open`. Strict query,
+/// shared invalid-status error, house `{rows,total,shown}` envelope.
+async fn questions_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["status"]) {
+        return error_response(err);
+    }
+    let statuses = parsed.many("status");
+    respond_with(&state, &headers, move |resolved| {
+        let raw: Vec<&str> = statuses.iter().map(String::as_str).collect();
+        questions::list_project_with(resolved, &raw)
     })
     .await
 }

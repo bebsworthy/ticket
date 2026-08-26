@@ -512,3 +512,105 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
     assert_eq!(after.description, before.description);
     assert!(after.modified_at > before.modified_at, "modified_at bumps");
 }
+
+// --- project-wide list (TCK-0027 inbox join) -------------------------------------
+
+#[test]
+fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
+    let (_sb, mut resolved) = Sandbox::with_ticket();
+    new_with(&mut resolved, "Beta host", TicketStatus::Todo, None, None).unwrap();
+    new_with(&mut resolved, "Gamma host", TicketStatus::Todo, None, None).unwrap();
+
+    // q-000001 on TCK-0001 (answered via approve), q-000002 on TCK-0002
+    // (open), q-000003 on TCK-0003 (resolved via answer+resolve).
+    resolved
+        .store
+        .add_questions("TCK-0001", &batch(&[("pick one", &["a", "b"])]))
+        .unwrap();
+    resolved
+        .store
+        .add_questions("TCK-0002", &batch(&[("still open", &[])]))
+        .unwrap();
+    resolved
+        .store
+        .add_questions("TCK-0003", &batch(&[("done already", &[])]))
+        .unwrap();
+    resolved
+        .store
+        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .unwrap();
+    resolved
+        .store
+        .answer_question("TCK-0003", "q-000003", "went with none")
+        .unwrap();
+    resolved
+        .store
+        .resolve_question("TCK-0003", "q-000003")
+        .unwrap();
+
+    // The inbox pair: open + answered, oldest first, titles joined, the
+    // approved suggestion flag carried by the view.
+    let inbox = resolved
+        .store
+        .list_questions_project(&["open", "answered"])
+        .unwrap();
+    let ids: Vec<&str> = inbox
+        .iter()
+        .map(|row| row.view.question.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["q-000001", "q-000002"]);
+    assert_eq!(inbox[0].view.question.ticket, "TCK-0001");
+    assert_eq!(inbox[0].title, "Questions");
+    assert!(inbox[0].view.suggestions[0].approved);
+    assert!(!inbox[0].view.suggestions[1].approved);
+    assert_eq!(inbox[1].view.question.ticket, "TCK-0002");
+    assert_eq!(inbox[1].title, "Beta host");
+
+    // Single status and the unfiltered mode.
+    let resolved_only = resolved
+        .store
+        .list_questions_project(&["resolved"])
+        .unwrap();
+    assert_eq!(
+        resolved_only
+            .iter()
+            .map(|row| row.view.question.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["q-000003"]
+    );
+    assert_eq!(resolved_only[0].title, "Gamma host");
+    assert_eq!(
+        resolved_only[0].view.question.answer_text.as_deref(),
+        Some("went with none")
+    );
+    let all = resolved.store.list_questions_project(&[]).unwrap();
+    assert_eq!(all.len(), 3);
+
+    // The soft-delete flag rides the join (TCK-0027 Run 2 F3): a
+    // soft-deleted ticket's questions STAY listed (parity with the
+    // ticket-scoped list) and their rows carry the deletion state.
+    assert!(!inbox[0].ticket_deleted);
+    assert!(!inbox[1].ticket_deleted);
+    resolved.store.soft_delete_ticket("TCK-0002").unwrap();
+    let after = resolved
+        .store
+        .list_questions_project(&["open", "answered"])
+        .unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .map(|row| row.view.question.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["q-000001", "q-000002"],
+        "a soft-deleted ticket's questions stay listed"
+    );
+    assert!(!after[0].ticket_deleted);
+    assert!(
+        after[1].ticket_deleted,
+        "the deleted ticket's row is flagged"
+    );
+
+    // A project with no questions: no rows, no error.
+    let (_empty_sb, empty) = Sandbox::with_ticket();
+    assert!(empty.store.list_questions_project(&[]).unwrap().is_empty());
+}

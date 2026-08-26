@@ -18,7 +18,9 @@ use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::ResolvedProject;
-use ticket::questions::{add_with, answer_with, approve_with, list_with, resolve_with};
+use ticket::questions::{
+    add_with, answer_with, approve_with, list_project_with, list_with, resolve_with,
+};
 use ticket::task::{new_with, show_with};
 
 // --- sandbox ------------------------------------------------------------------
@@ -586,4 +588,91 @@ fn show_open_question_count_reflects_live_rows() {
 
 fn resolve_question(resolved: &mut ResolvedProject, qid: &str) -> Output {
     resolve_with(resolved, "TCK-0001", qid).expect("resolve")
+}
+
+// --- project-wide list (TCK-0027 inbox core) --------------------------------------
+
+#[test]
+fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Host one");
+    new_with(&mut resolved, "Host two", TicketStatus::Todo, None, None).unwrap();
+    add_with(
+        &mut resolved,
+        "TCK-0001",
+        "{\"question\":\"You want A or B?\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"}]}\n",
+    )
+    .unwrap();
+    add_with(&mut resolved, "TCK-0002", "{\"question\":\"Settled?\"}\n").unwrap();
+    answer_with(&mut resolved, "TCK-0002", "q-000002", "later").unwrap();
+
+    // Default (EMPTY statuses) = the CLI default `open`: only q-000001,
+    // its row carrying the join fields alongside the SPEC §4.3 view.
+    let out = list_project_with(&mut resolved, &[]).unwrap();
+    assert!(out.markdown.starts_with("## Open questions · TCK\n\n"));
+    assert!(out
+        .markdown
+        .contains("| q-000001 | You want A or B? | 2 (0 approved) |"));
+    assert_eq!(out.data["total"], 1);
+    let row = &out.data["rows"][0];
+    assert_eq!(row["id"], "q-000001");
+    assert_eq!(row["ticket"], "TCK-0001");
+    assert_eq!(row["ticket_title"], "Host one");
+    assert_eq!(row["suggestions"][1]["text"], "B");
+
+    // The inbox's one call: both statuses, oldest first, the heading
+    // naming the pair.
+    let both = list_project_with(&mut resolved, &["open", "answered"]).unwrap();
+    assert!(both
+        .markdown
+        .starts_with("## Open+Answered questions · TCK\n\n"));
+    let ids: Vec<&str> = both.data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["q-000001", "q-000002"]);
+    assert_eq!(both.data["rows"][1]["ticket_title"], "Host two");
+    assert_eq!(both.data["rows"][1]["answer"]["text"], "later");
+
+    // An invalid status value: the SHARED `question list` error.
+    let err = list_project_with(&mut resolved, &["open", "bogus"]).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message
+            .contains("must be one of open|answered|resolved"),
+        "{}",
+        err.message
+    );
+
+    // No matches: the heading plus _None._ (the list shape).
+    let none = list_project_with(&mut resolved, &["resolved"]).unwrap();
+    assert_eq!(none.markdown, "## Resolved questions · TCK\n\n_None._");
+    assert_eq!(none.data["total"], 0);
+
+    // The soft-delete flag rides every row (Run 2 F3): a soft-deleted
+    // ticket's questions stay listed, flagged for the inbox's chip.
+    assert_eq!(both.data["rows"][0]["ticket_deleted"], false);
+    assert_eq!(both.data["rows"][1]["ticket_deleted"], false);
+    resolved.store.soft_delete_ticket("TCK-0002").unwrap();
+    let after = list_project_with(&mut resolved, &["open", "answered"]).unwrap();
+    let flagged: Vec<(String, bool)> = after.data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_string(),
+                row["ticket_deleted"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flagged,
+        vec![
+            ("q-000001".to_string(), false),
+            ("q-000002".to_string(), true),
+        ],
+        "the deleted ticket's row carries ticket_deleted=true"
+    );
 }

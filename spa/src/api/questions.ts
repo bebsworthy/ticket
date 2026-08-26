@@ -1,11 +1,24 @@
-// Questions resource — the TCK-0020 route table (questions.rs shapes).
+// Questions resource — the TCK-0020 route table (questions.rs shapes) plus
+// the project-wide inbox join (TCK-0027's GET /api/questions).
 
 import { request, withQuery } from "./envelope.ts";
-import type { QuestionListData, QuestionView } from "./types.ts";
+import type {
+  QuestionInboxData,
+  QuestionListData,
+  QuestionView,
+} from "./types.ts";
 
 export interface NewQuestion {
   question: string;
   suggestions?: Array<{ text: string }>;
+}
+
+/** `GET /api/questions?status=…` — the project-wide inbox join (one call:
+ * every ticket's questions, oldest first, ticket id + title per row). */
+export function questionsInbox(
+  statuses: Array<"open" | "answered" | "resolved">,
+): Promise<QuestionInboxData> {
+  return request("GET", withQuery("/api/questions", { status: statuses }));
 }
 
 export function questionsList(

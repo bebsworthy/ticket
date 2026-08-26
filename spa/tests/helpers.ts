@@ -69,6 +69,16 @@ export function mountInto(
   };
 }
 
+/** Point the router at `path` synchronously — the jsdom stand-in for a
+ * real navigation. The request layer derives `X-Ticket-Project` from the
+ * active route (TCK-0027 Run 2 F2), so tests that mount components
+ * directly navigate first instead of setting a module variable. */
+export function navigate(path: string): void {
+  history.replaceState(null, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  flushSync();
+}
+
 /** Flush Svelte effects, then wait until `predicate` holds (fetches settle). */
 export async function settled(predicate: () => void): Promise<void> {
   await vi.waitFor(

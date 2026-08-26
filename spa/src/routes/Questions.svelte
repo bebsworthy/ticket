@@ -1,66 +1,69 @@
 <script lang="ts">
-  // Open-questions inbox route (/:code/q) — the SHELL (TCK-0025 fills the
-  // inbox: per-ticket question feeds, answer/approve flows). This ticket
-  // ships the route + the future inbox's data source: the open-scope task
-  // list, with each ticket's open-question count linked to its detail.
-  import { taskShow, tasksList } from "../api/tasks.ts";
+  // Open-questions inbox route (/:code/q) — the human's answering surface
+  // (TCK-0027): every open + answered question across the project in ONE
+  // call (GET /api/questions — the server-side join with ticket id +
+  // title), oldest first. Each row deep-links into the ticket's Questions
+  // tab with a focus pulse (`?tab=questions&focus=<qid>`); the nav's
+  // "Q N" badge (App) rides the same route's open-status count. Question
+  // SSE events invalidate the /api/questions family, so the inbox and the
+  // badge stay live across tabs and CLI subprocesses.
+  import { questionsInbox } from "../api/questions.ts";
   import { useQuery } from "../state/queries.svelte.ts";
-  import type { TaskListData } from "../api/types.ts";
+  import { ageOf, detailFocusLink, inboxExcerpt } from "../lib/questions.ts";
+  import type { QuestionInboxData } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
 
-  const board = useQuery<TaskListData>("/api/tasks", () => tasksList({ limit: 0 }));
-
-  $effect(() => {
-    board.mounted = true;
-    return () => {
-      board.mounted = false;
-    };
-  });
-
-  // Per-ticket open counts arrive with the detail payload; the shell
-  // lazily fetches counts for the first page of tickets (bounded — the
-  // real inbox lands with TCK-0025's server-side surface).
-  const counts = useQuery<Record<string, number>>(
-    "/api/tasks:open-questions",
-    async () => {
-      const rows = board.data?.rows ?? [];
-      const out: Record<string, number> = {};
-      for (const row of rows.slice(0, 10)) {
-        const show = await taskShow(row.id);
-        out[row.id] = show.open_questions;
-      }
-      return out;
-    },
+  const inbox = useQuery<QuestionInboxData>(
+    "/api/questions?status=open&status=answered",
+    () => questionsInbox(["open", "answered"]),
   );
 
   $effect(() => {
-    counts.mounted = true;
+    inbox.mounted = true;
     return () => {
-      counts.mounted = false;
+      inbox.mounted = false;
     };
   });
 </script>
 
 <section class="inbox" data-testid="questions-inbox">
-  <h1>{code} open questions</h1>
-  <p class="note">inbox shell — per-ticket feeds and answer flows land with TCK-0025</p>
-  {#if board.error}
-    <p class="error" data-testid="inbox-error">{(board.error as Error).message}</p>
-  {:else if board.loading && !board.data}
+  <h1>{code} questions</h1>
+  <p class="note">the agent's decisions land here — approve, answer, and the loop closes itself</p>
+  {#if inbox.error && !inbox.data}
+    <p class="error" data-testid="inbox-error">{(inbox.error as Error).message}</p>
+  {:else if inbox.loading && !inbox.data}
     <p data-testid="inbox-loading">loading…</p>
+  {:else if (inbox.data?.rows ?? []).length === 0}
+    <div class="empty" data-testid="inbox-empty">
+      <!-- The spec's empty state, VERBATIM — it teaches the loop. -->
+      <p>
+        No open questions. When your coding agent needs a decision, it runs
+        <code>ticket task &lt;ID&gt; question add</code> — questions land here, you approve a
+        suggestion or write an answer, and the agent picks it up with
+        <code>ticket task &lt;ID&gt; question list --status answered</code>.
+      </p>
+    </div>
   {:else}
     <ul data-testid="inbox-list">
-      {#each board.data?.rows ?? [] as ticket (ticket.id)}
-        <li>
-          <a href={`/${code}/t/${encodeURIComponent(ticket.id)}`}>{ticket.id}</a>
-          <span class="title">{ticket.title}</span>
-          {#if (counts.data?.[ticket.id] ?? 0) > 0}
-            <span class="count">{counts.data?.[ticket.id]} open</span>
-          {/if}
+      {#each inbox.data?.rows ?? [] as row (row.id)}
+        <li data-testid="inbox-row" data-qid={row.id} data-status={row.status}>
+          <a
+            data-testid="inbox-row-link"
+            href={detailFocusLink(code, row.ticket, row.id)}
+            class:answered={row.status === "answered"}
+          >
+            <span class="qid mono">{row.id}</span>
+            <span class="ticket mono">{row.ticket}</span>
+            <span class="title">{row.ticket_title}</span>
+            {#if row.ticket_deleted}
+              <span class="deleted-chip" data-testid="inbox-deleted-chip">deleted</span>
+            {/if}
+            <span class="status" data-status={row.status}>{row.status}</span>
+            <span class="age" title={row.date}>{ageOf(row.date)}</span>
+          </a>
+          <p class="excerpt" data-testid="inbox-excerpt">{inboxExcerpt(row.question)}</p>
         </li>
-      {:else}
-        <li class="empty">no open tickets — questions ride open tickets</li>
       {/each}
     </ul>
   {/if}
@@ -85,25 +88,71 @@
     padding: 0;
   }
   li {
-    align-items: baseline;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
     display: flex;
-    gap: var(--tk-space-3);
+    flex-direction: column;
+    gap: var(--tk-space-1);
+    padding: var(--tk-space-2) var(--tk-space-3);
   }
   a {
-    color: var(--tk-accent);
-    font-family: var(--tk-font-mono);
+    align-items: baseline;
+    color: var(--tk-text);
+    display: flex;
     font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
     text-decoration: none;
   }
-  .title {
+  a:hover .title {
+    text-decoration: underline;
+  }
+  a.answered {
+    opacity: 0.8;
+  }
+  .qid {
     color: var(--tk-text);
   }
-  .count {
+  .ticket {
+    color: var(--tk-accent);
+  }
+  .title {
+    flex: 1;
+  }
+  .status[data-status="open"] {
+    color: var(--tk-status-doing);
+  }
+  .status[data-status="answered"] {
+    color: var(--tk-status-done);
+  }
+  .deleted-chip {
+    border: 1px solid var(--tk-danger);
+    border-radius: 999px;
     color: var(--tk-danger);
     font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-2);
+  }
+  .age {
+    color: var(--tk-text-muted);
+  }
+  .excerpt {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    overflow-wrap: anywhere;
   }
   .empty {
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
     color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-4);
+  }
+  .empty p {
+    margin: 0;
+  }
+  .empty code {
+    font-family: var(--tk-font-mono);
+    overflow-wrap: anywhere;
   }
   .error {
     color: var(--tk-danger);

@@ -144,6 +144,23 @@ export interface QuestionListData {
   shown: number;
 }
 
+/** An inbox row (`GET /api/questions`): the question view joined with its
+ * ticket id + title (the link label) and the ticket's soft-delete state
+ * (soft-deleted tickets' questions stay listed — the row carries the
+ * chip's flag). */
+export interface QuestionInboxRow extends QuestionView {
+  ticket: string;
+  ticket_title: string;
+  ticket_deleted: boolean;
+}
+
+/** `GET /api/questions` data. */
+export interface QuestionInboxData {
+  rows: QuestionInboxRow[];
+  total: number;
+  shown: number;
+}
+
 // --- themes --------------------------------------------------------------------------
 
 /** `GET /api/themes` row. */

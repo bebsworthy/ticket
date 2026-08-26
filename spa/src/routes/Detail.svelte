@@ -8,16 +8,32 @@
   // dirty pane → sticky "changed externally" banner, sidebar always live
   // via optimistic PATCHes with rollback + the board's currency guard).
   // The relations panel is the shared RelationsPanel (TCK-0028 embeds the
-  // same component); the Questions tab is a count stub for TCK-0027.
+  // same component); the Questions tab is the human's answering surface
+  // (TCK-0027): status-grouped questions with approve/answer/resolve.
   import { untrack } from "svelte";
   import { contentGet, contentSet, taskShow, taskUpdate } from "../api/tasks.ts";
+  import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
   import { useQuery, invalidate } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import type { ContentData, ContentSetData, TaskShowData, ThemeRow } from "../api/types.ts";
+  import type {
+    ContentData,
+    ContentSetData,
+    QuestionListData,
+    QuestionView,
+    TaskShowData,
+    ThemeRow,
+  } from "../api/types.ts";
   import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
+  import {
+    groupQuestions,
+    isApprovable,
+    parseQuestionsParams,
+    shouldConfirmAnswerOverwrite,
+    shortDateTime,
+  } from "../lib/questions.ts";
   import {
     EditorPane,
     applyMetaResponse,
@@ -51,10 +67,31 @@
   const spec = useQuery<ContentData>(`/api/tasks/${ticketId}/spec`, () => contentGet(ticketId, "spec"));
   const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
 
+  // The Questions tab's three status lists (the ticket-scoped route takes
+  // ONE status per call — the CLI `--status` surface). Keys live under the
+  // ticket family prefix, so the feed's question events (and every local
+  // mutation's invalidation sweep) refetch all three.
+  const qOpen = useQuery<QuestionListData>(
+    `/api/tasks/${ticketId}/questions?status=open`,
+    () => questionsList(ticketId, "open"),
+  );
+  const qAnswered = useQuery<QuestionListData>(
+    `/api/tasks/${ticketId}/questions?status=answered`,
+    () => questionsList(ticketId, "answered"),
+  );
+  const qResolved = useQuery<QuestionListData>(
+    `/api/tasks/${ticketId}/questions?status=resolved`,
+    () => questionsList(ticketId, "resolved"),
+  );
+
   $effect(() => {
-    for (const entry of [show, desc, spec, themes]) entry.mounted = true;
+    for (const entry of [show, desc, spec, themes, qOpen, qAnswered, qResolved]) {
+      entry.mounted = true;
+    }
     return () => {
-      for (const entry of [show, desc, spec, themes]) entry.mounted = false;
+      for (const entry of [show, desc, spec, themes, qOpen, qAnswered, qResolved]) {
+        entry.mounted = false;
+      }
     };
   });
 
@@ -97,7 +134,11 @@
   });
 
   type Tab = "desc" | "spec" | "questions";
-  let tab = $state<Tab>("desc");
+  // The Questions deep link (`?tab=questions&focus=q-000045`, the inbox's
+  // row target): read ONCE at mount — the shell remounts per navigation.
+  const deepLink = untrack(() => parseQuestionsParams(location.search));
+  let tab = $state<Tab>(deepLink.tab ?? "desc");
+  let focusQid = $state(deepLink.focus);
 
   const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
 
@@ -286,6 +327,127 @@
     }
   }
 
+  // --- the Questions tab (TCK-0027) ---------------------------------------------------
+
+  const groups = $derived.by(() =>
+    groupQuestions([
+      ...(qOpen.data?.rows ?? []),
+      ...(qAnswered.data?.rows ?? []),
+      ...(qResolved.data?.rows ?? []),
+    ]),
+  );
+  const questionsSettled = $derived(
+    qOpen.data !== undefined && qAnswered.data !== undefined && qResolved.data !== undefined,
+  );
+
+  // Per-question UI state: answered cards collapse to their header until
+  // expanded, answer drafts (prefilled when an answer exists), guard
+  // errors surfaced inline, and an in-flight lock.
+  let expanded = $state<Record<string, boolean>>({});
+  let drafts = $state<Record<string, string>>({});
+  let errors = $state<Record<string, string>>({});
+  let busy = $state<Record<string, boolean>>({});
+
+  function toggleExpand(qid: string): void {
+    expanded[qid] = !expanded[qid];
+  }
+
+  function answerDraft(view: QuestionView): string {
+    return drafts[view.id] ?? view.answer?.text ?? "";
+  }
+
+  /** Authoritative refresh of everything question-shaped for this ticket
+   * (the three status lists + the show counts) — the local twin of the
+   * feed's question→ticket-family edge. */
+  function refreshQuestions(): void {
+    invalidate(`/api/tasks/${ticketId}`);
+  }
+
+  function noteError(view: QuestionView, error: unknown): void {
+    if (error instanceof ConflictError) {
+      // 409 ok:true — the mutation COMMITTED with questions.md drift left.
+      toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
+      refreshQuestions();
+    } else {
+      // The house envelope message: the CLI's guard wording verbatim.
+      errors[view.id] = (error as Error).message;
+    }
+  }
+
+  async function approveSuggestion(view: QuestionView, suggestion: number): Promise<void> {
+    if (busy[view.id]) return;
+    busy[view.id] = true;
+    errors[view.id] = "";
+    try {
+      await questionApprove(ticketId, view.id, suggestion);
+      expanded[view.id] = true; // the ✓ state stays visible across the regroup
+      refreshQuestions();
+    } catch (error) {
+      noteError(view, error);
+    } finally {
+      busy[view.id] = false;
+    }
+  }
+
+  async function submitAnswer(view: QuestionView): Promise<void> {
+    if (busy[view.id]) return;
+    const text = answerDraft(view);
+    if (text.trim().length === 0) {
+      errors[view.id] = "empty answer text — write the answer first";
+      return;
+    }
+    if (shouldConfirmAnswerOverwrite(view.answer?.text ?? null, text)) {
+      const overwrite = confirm(
+        `question ${view.id} already has an answer — overwrite it? (v1 keeps a single answer slot; the previous text is lost)`,
+      );
+      if (!overwrite) return;
+    }
+    busy[view.id] = true;
+    errors[view.id] = "";
+    try {
+      await questionAnswer(ticketId, view.id, text);
+      delete drafts[view.id]; // the stored answer becomes the prefill again
+      expanded[view.id] = true; // the new answer blockquote stays visible
+      refreshQuestions();
+    } catch (error) {
+      noteError(view, error);
+    } finally {
+      busy[view.id] = false;
+    }
+  }
+
+  async function forceResolve(view: QuestionView): Promise<void> {
+    if (busy[view.id]) return;
+    const sure = confirm(`resolve ${view.id}? agent action — force close (resolved is final in v1)`);
+    if (!sure) return;
+    busy[view.id] = true;
+    errors[view.id] = "";
+    try {
+      await questionResolve(ticketId, view.id);
+      refreshQuestions();
+    } catch (error) {
+      noteError(view, error);
+    } finally {
+      busy[view.id] = false;
+    }
+  }
+
+  // The focus pulse: once the lists land, the focused question expands and
+  // scrolls into view wearing the pulse (kept until navigation — the
+  // highlight IS the deep link's payload).
+  let focusScrolled = false;
+  $effect(() => {
+    const qid = focusQid;
+    void (qOpen.data ?? qAnswered.data ?? qResolved.data); // rerun when the lists land
+    if (!qid || focusScrolled) return;
+    expanded[qid] = true;
+    const card = document.querySelector(`[data-qid="${CSS.escape(qid)}"]`);
+    if (card) {
+      card.scrollIntoView?.({ block: "center" }); // jsdom: not implemented — optional
+      focusScrolled = true;
+    }
+  });
+
   // --- the sync probe (kept from TCK-0023's shell) ----------------------------------------
 
   let syncConflict = $state<{ commands: string[]; reason: string } | null>(null);
@@ -455,11 +617,148 @@
             <p class="error">{(spec.error as Error).message}</p>
           {/if}
         {:else}
-          <section class="stub" data-testid="questions-stub">
-            <p>
-              {show.data.open_questions} open question(s) — the questions view lands with
-              TCK-0027; the count rides the tab.
-            </p>
+          {#snippet questionCard(view: QuestionView, openCard: boolean)}
+            {@const isOpen = openCard || expanded[view.id] === true}
+            <article
+              class="qcard"
+              class:expanded={isOpen}
+              class:focus-pulse={focusQid === view.id}
+              data-testid="question-card"
+              data-qid={view.id}
+              data-status={view.status}
+              data-focused={focusQid === view.id ? "true" : undefined}
+            >
+              <header class="qhead">
+                {#if !openCard}
+                  <button
+                    type="button"
+                    class="qtoggle"
+                    data-testid="question-expand"
+                    data-qid={view.id}
+                    aria-expanded={isOpen}
+                    onclick={() => toggleExpand(view.id)}
+                  >
+                    {isOpen ? "▾" : "▸"} {view.id} · {view.status.toUpperCase()}
+                    {#if view.answer}({shortDateTime(view.answer.date)}){/if} —
+                    {isOpen ? "collapse" : "expand"}
+                  </button>
+                {:else}
+                  <span class="qid mono">{view.id}</span>
+                  <span class="qstatus" data-status={view.status}>{view.status.toUpperCase()}</span>
+                  <span class="qdate">{shortDateTime(view.date)}</span>
+                {/if}
+              </header>
+
+              {#if isOpen}
+                <p class="qtext" data-testid="question-text">{view.question}</p>
+
+                {#if view.suggestions.length > 0}
+                  {#each view.suggestions as suggestion, index (index)}
+                    <div
+                      class="suggestion"
+                      class:approved={suggestion.approved}
+                      data-testid="question-suggestion"
+                      data-qid={view.id}
+                      data-idx={index}
+                    >
+                      <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
+                      <span class="stext">{suggestion.text}</span>
+                      {#if suggestion.approved}
+                        <span class="tag" data-testid="suggestion-approved">approved</span>
+                      {:else if isApprovable(view, index)}
+                        <button
+                          type="button"
+                          data-testid="question-approve"
+                          data-qid={view.id}
+                          data-suggestion={index + 1}
+                          disabled={busy[view.id] === true}
+                          onclick={() => void approveSuggestion(view, index + 1)}
+                        >
+                          Approve
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                {/if}
+
+                <div class="composer">
+                  <textarea
+                    data-testid="question-answer-text"
+                    data-qid={view.id}
+                    rows="2"
+                    placeholder="or answer directly…"
+                    value={answerDraft(view)}
+                    oninput={(event) => (drafts[view.id] = event.currentTarget.value)}
+                  ></textarea>
+                  <button
+                    type="button"
+                    data-testid="question-answer-save"
+                    data-qid={view.id}
+                    disabled={busy[view.id] === true}
+                    onclick={() => void submitAnswer(view)}
+                  >
+                    Answer
+                  </button>
+                </div>
+
+                {#if view.answer}
+                  <blockquote class="answer" data-testid="question-answer">
+                    <strong>Answer</strong> ({shortDateTime(view.answer.date)}): {view.answer.text}
+                  </blockquote>
+                {/if}
+
+                {#if view.status === "answered"}
+                  <div class="resolve">
+                    <button
+                      type="button"
+                      data-testid="question-resolve"
+                      data-qid={view.id}
+                      disabled={busy[view.id] === true}
+                      onclick={() => void forceResolve(view)}
+                    >
+                      Resolve
+                    </button>
+                    <span class="agent-action">agent action — force close</span>
+                  </div>
+                {/if}
+              {/if}
+
+              {#if errors[view.id]}
+                <p class="error" data-testid="question-error" data-qid={view.id}>{errors[view.id]}</p>
+              {/if}
+            </article>
+          {/snippet}
+
+          <section class="questions" data-testid="questions-tab">
+            <h2 class="qheading">Questions · {ticketId}</h2>
+
+            {#if qOpen.error || qAnswered.error || qResolved.error}
+              <p class="error" data-testid="questions-error">
+                {((qOpen.error ?? qAnswered.error ?? qResolved.error) as Error).message}
+              </p>
+            {:else if !questionsSettled}
+              <p data-testid="questions-loading">loading questions…</p>
+            {:else if groups.open.length === 0 && groups.answered.length === 0 && groups.resolved.length === 0}
+              <p class="empty" data-testid="questions-empty">
+                No questions — your agent lands them here with
+                <code>ticket task {ticketId} question add</code>.
+              </p>
+            {:else}
+              {#each groups.open as view (view.id)}
+                {@render questionCard(view, true)}
+              {/each}
+              {#each groups.answered as view (view.id)}
+                {@render questionCard(view, false)}
+              {/each}
+              {#if groups.resolved.length > 0}
+                <p class="resolved" data-testid="questions-resolved">
+                  resolved:
+                  {#each groups.resolved as view (view.id)}
+                    <span class="chip mono" data-testid="resolved-chip" data-qid={view.id}>{view.id}</span>
+                  {/each}
+                </p>
+              {/if}
+            {/if}
           </section>
         {/if}
       </div>
@@ -738,13 +1037,178 @@
     gap: var(--tk-space-1);
     margin-left: auto;
   }
-  .stub {
-    border: 1px dashed var(--tk-border);
+  /* --- the Questions tab (TCK-0027) --- */
+  .questions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-3);
+    margin-top: var(--tk-space-2);
+  }
+  .qheading {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    text-transform: lowercase;
+  }
+  .qcard {
+    background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-3);
+  }
+  .qcard.focus-pulse {
+    animation: tk-q-pulse 2.4s ease-out 1;
+    border-color: var(--tk-accent);
+  }
+  @keyframes tk-q-pulse {
+    0% {
+      background: color-mix(in srgb, var(--tk-accent) 30%, transparent);
+    }
+    100% {
+      background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
+    }
+  }
+  .qhead {
+    align-items: baseline;
+    color: var(--tk-text-muted);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
+  }
+  .qhead .qid {
+    color: var(--tk-text);
+  }
+  .qstatus[data-status="open"] {
+    color: var(--tk-status-doing);
+    font-size: var(--tk-font-size-sm);
+  }
+  .qstatus[data-status="answered"],
+  .qstatus[data-status="resolved"] {
+    color: var(--tk-status-done);
+    font-size: var(--tk-font-size-sm);
+  }
+  .qdate {
+    font-size: var(--tk-font-size-sm);
+    margin-left: auto;
+  }
+  .qtoggle {
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 0;
+    text-align: left;
+  }
+  .qtoggle:hover {
+    color: var(--tk-text);
+  }
+  .qtext {
+    margin: 0;
+  }
+  .suggestion {
+    align-items: center;
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+  }
+  .suggestion .mark {
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+    width: 1.25em;
+  }
+  .suggestion.approved .mark {
+    color: var(--tk-status-done);
+    font-weight: 600;
+  }
+  .suggestion.approved .stext {
+    background: color-mix(in srgb, var(--tk-status-done) 14%, transparent);
+    border-radius: var(--tk-radius);
+    padding: 0 var(--tk-space-1);
+  }
+  .suggestion .stext {
+    flex: 1;
+  }
+  .tag {
+    color: var(--tk-status-done);
+    font-size: var(--tk-font-size-sm);
+  }
+  .suggestion button,
+  .composer button,
+  .resolve button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .suggestion button:hover:not(:disabled),
+  .composer button:hover:not(:disabled),
+  .resolve button:hover:not(:disabled) {
+    border-color: var(--tk-accent);
+  }
+  .suggestion button:disabled,
+  .composer button:disabled,
+  .resolve button:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .composer {
+    display: flex;
+    gap: var(--tk-space-2);
+  }
+  .composer textarea {
+    background: var(--tk-bg);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    flex: 1;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-1) var(--tk-space-2);
+    resize: vertical;
+  }
+  .answer {
+    border-left: 3px solid var(--tk-accent);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    padding-left: var(--tk-space-2);
+    white-space: pre-wrap;
+  }
+  .resolve {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-2);
+  }
+  .agent-action {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    font-style: italic;
+  }
+  .resolved {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  .chip {
+    border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
-    margin-top: var(--tk-space-3);
-    padding: var(--tk-space-4);
+    margin-right: var(--tk-space-1);
+    padding: 0 var(--tk-space-1);
+  }
+  .questions .empty {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
   }
   .side {
     border-left: 1px solid var(--tk-border);

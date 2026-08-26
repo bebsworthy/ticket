@@ -69,6 +69,19 @@ pub struct QuestionView {
     pub suggestions: Vec<Suggestion>,
 }
 
+/// One project-inbox row (TCK-0027): a [`QuestionView`] joined with its
+/// ticket's CURRENT title and soft-delete state — `GET /api/questions`'s
+/// server-side join (the deletion flag rides the row so the inbox can
+/// mark questions whose ticket is soft-deleted; they stay listed for
+/// parity with the ticket-scoped list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectQuestion {
+    pub view: QuestionView,
+    pub title: String,
+    /// The owning ticket's soft-delete state (`deleted_at IS NOT NULL`).
+    pub ticket_deleted: bool,
+}
+
 /// `q-%06d` — six zero-padded digits (SPEC §4.3's `q-000045`; padding is a
 /// render concern, the counter stays a plain number).
 pub fn format_question_id(num: i64) -> String {
@@ -197,6 +210,67 @@ impl Store {
                 QuestionView {
                     question,
                     suggestions,
+                }
+            })
+            .collect())
+    }
+
+    /// List questions across EVERY ticket (the project-wide inbox mode,
+    /// TCK-0027's `GET /api/questions`): optionally filtered to a status
+    /// set (empty slice = every status), `id`-ascending — id allocation is
+    /// monotonic, so id order is age order (the inbox's oldest-first) —
+    /// each row joined with its ticket's CURRENT title. Like the
+    /// ticket-scoped `list`, soft-deleted tickets are not hidden: their
+    /// questions stay listed (mutations refuse until restore).
+    pub fn list_questions_project(
+        &self,
+        statuses: &[&'static str],
+    ) -> Result<Vec<ProjectQuestion>, TicketError> {
+        let conn = &self.conn;
+        let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
+                    q.answer_text, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END \
+                    FROM questions q JOIN tickets t ON t.id = q.ticket";
+        let mut rows: Vec<(Question, String, bool)> = if statuses.is_empty() {
+            let mut stmt = conn.prepare(&format!("{base} ORDER BY q.id"))?;
+            let rows = stmt
+                .query_map((), map_question_with_title)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        } else {
+            let placeholders = std::iter::repeat_n("?", statuses.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut stmt = conn.prepare(&format!(
+                "{base} WHERE q.status IN ({placeholders}) ORDER BY q.id"
+            ))?;
+            let rows = stmt
+                .query_map(
+                    rusqlite::params_from_iter(statuses),
+                    map_question_with_title,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let questions: Vec<Question> = rows
+            .iter()
+            .map(|(question, _, _)| question)
+            .cloned()
+            .collect();
+        let mut by_question = suggestions_by_question(conn, &questions)?;
+        Ok(rows
+            .drain(..)
+            .map(|(question, title, ticket_deleted)| {
+                let suggestions = by_question.remove(&question.id).unwrap_or_default();
+                ProjectQuestion {
+                    view: QuestionView {
+                        question,
+                        suggestions,
+                    },
+                    title,
+                    ticket_deleted,
                 }
             })
             .collect())
@@ -440,6 +514,17 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         answer_date: row.get("answer_date")?,
         answer_text: row.get("answer_text")?,
     })
+}
+
+/// [`map_question`] plus the joined ticket title and soft-delete flag
+/// (the project-wide list's SELECT shape; the flag is the SELECT's last
+/// column — an expression, so it is read positionally).
+fn map_question_with_title(row: &Row<'_>) -> rusqlite::Result<(Question, String, bool)> {
+    Ok((
+        map_question(row)?,
+        row.get("title")?,
+        row.get::<_, i64>(8)? != 0,
+    ))
 }
 
 /// Map a `suggestions` row onto [`Suggestion`].

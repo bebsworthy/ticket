@@ -36,7 +36,14 @@
 //!   a baseline that lacks them) and per-ticket fingerprints over the
 //!   rows at or below the watermark (edits/status flips/removals —
 //!   child ops never bump the ticket revision, so the diff cannot see
-//!   them) → synthetic events.
+//!   them) → synthetic events. Fingerprints are diffed PER DIMENSION:
+//!   several mutations of one ticket inside one 250 ms window (answer
+//!   then resolve, approve then resolve, an insert mutated before the
+//!   announcing scan) each announce their OWN kind — the delta is never
+//!   collapsed to a ranked single event (TCK-0027's Run 2 finding 1:
+//!   the loop cadence legitimately lands two moves in one window, and
+//!   the consumed loser never surfaces — no self-heal, since the feed
+//!   stays "connected").
 //! - **Dedupe:** the server's own writes bump the watcher's data_version
 //!   too, so reconciliation cross-checks each candidate against the
 //!   replay ring before synthesizing — an in-process event suppresses
@@ -85,12 +92,17 @@
 //! ARE detected (the ticket diff sees the row's tombstone flip and the
 //! row's disappearance), and external comment/question mutations ARE
 //! detected (the per-ticket child fingerprints — see
-//! [`HubInner::comment_prints`]). The fingerprints' one residue: they
+//! [`HubInner::comment_prints`]). The fingerprints' residues: they
 //! are aggregates, so they cannot name the changed row (the synthetic
 //! carries the ticket, and the client refetches its comment/question
-//! list), and an edit that leaves every counted dimension unchanged
+//! list); an edit that leaves every counted dimension unchanged
 //! (same-length text, same statuses) stays invisible until the fallback
-//! poll — the same final-state-only promise the identity events make.
+//! poll — the same final-state-only promise the identity events make;
+//! and an EDIT of a comment inserted and edited inside ONE window is
+//! invisible (the insert text is unknowable from the aggregate — only
+//! the zero-at-insert dimensions of a swept row announce flips), while
+//! a question's full lifecycle in-window announces every stage (every
+//! question dimension has a known zero-at-insert value).
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -461,6 +473,17 @@ struct HubInner {
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
     /// [`ring_covers_change`]).
     reconciled_seq: u64,
+    /// The ring-seq floor for matching an id-less candidate against a
+    /// PRIOR SCAN'S OWN id-less synthetics — bumped to the ring's back
+    /// AFTER a reconcile finishes emitting. [`HubInner::reconciled_seq`]
+    /// alone cannot serve both dedupe classes: it is snapshotted in
+    /// phase 1, BEFORE the same scan's phase-2 emissions, so those
+    /// emissions sit ABOVE the next scan's `reconciled_seq` — matching
+    /// them on it would swallow the NEXT same-kind delta of the same
+    /// ticket (resolve q-1 announced, resolve q-2 one window later:
+    /// gone). In-process twins carry row ids and keep the phase-1 floor;
+    /// id-less ring entries answer to this post-emission floor.
+    synthetic_seq: u64,
     /// Last seen `PRAGMA data_version` — unchanged means nobody else
     /// wrote since the last tick.
     data_version: i32,
@@ -512,6 +535,7 @@ impl EventHub {
                 comment_prints,
                 question_prints,
                 reconciled_seq: 0,
+                synthetic_seq: 0,
                 data_version,
             }),
         })
@@ -680,10 +704,24 @@ impl EventHub {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for candidate in candidates {
-            if !ring_covers_change(&inner.ring, &candidate.change, candidate.since) {
+            if !ring_covers_change(
+                &inner.ring,
+                &candidate.change,
+                candidate.since,
+                inner.synthetic_seq,
+            ) {
                 self.emit_locked(&mut inner, candidate.change);
             }
         }
+        // This scan's own id-less synthetics are now the floor for the
+        // NEXT scan's id-less matches (see [`HubInner::synthetic_seq`]):
+        // a prior scan's emission must never swallow the next same-kind
+        // delta of the same ticket.
+        inner.synthetic_seq = inner
+            .ring
+            .back()
+            .map(|event| event.seq)
+            .unwrap_or(inner.synthetic_seq);
     }
 
     /// Phase 1: diff the ticket world ([`HubInner::known_tickets`] —
@@ -761,15 +799,13 @@ impl EventHub {
         //    swept and seeded together.
         let mut prints = scan_comment_prints(&inner.conn, 0, inner.watermark_comment_rowid);
         for (ticket, print) in &prints {
-            let kind = inner
-                .comment_prints
-                .get(ticket)
-                .and_then(|old| print.delta_kind(old));
-            if let Some(kind) = kind {
-                candidates.push(Candidate {
-                    change: Change::comment_synthetic(kind, ticket),
-                    since: floor,
-                });
+            if let Some(old) = inner.comment_prints.get(ticket) {
+                for kind in print.delta_kinds(old) {
+                    candidates.push(Candidate {
+                        change: Change::comment_synthetic(kind, ticket),
+                        since: floor,
+                    });
+                }
             }
         }
         let next = max_rowid(&inner.conn, "comments").unwrap_or(inner.watermark_comment_rowid);
@@ -782,12 +818,26 @@ impl EventHub {
                     since: 0,
                 });
             }
-            seed_comment_prints(
+            // Seed flips (TCK-0027's Run 2 finding 1): a swept row mutated
+            // AFTER its insert but BEFORE this scan must announce BOTH the
+            // exact-id `created` AND the flip — seeding at the as-swept
+            // state alone would absorb the flip into the baseline. A
+            // comment inserts open and live, so every nonzero
+            // mutation dimension in the seed IS a post-insert op; a pure
+            // insert seeds zero and announces only its `created`.
+            for (ticket, kinds) in seed_comment_prints(
                 &mut prints,
                 &inner.conn,
                 inner.watermark_comment_rowid,
                 next,
-            );
+            ) {
+                for kind in kinds {
+                    candidates.push(Candidate {
+                        change: Change::comment_synthetic(kind, &ticket),
+                        since: floor,
+                    });
+                }
+            }
             inner.watermark_comment_rowid = next;
         }
         inner.comment_prints = prints;
@@ -795,18 +845,20 @@ impl EventHub {
         // 3. Questions — same shape (answer/approve/resolve are status
         //    and flag flips on existing rows; `question approve` also
         //    flips a `suggestions.approved` flag, folded in separately).
+        //    The diff is PER DIMENSION: an approval, a resolution, and an
+        //    answer movement each announce their own kind, so two
+        //    mutations inside one 250 ms window surface as two events
+        //    (the ranked-single-kind diff consumed the loser forever).
         let mut prints = scan_question_prints(&inner.conn, 0, inner.watermark_question_rowid);
         merge_approved_counts(&inner.conn, &mut prints, 0, inner.watermark_question_rowid);
         for (ticket, print) in &prints {
-            let kind = inner
-                .question_prints
-                .get(ticket)
-                .and_then(|old| print.delta_kind(old));
-            if let Some(kind) = kind {
-                candidates.push(Candidate {
-                    change: Change::question_synthetic(kind, ticket),
-                    since: floor,
-                });
+            if let Some(old) = inner.question_prints.get(ticket) {
+                for kind in print.delta_kinds(old) {
+                    candidates.push(Candidate {
+                        change: Change::question_synthetic(kind, ticket),
+                        since: floor,
+                    });
+                }
             }
         }
         let next = max_rowid(&inner.conn, "questions").unwrap_or(inner.watermark_question_rowid);
@@ -822,12 +874,27 @@ impl EventHub {
                     since: 0,
                 });
             }
-            seed_question_prints(
+            // Seed flips, the question twin: every question inserts open,
+            // answerless, and unapproved, so the seed's mutation
+            // dimensions diff exactly against the inserted state — an
+            // inserted row that was answered AND resolved before this
+            // scan announces `created` + `answered` + `resolved`, none
+            // consumed. Pure inserts stay one `created` each (API parity),
+            // and in-process twins still suppress the seed's synthetics
+            // (the `since` floor dedupes them against the ring).
+            for (ticket, kinds) in seed_question_prints(
                 &mut prints,
                 &inner.conn,
                 inner.watermark_question_rowid,
                 next,
-            );
+            ) {
+                for kind in kinds {
+                    candidates.push(Candidate {
+                        change: Change::question_synthetic(kind, &ticket),
+                        since: floor,
+                    });
+                }
+            }
             inner.watermark_question_rowid = next;
         }
         inner.question_prints = prints;
@@ -920,20 +987,47 @@ struct CommentPrint {
 }
 
 impl CommentPrint {
-    /// The synthetic kind for the `old → self` delta (None when nothing
-    /// moved): removals outrank status flips outrank text edits.
-    fn delta_kind(&self, old: &Self) -> Option<&'static str> {
+    /// The synthetic kinds for the `old → self` delta, ONE PER DETECTED
+    /// OP (empty when nothing moved) — removals, close/reopen flips, and
+    /// text edits announce independently, so two ops inside one window
+    /// both surface (TCK-0027's Run 2 finding 1: the ranked single kind
+    /// consumed the loser). The close aggregate is a signed count, so a
+    /// close and a reopen of DIFFERENT rows that net to zero stay
+    /// invisible — the aggregate's known residue.
+    fn delta_kinds(&self, old: &Self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
         if self.removed > old.removed {
-            Some("deleted")
-        } else if self.closed > old.closed {
-            Some("closed")
-        } else if self.closed < old.closed {
-            Some("reopened")
-        } else if self != old {
-            Some("updated")
-        } else {
-            None
+            kinds.push("deleted");
         }
+        if self.closed > old.closed {
+            kinds.push("closed");
+        } else if self.closed < old.closed {
+            kinds.push("reopened");
+        }
+        // A text edit: the mass moved with no removal in the window (a
+        // removal also moves the mass, so an edit beside it cannot be
+        // separated — the deletion wins and the edit rides the client's
+        // refetch).
+        if self.text_len != old.text_len && self.removed == old.removed {
+            kinds.push("updated");
+        }
+        kinds
+    }
+
+    /// The post-insert flip kinds folded into a sweep seed: a comment
+    /// inserts OPEN and live, so every nonzero closed/removed count in
+    /// the seed IS a post-insert op. (An edit of a just-inserted comment
+    /// cannot be told from its insert text — the aggregate's residue;
+    /// the question twin has no such blind spot.)
+    fn seed_kinds(&self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        if self.removed > 0 {
+            kinds.push("deleted");
+        }
+        if self.closed > 0 {
+            kinds.push("closed");
+        }
+        kinds
     }
 
     /// Fold a DISJOINT row range's aggregate into this print (the
@@ -961,19 +1055,43 @@ struct QuestionPrint {
 }
 
 impl QuestionPrint {
-    /// The synthetic kind for the `old → self` delta: an approval is the
-    /// most specific (it usually also moves `answered`), then a
-    /// resolution, then any other answer movement (count or text).
-    fn delta_kind(&self, old: &Self) -> Option<&'static str> {
-        if self.approved > old.approved {
-            Some("approved")
-        } else if self.resolved > old.resolved {
-            Some("resolved")
-        } else if self != old {
-            Some("answered")
-        } else {
-            None
+    /// The synthetic kinds for the `old → self` delta, ONE PER DETECTED
+    /// OP (empty when nothing moved): an approval, a resolution, and an
+    /// answer movement announce independently — two mutations of one
+    /// ticket inside one 250 ms window surface as two events (the old
+    /// ranked single kind consumed the loser forever; TCK-0027's Run 2
+    /// finding 1). The answer arithmetic: each approval answers an OPEN
+    /// question (+1 `answered`) at most, each resolution un-answers one
+    /// (-1), so an answered count rising beyond
+    /// `approvals - resolutions` — or any answer-text mass change — is
+    /// an answer op the other kinds cannot explain. Ranked approved,
+    /// resolved, answered for a stable announcement order.
+    fn delta_kinds(&self, old: &Self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        let approvals = self.approved.saturating_sub(old.approved);
+        let resolutions = self.resolved.saturating_sub(old.resolved);
+        if approvals > 0 {
+            kinds.push("approved");
         }
+        if resolutions > 0 {
+            kinds.push("resolved");
+        }
+        let answers = self.answered - old.answered - approvals + resolutions;
+        if answers > 0 || self.answer_len != old.answer_len {
+            kinds.push("answered");
+        }
+        kinds
+    }
+
+    /// The post-insert flip kinds folded into a sweep seed: every
+    /// question inserts OPEN, answerless, and unapproved — the zero
+    /// print IS the inserted state — so the seed's mutation dimensions
+    /// diff exactly against it. A row answered AND resolved before the
+    /// announcing scan announces both flips beside its `created`; a pure
+    /// insert seeds zero everywhere and announces nothing here (API
+    /// parity).
+    fn seed_kinds(&self) -> Vec<&'static str> {
+        self.delta_kinds(&Self::default())
     }
 
     /// [`CommentPrint::absorb`] for questions (the approved count adds
@@ -1038,14 +1156,22 @@ fn scan_comment_prints(
 /// just swept gain their baseline entry here (their next mutation diffs
 /// against it instead of being swallowed as the "new" baseline), and
 /// tickets with older rows absorb the new mass (a later forced re-scan
-/// cannot echo the inserts as a phantom `updated`).
+/// cannot echo the inserts as a phantom `updated`). Returns each
+/// ticket's POST-INSERT flip kinds (see [`CommentPrint::seed_kinds`]):
+/// a swept row mutated between its insert and this scan announces the
+/// mutation here instead of losing it into the fresh baseline.
 fn seed_comment_prints(
     prints: &mut HashMap<String, CommentPrint>,
     conn: &Connection,
     after: i64,
     before: i64,
-) {
+) -> Vec<(String, Vec<&'static str>)> {
+    let mut flips = Vec::new();
     for (ticket, seed) in scan_comment_prints(conn, after, before) {
+        let kinds = seed.seed_kinds();
+        if !kinds.is_empty() {
+            flips.push((ticket.clone(), kinds));
+        }
         match prints.get_mut(&ticket) {
             Some(print) => print.absorb(seed),
             None => {
@@ -1053,6 +1179,7 @@ fn seed_comment_prints(
             }
         }
     }
+    flips
 }
 
 /// [`scan_comment_prints`] for the questions table (the answer-text
@@ -1094,16 +1221,22 @@ fn scan_question_prints(
 
 /// [`seed_comment_prints`] for questions (the seeding range's approved
 /// counts are merged over the same bounds, disjoint from the diff
-/// range's — the absorbed counts add exactly once).
+/// range's — the absorbed counts add exactly once). Returns each
+/// ticket's POST-INSERT flip kinds (see [`QuestionPrint::seed_kinds`]).
 fn seed_question_prints(
     prints: &mut HashMap<String, QuestionPrint>,
     conn: &Connection,
     after: i64,
     before: i64,
-) {
+) -> Vec<(String, Vec<&'static str>)> {
     let mut seeds = scan_question_prints(conn, after, before);
     merge_approved_counts(conn, &mut seeds, after, before);
+    let mut flips = Vec::new();
     for (ticket, seed) in seeds {
+        let kinds = seed.seed_kinds();
+        if !kinds.is_empty() {
+            flips.push((ticket.clone(), kinds));
+        }
         match prints.get_mut(&ticket) {
             Some(print) => print.absorb(seed),
             None => {
@@ -1111,6 +1244,7 @@ fn seed_question_prints(
             }
         }
     }
+    flips
 }
 
 /// Fold the approved-suggestion counts into the question prints (one
@@ -1153,11 +1287,20 @@ fn merge_approved_counts(
 /// in-process path has already announced the row — a second `created`
 /// would be noise). Child (comment/question) twins match on identity
 /// alone; the per-ticket fingerprint synthetics carry no row id, so they
-/// match on (type, kind, ticket) against twins YOUNGER than the scanned
-/// world's vintage (`since`) — an older twin announced a delta an
-/// earlier scan already consumed, and suppressing on it would hide a
-/// genuinely new external mutation.
-fn ring_covers_change(ring: &VecDeque<SequencedChange>, change: &Change, since: u64) -> bool {
+/// match on (type, kind, ticket) against ring events YOUNGER than the
+/// relevant floor — and the floor is per CLASS: an ID-CARRYING twin (the
+/// in-process emit, the twin this dedupe exists for) answers to `since`,
+/// the phase-1 vintage of the scanned world, while a PRIOR SCAN'S OWN
+/// id-less synthetic answers to `synthetic_seq`, the post-emission floor
+/// (an older id-less twin announced a delta an earlier scan already
+/// consumed into its baselines, and suppressing on it would hide the
+/// next same-kind delta of the same ticket).
+fn ring_covers_change(
+    ring: &VecDeque<SequencedChange>,
+    change: &Change,
+    since: u64,
+    synthetic_seq: u64,
+) -> bool {
     match change.ty {
         ChangeType::Task => ring.iter().any(|event| {
             event.change.ty == ChangeType::Task
@@ -1168,7 +1311,12 @@ fn ring_covers_change(ring: &VecDeque<SequencedChange>, change: &Change, since: 
         ChangeType::Comment | ChangeType::Question => {
             if change.id.is_empty() {
                 ring.iter().any(|event| {
-                    event.seq > since
+                    let floor = if event.change.id.is_empty() {
+                        synthetic_seq
+                    } else {
+                        since
+                    };
+                    event.seq > floor
                         && event.change.ty == change.ty
                         && event.change.kind == change.kind
                         && event.change.ticket == change.ticket
@@ -1658,6 +1806,7 @@ mod tests {
                 &inner.ring,
                 &Change::task_synthetic("TCK-0001".into(), "abc".into(), "deleted"),
                 0,
+                0,
             ));
             // Same row, different kind (an update after the delete is
             // impossible, but the match must stay exact anyway).
@@ -1665,11 +1814,13 @@ mod tests {
                 &inner.ring,
                 &Change::task_synthetic("TCK-0001".into(), "abc".into(), "updated"),
                 0,
+                0,
             ));
             // Different revision: a genuinely new state.
             assert!(!ring_covers_change(
                 &inner.ring,
                 &Change::task_synthetic("TCK-0001".into(), "abd".into(), "deleted"),
+                0,
                 0,
             ));
             // A purge twin carries no revision — it never matches a
@@ -1678,27 +1829,74 @@ mod tests {
                 &inner.ring,
                 &Change::task_purged("TCK-0001"),
                 0,
+                0,
             ));
         }
         hub.emit(Change::task_purged("TCK-0002"));
         hub.emit(Change::comment("created", "c-000001", "TCK-0001"));
+        // An in-process twin (id-carrying) of a mutation, then a prior
+        // scan's own id-less synthetic of the same kind — the two floor
+        // classes. First the twin alone (seq 4):
+        hub.emit(Change::question("resolved", "q-000001", "TCK-0001"));
         let inner = hub
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The twin suppresses the id-less candidate while it is YOUNGER
+        // than the scanned world's vintage (the grace case)…
+        assert!(ring_covers_change(
+            &inner.ring,
+            &Change::question_synthetic("resolved", "TCK-0001"),
+            3,
+            0
+        ));
+        // …but an OLDER twin announced a delta an earlier scan consumed.
+        assert!(!ring_covers_change(
+            &inner.ring,
+            &Change::question_synthetic("resolved", "TCK-0001"),
+            4,
+            0
+        ));
+        drop(inner);
+        // Then the prior scan's own id-less synthetic joins (seq 5): at
+        // or below the post-emission floor it no longer covers — the
+        // NEXT same-kind delta of the same ticket is genuinely new
+        // (TCK-0027 Run 2 F1)…
+        hub.emit(Change::question_synthetic("resolved", "TCK-0001"));
+        let inner = hub
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!ring_covers_change(
+            &inner.ring,
+            &Change::question_synthetic("resolved", "TCK-0001"),
+            4,
+            5
+        ));
+        // …while above it stays covered (the concurrent-reconcile view).
+        assert!(ring_covers_change(
+            &inner.ring,
+            &Change::question_synthetic("resolved", "TCK-0001"),
+            3,
+            4
+        ));
+        // And the id-carrying identity match is floor-independent.
         assert!(ring_covers_change(
             &inner.ring,
             &Change::task_purged("TCK-0002"),
+            0,
             0,
         ));
         assert!(ring_covers_change(
             &inner.ring,
             &Change::comment("created", "c-000001", "TCK-0001"),
             0,
+            0,
         ));
         assert!(!ring_covers_change(
             &inner.ring,
             &Change::comment("deleted", "c-000001", "TCK-0001"),
+            0,
             0,
         ));
     }
@@ -2035,11 +2233,332 @@ mod tests {
         assert_eq!(events[0].change.kind, "created");
     }
 
-    /// The reconnect arm's invariant: a frame landing between
-    /// `subscribe()` and `ring_after()` is delivered by neither path
-    /// twice — the replay raises the dedupe floor to its own last seq,
-    /// so the queued broadcast twin is Skip'ed (pinned structurally; the
-    /// sub-ms window resisted a 700-reconnect soak).
+    /// TCK-0027's Run 2 finding 1 (the multi-delta window): several
+    /// mutations of one ticket inside ONE reconcile window must announce
+    /// EVERY op's kind — the diff per dimension (answer+resolve,
+    /// approve+resolve), the seed path (a just-inserted row mutated
+    /// before the announcing scan: `created` AND the flip(s)), pure
+    /// inserts still exactly one `created` each (API parity), and
+    /// in-process twins still suppressing the synthetics of a
+    /// multi-op window. The old ranked-single-kind diff consumed the
+    /// loser into the baseline forever (no self-heal: the feed stays
+    /// "connected").
+    #[test]
+    fn multi_delta_windows_announce_every_op() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        store
+            .set_ticket_content(&ticket.id, ContentTarget::Desc, "hello line\n")
+            .expect("desc");
+        let seeded = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "baselined?".into(),
+                    suggestions: vec!["yes".into(), "no".into()],
+                }],
+            )
+            .expect("questions");
+        let baselined = seeded[0].question.id.clone();
+        // The hub boots AFTER the seed: the row is inside the baseline
+        // (the fingerprint-diff path), later inserts ride the seed path.
+        let hub = EventHub::new(dir.path()).expect("hub");
+
+        // (diff path) answer + resolve of the BASELINED question inside
+        // one window: both kinds, neither consumed.
+        let mut before = hub.latest_seq();
+        store
+            .answer_question(&ticket.id, &baselined, "yes, immediately")
+            .expect("answer");
+        store
+            .resolve_question(&ticket.id, &baselined)
+            .expect("resolve");
+        hub.reconcile_now();
+        let announced: Vec<(&str, &str)> = hub
+            .ring_after(before)
+            .iter()
+            .map(|event| (event.change.ty.as_str(), event.change.kind))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![("question", "resolved"), ("question", "answered")],
+            "answer+resolve in one window announces BOTH kinds"
+        );
+
+        // (diff path) approve + resolve of a second BASELINED question.
+        let second = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "fresh base?".into(),
+                    suggestions: vec!["yes".into()],
+                }],
+            )
+            .expect("questions");
+        let second = second[0].question.id.clone();
+        hub.reconcile_now(); // sweep the insert into the baseline
+        before = hub.latest_seq();
+        store
+            .approve_suggestion(&ticket.id, &second, 1)
+            .expect("approve");
+        store
+            .resolve_question(&ticket.id, &second)
+            .expect("resolve");
+        hub.reconcile_now();
+        let announced: Vec<(&str, &str)> = hub
+            .ring_after(before)
+            .iter()
+            .map(|event| (event.change.ty.as_str(), event.change.kind))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![("question", "approved"), ("question", "resolved")],
+            "approve+resolve in one window announces both, no phantom answered"
+        );
+
+        // (seed path) insert + answer before ANY scan: the exact-id
+        // `created` AND the flip (the old absorb consumed the flip).
+        before = hub.latest_seq();
+        let batch = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "rushed?".into(),
+                    suggestions: vec![],
+                }],
+            )
+            .expect("questions");
+        store
+            .answer_question(&ticket.id, &batch[0].question.id, "rushed answer")
+            .expect("answer");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        let announced: Vec<(&str, &str, bool)> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.change.ty.as_str(),
+                    event.change.kind,
+                    event.change.id.is_empty(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            announced,
+            vec![
+                ("question", "created", false),
+                ("question", "answered", true)
+            ],
+            "insert+answer pre-scan announces the created AND the flip"
+        );
+
+        // (seed path) the full lifecycle pre-scan: created + approved +
+        // resolved, every mutation exactly once, none consumed.
+        before = hub.latest_seq();
+        let batch = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "whole loop?".into(),
+                    suggestions: vec!["yes".into()],
+                }],
+            )
+            .expect("questions");
+        store
+            .approve_suggestion(&ticket.id, &batch[0].question.id, 1)
+            .expect("approve");
+        store
+            .resolve_question(&ticket.id, &batch[0].question.id)
+            .expect("resolve");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        let announced: Vec<(&str, &str)> = events
+            .iter()
+            .map(|event| (event.change.ty.as_str(), event.change.kind))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![
+                ("question", "created"),
+                ("question", "approved"),
+                ("question", "resolved"),
+            ],
+            "the whole loop in one window announces all three"
+        );
+
+        // (parity) a PURE insert still announces exactly one `created` —
+        // the seed's zero dimensions add nothing (API parity).
+        before = hub.latest_seq();
+        let pure = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "plain open?".into(),
+                    suggestions: vec!["maybe".into()],
+                }],
+            )
+            .expect("questions");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "a pure insert is exactly one event");
+        assert_eq!(events[0].change.kind, "created");
+        assert_eq!(events[0].change.id, pure[0].question.id);
+
+        // (parity) in-process twins of a multi-op window: the ring's
+        // exact events are the whole announcement — the seed's flips for
+        // the same ops are suppressed (one emit per op, none doubled).
+        before = hub.latest_seq();
+        let twin = store
+            .add_questions(
+                &ticket.id,
+                &[NewQuestion {
+                    question: "in-process?".into(),
+                    suggestions: vec!["yes".into()],
+                }],
+            )
+            .expect("questions");
+        let twin_id = twin[0].question.id.clone();
+        hub.emit(Change::question("created", &twin_id, &ticket.id));
+        store
+            .approve_suggestion(&ticket.id, &twin_id, 1)
+            .expect("approve");
+        hub.emit(Change::question("approved", &twin_id, &ticket.id));
+        store
+            .resolve_question(&ticket.id, &twin_id)
+            .expect("resolve");
+        hub.emit(Change::question("resolved", &twin_id, &ticket.id));
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        let announced: Vec<(&str, &str)> = events
+            .iter()
+            .map(|event| (event.change.kind, event.change.id.as_str()))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![
+                ("created", twin_id.as_str()),
+                ("approved", twin_id.as_str()),
+                ("resolved", twin_id.as_str()),
+            ],
+            "the in-process twins are the only events for the window"
+        );
+
+        // (consecutive windows, same kind) resolve q-A in one window,
+        // resolve q-B in the NEXT: both announce — the ring twin floor
+        // must not let scan N's own `resolved` emission swallow scan
+        // N+1's genuinely-new `resolved` (the phase-1 snapshot predates
+        // the phase-2 emissions; see HubInner::synthetic_seq).
+        let pair = store
+            .add_questions(
+                &ticket.id,
+                &[
+                    NewQuestion {
+                        question: "pair one?".into(),
+                        suggestions: vec![],
+                    },
+                    NewQuestion {
+                        question: "pair two?".into(),
+                        suggestions: vec![],
+                    },
+                ],
+            )
+            .expect("questions");
+        for id in [&pair[0].question.id, &pair[1].question.id] {
+            store
+                .answer_question(&ticket.id, id, "yes")
+                .expect("answer");
+        }
+        hub.reconcile_now(); // baseline both (answers announced, consumed)
+        before = hub.latest_seq();
+        store
+            .resolve_question(&ticket.id, &pair[0].question.id)
+            .expect("resolve one");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.kind, "resolved");
+        before = hub.latest_seq();
+        store
+            .resolve_question(&ticket.id, &pair[1].question.id)
+            .expect("resolve two");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        assert_eq!(
+            events.len(),
+            1,
+            "the SECOND consecutive resolve must not be swallowed by the first's ring twin"
+        );
+        assert_eq!(events[0].change.kind, "resolved");
+
+        // (comments twin) remove + close of two rows in one window: both
+        // kinds; and a just-inserted comment closed pre-scan: `created` +
+        // `closed` (the comment seed's knowable dimensions).
+        let from = Anchor::parse("L1-C1").expect("from");
+        let to = Anchor::parse("L1-C5").expect("to");
+        let (one, _) = store
+            .add_comment(&ticket.id, ContentTarget::Desc, from, to, None, "one")
+            .expect("comment one");
+        let (two, _) = store
+            .add_comment(&ticket.id, ContentTarget::Desc, from, to, None, "two")
+            .expect("comment two");
+        hub.reconcile_now(); // sweep + baseline both rows
+        before = hub.latest_seq();
+        store
+            .remove_comment(&ticket.id, &one.id)
+            .expect("remove one");
+        store
+            .set_comment_status(&ticket.id, &two.id, false)
+            .expect("close two");
+        hub.reconcile_now();
+        let announced: Vec<(&str, &str)> = hub
+            .ring_after(before)
+            .iter()
+            .map(|event| (event.change.ty.as_str(), event.change.kind))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![("comment", "deleted"), ("comment", "closed")],
+            "remove+close in one window announces both kinds"
+        );
+
+        before = hub.latest_seq();
+        let (seeded_flip, _) = store
+            .add_comment(
+                &ticket.id,
+                ContentTarget::Desc,
+                from,
+                to,
+                None,
+                "born then closed",
+            )
+            .expect("comment");
+        store
+            .set_comment_status(&ticket.id, &seeded_flip.id, false)
+            .expect("close pre-scan");
+        hub.reconcile_now();
+        let events = hub.ring_after(before);
+        let announced: Vec<(&str, &str)> = events
+            .iter()
+            .map(|event| (event.change.kind, event.change.id.as_str()))
+            .collect();
+        assert_eq!(
+            announced,
+            vec![("created", seeded_flip.id.as_str()), ("closed", "")],
+            "insert+close pre-scan announces the created AND the flip"
+        );
+    }
+
     #[test]
     fn reconnect_replay_raises_the_dedupe_floor() {
         let replay = vec![

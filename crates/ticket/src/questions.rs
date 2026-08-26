@@ -31,7 +31,7 @@ use crate::mirror;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
-use crate::store::{NewQuestion, QuestionFilter, QuestionView};
+use crate::store::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
 use crate::task::drift_warnings;
 
 // --- CLI wrappers (env + stdin) --------------------------------------------------
@@ -159,6 +159,48 @@ pub fn list_with(
             "rows": questions.iter().map(question_json).collect::<Vec<_>>(),
             "total": questions.len(),
             "shown": questions.len(),
+        }),
+    ))
+}
+
+/// The project-wide question list core — `GET /api/questions` (TCK-0027's
+/// inbox; API-only, no CLI command rides it yet). `statuses` are the RAW
+/// `status` query values: an EMPTY slice is the CLI default `open`, and
+/// each value runs the shared `--status` parse so an invalid value's
+/// error is byte-identical to `question list`'s. Rows join the SPEC §4.3
+/// view with `ticket` + `ticket_title`, id-ascending (oldest first).
+pub fn list_project_with(
+    resolved: &mut ResolvedProject,
+    statuses: &[&str],
+) -> Result<Output, TicketError> {
+    const DEFAULT: [&str; 1] = ["open"];
+    let raw: &[&str] = if statuses.is_empty() {
+        &DEFAULT
+    } else {
+        statuses
+    };
+    let mut parsed: Vec<&'static str> = Vec::with_capacity(raw.len());
+    for value in raw {
+        parsed.push(parse_status(Some(value))?);
+    }
+    let rows = resolved.store.list_questions_project(&parsed)?;
+    let body = if rows.is_empty() {
+        "_None._".to_string()
+    } else {
+        let views: Vec<QuestionView> = rows.iter().map(|row| row.view.clone()).collect();
+        render::question_list_table(&views)
+    };
+    let words = parsed
+        .iter()
+        .map(|status| status_word(status).to_string())
+        .collect::<Vec<_>>()
+        .join("+");
+    Ok(Output::new(
+        format!("## {words} questions · {}\n\n{body}", resolved.shortcode),
+        json!({
+            "rows": rows.iter().map(inbox_row_json).collect::<Vec<_>>(),
+            "total": rows.len(),
+            "shown": rows.len(),
         }),
     ))
 }
@@ -320,6 +362,32 @@ pub fn question_json(view: &QuestionView) -> Value {
             _ => Value::Null,
         },
     })
+}
+
+/// One inbox row's JSON: [`question_json`] plus the join fields `ticket`
+/// (the owning ticket id), `ticket_title` (the inbox's link label), and
+/// `ticket_deleted` (the owning ticket's soft-delete state — the inbox
+/// marks those rows; TCK-0027 Run 2 F3's LOGGED row-shape addition, the
+/// deletion flag was not in the payload before).
+fn inbox_row_json(row: &ProjectQuestion) -> Value {
+    let mut value = question_json(&row.view);
+    if let Value::Object(map) = &mut value {
+        map.insert("ticket".into(), json!(row.view.question.ticket));
+        map.insert("ticket_title".into(), json!(row.title));
+        map.insert("ticket_deleted".into(), json!(row.ticket_deleted));
+    }
+    value
+}
+
+/// The heading's status word (`open` → `Open`, …; unknown words pass
+/// through, like [`crate::render::question_list_heading`]'s match).
+fn status_word(status: &str) -> &str {
+    match status {
+        "open" => "Open",
+        "answered" => "Answered",
+        "resolved" => "Resolved",
+        other => other,
+    }
 }
 
 /// `--status open|answered|resolved` (shared parsing + error). `None`

@@ -194,11 +194,13 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("question -> the ticket family AND its board badge (open-question count)", async () => {
+  it("question -> the ticket family, its board badge, AND the /api/questions family (inbox + nav badge)", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const badge = probe("/api/badges/TCK-0001");
     const otherBadge = probe("/api/badges/TCK-0002");
     const board = probe("/api/tasks");
+    const inbox = probe("/api/questions?status=open&status=answered");
+    const navBadge = probe("/api/questions?status=open");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
       frame("question", { type: "question", kind: "answer", ticket: "TCK-0001" }, 2),
@@ -209,6 +211,8 @@ describe("ProjectFeed: events and the invalidation map", () => {
     expect(badge.calls()).toBe(2);
     expect(otherBadge.calls()).toBe(1); // only THAT ticket's badge
     expect(board.calls()).toBe(1); // counts ride badges, not the lists
+    expect(inbox.calls()).toBe(2); // the project-wide inbox refetches
+    expect(navBadge.calls()).toBe(2); // the nav's "Q N" open count too
     feed.stop();
   });
 

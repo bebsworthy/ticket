@@ -1,13 +1,13 @@
 ---
 id: TCK-0027
 title: 'Q&A panel'
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: e618fdbda196aa96
+modified: 2026-08-26T05:47:53Z
+closed: 2026-08-26T05:47:53Z
+revision: 1c9be43499e41026
 blocks: []
 related: []
 ---
