@@ -2,7 +2,14 @@
 // (crates/ticket/src/server/api.rs).
 
 import { request, withQuery } from "./envelope.ts";
-import type { ContentData, ContentSetData, TaskListData, TaskShowData, Ticket } from "./types.ts";
+import type {
+  ContentData,
+  ContentSetData,
+  TaskChainData,
+  TaskListData,
+  TaskShowData,
+  Ticket,
+} from "./types.ts";
 
 export interface TaskListQuery {
   status?: string[];
@@ -30,6 +37,12 @@ export function taskCreate(body: {
 
 export function taskShow(id: string): Promise<TaskShowData> {
   return request("GET", `/api/tasks/${encodeURIComponent(id)}`);
+}
+
+/** The transitive blocked-by path (TCK-0028's chain line): direct blocker
+ * first, terminal root last; `chain` is empty when unblocked. */
+export function taskChain(id: string): Promise<TaskChainData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}/chain`);
 }
 
 /** The raw merge-patch body IS the CLI patch (JSON string, stdin shape). */

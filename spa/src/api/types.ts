@@ -170,6 +170,16 @@ export interface ThemeRow {
   description: string | null;
   color: string | null;
   tickets: number | null;
+  /** Non-deleted referrers (TCK-0028's manager column); the CLI-pinned
+   * `tickets` stays the delete-guard number (tombstones included). */
+  usage?: number | null;
+}
+
+/** `GET /api/tasks/{id}/chain` data (TCK-0028) — the first-found
+ * transitive blocked-by path, direct blocker first; empty when unblocked. */
+export interface TaskChainData {
+  id: string;
+  chain: string[];
 }
 
 // --- search --------------------------------------------------------------------------

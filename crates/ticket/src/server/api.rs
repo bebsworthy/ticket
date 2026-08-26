@@ -131,6 +131,7 @@ pub fn api_router() -> axum::Router<AppState> {
             "/tasks/{id}/links",
             axum::routing::post(link_add).delete(link_remove),
         )
+        .route("/tasks/{id}/chain", axum::routing::get(task_chain))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -190,9 +191,24 @@ fn raw_error_response(status: StatusCode, code: &str, message: String, details: 
     json_response(status, envelope::error_json_raw(code, &message, &details))
 }
 
-/// The one JSON response shape.
+/// The one JSON response shape. Every `/api` JSON reply carries
+/// `Cache-Control: no-store` (TCK-0027 forward note, folded by TCK-0028):
+/// without it, Back/Forward replays a cached envelope after a mutation and
+/// the SPA shows stale JSON. This function is the single choke point —
+/// success, error, and routing 404/405 envelopes all pass through it. The
+/// SSE stream (`/api/events`) sets its own `no-cache` (streams are never
+/// replayed), and assets keep their existing headers (hashed names are
+/// immutable by content) — only JSON mutability semantics change.
 fn json_response(status: StatusCode, body: String) -> Response {
-    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 /// The `X-Ticket-Project` selection, when present. Shared with the SSE
@@ -1334,11 +1350,32 @@ struct LinkBody {
     other: String,
 }
 
+/// `GET /api/tasks/{id}/chain` (TCK-0028) — the transitive blocked-by path
+/// for the sidebar's chain line: `data.chain` is the blocker ids from the
+/// direct blocker to the terminal root (first-found DFS, ascending id
+/// order, cycle-safe; empty when unblocked).
+async fn task_chain(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        task::chain_with(resolved, &id)
+    })
+    .await
+}
+
 // --- themes -------------------------------------------------------------------------
 
-/// `GET /api/themes` — the registry table rows.
+/// `GET /api/themes` — the registry table rows for the manager (TCK-0028):
+/// the `theme list` rows plus `usage` (non-deleted referrer count); the
+/// CLI-pinned `tickets` (live + tombstoned, the delete-guard number)
+/// stays alongside it.
 async fn themes_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond_with(&state, &headers, |resolved| theme::list_with(resolved)).await
+    respond_with(&state, &headers, |resolved| {
+        theme::list_usage_with(resolved)
+    })
+    .await
 }
 
 /// `POST /api/themes {name,slug?,description?,color?}` — the `theme add`

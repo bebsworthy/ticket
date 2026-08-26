@@ -940,3 +940,136 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
     assert_eq!(cli_record["path"], record["path"]);
     assert_eq!(cli_record["db_rev"], record["db_rev"]);
 }
+
+// --- TCK-0028: usage rows, the chain route, no-store ----------------------------------
+
+#[test]
+fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
+    let server = api_server("TCK");
+    let port = server.port;
+
+    // The 4-deep fixture: TCK-0004 ← TCK-0003 ← TCK-0002 ← TCK-0001.
+    create(port, "Root");
+    create(port, "Mid");
+    create(port, "Inner");
+    create(port, "Leaf");
+    for (id, other) in [
+        ("TCK-0004", "TCK-0003"),
+        ("TCK-0003", "TCK-0002"),
+        ("TCK-0002", "TCK-0001"),
+    ] {
+        ok(
+            port,
+            "POST",
+            &format!("/api/tasks/{id}/links"),
+            Some(&format!(r#"{{"kind":"blocked-by","other":"{other}"}}"#)),
+        );
+    }
+    let chain = ok(port, "GET", "/api/tasks/TCK-0004/chain", None);
+    assert_eq!(chain["id"], json!("TCK-0004"));
+    assert_eq!(chain["chain"], json!(["TCK-0003", "TCK-0002", "TCK-0001"]));
+    // Mid-chain and unblocked.
+    let chain = ok(port, "GET", "/api/tasks/TCK-0002/chain", None);
+    assert_eq!(chain["chain"], json!(["TCK-0001"]));
+    let chain = ok(port, "GET", "/api/tasks/TCK-0001/chain", None);
+    assert_eq!(chain["chain"], json!([]), "unblocked -> empty chain");
+    // Unknown id keeps the shared not-found envelope.
+    let (code, body) = status(port, "GET", "/api/tasks/TCK-9999/chain", None);
+    assert_eq!(code, 404);
+    assert_eq!(error_code(&body), "not-found");
+
+    // Themes rows carry BOTH counts: usage (non-deleted) and the CLI-pinned
+    // tickets (delete guard, tombstones included).
+    ok(
+        port,
+        "POST",
+        "/api/tasks",
+        Some(r#"{"title":"Live user","theme":"cli"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks",
+        Some(r#"{"title":"Dead user","theme":"cli"}"#),
+    );
+    ok(port, "DELETE", "/api/tasks/TCK-0006", None); // soft delete keeps the ref
+    let themes = ok(port, "GET", "/api/themes", None);
+    let cli = themes
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["slug"] == json!("cli"))
+        .expect("cli seed");
+    assert_eq!(cli["usage"], json!(1), "usage counts non-deleted refs only");
+    assert_eq!(cli["tickets"], json!(2), "guard number keeps tombstones");
+
+    // The folded TCK-0027 fix: every /api JSON response (success AND the
+    // routing-miss envelope) carries Cache-Control: no-store, so
+    // Back/Forward never replays a stale envelope.
+    let reply = request(port, "GET", "/api/health", &[], None);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), "no-store");
+    let reply = request(port, "GET", "/api/tasks/TCK-0004/chain", &[], None);
+    assert_eq!(reply.header("cache-control"), "no-store");
+    let reply = request(port, "GET", "/api/no-such-route", &[], None);
+    assert_eq!(reply.status, 404);
+    assert_eq!(reply.header("cache-control"), "no-store");
+
+    // Closing the cycle over the chain fixture: the add response carries
+    // the CLI warning line VERBATIM in `warning` (TCK-0028's banner
+    // contract — the SPA renders these exact bytes, never re-formatted).
+    let closing = ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/links",
+        Some(r#"{"kind":"blocked-by","other":"TCK-0004"}"#),
+    );
+    assert_eq!(
+        closing["cycle"],
+        json!(["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0001"])
+    );
+    assert_eq!(
+        closing["warning"],
+        json!("⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0003 → TCK-0004 → TCK-0001"),
+        "the warning field is the CLI markdown line byte-for-byte"
+    );
+}
+
+#[test]
+fn chain_route_survives_a_2000_deep_chain() {
+    // Regression (TCK-0028 Run 3, F1): a ~1450-deep chain GET used to
+    // overflow the tokio worker's 2 MB stack and ABORT the whole
+    // `ticket serve` process — every client of the server died with it.
+    // Now: 200 with the full path, and the process lives on.
+    let server = api_server("TCK");
+    let port = server.port;
+    const DEPTH: usize = 2000;
+    for k in 1..=DEPTH {
+        create(port, &format!("Deep {k}"));
+    }
+    // Ascending order keeps every add's own cycle DFS one hop deep (the
+    // new leaf blocks nothing yet) — the BUILD never recurses, only the
+    // chain walk's shape is under test here.
+    for k in 2..=DEPTH {
+        ok(
+            port,
+            "POST",
+            &format!("/api/tasks/TCK-{k:04}/links"),
+            Some(&format!(
+                r#"{{"kind":"blocked-by","other":"TCK-{:04}"}}"#,
+                k - 1
+            )),
+        );
+    }
+    let chain = ok(
+        port,
+        "GET",
+        &format!("/api/tasks/TCK-{DEPTH:04}/chain"),
+        None,
+    );
+    assert_eq!(chain["id"], json!("TCK-2000"));
+    let expected: Vec<String> = (1..DEPTH).rev().map(|k| format!("TCK-{k:04}")).collect();
+    assert_eq!(chain["chain"], json!(expected), "the full 1999-link path");
+    // The process survived the walk: it still answers.
+    ok(port, "GET", "/api/health", None);
+}

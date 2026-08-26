@@ -628,6 +628,10 @@ fn themes_list_orders_by_slug_with_delete_guard_refcounts() {
         cli.tickets, 2,
         "tombstoned referrers count (delete-guard number)"
     );
+    // TCK-0028 `usage`: non-deleted referrers only — a tombstone blocks
+    // delete but is not active use.
+    assert_eq!(cli.live, 1, "usage counts non-deleted referrers only");
     let core = rows.iter().find(|row| row.theme.slug == "core").unwrap();
     assert_eq!(core.tickets, 0);
+    assert_eq!(core.live, 0, "unreferenced themes carry usage 0");
 }

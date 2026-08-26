@@ -8,6 +8,7 @@
 //! (link ops leave ticket rows byte-identical), and purge leaving no
 //! dangling edges. Tempdir store per test (CONVENTIONS); no CLI involved.
 
+use rusqlite::params;
 use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
@@ -538,4 +539,189 @@ fn purge_removes_every_edge_of_the_ticket_and_only_those() {
          LEFT JOIN tickets t2 ON t2.id = r.b WHERE t1.id IS NULL OR t2.id IS NULL",
     );
     assert_eq!(dangling, 0);
+}
+
+// --- blocked chain (TCK-0028) ---------------------------------------------------------
+
+#[test]
+fn blocked_chain_walks_the_transitive_path_and_empty_when_unblocked() {
+    // 4-deep: TCK-0004 ← TCK-0003 ← TCK-0002 ← TCK-0001 (each blocked by
+    // the next); the chain line's exact fixture shape.
+    let (_, store) = store_with(5);
+    for (blocked, blocker) in [
+        ("TCK-0004", "TCK-0003"),
+        ("TCK-0003", "TCK-0002"),
+        ("TCK-0002", "TCK-0001"),
+    ] {
+        store
+            .link_add(blocked, LinkKind::BlockedBy, blocker)
+            .unwrap();
+    }
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0004").unwrap(),
+        ["TCK-0003", "TCK-0002", "TCK-0001"],
+        "direct blocker first, terminal root last"
+    );
+    // Mid-chain starts walk their own suffix.
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0003").unwrap(),
+        ["TCK-0002", "TCK-0001"]
+    );
+    // The root's own chain is empty, as is any unrelated ticket's.
+    assert!(store.ticket_blocked_chain("TCK-0001").unwrap().is_empty());
+    assert!(store.ticket_blocked_chain("TCK-0005").unwrap().is_empty());
+}
+
+#[test]
+fn blocked_chain_follows_the_first_blocker_in_ascending_order() {
+    // Two direct blockers: the deterministic first-found path takes the
+    // ASCENDING id first (the `reaches` neighbor-order rule).
+    let (_, store) = store_with(4);
+    store
+        .link_add("TCK-0001", LinkKind::BlockedBy, "TCK-0003")
+        .unwrap();
+    store
+        .link_add("TCK-0001", LinkKind::BlockedBy, "TCK-0002")
+        .unwrap();
+    store
+        .link_add("TCK-0002", LinkKind::BlockedBy, "TCK-0004")
+        .unwrap();
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0001").unwrap(),
+        ["TCK-0002", "TCK-0004"],
+        "TCK-0002 sorts before TCK-0003 and its subtree wins"
+    );
+}
+
+#[test]
+fn blocked_chain_terminates_on_cycles_without_looping() {
+    // A cycle above the ticket: the DFS stops at the first node whose
+    // blockers are all visited — bounded, like the TCK-0007 traversal.
+    let (_, store) = store_with(3);
+    store
+        .link_add("TCK-0001", LinkKind::BlockedBy, "TCK-0002")
+        .unwrap();
+    store
+        .link_add("TCK-0002", LinkKind::Blocks, "TCK-0003")
+        .unwrap();
+    store
+        .link_add("TCK-0003", LinkKind::Blocks, "TCK-0002")
+        .unwrap();
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0001").unwrap(),
+        ["TCK-0002", "TCK-0003"],
+        "the 2-cycle ends the path at its last first-seen member"
+    );
+    // Fully cyclic ask: the ask ticket itself guards the return edge.
+    store
+        .link_add("TCK-0001", LinkKind::Blocks, "TCK-0002")
+        .unwrap();
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0001").unwrap(),
+        ["TCK-0002", "TCK-0003"],
+        "the edge back to the ask ticket is already visited"
+    );
+}
+
+#[test]
+fn blocked_chain_ignores_related_edges_and_survives_tombstones() {
+    let (_, store) = store_with(4);
+    store
+        .link_add("TCK-0001", LinkKind::Related, "TCK-0004")
+        .unwrap();
+    assert!(
+        store.ticket_blocked_chain("TCK-0001").unwrap().is_empty(),
+        "related edges are not blockers"
+    );
+    store
+        .link_add("TCK-0001", LinkKind::BlockedBy, "TCK-0002")
+        .unwrap();
+    store.soft_delete_ticket("TCK-0002").unwrap();
+    assert_eq!(
+        store.ticket_blocked_chain("TCK-0001").unwrap(),
+        ["TCK-0002"],
+        "soft delete keeps links (TCK-0004): the chain still names the tombstone"
+    );
+}
+
+#[test]
+fn blocked_chain_requires_an_existing_ticket() {
+    let (_, store) = store_with(1);
+    let err = store.ticket_blocked_chain("TCK-9999").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn blocked_chain_walks_a_5000_deep_chain_without_recursion() {
+    // Regression (TCK-0028 Run 3, F1): the descent used to recurse one
+    // frame per chain link and overflowed the tokio worker's 2 MB stack at
+    // ~1450 links — aborting the whole `ticket serve` process on a plain
+    // chain GET. The walk is iterative now, so ANY constructible chain
+    // resolves; this pins a depth ~3.5x past the old abort point plus the
+    // full path's correctness (direct blocker first … terminal root last).
+    const DEPTH: usize = 5000;
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    // Bulk-build the world in ONE transaction (not 5000 API calls):
+    // TCK-0001 is the terminal root, every TCK-000K (K >= 2) is blocked by
+    // its predecessor — 5000 tickets, 4999 edges.
+    let conn = store.conn();
+    conn.execute("BEGIN IMMEDIATE", ()).unwrap();
+    {
+        let mut tickets = conn
+            .prepare(
+                "INSERT INTO tickets (id, num, title, status, theme, release, created_at, \
+                 modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+                 deleted_at) VALUES (?1, ?2, ?3, 'todo', NULL, NULL, '2026-08-24T00:00:00Z', \
+                 '2026-08-24T00:00:00Z', NULL, 'd', 's', 'r', '', '', NULL)",
+            )
+            .unwrap();
+        let mut edges = conn
+            .prepare("INSERT INTO blocks (blocker, blocked) VALUES (?1, ?2)")
+            .unwrap();
+        for k in 1..=DEPTH {
+            let id = format!("TCK-{k:04}");
+            tickets
+                .execute(params![id, k as i64, format!("Deep {k}")])
+                .unwrap();
+            if k > 1 {
+                edges
+                    .execute(params![format!("TCK-{:04}", k - 1), id])
+                    .unwrap();
+            }
+        }
+    }
+    conn.execute("COMMIT", ()).unwrap();
+
+    let chain = store
+        .ticket_blocked_chain(&format!("TCK-{DEPTH:04}"))
+        .unwrap();
+    let expected: Vec<String> = (1..DEPTH).rev().map(|k| format!("TCK-{k:04}")).collect();
+    assert_eq!(chain.len(), DEPTH - 1, "the full path, nothing truncated");
+    assert_eq!(chain, expected, "direct blocker first, terminal root last");
+
+    // The cycle-closing add over the same deep world: `link_add` runs the
+    // TCK-0007 cycle DFS (`reaches`) from the chain's head down every hop —
+    // the recursive form overflowed the tokio worker's stack HERE too
+    // (found while verifying F1; same defect class, same file). It must
+    // detect the cycle and return the rotated path, not abort.
+    let change = store
+        .link_add("TCK-0002", LinkKind::BlockedBy, &format!("TCK-{DEPTH:04}"))
+        .unwrap();
+    let cycle = change.cycle.expect("the add closes the deep cycle");
+    assert_eq!(cycle.first(), Some(&"TCK-0002".to_string()));
+    assert_eq!(cycle.last(), Some(&"TCK-0002".to_string()));
+    assert_eq!(
+        cycle.len(),
+        DEPTH,
+        "the whole ring (2..=5000 plus the closing 2)"
+    );
+    assert!(
+        cycle.windows(2).all(|pair| {
+            let a: u64 = pair[0].trim_start_matches("TCK-").parse().unwrap();
+            let b: u64 = pair[1].trim_start_matches("TCK-").parse().unwrap();
+            b == a + 1 || (a == DEPTH as u64 && b == 2)
+        }),
+        "the ring walks every consecutive hop and closes back to its smallest id"
+    );
 }

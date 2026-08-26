@@ -111,6 +111,14 @@
 
   let openRows = $derived(openQuery?.data?.rows ?? []);
   let closedRows = $derived(closedQuery?.data?.rows ?? []);
+  // Slug -> registry row: cards render the theme's display name + color
+  // (rename-safe identity — the slug stays the ticket's stored value), so
+  // a theme rename reflects on chips as soon as SSE refetches /api/themes.
+  let themeRows = $derived.by(() => {
+    const map = new Map<string, ThemeRow>();
+    for (const row of themes.data ?? []) map.set(row.slug, row);
+    return map;
+  });
   let releases = $derived.by(() => {
     const seen = new Set<number>();
     for (const row of [...openRows, ...closedRows]) {
@@ -321,6 +329,8 @@
           {#each col.tickets as ticket (ticket.id)}
             <TicketCard
               {ticket}
+              themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
+              themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
               onDragStart={onDragStart}
               onDragMove={onDragMove}
               onDragEnd={onDragEnd}

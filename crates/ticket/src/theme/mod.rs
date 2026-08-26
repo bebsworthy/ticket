@@ -10,7 +10,9 @@
 //!   tickets |` (absent optionals are `-`, pipes escaped) and, under
 //!   `--json`, an array of `{slug, name, description, color, tickets}`
 //!   rows — the [`crate::model::Theme`] fields plus the referrer count
-//!   (live + tombstoned, the delete-guard number).
+//!   (live + tombstoned, the delete-guard number). The API twin
+//!   ([`list_usage_with`], TCK-0028) adds `usage` — the non-deleted count —
+//!   for the web manager's "in use" column; the CLI shape stays pinned.
 //! - Theme ops never touch ticket rows, so there is no mirror regeneration
 //!   (the seam is a no-op until TCK-0010 anyway).
 //!
@@ -126,27 +128,11 @@ pub fn delete_with(resolved: &ResolvedProject, slug: &str) -> Result<Output, Tic
 }
 
 /// `theme list` — the registry table (never empty on a healthy project:
-/// nine themes are seeded at init, TCK-0002).
+/// nine themes are seeded at init, TCK-0002). The JSON rows carry the
+/// delete-guard `tickets` count only (live + tombstoned) — the CLI shape
+/// is pinned; the web `usage` column lives on the API twin below.
 pub fn list_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
     let rows = resolved.store.themes_list()?;
-    let markdown = if rows.is_empty() {
-        "no themes — `ticket theme add <name>` creates the first one".to_string()
-    } else {
-        let mut table = String::from(
-            "| slug | name | description | color | tickets |\n| --- | --- | --- | --- | --- |",
-        );
-        for row in &rows {
-            table.push_str(&format!(
-                "\n| {} | {} | {} | {} | {} |",
-                cell(&row.theme.slug),
-                cell(&row.theme.name),
-                optional_cell(&row.theme.description),
-                optional_cell(&row.theme.color),
-                row.tickets
-            ));
-        }
-        table
-    };
     let data: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -155,7 +141,47 @@ pub fn list_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
             value
         })
         .collect();
-    Ok(Output::new(markdown, Value::Array(data)))
+    Ok(Output::new(list_markdown(&rows), Value::Array(data)))
+}
+
+/// `GET /api/themes` (TCK-0028's theme manager): the same rows as
+/// [`list_with`] plus `usage` — the NON-deLETED referrer count (what the
+/// manager table shows as "in use"; `tickets` stays alongside it as the
+/// delete-guard number, tombstones included).
+pub fn list_usage_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
+    let rows = resolved.store.themes_list()?;
+    let data: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut value = theme_json(&row.theme);
+            value["tickets"] = json!(row.tickets);
+            value["usage"] = json!(row.live);
+            value
+        })
+        .collect();
+    Ok(Output::new(list_markdown(&rows), Value::Array(data)))
+}
+
+/// The shared `theme list` markdown table (both list cores render it; the
+/// API consumes only the JSON channel).
+fn list_markdown(rows: &[crate::store::ThemeUsage]) -> String {
+    if rows.is_empty() {
+        return "no themes — `ticket theme add <name>` creates the first one".to_string();
+    }
+    let mut table = String::from(
+        "| slug | name | description | color | tickets |\n| --- | --- | --- | --- | --- |",
+    );
+    for row in rows {
+        table.push_str(&format!(
+            "\n| {} | {} | {} | {} | {} |",
+            cell(&row.theme.slug),
+            cell(&row.theme.name),
+            optional_cell(&row.theme.description),
+            optional_cell(&row.theme.color),
+            row.tickets
+        ));
+    }
+    table
 }
 
 /// The `field: old -> new` entry per display field that differs (order:

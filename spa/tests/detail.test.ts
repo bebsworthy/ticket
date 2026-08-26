@@ -119,6 +119,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
   if (path === "/api/themes") {
     return Promise.resolve(ok([{ slug: "web-ui", name: "Web UI", description: null, color: null, tickets: 1 }]));
   }
+  if (path === `/api/tasks/${ID}/chain`) {
+    // TCK-0028: the sidebar chain line's fixture (two transitive blockers).
+    return Promise.resolve(ok({ id: ID, chain: ["EDT-0002", "EDT-0003", "EDT-0001"] }));
+  }
   return Promise.resolve(ok({ unexpected: path, method }));
 }
 
@@ -299,5 +303,18 @@ describe("the detail editor route", () => {
       const toast = target.querySelector('[data-testid="editor-toast"]');
       if (!toast?.textContent?.includes('invalid status "wat"')) throw new Error("no toast");
     });
+  });
+
+  it("the sidebar renders the transitive chain line under blocked-by (TCK-0028)", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      const line = target.querySelector('[data-testid="chain-line"]');
+      if (!line) throw new Error("chain line not rendered");
+      expect(line.textContent).toBe("blocked by EDT-0002 ← EDT-0003 ← EDT-0001");
+    });
+    // The panel takes the theme slug through to the picker (suggestions).
+    // (baseTicket has no theme; the prop simply passes null here.)
+    const panel = target.querySelector('[data-testid="relations-panel"]');
+    expect(panel).toBeTruthy();
   });
 });

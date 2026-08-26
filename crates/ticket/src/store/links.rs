@@ -177,6 +177,27 @@ impl Store {
             related,
         })
     }
+
+    /// The transitive blocked-by chain (TCK-0028, `GET /api/tasks/:id/chain`):
+    /// the first-found DFS path over `blocked-by` edges, as blocker ids from
+    /// the ticket's DIRECT blocker up to the terminal root (a ticket nothing
+    /// else unvisited blocks). Traversal semantics mirror [`blocks_cycle`]'s
+    /// DFS — neighbors expand in ascending id order (deterministic first
+    /// path) and each node enters the visited set at most once, so a cycle
+    /// ends the path at its last first-seen node instead of looping. Empty
+    /// when the ticket is (transitively) unblocked; `related` edges and
+    /// tombstones are irrelevant here (soft delete keeps links, TCK-0004).
+    /// The id itself must exist ([`super::tickets::require_ticket`]'s
+    /// NotFound otherwise); it is never part of the returned path.
+    pub fn ticket_blocked_chain(&self, id: &str) -> Result<Vec<String>, TicketError> {
+        let conn = &self.conn;
+        super::tickets::require_ticket(conn, id)?;
+        let mut path = Vec::new();
+        let mut visited: HashSet<String> = HashSet::new();
+        visited.insert(id.to_string());
+        chain_descend(conn, id, &mut path, &mut visited)?;
+        Ok(path)
+    }
 }
 
 // --- transaction bodies ------------------------------------------------------
@@ -330,36 +351,117 @@ fn blocks_cycle(
     }
 }
 
-/// DFS step: can `target` be reached from `current` over `blocks` edges?
-/// `path` accumulates the route (starting with the DFS root) and ends at
-/// `target` on success. Neighbors expand in ascending id order, so the
-/// found path is deterministic.
+/// DFS: can `target` be reached from `start` over `blocks` edges? `path`
+/// accumulates the route (starting with the DFS root, which the caller has
+/// already pushed) and ends at `target` on success. Neighbors expand in
+/// ascending id order, so the found path is deterministic.
+///
+/// Iterative (Run 3, same defect class as the chain-walk fix): the old
+/// recursive form overflowed the tokio worker's 2 MB stack when the DFS
+/// route itself was deep — a cycle-closing add over a ~2500-deep chain
+/// aborted the whole `ticket serve` process. The explicit frame stack
+/// keeps the exact recursive semantics: same target-before-visited gate
+/// per candidate, same ascending neighbor order, same first-found path,
+/// same `path` push/pop bookkeeping.
 fn reaches(
     conn: &Connection,
-    current: &str,
+    start: &str,
     target: &str,
     path: &mut Vec<String>,
     visited: &mut HashSet<String>,
 ) -> Result<bool, TicketError> {
-    if current == target {
+    if start == target {
         return Ok(true);
     }
-    if !visited.insert(current.to_string()) {
+    if !visited.insert(start.to_string()) {
         return Ok(false);
     }
+    // Each frame: an expanded node (already target-checked and
+    // visited-marked) plus its not-yet-tried neighbors.
+    let mut stack: Vec<(String, std::vec::IntoIter<String>)> = Vec::new();
+    stack.push((
+        start.to_string(),
+        blocked_neighbors(conn, start)?.into_iter(),
+    ));
+    loop {
+        // The next candidate: the top frame's next neighbor, popping
+        // exhausted frames (each popped node leaves `path`, exactly where
+        // the recursive form's parent popped it).
+        let mut candidate = None;
+        while let Some(frame) = stack.last_mut() {
+            if let Some(next) = frame.1.next() {
+                candidate = Some(next);
+                break;
+            }
+            stack.pop();
+            path.pop();
+        }
+        let Some(next) = candidate else {
+            return Ok(false);
+        };
+        path.push(next.clone());
+        // The recursive entry gate, verbatim: target wins even if already
+        // visited; a visited non-target is a dead candidate.
+        if next == target {
+            return Ok(true);
+        }
+        if visited.insert(next.clone()) {
+            let neighbors = blocked_neighbors(conn, &next)?;
+            stack.push((next, neighbors.into_iter()));
+        } else {
+            path.pop();
+        }
+    }
+}
+
+/// The `blocks` out-edges of `node` (what it blocks), ascending id order —
+/// the deterministic DFS neighbor rule shared by [`reaches`].
+fn blocked_neighbors(conn: &Connection, node: &str) -> Result<Vec<String>, TicketError> {
     let mut stmt =
         conn.prepare("SELECT blocked FROM blocks WHERE blocker = ?1 ORDER BY blocked")?;
     let neighbors: Vec<String> = stmt
-        .query_map([current], |row| row.get::<_, String>(0))?
+        .query_map([node], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for neighbor in neighbors {
-        path.push(neighbor.clone());
-        if reaches(conn, &neighbor, target, path, visited)? {
-            return Ok(true);
-        }
-        path.pop();
+    Ok(neighbors)
+}
+
+/// The chain walk ([`Store::ticket_blocked_chain`]): from `start`, append
+/// the current node's first unvisited blocker (ascending id order — the
+/// deterministic first-found path, like [`reaches`]) and step into it; a
+/// node whose blockers are all visited — none at all, or only cycle
+/// members — terminates the chain. Because `visited` is shared and only
+/// grows, the first branch always terminates somewhere, which is why the
+/// walk needs no backtracking — and, being a pure tail step, no recursion:
+/// it runs as a plain loop (one stack frame regardless of depth). The old
+/// recursive form overflowed the tokio worker's 2 MB stack at ~1450 chain
+/// links and aborted the whole `ticket serve` process (TCK-0028 Run 3,
+/// F1); iteration is semantics-identical: same neighbor order, same
+/// first-found path, same cycle safety.
+fn chain_descend(
+    conn: &Connection,
+    start: &str,
+    path: &mut Vec<String>,
+    visited: &mut HashSet<String>,
+) -> Result<(), TicketError> {
+    let mut current = start.to_string();
+    loop {
+        let mut stmt =
+            conn.prepare("SELECT blocker FROM blocks WHERE blocked = ?1 ORDER BY blocker")?;
+        let blockers: Vec<String> = stmt
+            .query_map(params![current], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // The first blocker not yet on the path/visited set — the very
+        // node the recursive form recursed into; already-visited blockers
+        // (the ask ticket, cycle members) are skipped exactly as before.
+        let Some(next) = blockers
+            .into_iter()
+            .find(|blocker| visited.insert(blocker.clone()))
+        else {
+            return Ok(());
+        };
+        path.push(next.clone());
+        current = next;
     }
-    Ok(false)
 }
 
 /// Rotate a cycle (`cycle[0] == cycle[last]`) so it starts (and ends) at

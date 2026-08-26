@@ -1,9 +1,14 @@
-// RelationsPanel (TCK-0025) over jsdom: the three lists render, the "+ add"
-// picker searches /api/tasks (both status groups + q) and adds via POST,
-// the cycle warning renders VERBATIM (the TCK-0007 bytes from data.cycle),
-// remove issues the DELETE with the list's kind spelling, and API errors
-// surface inline. The host refresh hook (onChanged) is the TCK-0028 reuse
-// contract — asserted, not assumed.
+// RelationsPanel (TCK-0025, upgraded by TCK-0028) over jsdom: the three
+// lists render, the "+ add" picker searches /api/tasks (both status groups
+// + q) and adds via POST, PER-KIND duplicate exclusion (the store's stored-
+// edge rule — cross-kind ids stay selectable, which is the cycle-closing
+// add), tombstones dim/unselectable, suggestions lead the empty query,
+// keyboard nav selects, the 200 ms debounce bounds the request count
+// (closing cancels pending debounces and stales in-flight searches), the
+// cycle warning renders VERBATIM (the server's `warning` bytes, the
+// TCK-0007 text), remove issues the DELETE with the list's kind spelling,
+// and API errors surface inline. The host refresh hook (onChanged) is the
+// reuse contract — asserted, not assumed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
@@ -105,6 +110,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
           kind: "blocks",
           to: "TCK-0002",
           cycle: ["TCK-0001", "TCK-0002", "TCK-0001"],
+          warning: "⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0001",
         }),
       );
     }
@@ -167,7 +173,10 @@ describe("RelationsPanel", () => {
       ];
       if (results.length === 0) throw new Error("no results yet");
     });
-    // Self and already-linked ids render but are DISABLED (title explains).
+    // Self is excluded; duplication is PER KIND (the store's stored-edge
+    // rule, TCK-0028): TCK-0003 is already `related` but selectable as
+    // `blocks` (a cross-kind add is how cycles get closed), and switching
+    // the kind to `related` disables exactly the stored edge.
     const enabled = (id: string): boolean => {
       const button = target.querySelector(
         `[data-testid="relations-picker-result"][data-id="${id}"]`,
@@ -177,8 +186,18 @@ describe("RelationsPanel", () => {
     expect(enabled("TCK-0002")).toBe(true);
     expect(enabled("TCK-0005")).toBe(true); // closed tickets are candidates too
     expect(enabled("TCK-0001")).toBe(false); // self
-    expect(enabled("TCK-0003")).toBe(false); // already related
-    expect(enabled("TCK-0004")).toBe(false); // already blocked-by
+    expect(enabled("TCK-0003")).toBe(true); // related ≠ a blocks duplicate
+    const kindSelect = target.querySelector<HTMLSelectElement>(
+      '[data-testid="relations-picker-kind"]',
+    )!;
+    kindSelect.value = "related";
+    kindSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(enabled("TCK-0003")).toBe(false); // the stored related edge
+    expect(enabled("TCK-0002")).toBe(true);
+    kindSelect.value = "blocks";
+    kindSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
 
     target
       .querySelector<HTMLButtonElement>('[data-testid="relations-picker-result"][data-id="TCK-0002"]')!
@@ -191,9 +210,13 @@ describe("RelationsPanel", () => {
     expect(mutations).toEqual([
       { method: "POST", path: "/api/tasks/TCK-0001/links", body: JSON.stringify({ kind: "blocks", other: "TCK-0002" }) },
     ]);
-    expect(target.querySelector('[data-testid="cycle-warning"]')?.textContent).toBe(
+    expect(target.querySelector('[data-testid="cycle-warning-text"]')?.textContent).toBe(
       "⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0001",
     );
+    // The banner is dismissable.
+    target.querySelector<HTMLButtonElement>('[data-testid="cycle-warning-dismiss"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-testid="cycle-warning"]')).toBeNull();
     expect(changed).toBe(1); // the host refresh hook fired
   });
 
@@ -269,5 +292,251 @@ describe("RelationsPanel", () => {
       if (!hit) throw new Error("exact-id probe result not rendered");
       expect(showCalls).toEqual(["/api/tasks/TCK-0042"]);
     });
+  });
+
+  it("debounces typing: a burst of keystrokes issues ONE search per pause (no request storm)", async () => {
+    const listCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://spa.local");
+        if (url.pathname === "/api/tasks") {
+          listCalls.push(`${url.searchParams.getAll("status")[0]}:${url.searchParams.get("q")}`);
+        }
+        return apiFetch(input, init);
+      }),
+    );
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: [] },
+      onChanged: () => undefined,
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click();
+    await waitFor(() => {
+      if (listCalls.length === 0) throw new Error("initial search not fired");
+    });
+    const initialCalls = listCalls.length; // the openPicker("") burst
+    const search = target.querySelector<HTMLInputElement>('[data-testid="relations-picker-search"]')!;
+    // Six keystrokes inside one 200 ms window — the debounce must collapse
+    // them into a single search pair (open + closed status groups).
+    for (const ch of "Serv") {
+      search.value += ch;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await new Promise((resolve_) => setTimeout(resolve_, 60));
+    for (const ch of ["e", " "]) {
+      search.value += ch;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(listCalls.length).toBe(initialCalls); // keystrokes inside the window fire nothing
+    await new Promise((resolve_) => setTimeout(resolve_, 260));
+    expect(listCalls.length).toBe(initialCalls + 2); // one debounced search for the burst
+    // The search trims the needle before it hits the wire.
+    expect(listCalls[listCalls.length - 2]).toBe("open:Serve");
+    expect(listCalls[listCalls.length - 1]).toBe("closed:Serve");
+  });
+
+  it("keyboard: ↓ moves the highlight, enter adds the highlighted row", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: [] },
+      onChanged: () => (changed += 1),
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click();
+    await waitFor(() => {
+      if (target.querySelectorAll('[data-testid="relations-picker-result"]').length < 2)
+        throw new Error("results not rendered");
+    });
+    const active = () =>
+      target.querySelector('[data-testid="relations-picker-result"].active')?.getAttribute("data-id");
+    // The empty-query list: open-group results first (TCK-0002, TCK-0003),
+    // then the closed group (TCK-0005).
+    expect(active()).toBe("TCK-0002"); // the highlight starts at the top
+    const search = target.querySelector<HTMLInputElement>('[data-testid="relations-picker-search"]')!;
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    flushSync();
+    expect(active()).toBe("TCK-0003");
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    flushSync();
+    expect(active()).toBe("TCK-0002");
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => {
+      if (changed !== 1) throw new Error("enter did not add");
+    });
+    expect(mutations).toEqual([
+      { method: "POST", path: "/api/tasks/TCK-0001/links", body: JSON.stringify({ kind: "blocks", other: "TCK-0002" }) },
+    ]);
+  });
+
+  it("a tombstoned hit renders dimmed, unselectable, with the restore hint", async () => {
+    const ghost = ticketRow("TCK-0042", "Deleted thing");
+    ghost.deleted_at = "2026-08-24T00:00:00Z";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://spa.local");
+        if (url.pathname === "/api/tasks/TCK-0042") {
+          return Promise.resolve(ok({ ticket: ghost }));
+        }
+        return apiFetch(input, init);
+      }),
+    );
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: [] },
+      onChanged: () => undefined,
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click();
+    flushSync(); // the picker renders synchronously after the click
+    const search = target.querySelector<HTMLInputElement>('[data-testid="relations-picker-search"]')!;
+    search.value = "TCK-0042";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => {
+      const row = target.querySelector('[data-testid="relations-picker-result"][data-id="TCK-0042"]');
+      if (!row) throw new Error("tombstone not rendered");
+      expect(row.hasAttribute("disabled")).toBe(true);
+      expect(row.getAttribute("title")).toContain("restore it first");
+      expect(row.textContent).toContain("(deleted)");
+    });
+    // Enter on it never POSTs (keyboard respects the disabled state).
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await new Promise((resolve_) => setTimeout(resolve_, 50));
+    expect(mutations).toEqual([]);
+  });
+
+  it("suggestions lead the empty query: shared theme first, then related; typing hands the list to search", async () => {
+    const themeCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://spa.local");
+        if (url.pathname === "/api/tasks" && url.searchParams.getAll("theme").length > 0) {
+          themeCalls.push(url.searchParams.getAll("theme")[0] as string);
+          return Promise.resolve(
+            ok({ rows: [ticketRow("TCK-0007", "Theme mate")], total: 1, shown: 1, truncated: false, limit: 20 }),
+          );
+        }
+        return apiFetch(input, init);
+      }),
+    );
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: LINKS,
+      theme: "web-ui",
+      onChanged: () => undefined,
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click();
+    await waitFor(() => {
+      const first = target.querySelector('[data-testid="relations-picker-result"]');
+      if (first?.getAttribute("data-id") !== "TCK-0007") throw new Error("theme suggestion not leading");
+    });
+    expect(themeCalls).toEqual(["web-ui"]);
+    const first = target.querySelector('[data-testid="relations-picker-result"]');
+    expect(first?.getAttribute("data-suggested")).toBe("shared theme");
+    expect(first?.textContent).toContain("Theme mate");
+    // The related-linked ticket follows as a suggestion (its title resolves
+    // via the panel's cached taskShow).
+    await waitFor(() => {
+      const related = target.querySelector('[data-testid="relations-picker-result"][data-id="TCK-0003"]');
+      if (related?.getAttribute("data-suggested") !== "related") throw new Error("related suggestion missing");
+    });
+    // Typing hands the list to the search results — no suggestion rows.
+    const search = target.querySelector<HTMLInputElement>('[data-testid="relations-picker-search"]')!;
+    search.value = "Serve";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((resolve_) => setTimeout(resolve_, 260));
+    const ids = [...target.querySelectorAll('[data-testid="relations-picker-result"]')].map((row) =>
+      row.getAttribute("data-id"),
+    );
+    expect(ids).toContain("TCK-0003");
+    expect(ids).not.toContain("TCK-0007");
+    for (const row of target.querySelectorAll('[data-testid="relations-picker-result"]')) {
+      expect(row.hasAttribute("data-suggested")).toBe(false);
+    }
+  });
+
+  it("closing cancels the pending debounce; a stale in-flight search never clobbers a fresh open", async () => {
+    // Run 3 F3: closePicker used to leave the 200 ms timer armed (hidden
+    // requests after close) and let a slow in-flight search resolve after a
+    // close+reopen, overwriting the fresh open's empty-query rows with the
+    // stale needle's results.
+    const wireQueries: string[] = [];
+    const staleResolvers: Array<() => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://spa.local");
+        if (url.pathname === "/api/tasks") {
+          const q = url.searchParams.get("q") ?? "";
+          wireQueries.push(q);
+          if (q === "slow") {
+            // The stale flight: hangs until the test releases it.
+            return new Promise<Response>((resolve) => {
+              staleResolvers.push(() =>
+                resolve(
+                  ok({
+                    rows: [ticketRow("TCK-0099", "slowpoke")],
+                    total: 1,
+                    shown: 1,
+                    truncated: false,
+                    limit: 20,
+                  }),
+                ),
+              );
+            });
+          }
+        }
+        return apiFetch(input, init);
+      }),
+    );
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: [] },
+      onChanged: () => undefined,
+    });
+    const input = () =>
+      target.querySelector<HTMLInputElement>('[data-testid="relations-picker-search"]')!;
+    const rows = () => [...target.querySelectorAll('[data-testid="relations-picker-result"]')];
+
+    // Open (fresh rows land), type the stale needle, let the debounce fire
+    // — one hanging search per status group.
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click();
+    await waitFor(() => {
+      if (rows().length === 0) throw new Error("fresh open results not rendered");
+    });
+    input()!.value = "slow";
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((resolve_) => setTimeout(resolve_, 260));
+    expect(staleResolvers.length).toBe(2); // open + closed groups, both hanging
+
+    // Close, reopen: the fresh open renders its own rows with an empty box.
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click(); // toggle -> close
+    flushSync(); // the {#if} teardown runs on the flush, not the click
+    expect(target.querySelector('[data-testid="relations-picker"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click(); // reopen
+    await waitFor(() => {
+      const fresh = target.querySelector('[data-testid="relations-picker-result"][data-id="TCK-0002"]');
+      if (!fresh) throw new Error("fresh open rows not rendered");
+    });
+    expect(input()!.value).toBe(""); // the fresh open never inherits the needle
+
+    // NOW the stale flight resolves: its rows must not appear under the
+    // fresh open's empty query.
+    for (const resolve of staleResolvers.splice(0)) resolve();
+    await new Promise((resolve_) => setTimeout(resolve_, 50));
+    flushSync();
+    expect(
+      target.querySelector('[data-testid="relations-picker-result"][data-id="TCK-0099"]'),
+    ).toBeNull();
+    expect(
+      target.querySelector('[data-testid="relations-picker-result"][data-id="TCK-0002"]'),
+    ).not.toBeNull();
+
+    // And a close INSIDE the debounce window fires nothing at all.
+    input()!.value = "dead";
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!.click(); // close < 200 ms
+    await new Promise((resolve_) => setTimeout(resolve_, 260));
+    expect(wireQueries.filter((q) => q === "dead")).toHaveLength(0);
   });
 });

@@ -350,17 +350,22 @@ describe("App route smoke (jsdom)", () => {
     expect(box.querySelector(".reason")?.textContent).toContain("both sides changed");
   });
 
-  it("themes renders the registry table", async () => {
+  it("themes renders the manager table", async () => {
     await goto("/TCK/themes");
     const target = mountApp();
     const rows = await waitForNode('[data-testid="themes-row"]');
     expect(target.querySelectorAll('[data-testid="themes-row"]')).toHaveLength(2);
     expect(rows.textContent).toContain("web-ui");
+    expect(rows.querySelector('[data-testid="theme-name"]')?.textContent).toBe("Web UI");
+    expect(rows.querySelector('[data-testid="theme-usage"]')?.textContent).toBe("1");
     // jsdom normalizes hex colors in the style attribute to rgb() — the
-    // point is the API color reached the chip's inline style.
-    expect(target.querySelector('[data-testid="theme-chip"]')?.getAttribute("style")).toContain(
+    // point is the API color reached the swatch's inline style.
+    expect(target.querySelector('[data-testid="theme-swatch"]')?.getAttribute("style")).toContain(
       "rgb(9, 105, 218)",
     );
+    // The manager carries the create form with its live slug preview line.
+    expect(target.querySelector('[data-testid="theme-create"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="theme-slug-preview"]')).toBeTruthy();
   });
 
   it("the questions inbox aggregates open+answered rows with focus deep links", async () => {

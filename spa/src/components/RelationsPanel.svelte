@@ -1,33 +1,60 @@
 <script lang="ts">
-  // RelationsPanel (TCK-0025) — the three link lists (blocks / blocked-by
-  // / related) with title chips, an "+ add" picker (search by id or title
-  // over GET /api/tasks + q=, kind select), and remove (DELETE link).
-  // Built as a SHARED component: TCK-0028 embeds this same panel in its
-  // manager view — the contract is exactly {id, links, onChanged}.
+  // RelationsPanel (TCK-0025, upgraded by TCK-0028) — the three link lists
+  // (blocks / blocked-by / related) with title chips, an "+ add" picker and
+  // remove (DELETE link). Built as a SHARED component: the contract is
+  // exactly {id, links, theme?, onChanged}.
   //
   // Wire reality (TCK-0020): link lists are not a wire resource — they
   // ride `task show` as PLAIN ID ARRAYS, and the {id,title} rows exist
   // only in the CLI `links` view. The panel therefore takes the show
-  // payload's id arrays verbatim and resolves TITLES itself (one taskShow
-  // per unknown id, cached for the panel's life — the id is the anchor,
-  // the title is decoration).
+  // payload's id arrays verbatim and resolves the target TICKETS itself
+  // (one taskShow per unknown id, cached for the panel's life — the id is
+  // the anchor, the title is decoration; TCK-0028 reuses the cached rows
+  // for the picker's suggestions).
+  //
+  // Picker (TCK-0028 spec): debounced 200 ms search over GET /api/tasks
+  // (both status groups + `q` + `limit=20`; an id-shaped needle also probes
+  // the exact id — the one path that can surface a tombstone), keyboard
+  // nav (↑↓ + enter), self + per-kind duplicate exclusion (the store's
+  // own duplicate guard is per stored edge — an id linked in ANOTHER list
+  // stays selectable, which is exactly the cycle-closing add), tombstoned
+  // entries dimmed/unselectable with the restore hint, and suggestions
+  // first (shared theme, then related) while the query is empty.
   //
   // The API's cycle warning (data.cycle on a `blocks` add that closed a
-  // cycle) renders inline VERBATIM — `⚠ blocks cycle detected: A → B → A`,
-  // the TCK-0007 bytes, never re-formatted. Errors (self-link, duplicate,
-  // missing ticket) render inline as the server worded them.
+  // cycle) renders inline VERBATIM in a dismissable amber banner —
+  // `⚠ blocks cycle detected: A → B → A`, the TCK-0007 bytes, never
+  // re-formatted. Errors (self-link, duplicate, missing ticket) render
+  // inline as the server worded them.
   import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
   import type { LinkIds, Ticket } from "../api/types.ts";
+  import {
+    buildSuggestions,
+    combinePickerEntries,
+    isTombstone,
+    moveActive,
+    pickerExcluded,
+    type Suggestion,
+  } from "../lib/relationsPicker.ts";
 
   let {
     id,
     links,
+    theme = null,
+    chain = [],
     onChanged = undefined,
   }: {
     id: string;
     /** The show payload's link id arrays, verbatim (LinkIds). */
     links: LinkIds;
+    /** The ticket's theme slug (optional) — powers shared-theme
+     * suggestions; hosts without a theme simply get none. */
+    theme?: string | null;
+    /** The transitive blocked-by path (TCK-0028's GET /chain), direct
+     * blocker first — rendered as the `A ← B ← C` line under the
+     * blocked-by list; empty (the default) hides it. */
+    chain?: string[];
     /** Host refresh hook — called after every successful mutation. */
     onChanged?: () => void;
   } = $props();
@@ -38,23 +65,23 @@
     { key: "related", label: "related", kind: "related" },
   ];
 
-  // --- titles (id -> title, resolved lazily, kept for the panel's life) ---------------
+  // --- target tickets (id -> row, resolved lazily, kept for life) -----------------------
 
-  let titles = $state<Record<string, string>>({});
+  let known = $state<Record<string, Ticket | null>>({});
   const resolving = new Set<string>();
 
   $effect(() => {
     const ids = [...links.blocks, ...links.blocked_by, ...links.related];
-    const missing = ids.filter((row) => titles[row] === undefined && !resolving.has(row));
+    const missing = ids.filter((row) => known[row] === undefined && !resolving.has(row));
     if (missing.length === 0) return;
     for (const row of missing) resolving.add(row);
     void (async () => {
       for (const row of missing) {
         try {
           const data = await taskShow(row);
-          titles = { ...titles, [row]: data.ticket.title };
+          known = { ...known, [row]: data.ticket };
         } catch {
-          titles = { ...titles, [row]: "" }; // unknown titles never wedge the chip
+          known = { ...known, [row]: null }; // unknown rows never wedge the chip
         } finally {
           resolving.delete(row);
         }
@@ -69,9 +96,12 @@
   let error = $state<string | null>(null);
 
   function renderCycle(change: LinkChangeData): void {
-    notice = change.cycle
-      ? `⚠ blocks cycle detected: ${change.cycle.join(" → ")}`
-      : null;
+    // The server's `warning` is the CLI line verbatim (one source for the
+    // exact bytes); the `cycle` join is the TCK-0025 fallback for older
+    // payloads — identical output by construction.
+    notice =
+      change.warning ??
+      (change.cycle ? `⚠ blocks cycle detected: ${change.cycle.join(" → ")}` : null);
   }
 
   async function addLink(kind: LinkKindName, other: string): Promise<void> {
@@ -81,7 +111,7 @@
     notice = null;
     try {
       renderCycle(await linkAdd(id, kind, other));
-      pickerOpen = false;
+      closePicker(); // the one close path that clears the debounce + stales flights
       onChanged?.();
     } catch (cause) {
       error = (cause as Error).message;
@@ -113,18 +143,69 @@
   let results = $state<Ticket[]>([]);
   let searching = $state(false);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  // Monotonic search generation (TCK-0028 Run 3, F3): bumping it on close
+  // stales every in-flight search, so a slow reply can never clobber the
+  // fresh open's rows (and its pending debounce never fires at all).
+  let searchGeneration = 0;
+  let activeIndex = $state(0);
+
+  // Suggestions (empty-query lead rows): tickets sharing this ticket's
+  // theme (one themed list fetch, cached per open) + the related-linked
+  // rows already resolved for the chips.
+  let themeMatches = $state<Ticket[]>([]);
+  let suggestionsLoading = $state(false);
+
+  let suggestions = $derived(
+    buildSuggestions(
+      themeMatches,
+      links.related.map((row) => known[row]).filter((row): row is Ticket => row !== null && row !== undefined),
+      id,
+    ),
+  );
+
+  /** The visible rows: suggestions lead only while the query is empty. */
+  let entries = $derived(combinePickerEntries(suggestions, results, query));
+
+  // Reset the keyboard highlight whenever the list re-forms.
+  $effect(() => {
+    void entries;
+    activeIndex = 0;
+  });
+
+  async function loadSuggestions(): Promise<void> {
+    if (!theme) return;
+    suggestionsLoading = true;
+    try {
+      const data = await tasksList({ theme: [theme], limit: 20 });
+      themeMatches = data.rows;
+    } catch {
+      themeMatches = []; // suggestions are a nicety, never a blocker
+    } finally {
+      suggestionsLoading = false;
+    }
+  }
 
   function openPicker(): void {
     pickerOpen = true;
     error = null;
     notice = null;
+    query = ""; // a fresh open never inherits the last search's needle
+    results = [];
+    themeMatches = [];
+    void loadSuggestions();
     void search("");
   }
 
   function closePicker(): void {
     pickerOpen = false;
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null; // a close inside the debounce window fires nothing
+    }
+    searchGeneration += 1; // any in-flight search is now stale
     query = "";
     results = [];
+    themeMatches = [];
   }
 
   function onQueryInput(text: string): void {
@@ -133,31 +214,57 @@
     searchTimer = setTimeout(() => void search(text), 200);
   }
 
-  /** True when the entry is already linked in ANY list (or is the ticket itself). */
-  function unavailable(entry: Ticket): boolean {
-    return (
-      entry.id === id ||
-      links.blocks.includes(entry.id) ||
-      links.blocked_by.includes(entry.id) ||
-      links.related.includes(entry.id)
-    );
+  /** True when the entry cannot be added as the current kind (self, the
+   * duplicate stored edge) or is a tombstone (the store guard's rule,
+   * surfaced up front instead of round-tripped). */
+  function entryState(row: Ticket): { disabled: boolean; hint: string } {
+    if (isTombstone(row)) {
+      return { disabled: true, hint: `deleted — restore it first (\`ticket task ${row.id} restore\`), or list deleted tickets with \`ticket list --all\`` };
+    }
+    if (row.id === id) return { disabled: true, hint: "this ticket" };
+    if (pickerExcluded(row.id, pickerKind, links, id)) {
+      return { disabled: true, hint: `already linked as ${pickerKind}` };
+    }
+    return { disabled: false, hint: row.title };
+  }
+
+  /** ↑↓ move the highlight, enter adds it, escape closes the picker. */
+  function onSearchKeydown(event: KeyboardEvent): void {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      activeIndex = moveActive(activeIndex, event.key === "ArrowDown" ? 1 : -1, entries.length);
+      return;
+    }
+    if (event.key === "Enter") {
+      const entry = entries[activeIndex];
+      if (!entry) return;
+      event.preventDefault();
+      if (!entryState(entry.ticket).disabled) void addLink(pickerKind, entry.ticket.id);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closePicker();
+    }
   }
 
   /**
    * Search candidates: both status groups carry `q` (the GET default is
    * open-only; `q` filters titles server-side over the WHOLE project
-   * before its 50-row window). The client filter adds the id dimension —
+   * before the 20-row window). The client filter adds the id dimension —
    * `q` is title-only server-side — and an exact-id `task show` probe
-   * catches ids whose titles do not mention the needle.
+   * catches ids whose titles do not mention the needle (and surfaces
+   * tombstones, which the lists never list).
    */
   async function search(text: string): Promise<void> {
+    const generation = searchGeneration; // this flight's freshness token
     const raw = text.trim();
     const needle = raw.toLowerCase();
     searching = true;
     try {
       const fetches: Promise<Ticket[]>[] = [
-        tasksList({ status: ["open"], q: raw || undefined }).then((data) => data.rows),
-        tasksList({ status: ["closed"], q: raw || undefined }).then((data) => data.rows),
+        tasksList({ status: ["open"], q: raw || undefined, limit: 20 }).then((data) => data.rows),
+        tasksList({ status: ["closed"], q: raw || undefined, limit: 20 }).then((data) => data.rows),
       ];
       if (/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(raw)) {
         // An id-shaped needle: look the exact id up (404 just adds nothing).
@@ -176,6 +283,9 @@
           merged.push(row);
         }
       }
+      // Stale flight (closed — or closed and reopened — since dispatch):
+      // its rows must not clobber whatever the picker shows now.
+      if (generation !== searchGeneration) return;
       results = merged
         .filter(
           (row) =>
@@ -185,9 +295,9 @@
         )
         .slice(0, 10);
     } catch {
-      results = [];
+      if (generation === searchGeneration) results = [];
     } finally {
-      searching = false;
+      if (generation === searchGeneration) searching = false;
     }
   }
 </script>
@@ -201,7 +311,19 @@
   </h3>
 
   {#if notice}
-    <p class="cycle" data-testid="cycle-warning">{notice}</p>
+    <p class="cycle" data-testid="cycle-warning">
+      <!-- The verbatim bytes live in their own element so tests can pin
+           them byte-exactly next to the dismiss control. -->
+      <span data-testid="cycle-warning-text">{notice}</span>
+      <button
+        type="button"
+        data-testid="cycle-warning-dismiss"
+        title="dismiss the cycle warning"
+        onclick={() => (notice = null)}
+      >
+        ×
+      </button>
+    </p>
   {/if}
   {#if error}
     <p class="error" data-testid="links-error">{error}</p>
@@ -223,9 +345,9 @@
                 class="chip"
                 data-testid="relations-chip"
                 data-id={entry}
-                title={titles[entry] ?? entry}
+                title={known[entry]?.title ?? entry}
               >
-                {entry}{titles[entry] ? ` · ${titles[entry]}` : ""}
+                {entry}{known[entry]?.title ? ` · ${known[entry]?.title}` : ""}
               </span>
               <button
                 type="button"
@@ -240,6 +362,11 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if list.key === "blocked_by" && chain.length > 0}
+        <p class="chain" data-testid="chain-line" title="the transitive blocked-by path (first found)">
+          blocked by {chain.join(" ← ")}
+        </p>
       {/if}
     </section>
   {/each}
@@ -259,28 +386,33 @@
         <input
           data-testid="relations-picker-search"
           type="search"
-          placeholder="id or title"
+          placeholder="id or title (↑↓ · enter)"
           value={query}
           oninput={(event) => onQueryInput(event.currentTarget.value)}
+          onkeydown={onSearchKeydown}
         />
       </label>
-      <ul class="results">
-        {#if searching && results.length === 0}
+      <ul class="results" data-testid="relations-picker-results">
+        {#if searching && results.length === 0 && query.trim().length > 0}
           <li class="none">searching…</li>
-        {:else if results.length === 0}
-          <li class="none">no candidates</li>
+        {:else if entries.length === 0}
+          <li class="none">{suggestionsLoading ? "loading suggestions…" : "no candidates"}</li>
         {/if}
-        {#each results as row (row.id)}
+        {#each entries as entry, index (entry.ticket.id)}
+          {@const state = entryState(entry.ticket)}
           <li>
             <button
               type="button"
               data-testid="relations-picker-result"
-              data-id={row.id}
-              disabled={busy || unavailable(row)}
-              title={unavailable(row) ? "already linked (or this ticket)" : row.title}
-              onclick={() => void addLink(pickerKind, row.id)}
+              data-id={entry.ticket.id}
+              data-suggested={entry.why ?? undefined}
+              class:active={index === activeIndex}
+              class:tombstone={isTombstone(entry.ticket)}
+              disabled={busy || state.disabled}
+              title={state.hint}
+              onclick={() => void addLink(pickerKind, entry.ticket.id)}
             >
-              {row.id} · {row.title}{row.status === "done" || row.status === "canceled" ? " (closed)" : ""}
+              {entry.ticket.id} · {entry.ticket.title}{entry.why ? ` · ${entry.why}` : ""}{isTombstone(entry.ticket) ? " (deleted)" : ""}{entry.ticket.status === "done" || entry.ticket.status === "canceled" ? " (closed)" : ""}
             </button>
           </li>
         {/each}
@@ -367,12 +499,35 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
   }
-  .cycle {
-    color: var(--tk-danger);
+  .chain {
+    color: var(--tk-text-muted);
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-sm);
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  .cycle {
+    align-items: baseline;
+    background: color-mix(in srgb, var(--tk-status-doing) 12%, transparent);
+    border: 1px solid var(--tk-status-doing);
+    border-radius: var(--tk-radius);
+    color: var(--tk-status-doing);
+    display: flex;
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    justify-content: space-between;
+    margin: 0;
+    overflow-wrap: anywhere;
+    padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .cycle button {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
   }
   .error {
     color: var(--tk-danger);
@@ -424,12 +579,20 @@
     padding: 2px var(--tk-space-1);
     text-align: left;
   }
-  .results button:hover:enabled {
+  .results button:hover:enabled,
+  .results button.active {
     background: var(--tk-surface);
+  }
+  .results button.active {
+    outline: 1px solid var(--tk-accent);
   }
   .results button:disabled {
     color: var(--tk-text-muted);
     cursor: default;
     opacity: 0.6;
+  }
+  .results button.tombstone {
+    opacity: 0.5;
+    text-decoration: line-through;
   }
 </style>

@@ -9,13 +9,16 @@ import { request } from "./envelope.ts";
 export type LinkKindName = "blocks" | "blocked-by" | "related";
 
 /** A completed link mutation (task::link_with JSON): stored-edge terms;
- * `cycle` appears only when a `blocks` add closed a cycle. */
+ * `cycle`/`warning` appear only when a `blocks` add closed a cycle —
+ * `warning` is the CLI markdown line VERBATIM (TCK-0028's banner
+ * contract; `cycle` stays for consumers that format it themselves). */
 export interface LinkChangeData {
   action: "added" | "removed";
   from: string;
   kind: "blocks" | "related";
   to: string;
   cycle?: string[];
+  warning?: string;
 }
 
 export function linkAdd(id: string, kind: LinkKindName, other: string): Promise<LinkChangeData> {

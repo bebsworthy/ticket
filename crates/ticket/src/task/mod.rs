@@ -822,11 +822,13 @@ pub fn cmd_link(
 /// sugar spellings of one edge print identical output), plus the spec-exact
 /// cycle warning when the add closed a `blocks` cycle:
 /// `⚠ blocks cycle detected: TCK-0001 → TCK-0004 → TCK-0001`. JSON wraps
-/// `{action, from, kind, to, cycle?}` — `from`/`to`/`kind` are the stored
-/// edge (`kind` is never `blocked-by`: that spelling is derived sugar),
-/// and `cycle` appears only when a cycle was detected. Link ops never
-/// touch the ticket row (TCK-0005 invariance), so there is no updated
-/// ticket to print — the summary line is the whole output.
+/// `{action, from, kind, to, cycle?, warning?}` — `from`/`to`/`kind` are
+/// the stored edge (`kind` is never `blocked-by`: that spelling is derived
+/// sugar), and `cycle`/`warning` appear only when a cycle was detected
+/// (`warning` is the markdown warning line verbatim, TCK-0028's banner
+/// contract). Link ops never touch the ticket row (TCK-0005 invariance),
+/// so there is no updated ticket to print — the summary line is the whole
+/// output.
 pub fn link_with(
     resolved: &mut ResolvedProject,
     id: &str,
@@ -873,8 +875,14 @@ pub fn link_with(
         "to": change.to,
     });
     if let Some(cycle) = &change.cycle {
-        markdown.push_str(&format!("\n⚠ blocks cycle detected: {}", cycle.join(" → ")));
+        let warning = format!("⚠ blocks cycle detected: {}", cycle.join(" → "));
+        markdown.push('\n');
+        markdown.push_str(&warning);
         data["cycle"] = json!(cycle);
+        // The warning line verbatim (TCK-0028's API contract addition): the
+        // SPA renders this byte-for-byte in its amber banner instead of
+        // re-deriving the CLI formatting — one source for the exact text.
+        data["warning"] = json!(warning);
     }
     Ok(Output::new(markdown, data)
         .with_warnings(drift_warnings(std::slice::from_ref(&regen)))
@@ -908,6 +916,27 @@ pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
             "blocked_by": list(&entries.blocked_by),
             "related": list(&entries.related),
         }),
+    ))
+}
+
+/// The transitive blocked-by chain (TCK-0028's `GET /api/tasks/{id}/chain`,
+/// no CLI command): the store's first-found DFS path over `blocked-by`
+/// edges. JSON `{id, chain}` where `chain` is the blocker ids from the
+/// direct blocker to the terminal root (empty when unblocked); the
+/// markdown line mirrors the SPA's rendering (`blocked by A ← B ← C`,
+/// "not blocked" when empty) so `--json` consumers and humans read the
+/// same shape.
+pub fn chain_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let ticket = require(resolved, id)?;
+    let chain = resolved.store.ticket_blocked_chain(id)?;
+    let markdown = if chain.is_empty() {
+        format!("{} is not blocked by anything", ticket.id)
+    } else {
+        format!("blocked by {}", chain.join(" ← "))
+    };
+    Ok(Output::new(
+        markdown,
+        json!({ "id": ticket.id, "chain": chain }),
     ))
 }
 

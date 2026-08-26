@@ -22,6 +22,8 @@
 
   let {
     ticket,
+    themeName = null,
+    themeColor = null,
     onDragStart,
     onDragMove,
     onDragEnd,
@@ -29,6 +31,11 @@
     onCopyId,
   }: {
     ticket: Ticket;
+    /** The theme row's display fields (Board's registry lookup); the chip
+     * labels with the NAME so renames show immediately (SSE refetch),
+     * falling back to the slug when the registry has not loaded. */
+    themeName?: string | null;
+    themeColor?: string | null;
     /** Pointer DnD (Board-owned): threshold-crossing start, then moves. */
     onDragStart: (ticket: Ticket, element: HTMLElement, grab: DragGrab) => void;
     onDragMove: (x: number, y: number) => void;
@@ -157,7 +164,7 @@
     <span class="head">
       <span class="id">{ticket.id}</span>
       {#if ticket.theme}
-        <ThemeChip slug={ticket.theme} />
+        <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
       {/if}
     </span>
     <span class="title" data-testid="card-title">{ticket.title}</span>

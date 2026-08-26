@@ -84,13 +84,17 @@ impl ThemePatch {
 }
 
 /// One row of [`Store::themes_list`]: the theme plus how many ticket rows
-/// reference its slug. The count includes tombstoned tickets — it is the
+/// reference its slug. `tickets` includes tombstoned tickets — it is the
 /// delete-guard number, so an agent reading the table knows whether
-/// `theme delete` will be refused.
+/// `theme delete` will be refused. `live` counts only non-deleted rows
+/// (TCK-0028's web `usage` column: what a human means by "in use"; a
+/// tombstoned referrer blocks delete but is not active use).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeUsage {
     pub theme: Theme,
     pub tickets: i64,
+    /// Non-deleted referrers only (see the struct docs).
+    pub live: i64,
 }
 
 /// Derive a slug from a theme name (TCK-0008 spec): trim, lowercase, keep
@@ -264,14 +268,16 @@ impl Store {
         finish_tx(conn, result)
     }
 
-    /// Every theme with its referrer count, ordered by slug (deterministic;
+    /// Every theme with its referrer counts, ordered by slug (deterministic;
     /// the seeded registry means this is never empty on a healthy project).
-    /// The count is over ALL ticket rows referencing the slug — the
-    /// delete-guard number, tombstones included.
+    /// `tickets` counts ALL ticket rows referencing the slug — the
+    /// delete-guard number, tombstones included; `live` counts only
+    /// non-deleted referrers (TCK-0028's `usage`).
     pub fn themes_list(&self) -> Result<Vec<ThemeUsage>, TicketError> {
         let conn = &self.conn;
         let mut stmt = conn.prepare(
-            "SELECT t.slug, t.name, t.description, t.color, COUNT(k.id) AS tickets \
+            "SELECT t.slug, t.name, t.description, t.color, COUNT(k.id) AS tickets, \
+             COALESCE(SUM(CASE WHEN k.id IS NOT NULL AND k.deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS live \
              FROM themes t LEFT JOIN tickets k ON k.theme = t.slug \
              GROUP BY t.slug ORDER BY t.slug",
         )?;
@@ -285,6 +291,7 @@ impl Store {
                         color: row.get("color")?,
                     },
                     tickets: row.get("tickets")?,
+                    live: row.get("live")?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

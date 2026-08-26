@@ -3,8 +3,26 @@
 Format: one line per ticket, newest first. Dates are UTC. The spec's changelog
 lives in `docs/SPEC.md`; this file tracks the product.
 
-## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
+## Unreleased — M3 complete (GATE-3 pending, 2026-08-26)
 
+- **TCK-0028 — Themes and links UI.** Management surfaces for the two
+  registries, live: a theme manager at `/:code/themes` (table with live
+  usage counts, create with a client-side slug preview that mirrors the
+  Rust derivation — parity-tested over adversarial unicode — edit modal
+  with the slug immutable and explained, delete surfacing the
+  referencing-ticket list on 409 with guidance, no client-side guard
+  duplication) and link-management polish — the shared picker gains
+  200 ms debounced search (network-counted in tests), keyboard
+  navigation, self/per-kind-duplicate exclusion, tombstoned dimming, and
+  suggestions-first ordering; the cycle warning renders inline byte-verbatim
+  from the new `data.warning` envelope field; the detail sidebar gains a
+  transitive blocked-chain line from the new `GET /api/tasks/:id/chain`.
+  Folded TCK-0027's forward note: `Cache-Control: no-store` on all `/api`
+  JSON responses (SSE keeps `no-cache`, assets keep immutable caching).
+  Fix cycle made the chain and cycle DFS traversals iterative — deep
+  chains (3200-deep proven) and deep cycle-closing adds no longer
+  overflow the stack and abort the server. 665 Rust + 201 vitest + 39
+  Playwright tests.
 - **TCK-0027 — Q&A panel.** The human's answering surface — the concept's
   centerpiece loop, live: agents ask via `question add`; questions land in
   the ticket's Questions tab and the project-wide inbox (`/:code/q`,

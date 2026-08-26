@@ -1,13 +1,13 @@
 ---
 id: TCK-0028
 title: Themes and links UI
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: 91496626ebcc421e
+modified: 2026-08-26T17:44:20Z
+closed: 2026-08-26T17:44:20Z
+revision: a6777dd8e932233c
 blocks: []
 related: []
 ---

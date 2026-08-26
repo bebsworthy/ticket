@@ -11,7 +11,7 @@
   // same component); the Questions tab is the human's answering surface
   // (TCK-0027): status-grouped questions with approve/answer/resolve.
   import { untrack } from "svelte";
-  import { contentGet, contentSet, taskShow, taskUpdate } from "../api/tasks.ts";
+  import { contentGet, contentSet, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
   import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
   import { useQuery, invalidate } from "../state/queries.svelte.ts";
@@ -21,6 +21,7 @@
     ContentSetData,
     QuestionListData,
     QuestionView,
+    TaskChainData,
     TaskShowData,
     ThemeRow,
   } from "../api/types.ts";
@@ -66,6 +67,10 @@
   const desc = useQuery<ContentData>(`/api/tasks/${ticketId}/desc`, () => contentGet(ticketId, "desc"));
   const spec = useQuery<ContentData>(`/api/tasks/${ticketId}/spec`, () => contentGet(ticketId, "spec"));
   const themes = useQuery<ThemeRow[]>("/api/themes", themesList);
+  // The transitive blocked-by path (TCK-0028): the sidebar's chain line.
+  // Keyed under the ticket family so every task/link invalidation (SSE and
+  // local — refreshLinks sweeps the `/api/tasks/<id>` prefix) refetches it.
+  const chain = useQuery<TaskChainData>(`/api/tasks/${ticketId}/chain`, () => taskChain(ticketId));
 
   // The Questions tab's three status lists (the ticket-scoped route takes
   // ONE status per call — the CLI `--status` surface). Keys live under the
@@ -85,11 +90,11 @@
   );
 
   $effect(() => {
-    for (const entry of [show, desc, spec, themes, qOpen, qAnswered, qResolved]) {
+    for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
       entry.mounted = true;
     }
     return () => {
-      for (const entry of [show, desc, spec, themes, qOpen, qAnswered, qResolved]) {
+      for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
         entry.mounted = false;
       }
     };
@@ -840,7 +845,13 @@
           </div>
         </dl>
 
-        <RelationsPanel id={ticketId} links={show.data.links} onChanged={refreshLinks} />
+        <RelationsPanel
+          id={ticketId}
+          links={show.data.links}
+          theme={ticket.theme}
+          chain={chain.data?.chain ?? []}
+          onChanged={refreshLinks}
+        />
 
         <section class="sync" data-testid="sync-probe">
           <h2>sync</h2>
