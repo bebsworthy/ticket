@@ -93,6 +93,25 @@ impl TicketError {
         .with_details(json!({ "ticket": ticket }))
     }
 
+    /// The shared "built without the embeddings feature" error
+    /// (TCK-0029): `ticket index …` answers with it in default builds;
+    /// `ticket similar` (TCK-0030) reuses the same helper. Compiled in
+    /// EVERY configuration (the hidden `index` command must answer
+    /// without the feature); exit 1 by the default kind mapping.
+    pub fn embeddings_feature_missing() -> Self {
+        Self::new(
+            ErrorKind::NotImplemented,
+            "built without the embeddings feature — rebuild the binary with \
+             `--features embeddings` to use this command (see \
+             docs/adr/0002-embedding-model.md)",
+        )
+        .with_details(json!({
+            "feature": "embeddings",
+            "ticket": "TCK-0029",
+            "docs": "docs/adr/0002-embedding-model.md",
+        }))
+    }
+
     /// Process exit code for this error (CONVENTIONS).
     ///
     /// Exit-code contract: `0` success (never an error) · `1` operational

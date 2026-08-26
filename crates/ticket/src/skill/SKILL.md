@@ -14,7 +14,8 @@ loop for human decisions. Track all work here — never in chat scrollback.
 ## Commands
 
 Every command has full `--help`. `t` is an alias for `task`; `<ID>` is the
-ticket id (e.g. PRJ-0042). The command tree:
+ticket id (e.g. PRJ-0042). `similar`/`index` (embedding search) are hidden
+unless the binary was built with `--features embeddings`. The command tree:
 
 ```text
 ticket init
@@ -55,6 +56,8 @@ ticket task <ID> links
 ticket list
 ticket search
 ticket similar
+ticket index status
+ticket index build
 ticket theme list
 ticket theme add
 ticket theme rename

@@ -5,6 +5,23 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M3 complete (GATE-3 PASS, 2026-08-26)
 
+- **TCK-0029 — Embedding runner (optional feature).** The optional
+  local-embedding infrastructure behind `ticket similar`: a cargo feature
+  `embeddings` (default OFF — default builds gain zero dependencies and
+  byte-identical help), a pinned model (Xenova all-MiniLM-L6-v2 ONNX
+  quantized, apache-2.0, five sha256-verified files, ~24 MB) downloaded on
+  first `ticket index build` with TTY progress and provenance, cached under
+  `~/.cache/ticket/models/` (override: `TICKET_EMBED_MODELS_DIR`); markdown
+  chunking (title / headings / paragraphs, 1500-char cap), f32 vectors in
+  lazily-created SQLite tables, incremental rebuilds keyed on ticket
+  revisions (changed ticket → exactly its chunks replaced; deleted →
+  cascaded), and `ticket index status|build [--force]` — hidden with a
+  helpful exit-1 pointer when built without the feature. Deterministic by
+  construction (batch size 1, pre-quantized weights, mean pooling). Tests
+  run fully offline against a committed 0.5 MB tiny-Bert fixture through
+  the identical code path. ADR 0002 records the model/pin rationale
+  (fastembed =5.7.0 is the last MSRV-1.85-clean release). 670 Rust
+  (default) + 692 (feature-on) + 203 vitest + 39 Playwright tests.
 - **GATE-3 — M3 milestone review.** All gates re-run green (665 Rust ·
   clippy/fmt/goldens/MSRV clean · 203 vitest · 39 Playwright · budget
   77.5 KB gz); whole-product probes passed (the full CLI↔web loop,

@@ -152,3 +152,10 @@ here (through the journal + reviewer curation), never in someone's memory.**
   (theme manager) stays stale until reload. Documented in SPEC §7; the
   fix (reconcile fingerprints or a connected poll) is TCK-0031 scope.
   Do not claim "poll covers it" in tests or prose until then.
+
+- **Env exports come BEFORE the first binary invocation in ANY script**
+  (TCK-0029 lesson, twice-bitten: implementer INCIDENT + verifier F8): a
+  probe/test script that runs `ticket` (even a "read-only" status) without
+  first exporting `HOME`/`TICKET_REGISTRY`/`TICKET_EMBED_MODELS_DIR` can
+  resolve the repo's live dogfood project via cwd walk-up or touch the real
+  `~/.cache/ticket`. Hermetic wrapper first line: set exports, then run.

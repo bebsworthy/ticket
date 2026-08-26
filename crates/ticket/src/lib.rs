@@ -13,11 +13,14 @@
 //! (init, registry, resolution) became live with TCK-0003, `task` (ticket
 //! CRUD + lifecycle) with TCK-0004, `theme` (the theme registry) with
 //! TCK-0008, and `server` (the `serve` axum skeleton) with TCK-0019.
+//! `embed` (TCK-0029) exists only under the optional `embeddings` feature.
 
 pub mod cli;
 pub mod clock;
 pub mod comments;
 pub mod consts;
+#[cfg(feature = "embeddings")]
+pub mod embed;
 pub mod envelope;
 pub mod error;
 pub mod hashes;

@@ -5,6 +5,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+# TCK-0029 (SPEC §2.1/Q-021): the OPTIONAL local-embedding infrastructure
+# behind `ticket similar` (M4). Default builds gain ZERO dependencies —
+# every crate below is optional and only this feature pulls them in. The
+# exact versions are research-pinned (journal Run 1): fastembed =5.7.0
+# because 5.8+ pins ort rc.11+ which declares rust-version 1.88 and
+# hard-fails the `cargo +1.85` MSRV gate (probe-verified); user-defined-
+# model API only (no hf-hub — fastembed then contains no download code at
+# all; the model fetch is our own ureq stream). Rationale + fallbacks:
+# docs/adr/0002-embedding-model.md.
+embeddings = ["dep:fastembed", "dep:ureq"]
+
 [dependencies]
 anyhow = "1.0"
 # `clock`+`std` only: we never render Local() times, and `now_utc()` is the
@@ -71,6 +84,16 @@ sha2 = "0.11"
 toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+# --- optional, `--features embeddings` only (TCK-0029; see [features]) ---
+# OnnxRuntime embedding inference over the user-defined-model API
+# (journal Run 1: `=5.7.0` EXACT — the MSRV-compatible pin; default
+# features off, `ort-download-binaries` fetches the prebuilt static
+# onnxruntime at build time — the one sanctioned build-time network use).
+fastembed = { version = "=5.7.0", optional = true, default-features = false, features = ["ort-download-binaries"] }
+# The pinned-model download client (rustls, no native-tls; gzip for the
+# HF CDN's content encoding). Already in the dependency graph via ort-sys
+# under the feature, so this line compiles nothing new beyond it.
+ureq = { version = "3.4", optional = true, default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
 assert_cmd = "2"

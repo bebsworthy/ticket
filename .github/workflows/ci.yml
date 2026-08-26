@@ -59,6 +59,31 @@ jobs:
       - name: cargo check
         run: cargo check --workspace --all-targets
 
+  # Optional-embeddings leg (TCK-0029): the `--features embeddings`
+  # equivalents of the gate + MSRV jobs. libssl-dev/pkg-config feed
+  # ort-sys' native-tls downloader (preinstalled on GH ubuntu runners,
+  # listed for self-hosted parity); Swatinem/rust-cache covers the
+  # downloaded onnxruntime binaries. The feature-off MSRV job above is
+  # deliberately UNCHANGED (not --all-features): the default build is
+  # the product surface most users get, and its gate must stay exact.
+  embeddings:
+    name: embeddings feature (test / clippy / msrv-check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: native deps for the ort binary downloader
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test (feature on)
+        run: cargo test --features embeddings
+      - name: cargo clippy (feature on)
+        run: cargo clippy --all-targets --features embeddings -- -D warnings
+      - name: MSRV check (feature on)
+        run: rustup toolchain install 1.85 --profile minimal && cargo +1.85 check --all-targets --features embeddings
+
   # SPA gates (TCK-0023 / GATE-2): install, typecheck, vitest suite, the
   # real build into the rust-embed folder, the bundle budget, and the
   # Playwright smoke against a freshly built `ticket serve` (the specs are

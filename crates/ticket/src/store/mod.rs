@@ -19,6 +19,12 @@ mod tickets;
 mod comments;
 mod questions;
 
+// TCK-0029: the embedding index tables + typed surface. Feature-gated —
+// default builds contain none of this (and never create the tables; see
+// the module docs for the lazy-DDL deviation from the migration rule).
+#[cfg(feature = "embeddings")]
+mod embeddings;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,6 +35,10 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
 pub use comments::{format_comment_id, CommentFilter};
+#[cfg(feature = "embeddings")]
+pub use embeddings::{
+    decode_vec, encode_vec, EmbedStateRow, EmbeddingCounts, EmbeddingRow, NewEmbeddingChunk,
+};
 pub use fts::{
     chunk_body, FtsHit, FtsRow, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC,
     SOURCE_TITLE,

@@ -170,6 +170,18 @@ pub enum Commands {
         id: String,
     },
 
+    /// Manage the local embedding index (optional `embeddings` feature,
+    /// TCK-0029): status, and the incremental builder behind
+    /// `ticket similar` (TCK-0030). Compiled in every build so the
+    /// command answers with a helpful error, but HIDDEN from help in
+    /// default builds (Q-021: `similar` plumbing is invisible unless the
+    /// feature is on) — the frozen help bytes never change.
+    #[cfg_attr(not(feature = "embeddings"), command(hide = true))]
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
+
     /// Manage the theme registry (SPEC §4.5)
     Theme {
         #[command(subcommand)]
@@ -221,6 +233,24 @@ pub enum Commands {
 
     /// Print version information (CLI semver, storage schema, markdown format)
     Version,
+}
+
+/// `ticket index …` subcommands (TCK-0029, SPEC §2.1). Both honor
+/// `--json` like every command.
+#[derive(Debug, Subcommand)]
+pub enum IndexCommand {
+    /// Show the index status: model (name/revision/present), chunk
+    /// counts, stale tickets, dims — read-only, never downloads
+    Status,
+    /// Build or refresh the embedding index: downloads the pinned model
+    /// on first run (~23 MB, sha256-verified), then embeds title/desc/spec
+    /// chunks of every live ticket whose revision changed (incremental;
+    /// chunks of deleted tickets are removed)
+    Build {
+        /// Re-embed every live ticket, even up-to-date ones
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// `ticket project …` subcommands (SPEC §6). Argument shapes are

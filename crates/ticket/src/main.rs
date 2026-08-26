@@ -102,6 +102,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
         }
         Commands::Similar { .. } => stub("TCK-0030"),
+        Commands::Index { command } => index_dispatch(command, ctx),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
         Commands::Sync {
             keep_file,
@@ -257,6 +258,26 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
 /// Every unimplemented command lands here (spec stubs).
 fn stub(ticket: &str) -> Result<Output, TicketError> {
     Err(TicketError::not_implemented(ticket))
+}
+
+/// `ticket index …` (TCK-0029): live under `--features embeddings`; a
+/// helpful pointer error otherwise. The command EXISTS (and parses) in
+/// every build but is HIDDEN from help in default ones, so the frozen
+/// help bytes never change — a user who finds it gets the rebuild hint,
+/// not a parse error.
+fn index_dispatch(
+    command: &ticket::cli::IndexCommand,
+    ctx: &mut CliContext,
+) -> Result<Output, TicketError> {
+    #[cfg(feature = "embeddings")]
+    {
+        ticket::embed::commands::cmd_index(command, ctx)
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = (command, ctx);
+        Err(TicketError::embeddings_feature_missing())
+    }
 }
 
 // Field declaration order fixes the JSON key order, independent of
