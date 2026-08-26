@@ -166,3 +166,11 @@ here (through the journal + reviewer curation), never in someone's memory.**
   first exporting `HOME`/`TICKET_REGISTRY`/`TICKET_EMBED_MODELS_DIR` can
   resolve the repo's live dogfood project via cwd walk-up or touch the real
   `~/.cache/ticket`. Hermetic wrapper first line: set exports, then run.
+
+- **Dogfood-state test assumptions break at pipeline completion**
+  (GATE-4 F5 lesson): e2e specs that assume ">=1 open ticket" go red the
+  day the backlog empties. Specs against the live dogfood must be
+  state-agnostic (fall back to done tickets; expand the Closed group) —
+  the smoke spec's header comment documents the contract. Same class as
+  the perf leg's shared-fixture serial requirement: document the
+  precondition where the test lives.

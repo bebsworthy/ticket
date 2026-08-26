@@ -85,7 +85,11 @@ smoke:
 2. `npm run check` (tsc strict) and `npm test` (vitest + jsdom),
 3. `npm run build` — rebuilds the embed folder fresh,
 4. `npm run check:bundle` — the ≤ 300 KB gzip budget,
-5. `cargo build --bin ticket`, then the Playwright smoke
+5. `cargo build --bin ticket`, then seed the disposable workspace project
+   (GATE-4 F1: a fresh checkout ships the committed `.ticket/config.toml`
+   but no database — `ticket project register` + `ticket sync` adopts
+   docs/tasks into the runner's DB, so the specs exercise real data in
+   the dogfood's permanent all-done state), then the Playwright smoke
    (`npx playwright install --with-deps chromium` +
    `npm run test:e2e`) against `ticket serve` + the fresh build.
 
@@ -93,9 +97,13 @@ The rust `gate` job stays pure cargo (the committed dist serves it), and
 the release flow is the same ordering: build the SPA into the embed
 folder, then `cargo build --release` embeds those bytes.
 
-Also in CI (TCK-0031): the `perf` job runs `cargo test --release perf_ -- --ignored`
-(budgets over a generated 10k-ticket fixture — guardrails, not tuning),
-and the `dist-dry-run` job runs `cargo dist plan` against the committed
+Also in CI (TCK-0031): the `perf` job runs
+`cargo test --release perf_ -- --ignored --test-threads=1`
+(budgets over a generated 10k-ticket fixture — guardrails, not tuning;
+serial is REQUIRED: the perf tests share one fixture world, and parallel
+test threads let the budget runs overlap the sibling 30k-file
+`sync --repair` tests), and the `dist-dry-run` job runs
+`cargo dist plan` against the committed
 `[workspace.metadata.dist]` config — manifest only, **no publishing**
 (Q-031: distribution postponed; the config rots visibly instead of in
 someone's memory).
@@ -107,5 +115,7 @@ someone's memory).
 (node is not on the default PATH — CONVENTIONS). The Playwright e2e is
 `npm run test:e2e` inside `spa/` after a `cargo build` (CI runs it; it is
 not part of `just check` to keep the gate browser-free). The perf
-budgets are `cargo test --release perf_ -- --ignored` (CI's `perf` job; locally
-on-demand — the 10k fixture takes a couple of minutes to generate).
+budgets are `cargo test --release perf_ -- --ignored --test-threads=1`
+(CI's `perf` job; locally on-demand — the 10k fixture takes a couple of
+minutes to generate; the serial flag is load-bearing for the same reason
+as in CI — the tests share one fixture world).

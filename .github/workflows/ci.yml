@@ -117,6 +117,20 @@ jobs:
       - name: build the server binary (embeds the fresh build in release; debug reads disk)
         run: cargo build --bin ticket
         working-directory: .
+      # Seed the disposable workspace project (GATE-4 F1): a fresh
+      # checkout has the committed .ticket/config.toml but NO database
+      # (the .db is gitignored), so `ticket serve` would expose an empty
+      # project. `project register` lists it for the switcher (/api/
+      # projects reads the runner's registry) and `ticket sync` adopts
+      # docs/tasks into the DB — the mirror-adoption path, real data, no
+      # fixture files. This reproduces the dogfood's permanent v1 state
+      # (all tickets done), which is exactly what the state-agnostic
+      # e2e/smoke.spec.ts expects.
+      - name: seed the workspace project (register + adopt docs/tasks)
+        run: |
+          target/debug/ticket project register
+          target/debug/ticket sync
+        working-directory: .
       - name: install chromium
         run: npx playwright install --with-deps chromium
       - name: e2e smoke (ticket serve + built dist)
@@ -126,15 +140,19 @@ jobs:
   # into a tempdir by the test helper (never committed); the perf_* tests
   # assert show<50ms · list<100ms · search<150ms · sync<2s at the ±3x
   # ceilings and print the measured numbers. Guardrails, not tuning — a
-  # failure means investigate, never silently widen.
+  # failure means investigate, never silently widen. --test-threads=1 is
+  # REQUIRED (GATE-4 F2): the tests share one OnceLock fixture world, so
+  # parallel threads let the budget runs overlap the sibling 30k-file
+  # sync --repair tests and blow every ceiling (materialize once, then
+  # budget — the intended sequence semantics).
   perf:
     name: perf budgets (10k fixture)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: cargo test --release perf_ -- --ignored (generated fixture, generous ceilings)
-        run: cargo test --release perf_ -- --ignored
+      - name: cargo test --release perf_ -- --ignored (generated fixture, generous ceilings, serial)
+        run: cargo test --release perf_ -- --ignored --test-threads=1
 
   # cargo-dist dry run (TCK-0031, Q-031): distribution is POSTPONED, but
   # the packaging config stays committed and exercised — `cargo dist

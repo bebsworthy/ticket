@@ -6,6 +6,14 @@
 // pins (crates/ticket/tests/api.rs — including the byte-pinned two-space
 // `--keep-db  SPEC`), so the browser test covers the RENDERING without
 // mutating the project.
+//
+// STATE-AGNOSTIC (GATE-4 F1): the dogfood's in-flight state is not a
+// fixture — since v1 ALL 31 tickets are done (permanently), so bare
+// `/api/tasks` (open-default) returns 0 rows and the board keeps every
+// card inside the collapsed Closed group. The specs below therefore work
+// for ANY project state with at least one ticket: `firstTask` falls back
+// open → done, and the board spec expands the Closed group when the open
+// columns are empty.
 
 import { expect, test, type APIResponse } from "@playwright/test";
 
@@ -15,15 +23,20 @@ interface TaskRow {
   status: string;
 }
 
+// Any ticket works for these specs — prefer the open list (the API
+// default), fall back to done (the all-closed dogfood state: bare
+// /api/tasks returns 0 rows because the default scope is open-only).
 async function firstTask(request: unknown): Promise<TaskRow> {
-  const response = (await (request as { get: (url: string) => Promise<APIResponse> }).get(
-    "/api/tasks",
-  )) as APIResponse;
-  expect(response.ok()).toBeTruthy();
-  const body = (await response.json()) as { data: { rows: TaskRow[] } };
-  const row = body.data.rows[0];
-  if (!row) throw new Error("no tasks in /api/tasks — cannot smoke the board");
-  return row;
+  const get = (url: string) =>
+    (request as { get: (url: string) => Promise<APIResponse> }).get(url) as Promise<APIResponse>;
+  for (const url of ["/api/tasks", "/api/tasks?status=done"]) {
+    const response = await get(url);
+    expect(response.ok()).toBeTruthy();
+    const body = (await response.json()) as { data: { rows: TaskRow[] } };
+    const row = body.data.rows[0];
+    if (row) return row;
+  }
+  throw new Error("no tasks in /api/tasks (open) or /api/tasks?status=done — cannot smoke");
 }
 
 test.describe("SPA smoke (ticket serve + built dist)", () => {
@@ -37,9 +50,22 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     await expect(page.getByTestId("board")).toBeVisible();
   });
 
-  test("board renders the project's tickets in status columns", async ({ page }) => {
+  test("board renders the project's tickets in status columns", async ({ page, request }) => {
     await page.goto("/TCK");
     await expect(page.getByTestId("board")).toBeVisible();
+    // State-agnostic: when every ticket is closed (the permanent v1
+    // dogfood state), the open columns render empty and all cards live in
+    // the collapsed-by-default Closed group — expand it (probe: 31 cards
+    // render; expansion is per-browser-context localStorage, so this
+    // leaks nothing into the other specs).
+    const openResponse = await request.get("/api/tasks");
+    expect(openResponse.ok()).toBeTruthy();
+    const openBody = (await openResponse.json()) as { data: { rows: TaskRow[] } };
+    if (openBody.data.rows.length === 0) {
+      const toggle = page.getByTestId("closed-toggle");
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+    }
     const cards = page.getByTestId("ticket-card");
     expect(await cards.count()).toBeGreaterThanOrEqual(1);
     const columns = page.getByTestId("board-column");

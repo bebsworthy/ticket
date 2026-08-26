@@ -12,7 +12,8 @@
 //! files are materialized once via `ticket sync --repair` so the sync
 //! budget measures a real clean audit over 30k files.
 //!
-//! Run: `cargo test --release perf_ -- --ignored` (CI: the `perf` job).
+//! Run: `cargo test --release perf_ -- --ignored --test-threads=1` (CI: the
+//! `perf` job; serial is load-bearing — the fixture world is shared).
 //! The budgets are USER-FACING numbers — the release binary is what a
 //! user runs, so the leg measures the release profile (LOGGED: a debug
 //! run measures the compiler's intermediate, not the product; the

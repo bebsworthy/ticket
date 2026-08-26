@@ -3,7 +3,7 @@
 Format: one line per ticket, newest first. Dates are UTC. The spec's changelog
 lives in `docs/SPEC.md`; this file tracks the product.
 
-## Unreleased — M3 complete (GATE-3 PASS, 2026-08-26)
+## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
 - **TCK-0031 — v1 hardening.** The closing pass: crash-recovery proofs
   (six kill-point rows — DB-commit/mirror-write, mirror-write/state,

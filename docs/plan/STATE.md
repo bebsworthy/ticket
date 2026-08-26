@@ -1,11 +1,11 @@
 # Autonomous Execution State
 
-updated: 2026-08-27T08:15:00Z
-current: GATE-4
-phase: P0
+updated: 2026-08-27T10:30:00Z
+current: DONE
+phase: complete (all 31 tickets + G1-G4)
 attempts: {implement: 0, fix: 0}
 cutover: done (post-TCK-0017 chore commit, 2026-08-25; 31/31 adopted, links 38/38, second sync clean)
-gates: {G1: done, G2: done, G3: done, G4: pending}
+gates: {G1: done, G2: done, G3: done, G4: done}
 blocked: none
 
 ## History
@@ -48,6 +48,7 @@ blocked: none
 | TCK-0029 | PASS (journal Run 3; default 670/0 + feature-on 692/0 + vitest 203/203 + Playwright 39/39; help bytes proven identical vs pristine-HEAD clone; real-model hermetic e2e all sha256s verified; mutate-one chunk replacement bit-identical; GATE-3 rule hand-verified) | 0 (one remediated INCIDENT: un-gated test touched dogfood DB + real cache — tables dropped, cache removed, independently re-verified twice) | feat(TCK-0029) | embeddings feature live: fastembed =5.7.0 pinned (MSRV-safe), Xenova MiniLM-L6-v2 sha-pinned self-managed download w/ TTY progress + provenance, lazy embeddings tables (no v3 migration — deviation), chunking + batch-size-1 runner + f32-LE blobs, index build/status hidden feature-off/exit-1 pointer, ADR 0002, CI feature leg, tiny-Bert fixture 0.5MB committed; forward → 0030: similar via same seams, ?all=1 judgment |
 | TCK-0030 | PASS (journal Run 2; default 675/0 + feature-on 704/0 + vitest 203/203 + Playwright 39; cosine math hand-seeded exact; live-filter proven; help-bytes delta reproduced from fresh HEAD clone = exactly the one stub line, ACCEPT; 180ms @ 999×5×384) | 0 | feat(TCK-0030) | `ticket similar` live: indexed-vector max-cosine ranking w/ defensive norms (no schema change), live-ticket query filter (delete-after-build knife-edge), stale warning exit-2/409 house shape, --json {rows,stale,shown,total}, API twin GET /api/tasks/:id/similar (501 feature-off), seeded-vector honest ranking tests; ?all=1 BANKED v2; forward → 0031: connected-SPA staleness + F1 NaN-blob + existing banked list |
 | TCK-0031 | PASS (journal Run 2 + Run 3; default 690/0 + feature-on 720/0 + vitest 203/203 + Playwright 39/39 + perf 6/6 corrected form; kill-points sha256-level; fuzz 2×10⁶ deterministic; migrations v1/v2→v3 + concurrent-open + v4-refusal; staleness probe 51ms/43ms real two-process) | 1 micro (F1 CI perf command flag order — 4 files one line each) | feat(TCK-0031) | v1 hardening: init atomic write, server-side theme/link reconcile fingerprints (GATE-3 MEDIUM closed, zero SPA changes), W1 verified closed, NaN-blob guard, 6-row kill-point matrix, POSIX e2e loop + pty leg, stable fuzz harness + cargo-fuzz targets, perf budgets w/ 3 real defects fixed (O(n²) mirror_state, O(hits²) search, missing tickets.num index → schema v3 additive; sync 229s→4.4s), build.md + README v1 + dist plan-only CI; ALL 31 TICKETS DONE |
+| GATE-4 | PASS (journal Run 1 FAIL → fixer → Run 2 re-gate PASS; new-user walk from fresh clone zero-defect; fresh-checkout CI-spa simulation 39/39; perf serial 6/6 deterministic; deviations audit clean; release-readiness statement in journal) | 1 (F1 BLOCKER test-side: all-done dogfood broke 3 smoke specs — state-agnostic fallbacks + CI register+sync seed; F2 perf --test-threads=1; R1 perf.rs doc line) | chore(GATE-4) | v1 CERTIFIED RELEASABLE: every gate family green at the release commit; top residual risks ranked in journal (last-write-wins v2, fastembed pin freeze, ≤300s redeploy seam, aggregate fingerprints) — all documented, none blocking |
 
 ## Deviations
 
