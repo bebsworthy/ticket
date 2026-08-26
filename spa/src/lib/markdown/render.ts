@@ -73,7 +73,9 @@ export function renderDocument(rawMarkdown: string, dom: Document): RenderResult
       node,
       srcStart: desc.srcStart,
       srcEnd: desc.srcEnd,
-      align: alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered),
+      // Only mdast text nodes get parser decoding (escapes + entity
+      // references); code/inlineCode/html leaves are verbatim source.
+      align: alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered, desc.kind === "text"),
       block: blockStack[blockStack.length - 1] ?? root,
     };
     leaves.push(leaf);

@@ -1,0 +1,820 @@
+// The comment surface (TCK-0026): the PERMANENT selection-fidelity
+// assertion (ADR 0001 §3.2 errata — the Milkdown lesson: selection↔text
+// equality, cm-remark run.mjs test-3 style), multibyte/surrogate anchor
+// mapping, the composer's POST body, overlay planning/application for the
+// anchored/drifted/closed/removed states, the show-removed toggle, the
+// open-count, and the CommentableDoc component over jsdom (selection →
+// floating action → composer → POST; thread popover lifecycle ops).
+//
+// Ground truth for byte-equality with the Rust extraction is the e2e
+// anchor-equivalence test (e2e/comments.spec.ts, built binary); these pin
+// the JS-side invariants.
+
+import { flushSync } from "svelte";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import CommentableDoc from "../src/components/CommentableDoc.svelte";
+import { renderDocument } from "../src/lib/markdown/render.ts";
+import { RenderContext, parseAnchor } from "../src/lib/markdown/anchor.ts";
+import {
+  applyOverlays,
+  buildCommentBody,
+  openCommentCount,
+  planOverlays,
+  planSegments,
+  u16ForChars,
+  visibleComments,
+} from "../src/lib/commentDoc.ts";
+import type { CommentView } from "../src/api/types.ts";
+import { jsonResponse, mountInto, ok } from "./helpers.ts";
+
+// --- the fixture (the tricky-cases set; one spelling, reused everywhere) ----------------
+
+const FIXTURE = [
+  "# Commentable fixture — TCK-0026",
+  "",
+  "The cat jumps on the table. Second sentence for spans.",
+  "",
+  "Escapes \\*stay literal\\* and entity &amp; decodes.",
+  "",
+  "| status | note |",
+  "| --- | --- |",
+  "| todo | first |",
+  "| doing | second |",
+  "",
+  "CJK run: 你好世界 — surrogate pair: 😀 ZWJ family: 👨‍👩‍👧 flag: 🇸🇪 combining: café tail.",
+  "",
+  "```rust",
+  "// emoji inside a rust comment: 🎉",
+  "let flag = '🇸🇪';",
+  "```",
+  "",
+  "> a blockquote with `inline code` and **bold**",
+  "",
+  "1. ordered item",
+  "2. second item",
+  "",
+  "Trailing paragraph after everything else.",
+].join("\n");
+
+function buildContext(): { ctx: RenderContext; host: HTMLElement } {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const result = renderDocument(FIXTURE, document);
+  host.appendChild(result.root);
+  return { ctx: new RenderContext(result.doc, result.leaves), host };
+}
+
+/** A DOM selection over [s, e) in CHARS of one leaf's rendered text. */
+function selectChars(ctx: RenderContext, leaf: { node: Text }, s: number, e: number) {
+  const range = document.createRange();
+  range.setStart(leaf.node, u16ForChars(leaf.node.data, s));
+  range.setEnd(leaf.node, u16ForChars(leaf.node.data, e));
+  return ctx.selectionToAnchor(range);
+}
+
+/** Char (code-point) indexOf over a leaf's rendered text. */
+function charIndexOf(haystack: string[], needle: string[]): number {
+  outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+const points = (text: string): string[] => [...text];
+
+// --- selection fidelity (PERMANENT — the ADR errata lesson) -------------------------------
+
+describe("selection fidelity: every leaf maps selections to spans that extract the selected text", () => {
+  const { ctx } = buildContext();
+
+  it("prefix, suffix, and interior selections extract exactly the selected text (verbatim leaves)", () => {
+    let verbatimChecked = 0;
+    for (const leaf of ctx.leaves) {
+      const n = points(leaf.node.data).length;
+      if (n < 4) continue;
+      const cases: Array<[number, number]> = [
+        [0, Math.min(n, 5)],
+        [Math.max(0, n - 5), n],
+        [1, n - 1],
+      ];
+      for (const [s, e] of cases) {
+        const got = selectChars(ctx, leaf, s, e);
+        const from = parseAnchor(got.from);
+        const to = parseAnchor(got.to);
+        expect(
+          from.line < to.line || (from.line === to.line && from.char <= to.char),
+          `${got.from}→${got.to} must be ordered`,
+        ).toBe(true);
+        expect(got.src_text.length, `${got.from}→${got.to} must extract non-empty`).toBeGreaterThan(0);
+        if (leaf.align.verbatim) {
+          expect(
+            got.src_text,
+            `verbatim leaf selection must extract the selected text (${got.from}→${got.to})`,
+          ).toBe(points(leaf.node.data).slice(s, e).join(""));
+          verbatimChecked += 1;
+        }
+      }
+    }
+    expect(verbatimChecked).toBeGreaterThan(30); // the fixture has many verbatim leaves
+  });
+
+  it("a selection ending at a text-node END keeps the final char (the Milkdown errata)", () => {
+    let checked = 0;
+    for (const leaf of ctx.leaves) {
+      const chars = points(leaf.node.data);
+      if (!leaf.align.verbatim || chars.length < 6) continue;
+      const got = selectChars(ctx, leaf, chars.length - 3, chars.length);
+      expect(points(got.src_text).slice(-3).join(""), `end-of-node selection at ${got.to}`).toBe(
+        chars.slice(-3).join(""),
+      );
+      checked += 1;
+    }
+    expect(checked).toBeGreaterThan(10);
+  });
+
+  it("a full-line leaf selected to its end produces the one-past-the-end cursor", () => {
+    const leaf = ctx.leaves.find((l) => l.node.data.startsWith("Trailing paragraph"))!;
+    expect(leaf).toBeDefined();
+    const got = selectChars(ctx, leaf, 0, points(leaf.node.data).length);
+    // The rendered line is the whole source line: to is the end-of-line cursor.
+    expect(got.to).toBe(`L24-C${points(leaf.node.data).length + 1}`);
+    expect(got.src_text).toBe(leaf.node.data);
+  });
+});
+
+describe("selection mapping: multibyte and surrogate semantics", () => {
+  const { ctx } = buildContext();
+
+  it("an astral emoji is ONE char (a UTF-16 miscount would shift the cursor by 2)", () => {
+    const leaf = ctx.leaves.find((l) => l.node.data.includes("😀"))!;
+    expect(leaf).toBeDefined();
+    const chars = points(leaf.node.data);
+    const start = charIndexOf(chars, [...": 😀 Z"]);
+    const got = selectChars(ctx, leaf, start + 2, start + 3); // just the emoji
+    expect(got.src_text).toBe("😀");
+    const from = parseAnchor(got.from);
+    const to = parseAnchor(got.to);
+    expect(to.char - from.char).toBe(1);
+    expect(from.line).toBe(to.line);
+  });
+
+  it("a ZWJ family selection counts 5 chars (👨 ZWJ 👩 ZWJ 👧)", () => {
+    const leaf = ctx.leaves.find((l) => l.node.data.includes("\u200d"))!;
+    expect(leaf).toBeDefined();
+    const chars = points(leaf.node.data);
+    const start = charIndexOf(chars, [..."👨‍👩‍👧"]);
+    const got = selectChars(ctx, leaf, start, start + 5);
+    expect(points(got.src_text)).toHaveLength(5);
+    expect(got.src_text.startsWith("👨\u200d👩\u200d👧")).toBe(true);
+  });
+
+  it("combining marks and CJK runs count as separate chars on both sides", () => {
+    const leaf = ctx.leaves.find((l) => l.node.data.includes("café"))!;
+    expect(leaf).toBeDefined();
+    const chars = points(leaf.node.data);
+    const cafe = charIndexOf(chars, [..."café"]); // c a f e U+0301 = 5 chars
+    const got = selectChars(ctx, leaf, cafe, cafe + 5);
+    expect(got.src_text).toBe("café");
+    const cjk = charIndexOf(chars, [..."你好世界"]);
+    const gotCjk = selectChars(ctx, leaf, cjk, cjk + 4);
+    expect(gotCjk.src_text).toBe("你好世界");
+  });
+
+  it("a selection inside a code fence maps to the chars between the fences", () => {
+    const leaf = ctx.leaves.find((l) => l.node.data.includes("emoji inside a rust comment"))!;
+    expect(leaf).toBeDefined();
+    const chars = points(leaf.node.data);
+    const start = charIndexOf(chars, [..."🎉"]);
+    const got = selectChars(ctx, leaf, start - 2, start + 1); // ": 🎉"
+    expect(got.src_text).toBe(": 🎉");
+    expect(got.from).toBe("L15-C31"); // the ":" — "// emoji inside a rust comment" is 30 chars
+    expect(got.to).toBe("L15-C34"); // one past the 1-char emoji
+  });
+});
+
+// --- selection fidelity: entities (F1 regression — the permanent test extended) ----------
+//
+// `alignLeaf` used to check plain equality BEFORE the entity branch, so an
+// entity decoding to its own first char (`&amp;`/`&#38;` -> `&`) consumed
+// the bare `&` and drifted every later boundary into entity bytes. These
+// pin the walk through entities on DECODED leaves (and verbatim code).
+
+const ENTITY_DOC = [
+  "# entity fixture — F1",
+  "",
+  "Alpha &amp; omega &lt; gamma &copy; team &#38; final",
+  "",
+  "| left | right |",
+  "| --- | --- |",
+  "| cell &amp; tail | hex &#x3c; end |",
+  "",
+  "Plain tail after the table.",
+].join("\n");
+
+/** Test-side entity decoder (the engine's NAMED_ENTITIES semantics). */
+function decodeEntities(text: string): string {
+  const named: Record<string, string> = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    copy: "©",
+    nbsp: " ",
+    hellip: "…",
+    mdash: "—",
+    ndash: "–",
+    check: "✓",
+  };
+  return text.replace(/&(amp|lt|gt|quot|apos|copy|nbsp|hellip|mdash|ndash|check|#x[0-9a-fA-F]+|#X[0-9a-fA-F]+|#\d+);/g, (_m, body: string) => {
+    if (body.startsWith("#x") || body.startsWith("#X")) return String.fromCodePoint(parseInt(body.slice(2), 16));
+    if (body.startsWith("#")) return String.fromCodePoint(parseInt(body.slice(1), 10));
+    return named[body] as string;
+  });
+}
+
+describe("selection fidelity: entity leaves map selections to spans that extract the source form", () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const result = renderDocument(ENTITY_DOC, document);
+  host.appendChild(result.root);
+  const ctx = new RenderContext(result.doc, result.leaves);
+
+  afterAll(() => {
+    host.remove();
+  });
+
+  it("pinned spans through every entity class (named, alias-decoded, numeric, hex)", () => {
+    // Source line 3 (52 chars): `Alpha &amp; omega &lt; gamma &copy; team &#38; final`
+    // Rendered (36 chars):        `Alpha & omega < gamma © team & final`
+    const leaf = ctx.leaves.find((l) => l.node.data.includes("omega"))!;
+    expect(leaf).toBeDefined();
+    expect(leaf.node.data).toBe("Alpha & omega < gamma © team & final");
+    expect(leaf.align.verbatim).toBe(false);
+    const cases: Array<[number, number, string, string, string]> = [
+      // [rendered s, e) -> from, to, src_text (the SOURCE form)
+      [6, 7, "L3-C7", "L3-C12", "&amp;"], // just the rendered & (named)
+      [14, 15, "L3-C19", "L3-C23", "&lt;"], // the rendered <
+      [22, 23, "L3-C30", "L3-C36", "&copy;"], // the rendered ©
+      [29, 30, "L3-C42", "L3-C47", "&#38;"], // the rendered & (numeric)
+      [8, 13, "L3-C13", "L3-C18", "omega"], // BETWEEN entities (drift killer)
+      [16, 21, "L3-C24", "L3-C29", "gamma"],
+      [31, 36, "L3-C48", "L3-C53", "final"], // after ALL entities
+      [0, 7, "L3-C1", "L3-C12", "Alpha &amp;"], // boundary lands AFTER the entity
+      [6, 13, "L3-C7", "L3-C18", "&amp; omega"], // spanning a named entity
+      [24, 36, "L3-C37", "L3-C53", "team &#38; final"], // spanning a numeric ref
+      [0, 36, "L3-C1", "L3-C53", "Alpha &amp; omega &lt; gamma &copy; team &#38; final"],
+    ];
+    for (const [s, e, from, to, srcText] of cases) {
+      const got = selectChars(ctx, leaf, s, e);
+      expect(got.from, `[${s},${e}) from`).toBe(from);
+      expect(got.to, `[${s},${e}) to`).toBe(to);
+      expect(got.src_text, `[${s},${e}) src_text`).toBe(srcText);
+    }
+  });
+
+  it("every [s,e) window over every entity leaf extracts text that decodes to the selection", () => {
+    let checked = 0;
+    for (const leaf of ctx.leaves) {
+      const chars = points(leaf.node.data);
+      if (chars.length < 2) continue;
+      for (let s = 0; s < chars.length; s++) {
+        for (let e = s + 1; e <= chars.length; e++) {
+          const got = selectChars(ctx, leaf, s, e);
+          // The selection↔text equality, generalized to entity leaves:
+          // the extracted SOURCE form must decode back to exactly the
+          // selected rendered text.
+          expect(
+            decodeEntities(got.src_text),
+            `${got.from}→${got.to} must decode to the selection`,
+          ).toBe(chars.slice(s, e).join(""));
+          checked += 1;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(700); // the paragraph + both table cells, all windows
+  });
+
+  it("a raw entity inside a CODE leaf stays verbatim (plain 1:1 mapping)", () => {
+    const doc = "```text\na &amp; b &copy; c\n```\n";
+    const local = renderDocument(doc, document);
+    const localCtx = new RenderContext(local.doc, local.leaves);
+    const leaf = local.leaves.find((l) => l.node.data.includes("&amp;"))!;
+    expect(leaf).toBeDefined();
+    expect(leaf.align.verbatim).toBe(true); // nothing decoded in code
+    expect(leaf.node.data).toContain("&amp; b &copy; c");
+    const chars = points(leaf.node.data);
+    const start = charIndexOf(chars, [..."&amp;"]);
+    const got = selectChars(localCtx, leaf, start, start + 5);
+    expect(got.src_text).toBe("&amp;"); // the RAW entity text, byte-for-byte
+    const mid = charIndexOf(chars, [..."b &copy; c"]);
+    const gotTail = selectChars(localCtx, leaf, mid, chars.length);
+    expect(gotTail.src_text).toBe("b &copy; c");
+  });
+});
+
+
+describe("buildCommentBody", () => {
+  it("is exactly the CLI `comment add` flag set", () => {
+    expect(
+      buildCommentBody("desc", { from: "L3-C1", to: "L6-C270", src_text: "quoted" }, "body **md**"),
+    ).toEqual({
+      target: "desc",
+      from: "L3-C1",
+      to: "L6-C270",
+      src_text: "quoted",
+      text: "body **md**",
+    });
+  });
+});
+
+// --- overlay planning/application ----------------------------------------------------------
+
+function comment(overrides: Partial<CommentView> = {}): CommentView {
+  return {
+    id: "c-000001",
+    date: "2026-08-24T18:00:00Z",
+    target: "desc",
+    target_revision: "aaaa1111aaaa1111",
+    from: "L3-C1",
+    to: "L3-C5",
+    src_text: "The ",
+    text: "a comment",
+    status: "open",
+    drifted: false,
+    ...overrides,
+  };
+}
+
+describe("planOverlays / planSegments / applyOverlays", () => {
+  const { ctx, host } = buildContext();
+
+  it("plans anchored comments as span pieces and drifted ones as marker-only", () => {
+    const items = planOverlays(ctx, [
+      comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat" }),
+      comment({ id: "c-2", drifted: true, from: "L3-C99", to: "L3-C99" }),
+    ]);
+    expect(items[0]?.kind).toBe("anchored");
+    expect(items[0]?.pieces.length).toBeGreaterThan(0);
+    expect(items[1]?.kind).toBe("drifted");
+    expect(items[1]?.pieces).toEqual([]);
+  });
+
+  it("degrades a corrupt stored anchor to the drifted rendering (never hidden)", () => {
+    const items = planOverlays(ctx, [comment({ id: "c-3", from: "garbage", to: "x" })]);
+    expect(items[0]?.kind).toBe("drifted");
+  });
+
+  it("segments overlapping comments into nested marks (one splitText pass)", () => {
+    const cat = comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat" });
+    const jumps = comment({ id: "c-2", from: "L3-C9", to: "L3-C14", src_text: "jumps" });
+    const both = comment({ id: "c-3", from: "L3-C5", to: "L3-C14", src_text: "cat jumps" });
+    const segments = planSegments(planOverlays(ctx, [cat, jumps, both]));
+    // The "cat" segment is covered by c-1 and c-3; "jumps" by c-2 and c-3.
+    const catSeg = segments.find((s) => points(s.leaf.node.data).slice(s.rStart, s.rEnd).join("") === "cat");
+    const jumpSeg = segments.find(
+      (s) => points(s.leaf.node.data).slice(s.rStart, s.rEnd).join("") === "jumps",
+    );
+    expect(catSeg?.items.map((i) => i.comment.id).sort()).toEqual(["c-1", "c-3"]);
+    expect(jumpSeg?.items.map((i) => i.comment.id).sort()).toEqual(["c-2", "c-3"]);
+  });
+
+  it("applies highlight marks + marker chips, and drift markers WITHOUT spans", () => {
+    const local = buildContext();
+    applyOverlays(local.ctx, document, [
+      comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "about the cat" }),
+      comment({ id: "c-2", from: "L3-C5", to: "L3-C8", src_text: "cat", status: "closed" }),
+      comment({ id: "c-3", drifted: true, from: "L3-C40", to: "L3-C44", text: "gone" }),
+    ]);
+    const marks1 = local.host.querySelectorAll('mark.cmt-mark[data-comment-id="c-1"]');
+    expect(marks1.length).toBeGreaterThanOrEqual(1);
+    expect(marks1[0]?.textContent).toContain("cat");
+    const closed = local.host.querySelector('mark.cmt-mark[data-comment-id="c-2"]');
+    expect(closed?.classList.contains("closed")).toBe(true);
+    // Drifted: a marker exists, no highlight span.
+    expect(local.host.querySelector('mark.cmt-mark[data-comment-id="c-3"]')).toBeNull();
+    const marker = local.host.querySelector('[data-testid="comment-marker"][data-comment-id="c-3"]');
+    expect(marker?.getAttribute("data-drifted")).toBe("true");
+    // Marker chips on anchored comments too (first segment in document order).
+    expect(local.host.querySelector('[data-testid="comment-marker"][data-comment-id="c-1"]')).not.toBeNull();
+  });
+
+  it("selections still map exactly AFTER overlays split the text nodes (the composition regression)", () => {
+    const local = buildContext();
+    // A full-sentence mark (L3-C1→L3-C28 = "The cat jumps on the table.").
+    const after = applyOverlays(local.ctx, document, [
+      comment({ id: "c-1", from: "L3-C1", to: "L3-C28", src_text: "The cat jumps on the table." }),
+    ]);
+    const mark = local.host.querySelector('mark[data-comment-id="c-1"]') as HTMLElement;
+    expect(mark).not.toBeNull();
+    const textNode = mark.firstChild as Text; // the wrapped text (marker rides after)
+    expect(textNode.data).toBe("The cat jumps on the table.");
+    const range = document.createRange();
+    range.setStart(textNode, 8); // u16 — "jumps" starts at char 8
+    range.setEnd(textNode, 13);
+    const got = after.selectionToAnchor(range);
+    expect(got.src_text).toBe("jumps");
+    expect(got.from).toBe("L3-C9");
+    expect(got.to).toBe("L3-C14");
+  });
+});
+
+// --- the toggle and the count ---------------------------------------------------------------
+
+describe("visibleComments / openCommentCount", () => {
+  const open = comment({ id: "c-1", status: "open" });
+  const closed = comment({ id: "c-2", status: "closed" });
+  const gone = comment({ id: "c-3", deleted_at: "2026-08-24T19:00:00Z" });
+
+  it("hides tombstones unless the toggle is on; never duplicates a live row", () => {
+    expect(visibleComments([open, closed], [gone], false).map((r) => r.id)).toEqual(["c-1", "c-2"]);
+    expect(visibleComments([open, closed], [gone], true).map((r) => r.id)).toEqual(["c-1", "c-2", "c-3"]);
+    const resurrected = comment({ id: "c-3" });
+    expect(visibleComments([open, resurrected], [gone], true).map((r) => r.id)).toEqual(["c-1", "c-3"]);
+  });
+
+  it("counts open, not removed (the store's ticket_counts rule)", () => {
+    expect(openCommentCount([open, closed, gone])).toBe(1);
+    expect(openCommentCount([])).toBe(0);
+  });
+});
+
+// --- the component (jsdom) -------------------------------------------------------------------
+
+describe("CommentableDoc component", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  function rows(...items: CommentView[]): CommentView[] {
+    return items;
+  }
+
+  it("renders overlays for its target only and opens a thread on mark click", async () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(
+        comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "about the cat" }),
+        comment({ id: "c-2", target: "spec", from: "L3-C5", to: "L3-C8" }),
+      ),
+    });
+    expect(target.querySelector('mark[data-comment-id="c-1"]')).not.toBeNull();
+    expect(target.querySelector('mark[data-comment-id="c-2"]')).toBeNull(); // spec row, desc pane
+    (target.querySelector('mark[data-comment-id="c-1"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-thread"]')).not.toBeNull();
+    });
+    const thread = target.querySelector('[data-testid="comment-thread"]') as HTMLElement;
+    expect(thread.getAttribute("data-comment-id")).toBe("c-1");
+    expect(thread.querySelector('[data-testid="thread-status"]')?.textContent).toBe("open");
+    expect(thread.querySelector('[data-testid="thread-src"]')?.textContent).toBe("cat");
+    expect(thread.querySelector('[data-testid="thread-drifted"]')).toBeNull();
+    destroy();
+  });
+
+  it("a drifted comment renders its marker and the (drifted) chip — never hidden", async () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(comment({ id: "c-9", drifted: true, from: "L3-C40", to: "L3-C44" })),
+    });
+    expect(target.querySelector("mark.cmt-mark")).toBeNull();
+    const marker = target.querySelector('[data-testid="comment-marker"][data-comment-id="c-9"]') as HTMLElement;
+    expect(marker).not.toBeNull();
+    marker.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="thread-drifted"]')).not.toBeNull();
+    });
+    destroy();
+  });
+
+  it("selection → floating action → composer → POST body equals the anchor triple", async () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: [],
+    });
+    // Script a DOM selection over "jumps" in the rendered paragraph.
+    const host = target.querySelector(".cdoc-host") as HTMLElement;
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    let node: Node | null = null;
+    while ((node = walker.nextNode())) {
+      if ((node as Text).data.includes("The cat jumps on the table.")) break;
+    }
+    expect(node).not.toBeNull();
+    const text = (node as Text).data;
+    const start = text.indexOf("jumps");
+    const range = document.createRange();
+    range.setStart(node as Text, start);
+    range.setEnd(node as Text, start + "jumps".length);
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-action"]')).not.toBeNull();
+    });
+    (target.querySelector('[data-testid="comment-action"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-composer"]')).not.toBeNull();
+    });
+    const composer = target.querySelector('[data-testid="comment-composer"]') as HTMLElement;
+    expect(composer.querySelector('[data-testid="comment-composer-quote"]')?.textContent).toContain("jumps");
+    expect(composer.querySelector('[data-testid="comment-composer-range"]')?.textContent).toBe("L3-C9→L3-C14");
+
+    fetchMock.mockResolvedValueOnce(ok(comment({ id: "c-7", from: "L3-C9", to: "L3-C14", src_text: "jumps" })));
+    const input = composer.querySelector('[data-testid="comment-composer-text"]') as HTMLTextAreaElement;
+    input.value = "why jumps?";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    // The Save button enables on the state flush AFTER the input event.
+    await vi.waitFor(() => {
+      const save = composer.querySelector('[data-testid="comment-composer-save"]') as HTMLButtonElement;
+      expect(save.disabled).toBe(false);
+    });
+    (composer.querySelector('[data-testid="comment-composer-save"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe("/api/tasks/TST-0001/comments");
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      target: "desc",
+      from: "L3-C9",
+      to: "L3-C14",
+      src_text: "jumps",
+      text: "why jumps?",
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-composer"]')).toBeNull(); // closed on success
+    });
+    destroy();
+  });
+
+  it("lifecycle ops post the CLI-equivalent bodies; remove keeps the tombstone callback", async () => {
+    const removed: CommentView[] = [];
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat" })),
+      onRemoved: (row: CommentView) => removed.push(row),
+    });
+    (target.querySelector('mark[data-comment-id="c-1"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="thread-close"]')).not.toBeNull();
+    });
+
+    fetchMock.mockResolvedValueOnce(ok(comment({ id: "c-1", status: "closed" })));
+    (target.querySelector('[data-testid="thread-close"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ status: "closed" });
+    // The buttons re-enable only after the op's finally lands (busy clears).
+    await vi.waitFor(() => {
+      const editBtn = target.querySelector('[data-testid="thread-edit"]') as HTMLButtonElement;
+      expect(editBtn.disabled).toBe(false);
+    });
+
+    // Edit flow: textarea → PATCH {text}.
+    fetchMock.mockResolvedValueOnce(ok(comment({ id: "c-1", text: "edited" })));
+    (target.querySelector('[data-testid="thread-edit"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="thread-edit-text"]')).not.toBeNull();
+    });
+    const edit = target.querySelector('[data-testid="thread-edit-text"]') as HTMLTextAreaElement;
+    edit.value = "edited";
+    edit.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => {
+      const saveBtn = target.querySelector('[data-testid="thread-edit-save"]') as HTMLButtonElement;
+      expect(saveBtn.disabled).toBe(false);
+    });
+    (target.querySelector('[data-testid="thread-edit-save"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ text: "edited" });
+
+    // Remove: DELETE + the tombstone callback (the only removed-row view).
+    fetchMock.mockResolvedValueOnce(
+      ok(comment({ id: "c-1", deleted_at: "2026-08-24T19:00:00Z" })),
+    );
+    await vi.waitFor(() => {
+      const removeBtn = target.querySelector('[data-testid="thread-remove"]') as HTMLButtonElement;
+      expect(removeBtn.disabled).toBe(false);
+    });
+    (target.querySelector('[data-testid="thread-remove"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("DELETE");
+    await vi.waitFor(() => {
+      expect(removed.map((row) => row.id)).toEqual(["c-1"]);
+    });
+    destroy();
+  });
+
+  it("overlap: span clicks cycle the covering stack; a marker chip opens its exact thread (F2)", async () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(
+        comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "outer comment" }),
+        comment({ id: "c-2", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "inner comment" }),
+      ),
+    });
+    const inner = target.querySelector('mark[data-comment-id="c-2"]') as HTMLElement;
+    expect(inner).not.toBeNull();
+
+    const openId = (): string | null =>
+      target.querySelector('[data-testid="comment-thread"]')?.getAttribute("data-comment-id") ?? null;
+
+    // Fresh span click → the INNERMOST covering mark (unchanged rule).
+    inner.click();
+    await vi.waitFor(() => expect(openId()).toBe("c-2"));
+    // Repeat clicks of the SAME overlap region cycle its stack.
+    inner.click();
+    await vi.waitFor(() => expect(openId()).toBe("c-1"));
+    inner.click();
+    await vi.waitFor(() => expect(openId()).toBe("c-2"));
+    // A marker chip is the direct path — its exact id, no cycling.
+    (target.querySelector('[data-testid="comment-marker"][data-comment-id="c-1"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(openId()).toBe("c-1"));
+    destroy();
+  });
+
+  it("a near-bottom selection flips the composer above the selection, inside the viewport (F3)", async () => {
+    vi.stubGlobal("innerHeight", 640);
+    const realRect = Range.prototype.getBoundingClientRect;
+    Range.prototype.getBoundingClientRect = () =>
+      ({ left: 40, top: 600, bottom: 640, right: 200, width: 160, height: 40 }) as DOMRect;
+    const topOf = (el: HTMLElement): number =>
+      Number(/top:\s*(-?\d+(?:\.\d+)?)px/.exec(el.getAttribute("style") ?? "")?.[1] ?? NaN);
+    try {
+      const { target, destroy } = mountInto(CommentableDoc, {
+        id: "TST-0001",
+        target: "desc",
+        content: "# T\n\nThe cat jumps on the table.\n",
+        comments: [],
+      });
+      const node = [...target.querySelectorAll(".cdoc-host *")]
+        .flatMap((el) => [...el.childNodes])
+        .find((n) => n.nodeType === 3 && (n as Text).data.includes("jumps")) as Text | undefined;
+      expect(node).toBeDefined();
+      const start = node!.data.indexOf("jumps");
+      const range = document.createRange();
+      range.setStart(node!, start);
+      range.setEnd(node!, start + 5);
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-testid="comment-action"]')).not.toBeNull();
+      });
+      // The action itself is y-clamped into the 640px viewport…
+      const actionEl = target.querySelector('[data-testid="comment-action"]') as HTMLElement;
+      expect(topOf(actionEl)).toBeLessThanOrEqual(640 - 32 - 8);
+      actionEl.click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-testid="comment-composer"]')).not.toBeNull();
+      });
+      // …and the composer FLIPS above the selection instead of opening
+      // below the fold: its top keeps the whole panel (360px estimate)
+      // inside the viewport, above the selection's top (600).
+      const composerEl = target.querySelector('[data-testid="comment-composer"]') as HTMLElement;
+      const composerTop = topOf(composerEl);
+      expect(composerTop).toBeGreaterThanOrEqual(8);
+      expect(composerTop + 360).toBeLessThanOrEqual(640 - 8);
+      expect(composerTop).toBeLessThan(600);
+      destroy();
+    } finally {
+      Range.prototype.getBoundingClientRect = realRect;
+    }
+  });
+
+  it("a mid-viewport selection keeps the composer below the selection (no flip needed)", async () => {
+    vi.stubGlobal("innerHeight", 640);
+    const realRect = Range.prototype.getBoundingClientRect;
+    Range.prototype.getBoundingClientRect = () =>
+      ({ left: 40, top: 100, bottom: 140, right: 200, width: 160, height: 40 }) as DOMRect;
+    const topOf = (el: HTMLElement): number =>
+      Number(/top:\s*(-?\d+(?:\.\d+)?)px/.exec(el.getAttribute("style") ?? "")?.[1] ?? NaN);
+    try {
+      const { target, destroy } = mountInto(CommentableDoc, {
+        id: "TST-0001",
+        target: "desc",
+        content: "# T\n\nThe cat jumps on the table.\n",
+        comments: [],
+      });
+      const node = [...target.querySelectorAll(".cdoc-host *")]
+        .flatMap((el) => [...el.childNodes])
+        .find((n) => n.nodeType === 3 && (n as Text).data.includes("jumps")) as Text | undefined;
+      expect(node).toBeDefined();
+      const start = node!.data.indexOf("jumps");
+      const range = document.createRange();
+      range.setStart(node!, start);
+      range.setEnd(node!, start + 5);
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-testid="comment-action"]')).not.toBeNull();
+      });
+      (target.querySelector('[data-testid="comment-action"]') as HTMLElement).click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-testid="comment-composer"]')).not.toBeNull();
+      });
+      const composerEl = target.querySelector('[data-testid="comment-composer"]') as HTMLElement;
+      expect(topOf(composerEl)).toBe(148 + 36); // below the action, above nothing to flip for
+      destroy();
+    } finally {
+      Range.prototype.getBoundingClientRect = realRect;
+    }
+  });
+
+  it("a locked (dirty) pane suspends overlays and surfaces the note", () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(comment({ id: "c-1", from: "L3-C5", to: "L3-C8" })),
+      locked: true,
+    });
+    expect(target.querySelector('[data-testid="comments-locked"]')).not.toBeNull();
+    expect(target.querySelector("mark.cmt-mark")).toBeNull();
+    destroy();
+  });
+
+  it("surfaces the server's extraction-wins warning from the POST payload", async () => {
+    const toasts: string[] = [];
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: "# T\n\nhello world\n",
+      comments: [],
+      onToast: (text: string) => toasts.push(text),
+    });
+    const host = target.querySelector(".cdoc-host") as HTMLElement;
+    const node = [...host.querySelectorAll("*")].find((el) => el.textContent === "hello world");
+    const textNode = node?.firstChild as Text;
+    expect(textNode).toBeDefined();
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 5);
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-action"]')).not.toBeNull();
+    });
+    (target.querySelector('[data-testid="comment-action"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-composer"]')).not.toBeNull();
+    });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          ok: true,
+          data: {
+            ...comment({ id: "c-8", from: "L3-C1", to: "L3-C6", src_text: "hello" }),
+            warning: "extraction wins (stored src_text \"hello\")",
+          },
+        },
+        200,
+      ),
+    );
+    const input = target.querySelector('[data-testid="comment-composer-text"]') as HTMLTextAreaElement;
+    input.value = "note";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => {
+      const saveBtn = target.querySelector('[data-testid="comment-composer-save"]') as HTMLButtonElement;
+      expect(saveBtn.disabled).toBe(false);
+    });
+    (target.querySelector('[data-testid="comment-composer-save"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(toasts.length).toBe(1);
+    });
+    expect(toasts[0]).toContain("extraction wins");
+    destroy();
+  });
+});

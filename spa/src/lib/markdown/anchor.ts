@@ -180,6 +180,12 @@ export function extractAnchorText(doc: string, from: Anchor, to: Anchor): string
 //
 // Anything unexplainable advances both cursors (best-effort, still
 // deterministic); `verbatim` reports whether the leaf needed any of that.
+//
+// `decoded` says whether the parser DECODED the leaf's source (mdast text
+// nodes: escapes + entity references) or rendered it raw (inlineCode/
+// code/html leaves carry verbatim source). It decides the entity
+// disambiguation when an entity decodes to its own first char — see
+// alignLeaf.
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -218,7 +224,13 @@ export interface LeafAlign {
   verbatim: boolean;
 }
 
-export function alignLeaf(doc: string, srcStart: number, srcEnd: number, rendered: string): LeafAlign {
+export function alignLeaf(
+  doc: string,
+  srcStart: number,
+  srcEnd: number,
+  rendered: string,
+  decoded: boolean,
+): LeafAlign {
   const rChars = codePoints(rendered);
   const renderCharToSrc = new Int32Array(rChars.length + 1);
   let verbatimFlag = true;
@@ -227,7 +239,21 @@ export function alignLeaf(doc: string, srcStart: number, srcEnd: number, rendere
   while (ri < rChars.length && si < srcEnd) {
     const rc = (rChars[ri] as string).codePointAt(0) as number;
     const sc = doc.codePointAt(si) as number;
-    if (sc === rc) {
+    // Entity disambiguation must WIN over plain equality on decoded
+    // leaves: an entity that decodes to its own first char (&amp; and
+    // &#38; both -> &) would otherwise fall into the sc === rc branch,
+    // consume the bare `&`, and orphan the entity's tail bytes — every
+    // later boundary then drifts into entity bytes (the walk advances
+    // one src char per rendered char in the catch-all). On verbatim
+    // leaves (nothing was decoded) a raw `&amp;` in code maps 1:1 via
+    // plain equality, so the entity attempt is skipped there.
+    const ent = decoded && sc === 38 /* & */ ? decodeEntityAt(doc, si) : null;
+    if (ent && ent.cp === rc) {
+      renderCharToSrc[ri] = si;
+      si = ent.next;
+      ri += 1;
+      verbatimFlag = false;
+    } else if (sc === rc) {
       renderCharToSrc[ri] = si;
       si += sc > 0xffff ? 2 : 1;
       ri += 1;
@@ -236,19 +262,6 @@ export function alignLeaf(doc: string, srcStart: number, srcEnd: number, rendere
       si += 2 + (rc > 0xffff ? 1 : 0);
       ri += 1;
       verbatimFlag = false;
-    } else if (sc === 38 /* & */) {
-      const ent = decodeEntityAt(doc, si);
-      if (ent && ent.cp === rc) {
-        renderCharToSrc[ri] = si;
-        si = ent.next;
-        ri += 1;
-        verbatimFlag = false;
-      } else {
-        renderCharToSrc[ri] = si;
-        si += sc > 0xffff ? 2 : 1;
-        ri += 1;
-        verbatimFlag = false;
-      }
     } else {
       renderCharToSrc[ri] = si;
       si += sc > 0xffff ? 2 : 1;

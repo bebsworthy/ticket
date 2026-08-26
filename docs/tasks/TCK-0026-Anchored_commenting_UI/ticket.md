@@ -1,13 +1,13 @@
 ---
 id: TCK-0026
 title: Anchored commenting UI
-status: backlog
+status: done
 theme: web-ui
 release: 3
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: c15a327559ea93ff
+modified: 2026-08-26T03:13:01Z
+closed: 2026-08-26T03:13:01Z
+revision: a8cbf9cf1679424e
 blocks: []
 related: [TCK-0013]
 ---

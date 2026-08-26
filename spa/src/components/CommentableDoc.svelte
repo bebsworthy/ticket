@@ -1,0 +1,656 @@
+<script lang="ts">
+  // CommentableDoc (TCK-0026) — the human comment surface over the ported
+  // position-tracking renderer (ADR 0001 §4 sketch). ONE component serves
+  // the detail read view and the editor's preview pane: it renders the
+  // canonical content, owns selection → anchor (`selectionToAnchor` — the
+  // UI range preview is advisory; server validation is the authority and
+  // a server-corrected range lands via the post-save refetch), the
+  // floating [💬 Comment] action on a non-empty selection, the composer
+  // (quoted src_text + L3-C1→L6-C270 range preview → POST {target,from,to,
+  // src_text,text}), and the overlays from lib/commentDoc.ts (highlight
+  // marks → thread popover with close/reopen/edit/remove; closed = dimmed
+  // + struck marker; drifted = marker without a span — never hidden;
+  // soft-removed visible only under the show-removed toggle).
+  //
+  // While the editor pane is DIRTY the preview shows draft bytes the
+  // server does not hold: anchors would validate against the stored
+  // document, so overlays and the comment action are suspended (`locked`)
+  // until the pane is saved or reverted — the ADR's "the comment view's
+  // doc is read-only" rule applied to the split view.
+  import MarkdownView from "./MarkdownView.svelte";
+  import { renderDocument } from "../lib/markdown/render.ts";
+  import { RenderContext } from "../lib/markdown/anchor.ts";
+  import {
+    applyOverlays,
+    buildCommentBody,
+    visibleComments,
+    type AnchorSpan,
+  } from "../lib/commentDoc.ts";
+  import { commentAdd, commentDelete, commentEdit, commentSetStatus } from "../api/comments.ts";
+  import { invalidate } from "../state/queries.svelte.ts";
+  import type { CommentView } from "../api/types.ts";
+
+  let {
+    id,
+    target,
+    content = "",
+    comments = [],
+    tombstones = [],
+    showRemoved = false,
+    locked = false,
+    onToast = (_text: string) => {},
+    onRemoved = (_comment: CommentView) => {},
+  }: {
+    /** The ticket id — comment mutations post against it. */
+    id: string;
+    /** Which document this instance renders ("desc" | "spec"). */
+    target: "desc" | "spec";
+    /** The CANONICAL content to render (what a save lands). */
+    content?: string;
+    /** The server's visible comment rows (both targets; filtered here). */
+    comments?: CommentView[];
+    /** This session's removal tombstones (visible only under the toggle). */
+    tombstones?: CommentView[];
+    showRemoved?: boolean;
+    /** Dirty editor pane: suspend overlays + commenting (see header note). */
+    locked?: boolean;
+    onToast?: (text: string) => void;
+    onRemoved?: (comment: CommentView) => void;
+  } = $props();
+
+  // --- render + overlays ---------------------------------------------------------------
+
+  let host: HTMLElement | undefined = $state();
+  let warnings = $state<string[]>([]);
+  // The live RenderContext for selection mapping — null while locked.
+  let ctx: RenderContext | null = null;
+
+  $effect(() => {
+    const hostEl = host;
+    if (!hostEl) return;
+    const rows = locked
+      ? []
+      : visibleComments(
+          comments.filter((row) => row.target === target),
+          tombstones.filter((row) => row.target === target),
+          showRemoved,
+        );
+    const result = renderDocument(content, document);
+    const context = new RenderContext(result.doc, result.leaves);
+    hostEl.replaceChildren(result.root);
+    warnings = result.warnings;
+    // Overlays split text nodes, so selection mapping MUST use the
+    // post-overlay context applyOverlays returns (re-registered pieces).
+    ctx = locked ? null : applyOverlays(context, document, rows);
+    return () => {
+      hostEl.replaceChildren();
+      ctx = null;
+    };
+  });
+
+  // --- selection → floating action -------------------------------------------------------
+
+  let action = $state<{ x: number; y: number; top: number; span: AnchorSpan } | null>(null);
+
+  $effect(() => {
+    const handler = (): void => {
+      const hostEl = host;
+      const context = ctx;
+      if (!hostEl || !context || locked || composer || thread) {
+        action = null;
+        return;
+      }
+      const selection = document.getSelection();
+      if (!selection || selection.rangeCount === 0) {
+        action = null;
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      if (range.collapsed || !hostEl.contains(range.commonAncestorContainer)) {
+        action = null;
+        return;
+      }
+      let span: AnchorSpan;
+      try {
+        span = context.selectionToAnchor(range);
+      } catch {
+        action = null;
+        return;
+      }
+      if (span.src_text.length === 0) {
+        action = null;
+        return;
+      }
+      // jsdom's Range has no getBoundingClientRect — degrade to the origin.
+      const rect =
+        typeof range.getBoundingClientRect === "function"
+          ? range.getBoundingClientRect()
+          : { left: 0, top: 0, bottom: 0 };
+      action = { x: rect.left, y: rect.bottom + 8, top: rect.top, span };
+    };
+    document.addEventListener("selectionchange", handler);
+    return () => document.removeEventListener("selectionchange", handler);
+  });
+
+  // A composer opened while the pane was CLEAN must not survive the pane
+  // going dirty (F4): the lock's contract has no pre-opened exception, so
+  // the draft is cancelled (no POST, no stale span) the moment `locked`
+  // flips — the selection handler above only clears on the NEXT
+  // selectionchange, which a dirtying keystroke need not produce.
+  $effect(() => {
+    if (locked) {
+      composer = null;
+      action = null;
+    }
+  });
+
+  // --- the composer -----------------------------------------------------------------------
+
+  let composer = $state<{ span: AnchorSpan; x: number; y: number; text: string; saving: boolean } | null>(
+    null,
+  );
+
+  function openComposer(): void {
+    if (!action || locked) return;
+    composer = { span: action.span, x: action.x, y: composerY(action), text: "", saving: false };
+    action = null;
+    document.getSelection()?.removeAllRanges();
+  }
+
+  async function saveComposer(): Promise<void> {
+    if (!composer || composer.saving || locked) return;
+    const text = composer.text;
+    if (text.trim().length === 0) return; // the server refuses empty text; keep composing
+    composer.saving = true;
+    try {
+      const created = await commentAdd(id, buildCommentBody(target, composer.span, text));
+      // The mismatch hint rides the JSON payload (extraction wins) — surfaced, never silent.
+      const warning = (created as CommentView & { warning?: string }).warning;
+      if (warning) onToast(warning);
+      composer = null;
+      invalidate(`/api/tasks/${id}`); // the refetched row IS the authority (range may be corrected)
+    } catch (error) {
+      onToast(`comment failed: ${(error as Error).message}`);
+      composer.saving = false;
+    }
+  }
+
+  // --- the thread popover -------------------------------------------------------------------
+
+  let thread = $state<{ id: string; x: number; y: number } | null>(null);
+  let editing = $state(false);
+  let editText = $state("");
+  let busy = $state(false);
+
+  const pool = $derived([
+    ...comments.filter((row) => row.target === target),
+    ...tombstones.filter((row) => row.target === target),
+  ]);
+  const threadRow = $derived(thread ? (pool.find((row) => row.id === thread.id) ?? null) : null);
+
+  function openThread(commentId: string, at: { x: number; y: number }): void {
+    thread = { id: commentId, x: at.x, y: at.y };
+    editing = false;
+    action = null;
+    composer = null;
+  }
+
+  function onHostClick(event: MouseEvent): void {
+    const hit = (event.target as Element | null)?.closest("[data-comment-id]");
+    if (!hit) return;
+    const commentId = hit.getAttribute("data-comment-id");
+    if (!commentId) return;
+    // Overlap reachability (the F2 ruling): a span click lands on the
+    // INNERMOST covering mark (closest() from the target), so the marker
+    // chips are the DIRECT path to a specific thread — but repeat clicks
+    // of the same overlap region CYCLE through its covering stack
+    // (innermost → wrap to outermost → …), making every comment in a
+    // stack reachable from the shared text itself.
+    let next = commentId;
+    if (hit.getAttribute("data-testid") !== "comment-marker") {
+      const stack: string[] = [];
+      let node: Element | null = hit;
+      while (node) {
+        const id = node.getAttribute("data-comment-id");
+        if (id && !stack.includes(id)) stack.unshift(id); // outermost first
+        node = node.parentElement?.closest("[data-comment-id]") ?? null;
+      }
+      const at = thread ? stack.indexOf(thread.id) : -1;
+      if (at >= 0 && stack.length > 0) {
+        next = (stack[(at + 1) % stack.length] as string) ?? commentId; // same region → cycle
+      } // else: fresh click → the innermost mark (commentId) — unchanged
+    }
+    const rect = hit.getBoundingClientRect();
+    openThread(next, { x: rect.left, y: rect.bottom + 8 });
+  }
+
+  async function run(op: () => Promise<unknown>): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      await op();
+      editing = false;
+      invalidate(`/api/tasks/${id}`);
+    } catch (error) {
+      onToast(`comment op failed: ${(error as Error).message}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function closeThread(): void {
+    if (!threadRow) return;
+    void run(() => commentSetStatus(id, threadRow!.id, "closed"));
+  }
+
+  function reopenThread(): void {
+    if (!threadRow) return;
+    void run(() => commentSetStatus(id, threadRow!.id, "open"));
+  }
+
+  function startEdit(): void {
+    if (!threadRow) return;
+    editText = threadRow.text;
+    editing = true;
+  }
+
+  function saveEdit(): void {
+    if (!threadRow || editText.trim().length === 0) return;
+    void run(() => commentEdit(id, threadRow!.id, editText));
+  }
+
+  function removeThread(): void {
+    if (!threadRow) return;
+    const row = threadRow;
+    void run(async () => {
+      const removed = (await commentDelete(id, row.id)) as CommentView | null;
+      // The DELETE data is the removed row (deleted_at set) — the only
+      // removed-comment view the API ever serves, kept as the tombstone.
+      if (removed && typeof removed === "object" && removed.id) onRemoved(removed);
+    });
+  }
+
+  function clampX(x: number): number {
+    return Math.max(8, Math.min(x, (typeof window !== "undefined" ? window.innerWidth : 1000) - 360));
+  }
+
+  // The floating surfaces are position: fixed — the pane scrolls under
+  // them, so a below-fold placement can NEVER be scrolled into reach
+  // (F3). `est` is a conservative panel height; the .cdoc-panel CSS
+  // max-height caps the real panel too, so Save stays pointer-reachable
+  // (and keyboard-reachable — native button/textarea focus) even on
+  // viewports shorter than the estimate.
+  function clampY(y: number, est: number): number {
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    return Math.max(8, Math.min(y, vh - est - 8));
+  }
+
+  // Composer placement: naturally 36px under the (clamped) action, but
+  // FLIPPED above the selection when that would overflow the viewport —
+  // a below-fold selection must still get an on-screen composer.
+  function composerY(at: { y: number; top: number }): number {
+    const below = at.y + 36;
+    if (below + 360 <= (typeof window !== "undefined" ? window.innerHeight : 800) - 8) return below;
+    return clampY(at.top - 360 - 12, 360);
+  }
+</script>
+
+<section class="cdoc" data-testid="commentable-doc" data-target={target}>
+  {#if warnings.length > 0}
+    <p class="md-warnings" data-testid="md-warnings">
+      {warnings.length} rendering warning(s): {warnings.join("; ")}
+    </p>
+  {/if}
+  {#if locked}
+    <p class="locked" data-testid="comments-locked">
+      save (or revert) to comment — highlights return once the preview matches the stored document
+    </p>
+  {/if}
+  <div class="cdoc-host" bind:this={host} onclick={onHostClick}></div>
+
+  {#if action && !composer && !thread}
+    <button
+      type="button"
+      class="cdoc-action"
+      data-testid="comment-action"
+      style="left:{clampX(action.x)}px; top:{clampY(action.y, 32)}px"
+      onclick={openComposer}
+    >
+      💬 Comment
+    </button>
+  {/if}
+
+  {#if composer}
+    <div
+      class="cdoc-panel cdoc-composer"
+      data-testid="comment-composer"
+      data-target={target}
+      role="dialog"
+      aria-label="new comment"
+      style="left:{clampX(composer.x)}px; top:{composer.y}px"
+    >
+      <blockquote class="cdoc-quote" data-testid="comment-composer-quote">
+        {#each composer.span.src_text.split("\n") as line, i (i)}
+          <span>&gt; {line}</span>
+        {/each}
+      </blockquote>
+      <p class="cdoc-range" data-testid="comment-composer-range">{composer.span.from}→{composer.span.to}</p>
+      <textarea
+        data-testid="comment-composer-text"
+        placeholder="comment (markdown)"
+        value={composer.text}
+        oninput={(event) => {
+          composer!.text = event.currentTarget.value;
+        }}
+      ></textarea>
+      <div class="cdoc-row">
+        <button type="button" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="primary"
+          data-testid="comment-composer-save"
+          disabled={composer.saving || composer.text.trim().length === 0}
+          onclick={() => void saveComposer()}
+        >
+          {composer.saving ? "saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if thread && threadRow}
+    <div
+      class="cdoc-panel cdoc-thread"
+      data-testid="comment-thread"
+      data-comment-id={threadRow.id}
+      role="dialog"
+      aria-label="comment thread"
+      style="left:{clampX(thread.x)}px; top:{clampY(thread.y, 360)}px"
+    >
+      <header class="cdoc-head">
+        <span class="cdoc-meta" data-testid="thread-meta">
+          {threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}
+        </span>
+        <button
+          type="button"
+          class="cdoc-x"
+          data-testid="thread-dismiss"
+          aria-label="close thread"
+          onclick={() => (thread = null)}
+        >
+          ✕
+        </button>
+      </header>
+      <p class="cdoc-chips">
+        <span class="chip" data-testid="thread-status">{threadRow.status}</span>
+        {#if threadRow.drifted}<span class="chip drift" data-testid="thread-drifted">(drifted)</span>{/if}
+        {#if threadRow.deleted_at}<span class="chip gone" data-testid="thread-removed">removed</span>{/if}
+      </p>
+      <blockquote class="cdoc-quote" data-testid="thread-src">{threadRow.src_text}</blockquote>
+      {#if editing}
+        <textarea
+          data-testid="thread-edit-text"
+          value={editText}
+          oninput={(event) => {
+            editText = event.currentTarget.value;
+          }}
+        ></textarea>
+        <div class="cdoc-row">
+          <button type="button" data-testid="thread-edit-cancel" onclick={() => (editing = false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="primary"
+            data-testid="thread-edit-save"
+            disabled={busy || editText.trim().length === 0}
+            onclick={saveEdit}
+          >
+            Save
+          </button>
+        </div>
+      {:else}
+        <div class="cdoc-thread-text" data-testid="thread-text">
+          <MarkdownView source={threadRow.text} />
+        </div>
+        {#if !threadRow.deleted_at}
+          <div class="cdoc-row">
+            {#if threadRow.status === "open"}
+              <button type="button" data-testid="thread-close" disabled={busy} onclick={closeThread}>
+                close
+              </button>
+            {:else}
+              <button type="button" data-testid="thread-reopen" disabled={busy} onclick={reopenThread}>
+                reopen
+              </button>
+            {/if}
+            <button type="button" data-testid="thread-edit" disabled={busy} onclick={startEdit}>
+              edit
+            </button>
+            <button type="button" data-testid="thread-remove" disabled={busy} onclick={removeThread}>
+              remove
+            </button>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+</section>
+
+<style>
+  .cdoc {
+    display: block;
+    position: relative;
+  }
+  .cdoc-host :global(.md-render) {
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .cdoc-host :global(.md-render pre) {
+    background: var(--tk-bg);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    padding: var(--tk-space-3);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    overflow-x: auto;
+  }
+  .cdoc-host :global(.md-render code) {
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+  }
+  .cdoc-host :global(.md-render table) {
+    border-collapse: collapse;
+    margin: var(--tk-space-3) 0;
+  }
+  .cdoc-host :global(.md-render th),
+  .cdoc-host :global(.md-render td) {
+    border: 1px solid var(--tk-border);
+    padding: var(--tk-space-1) var(--tk-space-2);
+    text-align: left;
+  }
+  .cdoc-host :global(.md-render blockquote) {
+    border-left: 3px solid var(--tk-border);
+    margin: var(--tk-space-3) 0;
+    padding-left: var(--tk-space-3);
+    color: var(--tk-text-muted);
+  }
+  .cdoc-host :global(.md-render .raw-html),
+  .cdoc-host :global(.md-render .raw-inline) {
+    color: var(--tk-text-muted);
+  }
+  .cdoc-host :global(.md-render .unsafe-link) {
+    color: var(--tk-danger);
+    text-decoration: line-through;
+  }
+  /* Overlays (imperatively created — global selectors on .cdoc-host). */
+  .cdoc-host :global(mark.cmt-mark) {
+    background: color-mix(in srgb, var(--tk-accent) 22%, transparent);
+    border-radius: 2px;
+    color: inherit;
+    cursor: pointer;
+    padding: 0 1px;
+  }
+  .cdoc-host :global(mark.cmt-mark.closed) {
+    background: color-mix(in srgb, var(--tk-text-muted) 14%, transparent);
+    color: var(--tk-text-muted);
+  }
+  .cdoc-host :global(mark.cmt-mark.removed) {
+    background: color-mix(in srgb, var(--tk-danger) 10%, transparent);
+    color: var(--tk-text-muted);
+    text-decoration: line-through;
+  }
+  .cdoc-host :global(.cmt-marker) {
+    cursor: pointer;
+    font-size: 0.72em;
+    margin-left: 2px;
+    user-select: none;
+  }
+  .cdoc-host :global(.cmt-marker.closed) {
+    opacity: 0.6;
+    text-decoration: line-through;
+  }
+  .cdoc-host :global(.cmt-marker.drifted) {
+    opacity: 0.75;
+  }
+  .cdoc-host :global(.cmt-marker.removed) {
+    opacity: 0.5;
+    text-decoration: line-through;
+  }
+  .md-warnings {
+    color: var(--tk-danger);
+    font-size: var(--tk-font-size-sm);
+  }
+  .locked {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    font-style: italic;
+  }
+  .cdoc-action {
+    background: var(--tk-text);
+    border: none;
+    border-radius: var(--tk-radius);
+    color: var(--tk-bg);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+    position: fixed;
+    z-index: 150;
+  }
+  .cdoc-panel {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    box-shadow: 0 4px 18px rgb(0 0 0 / 25%);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    /* Fixed panels must fit the viewport (F3): a panel taller than the
+       viewport scrolls internally instead of pushing its Save/actions
+       below the fold where no scroll can reach them. */
+    max-height: calc(100vh - 16px);
+    max-width: 22rem;
+    overflow-y: auto;
+    padding: var(--tk-space-3);
+    position: fixed;
+    width: max-content;
+    z-index: 160;
+  }
+  .cdoc-quote {
+    border-left: 3px solid var(--tk-border);
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-direction: column;
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    max-height: 7rem;
+    overflow-y: auto;
+    padding-left: var(--tk-space-2);
+    white-space: pre-wrap;
+  }
+  .cdoc-range {
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  .cdoc-panel textarea {
+    background: var(--tk-bg);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    min-height: 5rem;
+    padding: var(--tk-space-2);
+    resize: vertical;
+  }
+  .cdoc-row {
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: flex-end;
+  }
+  .cdoc-row button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .cdoc-row button.primary {
+    border-color: var(--tk-accent);
+  }
+  .cdoc-row button:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .cdoc-head {
+    align-items: baseline;
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: space-between;
+  }
+  .cdoc-meta {
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+  }
+  .cdoc-x {
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+  }
+  .cdoc-chips {
+    display: flex;
+    gap: var(--tk-space-2);
+    margin: 0;
+  }
+  .chip {
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-2);
+  }
+  .chip.drift {
+    border-color: var(--tk-danger);
+    color: var(--tk-danger);
+  }
+  .chip.gone {
+    border-color: var(--tk-danger);
+    color: var(--tk-danger);
+    text-decoration: line-through;
+  }
+  .cdoc-thread-text {
+    font-size: var(--tk-font-size-sm);
+  }
+</style>

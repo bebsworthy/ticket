@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M2 complete (GATE-2 PASS, 2026-08-25)
 
+- **TCK-0026 — Anchored commenting UI.** The human's comment surface:
+  select text on the rendered description/spec → floating action →
+  composer quoting the selection with its `L-C` range → comment stored
+  with its source anchor; browser selections produce byte-identical
+  anchors to the CLI's extraction (e2e-proven across code fences, tables,
+  CJK, ZWJ emoji, combining marks, RTL, entities, mid-surrogate starts).
+  One `CommentableDoc` component serves the read view and the editor's
+  preview pane: overlapping highlights nest, threads popover with
+  close/reopen/edit/remove, drifted comments show visible notices (never
+  hidden), highlights survive document edits via re-anchoring (CLI edit →
+  highlight moves; deleted text → drifted), and everything is SSE-live
+  across tabs. Advisory cycle fixed an entity-handling drift in the
+  anchor engine (with a >1400-window fidelity battery), below-fold
+  composer placement, and lock enforcement. 652 Rust + 160 vitest + 21
+  Playwright tests.
 - **TCK-0025 — Ticket editor.** The detail/edit surface: source textarea +
   live preview split rendering the **canonicalized** draft (CRLF/BOM/
   trailing-newline rules visible before saving), metadata sidebar with

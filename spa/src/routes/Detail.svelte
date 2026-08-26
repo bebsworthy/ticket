@@ -30,9 +30,11 @@
     type MetaOverrides,
     type MetaValue,
   } from "../lib/editor.svelte.ts";
-  import MarkdownView from "../components/MarkdownView.svelte";
+  import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
+  import { openCommentCount } from "../lib/commentDoc.ts";
+  import type { CommentView } from "../api/types.ts";
 
   let {
     code,
@@ -62,6 +64,26 @@
     desc: new EditorPane(ticketId, "desc"),
     spec: new EditorPane(ticketId, "spec"),
   };
+
+  // --- the comment surface (TCK-0026) -------------------------------------------------
+  //
+  // The preview pane renders through CommentableDoc (one component for the
+  // read view and the preview); the visible rows ride the show query (SSE
+  // comment events invalidate `/api/tasks/<id>` — the prefix also covers
+  // it — so highlights and the header count update live). Soft-removed
+  // comments have no API listing (the CLI's `comment list --all` has no
+  // route twin): the DELETE response is kept as a session tombstone,
+  // visible only under the `show removed` toggle (deep-linkable via
+  // `?all=1`).
+
+  let showRemoved = $state(new URLSearchParams(location.search).get("all") === "1");
+  let removedComments = $state<CommentView[]>([]);
+
+  function noteRemoved(comment: CommentView): void {
+    if (!removedComments.some((row) => row.id === comment.id)) {
+      removedComments = [...removedComments, comment];
+    }
+  }
 
   // Server content -> panes: clean pane adopts (silent refetch), dirty
   // pane never merges (the sticky stale banner is the offer to reload).
@@ -327,7 +349,9 @@
           </p>
           <h1 data-testid="detail-title">{ticket.title}</h1>
           <p class="facts">
-            <span>{show.data.open_comments} open comments</span>
+            <span data-testid="open-comments-count">
+              {openCommentCount(show.data.comments)} open comments
+            </span>
             <span>{show.data.open_questions} open questions</span>
           </p>
         </header>
@@ -381,7 +405,17 @@
               onkeydown={onSourceKeydown}
             ></textarea>
             <div class="preview" data-testid="editor-preview">
-              <MarkdownView source={activePane.canonical} />
+              <CommentableDoc
+                id={ticketId}
+                target={activePane.tab}
+                content={activePane.canonical}
+                comments={show.data.comments}
+                tombstones={removedComments}
+                showRemoved={showRemoved}
+                locked={activePane.dirty}
+                onToast={toast}
+                onRemoved={noteRemoved}
+              />
             </div>
           </div>
 
@@ -404,6 +438,15 @@
             </button>
             <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
             {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
+            <label class="toggle">
+              <input
+                type="checkbox"
+                data-testid="show-removed"
+                checked={showRemoved}
+                onchange={(event) => (showRemoved = event.currentTarget.checked)}
+              />
+              show removed
+            </label>
           </footer>
           {#if desc.error && activePane.tab === "desc"}
             <p class="error">{(desc.error as Error).message}</p>
@@ -687,6 +730,13 @@
   }
   .unsaved {
     color: var(--tk-status-doing);
+  }
+  .toggle {
+    color: var(--tk-text-muted);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+    margin-left: auto;
   }
   .stub {
     border: 1px dashed var(--tk-border);

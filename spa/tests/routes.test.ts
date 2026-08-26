@@ -133,7 +133,23 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       open_questions: 2,
       open_question_ids: ["q1"],
       open_comment_ids: ["c1"],
-      comments: [],
+      // One open desc row — the header count derives from these rows
+      // (TCK-0026) and must agree with `open_comments` (the real server
+      // always keeps them consistent).
+      comments: [
+        {
+          id: "c1",
+          date: "2026-08-24T18:00:00Z",
+          target: "desc",
+          target_revision: "aaaa1111aaaa1111",
+          from: "L1-C1",
+          to: "L1-C5",
+          src_text: "# Fou",
+          text: "a seeded comment",
+          status: "open",
+          drifted: false,
+        },
+      ],
       deleted: false,
     });
   }
