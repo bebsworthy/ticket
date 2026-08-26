@@ -462,10 +462,17 @@ fn search_and_similar_parse() {
     assert_eq!(scope.as_deref(), Some("all"));
 
     let cli = parse(&["similar", "PRJ-0042"]);
-    let Commands::Similar { id } = &cli.command else {
+    let Commands::Similar { id, limit } = &cli.command else {
         panic!("expected similar");
     };
     assert_eq!(id, "PRJ-0042");
+    assert_eq!(limit, &None, "--limit defaults to absent (core default 10)");
+    let cli = parse(&["similar", "PRJ-0042", "--limit", "3"]);
+    let Commands::Similar { id, limit } = &cli.command else {
+        panic!("expected similar with limit");
+    };
+    assert_eq!(id, "PRJ-0042");
+    assert_eq!(*limit, Some(3), "--limit parses");
 }
 
 #[test]

@@ -163,11 +163,22 @@ pub enum Commands {
         scope: Option<String>,
     },
 
-    /// Tickets similar to <ID> (embedding similarity, M4)
+    /// Rank tickets by embedding similarity to <ID> (TCK-0030, SPEC
+    /// §6/Q-021): scores every other live ticket against the target's
+    /// indexed chunks (max cosine over chunk pairs) and prints the
+    /// top-k table with scores and shared-theme/release markers. Needs
+    /// the optional `embeddings` feature and a built index
+    /// (`ticket index build`). HIDDEN from help in default builds
+    /// (Q-021: `similar` plumbing is invisible unless the feature is
+    /// on); visible and working under `--features embeddings`.
+    #[cfg_attr(not(feature = "embeddings"), command(hide = true))]
     Similar {
         /// Ticket ID (e.g. PRJ-0042)
         #[arg(value_name = "ID")]
         id: String,
+        /// Maximum rows to print (default: 10; 0 = unlimited)
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
     },
 
     /// Manage the local embedding index (optional `embeddings` feature,

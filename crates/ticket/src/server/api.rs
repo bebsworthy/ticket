@@ -132,6 +132,7 @@ pub fn api_router() -> axum::Router<AppState> {
             axum::routing::post(link_add).delete(link_remove),
         )
         .route("/tasks/{id}/chain", axum::routing::get(task_chain))
+        .route("/tasks/{id}/similar", axum::routing::get(task_similar))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -1363,6 +1364,55 @@ async fn task_chain(
         task::chain_with(resolved, &id)
     })
     .await
+}
+
+// --- similar (TCK-0030) ---------------------------------------------------------------
+
+/// `GET /api/tasks/{id}/similar?limit=` — the `ticket similar` core
+/// (same [`similar_with`] the CLI dispatch calls, on `spawn_blocking` —
+/// parity by construction): brute-force cosine over the indexed chunk
+/// vectors, per-ticket max, `data = {rows, stale, shown, total}`.
+/// Feature-gated: a DEFAULT-build server answers 501 with the envelope
+/// carrying the build-feature hint (TCK-0019's planned-but-unbuilt
+/// precedent). A stale index surfaces as 409 `ok:true` with the warning
+/// line in `data.warnings` (the exit-2 → 409 mapping). No UI
+/// consumption mandated in M4 — the route exists for the future board
+/// "related by meaning" popover. `limit` follows the CLI: absent → 10,
+/// `0` → unlimited.
+async fn task_similar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    #[cfg(feature = "embeddings")]
+    {
+        let parsed = match parse_query(request.uri()) {
+            Ok(query) => query,
+            Err(err) => return error_response(err),
+        };
+        if let Err(err) = parsed.known(&["limit"]) {
+            return error_response(err);
+        }
+        let limit = match parsed
+            .one("limit")
+            .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
+        {
+            Ok(limit) => limit.unwrap_or(crate::embed::similar::SIMILAR_DEFAULT_LIMIT),
+            Err(err) => return error_response(err),
+        };
+        respond_with(&state, &headers, move |resolved| {
+            let spec = crate::embed::model::production_model();
+            let root = crate::embed::model::models_root()?;
+            crate::embed::similar::similar_with(resolved, &spec, &root, &id, limit)
+        })
+        .await
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = (state, headers, id, request);
+        error_response(TicketError::embeddings_feature_missing())
+    }
 }
 
 // --- themes -------------------------------------------------------------------------

@@ -13,6 +13,10 @@ fn ticket() -> Command {
 
 #[test]
 fn root_help_lists_every_top_level_command() {
+    // `similar` is NOT asserted here: it is hidden in default builds
+    // (Q-021/TCK-0030) and visible only under `--features embeddings` —
+    // the hidden-from-help default test lives in tests/similar_cli.rs,
+    // the visible-feature-on one in tests/similar.rs.
     ticket()
         .arg("--help")
         .assert()
@@ -24,7 +28,6 @@ fn root_help_lists_every_top_level_command() {
         .stdout(contains("task"))
         .stdout(contains("list"))
         .stdout(contains("search"))
-        .stdout(contains("similar"))
         .stdout(contains("theme"))
         .stdout(contains("sync"))
         .stdout(contains("skill"))
@@ -109,35 +112,11 @@ fn version_json_envelope_is_exact() {
         .stdout(expected);
 }
 
-#[test]
-fn stub_command_errors_on_stderr_with_exit_1() {
-    // `similar` is the stub example since `serve` went live (TCK-0019).
-    ticket()
-        .arg("similar")
-        .arg("PRJ-0001")
-        .assert()
-        .code(1)
-        .stdout("")
-        .stderr(contains(
-            "error: not-implemented: this command lands in TCK-0030",
-        ));
-}
-
-#[test]
-fn stub_command_json_envelope_is_exact_with_exit_1() {
-    ticket()
-        .arg("similar")
-        .arg("PRJ-0001")
-        .arg("--json")
-        .assert()
-        .code(1)
-        .stdout(concat!(
-            "{\"ok\":false,\"error\":{\"code\":\"not-implemented\",",
-            "\"message\":\"not-implemented: this command lands in TCK-0030\",",
-            "\"details\":{\"ticket\":\"TCK-0030\"}}}\n"
-        ))
-        .stderr("");
-}
+// The `similar` stub tests moved to tests/similar_cli.rs with TCK-0030:
+// the command is feature-gated (hidden + pointer error in default
+// builds, live under `--features embeddings`), so its error-contract
+// tests are `#![cfg(not(feature = "embeddings"))]`-gated there — the
+// same split TCK-0029 used for `index` (tests/index_cli.rs).
 
 #[test]
 fn root_json_flag_reaches_the_envelope() {

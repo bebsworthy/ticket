@@ -1,13 +1,13 @@
 ---
 id: TCK-0030
 title: '`ticket similar`'
-status: backlog
+status: done
 theme: search
 release: 4
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T18:00:00Z
-closed:
-revision: 5f12bfa26b045cd2
+modified: 2026-08-26T20:04:37Z
+closed: 2026-08-26T20:04:37Z
+revision: 0769ef48e1a6dcda
 blocks: [TCK-0031]
 related: []
 ---

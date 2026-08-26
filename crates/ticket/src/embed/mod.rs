@@ -15,14 +15,17 @@
 //! - [`commands`]: `ticket index status` / `ticket index build
 //!   [--force]` — the only writers of the embedding tables (never the
 //!   ticket row, never the mirror — GATE-3 constraint).
+//! - [`similar`]: `ticket similar <ID>` (TCK-0030) — the read-side
+//!   query over the index: brute-force cosine over the stored chunk
+//!   vectors, per-ticket max, top-k table (no re-embedding).
 //!
-//! `ticket similar` itself is TCK-0030; the shared
-//! "built without the embeddings feature" error lives in
+//! The hidden-command plumbing (feature-off answer) lives in
 //! `error::TicketError::embeddings_feature_missing` (compiled in every
-//! configuration so the hidden `index` command can answer without the
-//! feature).
+//! configuration so the hidden `index`/`similar` commands can answer
+//! without the feature).
 
 pub mod chunk;
 pub mod commands;
 pub mod model;
 pub mod runner;
+pub mod similar;

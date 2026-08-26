@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — M3 complete (GATE-3 PASS, 2026-08-26)
 
+- **TCK-0030 — `ticket similar`.** The similarity query over TCK-0029's
+  index (optional `embeddings` feature): `ticket similar <ID> [--limit]`
+  scores every other live ticket as the max cosine between chunk vectors
+  (the target's indexed vectors, defensive norms at query time — no
+  schema change) and prints a ranked table with a unicode score bar and
+  shared-theme/release markers; `--json` returns
+  `{rows, stale, shown, total}` rows; a stale index warns (verbatim line,
+  exit 2) but still returns results. Guardrails: self-exclusion, deleted
+  candidates structurally filtered at query time (chunks of tickets
+  deleted after the last build cannot score), actionable
+  `ticket index build` remedy when the index is empty/model missing.
+  API twin `GET /api/tasks/:id/similar?limit=` (501 + hint when built
+  without the feature). Hidden from default help (exactly one stub line
+  removed; the ticket's acceptance mandates it). 675 Rust (default) + 704
+  (feature-on) + 203 vitest + 39 Playwright tests.
 - **TCK-0029 — Embedding runner (optional feature).** The optional
   local-embedding infrastructure behind `ticket similar`: a cargo feature
   `embeddings` (default OFF — default builds gain zero dependencies and

@@ -747,7 +747,9 @@ fn inline_list(list: &[crate::store::LinkEntry]) -> String {
 /// One inline title, truncated at [`INLINE_TITLE_WIDTH`] chars (char
 /// boundary, trailing whitespace trimmed before the ellipsis — titles are
 /// single-line by validation, so no other normalization is needed).
-fn inline_title(title: &str) -> String {
+/// Inline title truncation at [`INLINE_TITLE_WIDTH`] with `…` (search
+/// rows and the `similar` header/title cells, TCK-0030).
+pub fn inline_title(title: &str) -> String {
     if title.chars().count() <= INLINE_TITLE_WIDTH {
         return title.to_string();
     }
@@ -773,6 +775,8 @@ fn header_datetime(timestamp: &str) -> String {
 
 /// One markdown table cell: pipes are escaped so a `|` inside a title
 /// cannot split the column (the theme-table rule).
-fn cell(value: &str) -> String {
+/// Escape a table cell value (pipes; used by every table renderer,
+/// `similar` included — TCK-0030).
+pub fn cell(value: &str) -> String {
     value.replace('|', "\\|")
 }

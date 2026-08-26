@@ -1,0 +1,431 @@
+//! `ticket similar <ID>` (TCK-0030, SPEC §6/Q-021): rank every other
+//! live ticket against the TARGET'S INDEXED chunk vectors — no
+//! re-embedding at query time. Each candidate scores as the MAX cosine
+//! over the cartesian of its chunks × the target's chunks (uniform
+//! weights v1; a title boost stays a tunable constant for a day a
+//! fixture ranking test demands it — decided by test, not speculation).
+//!
+//! ## Cosine (no schema change, no reindex)
+//!
+//! TCK-0029 stores f32-LE BLOBs with no norm column, and fastembed
+//! L2-normalizes at embed time — but this module computes norms
+//! DEFENSIVELY from the BLOBs at query time (`dot / (|a||b|)`, 384
+//! mults — negligible next to the SQLite read) so correctness never
+//! leans on the embedding-time property. An informational test pins
+//! that stored vectors are unit-norm anyway.
+//!
+//! ## Live-filter knife-edge
+//!
+//! Chunks are removed only at BUILD time and deletes never trigger
+//! builds (GATE-3: embeddings never ride ticket mutations), so a ticket
+//! soft-deleted after the last build leaves stale chunk rows behind.
+//! The candidate query joins live tickets (`deleted_at IS NULL` — see
+//! [`crate::store::Store::live_embedding_chunks_excluding`]); a deleted
+//! target answers with the shared NotFound envelope
+//! ([`crate::task::require_live`]).
+//!
+//! ## Staleness (warning, never refusal)
+//!
+//! A ticket whose `revision` no longer equals its `embedded_revision`
+//! moved since the last build. Results are still returned; the exact
+//! line `⚠ index stale for N tickets — ticket index build` rides the
+//! [`Output::warnings`](crate::envelope::Output) channel (stderr in
+//! markdown mode, `data.warnings` in JSON, exit 2 / API 409 `ok:true` —
+//! the house "committed but needs attention" shape). N counts the
+//! stale tickets among the target + every scored candidate (before the
+//! limit window: the index's drift, not the window's).
+//!
+//! All loops iterative (brute force is naturally iterative — the
+//! TCK-0028 abort lesson); self-exclusion is structural (the candidate
+//! query excludes the target's rows).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde_json::json;
+
+use crate::cli::CliContext;
+use crate::embed::model::{model_present, models_root, production_model, ModelSpec};
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::model::Ticket;
+use crate::project::resolution::{resolve, ResolvedProject};
+use crate::render::{cell, inline_title};
+use crate::store::{decode_vec, EmbeddingRow, TicketFilter};
+use crate::task;
+
+/// Rows `ticket similar` prints per run (the `--limit` default; `0`
+/// means unlimited, the `list --limit` convention).
+pub const SIMILAR_DEFAULT_LIMIT: usize = 10;
+
+/// The score bar's width in block characters.
+const BAR_WIDTH: usize = 10;
+
+/// `ticket similar <ID> [--limit N]` (env wrapper): resolves the project
+/// and the process models root, then dispatches to the injectable core.
+pub fn cmd_similar(
+    id: &str,
+    limit: Option<usize>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let root = models_root()?;
+    similar_with(
+        &resolve(ctx)?,
+        &production_model(),
+        &root,
+        id,
+        limit.unwrap_or(SIMILAR_DEFAULT_LIMIT),
+    )
+}
+
+/// One ranked candidate row (the markdown cell and the JSON object are
+/// both rendered from this).
+#[derive(Debug, Clone)]
+struct Candidate {
+    id: String,
+    score: f32,
+    title: String,
+    theme: Option<String>,
+    release: Option<i64>,
+    stale: bool,
+}
+
+/// The injectable `ticket similar` core — the SAME function the CLI
+/// dispatch and the API twin handler call (parity by construction).
+///
+/// Error contract (all carrying the exact remedy `ticket index build`):
+/// unknown or deleted id → the shared NotFound envelope; an empty index
+/// or a missing model → Invalid; a target with no chunks because it was
+/// never built → Invalid (same remedy class).
+pub fn similar_with(
+    resolved: &ResolvedProject,
+    spec: &ModelSpec,
+    root: &Path,
+    id: &str,
+    limit: usize,
+) -> Result<Output, TicketError> {
+    // NotFound (shared envelope) before anything index-shaped: an
+    // unknown id is unknown regardless of the index state.
+    let target = task::require_live(resolved, id)?;
+
+    let counts = resolved.store.embedding_chunk_counts()?;
+    if counts.total == 0 {
+        return Err(index_empty_error());
+    }
+    if !model_present(spec, root) {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "the embedding model is missing from {} — run `ticket index build` to \
+                 fetch it (or point TICKET_EMBED_MODELS_DIR at the cache)",
+                spec.cache_dir(root).display()
+            ),
+        ));
+    }
+    let target_rows = resolved.store.embedding_chunks_of(id)?;
+    if target_rows.is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "ticket {id} has no indexed chunks (never built, or rebuilt away) — run \
+                 `ticket index build` first"
+            ),
+        ));
+    }
+
+    // Per-ticket bookkeeping: embedded_revision is the staleness lever.
+    let state: HashMap<String, String> = resolved
+        .store
+        .embedding_state_rows()?
+        .into_iter()
+        .map(|row| (row.ticket, row.embedded_revision))
+        .collect();
+    let is_stale = |ticket_id: &str, revision: &str| {
+        state.get(ticket_id).map(String::as_str) != Some(revision)
+    };
+
+    // Decode the target once, norms precomputed defensively (the
+    // stored-unit-norm property is informational, never assumed).
+    let target_vecs = decode_rows(&target_rows)?;
+
+    // Live metadata for the candidate cells (the candidate chunk query
+    // already joined live tickets — this map carries titles/themes).
+    let live_rows = resolved.store.list_tickets(&TicketFilter::default())?;
+    let live: HashMap<&str, &Ticket> = live_rows
+        .iter()
+        .map(|ticket| (ticket.id.as_str(), ticket))
+        .collect();
+
+    // Score: iterate the candidate chunk rows (ticket-ascending from
+    // the SQL ORDER BY), max cosine per ticket over the chunk cartesian.
+    let candidate_rows = resolved.store.live_embedding_chunks_excluding(id)?;
+    let mut scored: Vec<Candidate> = Vec::new();
+    let mut stale_count = usize::from(is_stale(&target.id, &target.revision));
+    let mut index = 0usize;
+    while index < candidate_rows.len() {
+        // One candidate ticket = the contiguous run of its rows.
+        let ticket_id = candidate_rows[index].ticket.clone();
+        let mut end = index;
+        while end < candidate_rows.len() && candidate_rows[end].ticket == ticket_id {
+            end += 1;
+        }
+        if let Some(ticket) = live.get(ticket_id.as_str()) {
+            let mut best: Option<f32> = None;
+            for row in &candidate_rows[index..end] {
+                let (vector, vector_norm) = decode_row(row)?;
+                for (target_vector, target_norm) in &target_vecs {
+                    if target_vector.len() != vector.len() {
+                        // Mixed-dims state (a pin bump mid-crash): the
+                        // pair is undefined — skip it, never score
+                        // garbage. A ticket with no scoreable pair is
+                        // left out of the ranking entirely.
+                        continue;
+                    }
+                    let score = cosine(&vector, vector_norm, target_vector, *target_norm);
+                    best = Some(match best {
+                        Some(current) if current >= score => current,
+                        _ => score,
+                    });
+                }
+            }
+            if let Some(score) = best {
+                let stale = is_stale(&ticket_id, &ticket.revision);
+                stale_count += usize::from(stale);
+                scored.push(Candidate {
+                    id: ticket_id.clone(),
+                    score,
+                    title: ticket.title.clone(),
+                    theme: ticket.theme.clone(),
+                    release: ticket.release,
+                    stale,
+                });
+            }
+        }
+        index = end;
+    }
+
+    // Rank: score descending, id ascending (deterministic on ties).
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    let total = scored.len();
+    let window = if limit == 0 { total } else { limit };
+    scored.truncate(window);
+    let shown = scored.len();
+
+    let data = json!({
+        "rows": scored
+            .iter()
+            .map(|candidate| {
+                json!({
+                    "id": candidate.id,
+                    "score": candidate.score,
+                    "title": candidate.title,
+                    "theme": candidate.theme,
+                    "release": candidate.release,
+                    "stale": candidate.stale,
+                })
+            })
+            .collect::<Vec<_>>(),
+        "stale": stale_count,
+        "shown": shown,
+        "total": total,
+    });
+
+    let mut out = Output::new(similar_markdown(&target, &scored, total), data);
+    if stale_count > 0 {
+        out = out.with_warnings(vec![format!(
+            "⚠ index stale for {stale_count} tickets — ticket index build"
+        )]);
+    }
+    Ok(out)
+}
+
+/// The Invalid error for an empty index (no chunk rows at all — the
+/// tables may not even exist yet).
+fn index_empty_error() -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        "the embedding index is empty — run `ticket index build` to build it first",
+    )
+}
+
+/// Decode a row set's vectors once, each with its precomputed norm (see
+/// the module docs for why norms are computed at query time).
+fn decode_rows(rows: &[EmbeddingRow]) -> Result<Vec<(Vec<f32>, f32)>, TicketError> {
+    rows.iter().map(decode_row).collect()
+}
+
+/// [`decode_rows`] for one row.
+fn decode_row(row: &EmbeddingRow) -> Result<(Vec<f32>, f32), TicketError> {
+    let vector = decode_vec(&row.vec)?;
+    let norm = norm(&vector);
+    Ok((vector, norm))
+}
+
+/// Cosine similarity with defensive norms: `dot / (|a||b|)`; a
+/// zero-norm vector scores 0.0 (never NaN). Caller guarantees equal
+/// lengths.
+fn cosine(a: &[f32], norm_a: f32, b: &[f32], norm_b: f32) -> f32 {
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    dot / (norm_a * norm_b)
+}
+
+/// Euclidean norm of a stored vector.
+fn norm(vector: &[f32]) -> f32 {
+    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+/// The 10-character unicode score bar: `▓` per filled tenth, `░` for
+/// the rest (negative scores clamp to an empty bar).
+fn score_bar(score: f32) -> String {
+    let filled = ((score * BAR_WIDTH as f32).round() as i64).clamp(0, BAR_WIDTH as i64) as usize;
+    let mut bar = String::with_capacity(BAR_WIDTH * 4);
+    for slot in 0..BAR_WIDTH {
+        bar.push(if slot < filled { '▓' } else { '░' });
+    }
+    bar
+}
+
+/// The `Shares` cell: theme and/or release equality markers when
+/// present (`theme: <slug>`, `release <n>`, both comma-joined; `-` when
+/// the candidate shares neither).
+fn shares_cell(target: &Ticket, candidate: &Candidate) -> String {
+    let theme_shared = target.theme.is_some() && target.theme == candidate.theme;
+    let release_shared = target.release.is_some() && target.release == candidate.release;
+    match (theme_shared, release_shared) {
+        (true, true) => format!(
+            "theme: {}, release {}",
+            candidate.theme.clone().unwrap_or_default(),
+            candidate.release.unwrap_or_default()
+        ),
+        (true, false) => format!("theme: {}", candidate.theme.clone().unwrap_or_default()),
+        (false, true) => format!("release {}", candidate.release.unwrap_or_default()),
+        (false, false) => "-".to_string(),
+    }
+}
+
+/// The markdown body: header `similar to <ID> (<title>) · top N of M`,
+/// then the `# | Score | ID | Title | Shares` table (house `_None._`
+/// when nothing scored). N is the shown window, M every scored
+/// candidate.
+fn similar_markdown(target: &Ticket, scored: &[Candidate], total: usize) -> String {
+    let mut out = format!(
+        "similar to {} ({}) · top {} of {}",
+        target.id,
+        inline_title(&target.title),
+        scored.len(),
+        total
+    );
+    if scored.is_empty() {
+        out.push_str("\n\n_None._");
+        return out;
+    }
+    out.push_str("\n\n| # | Score | ID | Title | Shares |");
+    out.push_str("\n|---|---|---|---|---|");
+    for (place, candidate) in scored.iter().enumerate() {
+        out.push_str(&format!(
+            "\n| {} | {} {:.2} | {} | {} | {} |",
+            place + 1,
+            score_bar(candidate.score),
+            candidate.score,
+            candidate.id,
+            cell(&inline_title(&candidate.title)),
+            cell(&shares_cell(target, candidate)),
+        ));
+    }
+    out
+}
+
+// Pure-half unit tests (the pipeline lives in tests/similar.rs against
+// seeded vectors — the honest-ranking rule: never assert semantics
+// through the random-weight fixture model).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_bar_shapes_and_clamps() {
+        assert_eq!(score_bar(0.81), "▓▓▓▓▓▓▓▓░░");
+        assert_eq!(score_bar(0.52), "▓▓▓▓▓░░░░░");
+        assert_eq!(score_bar(1.0), "▓▓▓▓▓▓▓▓▓▓");
+        assert_eq!(score_bar(0.0), "░░░░░░░░░░");
+        assert_eq!(score_bar(-1.0), "░░░░░░░░░░");
+        assert_eq!(score_bar(2.0), "▓▓▓▓▓▓▓▓▓▓");
+        // Round-to-nearest tenth, not truncate.
+        assert_eq!(score_bar(0.55), "▓▓▓▓▓▓░░░░");
+    }
+
+    #[test]
+    fn cosine_matches_hand_values() {
+        let unit = |v: [f32; 3]| (v.to_vec(), norm(&v));
+        let (a, a_norm) = unit([0.6f32, 0.8, 0.0]);
+        let (b, b_norm) = unit([1.0f32, 0.0, 0.0]);
+        let (c, c_norm) = unit([0.0f32, 0.0, 1.0]);
+        let (z, z_norm) = unit([0.0f32, 0.0, 0.0]);
+        assert!((cosine(&a, a_norm, &b, b_norm) - 0.6).abs() < 1e-6);
+        assert!(
+            (cosine(&a, a_norm, &a, a_norm) - 1.0).abs() < 1e-6,
+            "unit vector self-similarity"
+        );
+        assert!((cosine(&a, a_norm, &c, c_norm) - 0.0).abs() < 1e-6);
+        // Zero vector: 0.0, never NaN.
+        assert_eq!(cosine(&z, z_norm, &a, a_norm), 0.0);
+    }
+
+    #[test]
+    fn shares_cell_combinations() {
+        let target = Ticket {
+            id: "T-0001".to_string(),
+            num: 1,
+            title: "Target".to_string(),
+            status: "todo".to_string(),
+            theme: Some("mirror-sync".to_string()),
+            release: Some(1),
+            created_at: String::new(),
+            modified_at: String::new(),
+            closed_at: None,
+            desc_hash: String::new(),
+            spec_hash: String::new(),
+            revision: String::new(),
+            description: String::new(),
+            spec: String::new(),
+            deleted_at: None,
+        };
+        let both = Candidate {
+            id: "T-0002".to_string(),
+            score: 0.9,
+            title: "Both".to_string(),
+            theme: Some("mirror-sync".to_string()),
+            release: Some(1),
+            stale: false,
+        };
+        assert_eq!(shares_cell(&target, &both), "theme: mirror-sync, release 1");
+        let theme_only = Candidate {
+            theme: Some("mirror-sync".to_string()),
+            release: Some(2),
+            ..both.clone()
+        };
+        assert_eq!(shares_cell(&target, &theme_only), "theme: mirror-sync");
+        let release_only = Candidate {
+            theme: Some("other".to_string()),
+            release: Some(1),
+            ..both.clone()
+        };
+        assert_eq!(shares_cell(&target, &release_only), "release 1");
+        let neither = Candidate {
+            theme: None,
+            release: None,
+            ..both.clone()
+        };
+        assert_eq!(shares_cell(&target, &neither), "-");
+        // A target without a theme/release shares nothing.
+        let bare_target = crate::model::Ticket {
+            theme: None,
+            release: None,
+            ..target
+        };
+        assert_eq!(shares_cell(&bare_target, &both), "-");
+    }
+}

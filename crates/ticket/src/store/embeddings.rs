@@ -96,6 +96,19 @@ pub struct EmbeddingRow {
     pub vec: Vec<u8>,
 }
 
+/// Map one `embeddings` row (column order: ticket, source, chunk_idx,
+/// text, text_hash, vec — shared by every read path).
+fn map_embedding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbeddingRow> {
+    Ok(EmbeddingRow {
+        ticket: row.get(0)?,
+        source: row.get(1)?,
+        chunk_idx: row.get(2)?,
+        text: row.get(3)?,
+        text_hash: row.get(4)?,
+        vec: row.get(5)?,
+    })
+}
+
 /// Do the `embeddings`/`embeddings_state` tables exist yet? (`index
 /// status` renders an empty index instead of erroring on a fresh
 /// database.)
@@ -248,16 +261,54 @@ impl Store {
              ORDER BY ticket, source, chunk_idx",
         )?;
         let rows = stmt
-            .query_map((), |row| {
-                Ok(EmbeddingRow {
-                    ticket: row.get(0)?,
-                    source: row.get(1)?,
-                    chunk_idx: row.get(2)?,
-                    text: row.get(3)?,
-                    text_hash: row.get(4)?,
-                    vec: row.get(5)?,
-                })
-            })?
+            .query_map((), map_embedding_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// One ticket's stored chunk rows in `(source, chunk_idx)` order —
+    /// the query-time target vectors for `ticket similar` (TCK-0030).
+    /// Empty when the ticket was never embedded (or the table does not
+    /// exist). Self-exclusion is structural in the caller: the target's
+    /// own rows are fetched here and every other ticket's via
+    /// [`Store::live_embedding_chunks_excluding`].
+    pub fn embedding_chunks_of(&self, ticket: &str) -> Result<Vec<EmbeddingRow>, TicketError> {
+        if !tables_exist(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT ticket, source, chunk_idx, text, text_hash, vec FROM embeddings \
+             WHERE ticket = ?1 ORDER BY source, chunk_idx",
+        )?;
+        let rows = stmt
+            .query_map(params![ticket], map_embedding_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Chunk rows of every LIVE ticket except `exclude`, ordered
+    /// `(ticket, source, chunk_idx)` — the candidate set `ticket
+    /// similar` scores. **The JOIN is the live-filter knife-edge**
+    /// (TCK-0030 journal): chunks are removed only at BUILD time and
+    /// deletes never trigger builds, so a ticket soft-deleted after the
+    /// last build still HAS chunk rows — this query's `deleted_at IS
+    /// NULL` join is what keeps them from ever scoring.
+    pub fn live_embedding_chunks_excluding(
+        &self,
+        exclude: &str,
+    ) -> Result<Vec<EmbeddingRow>, TicketError> {
+        if !tables_exist(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.ticket, e.source, e.chunk_idx, e.text, e.text_hash, e.vec \
+             FROM embeddings e \
+             JOIN tickets t ON t.id = e.ticket \
+             WHERE t.deleted_at IS NULL AND e.ticket != ?1 \
+             ORDER BY e.ticket, e.source, e.chunk_idx",
+        )?;
+        let rows = stmt
+            .query_map(params![exclude], map_embedding_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

@@ -57,11 +57,11 @@ fn main() -> ExitCode {
 /// since TCK-0018 — `skill install|uninstall` (TCK-0012, the
 /// local agent skill), `task <ID> question add|list|answer|approve|
 /// resolve` (TCK-0015, the §4.3 lifecycle), `search` over FTS5 with
-/// `sync --reindex` as its repair hammer (TCK-0016), and `serve` — the
+/// `sync --reindex` as its repair hammer (TCK-0016), `serve` — the
 /// axum server skeleton: loopback bind, embedded SPA + history fallback,
 /// `/api/health` + 501 stubs, browser open, graceful shutdown (TCK-0019);
-/// every remaining command returns a not-implemented stub naming the
-/// ticket that will implement it (spec: "Stubs").
+/// `similar` (TCK-0030, the last spec stub, now live under the optional
+/// `embeddings` feature — hidden with a helpful pointer otherwise).
 fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
     match &cli.command {
         Commands::Init {
@@ -101,7 +101,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
         }
-        Commands::Similar { .. } => stub("TCK-0030"),
+        Commands::Similar { id, limit } => similar_dispatch(id, *limit, ctx),
         Commands::Index { command } => index_dispatch(command, ctx),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
         Commands::Sync {
@@ -255,9 +255,25 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
     }
 }
 
-/// Every unimplemented command lands here (spec stubs).
-fn stub(ticket: &str) -> Result<Output, TicketError> {
-    Err(TicketError::not_implemented(ticket))
+/// `ticket similar <ID>` (TCK-0030): live under `--features embeddings`;
+/// a helpful pointer error otherwise — the same hidden-command contract
+/// `index` rides (the command EXISTS and parses in every build but is
+/// HIDDEN from help in default ones; a user who finds it gets the
+/// rebuild hint, not a parse error).
+fn similar_dispatch(
+    id: &str,
+    limit: Option<usize>,
+    ctx: &mut CliContext,
+) -> Result<Output, TicketError> {
+    #[cfg(feature = "embeddings")]
+    {
+        ticket::embed::similar::cmd_similar(id, limit, ctx)
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = (id, limit, ctx);
+        Err(TicketError::embeddings_feature_missing())
+    }
 }
 
 /// `ticket index …` (TCK-0029): live under `--features embeddings`; a

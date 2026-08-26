@@ -1087,17 +1087,39 @@ fn invalid_list_status(word: &str) -> TicketError {
     }))
 }
 
-/// Fetch a ticket or produce the NotFound error.
-fn require(resolved: &ResolvedProject, id: &str) -> Result<Ticket, TicketError> {
-    resolved.store.get_ticket(id)?.ok_or_else(|| {
-        TicketError::new(
-            ErrorKind::NotFound,
-            format!(
-                "ticket {id} not found in project {} — check the id, or run `ticket list`",
-                resolved.shortcode
-            ),
-        )
-    })
+/// Fetch a ticket or produce the NotFound error. Public for the other
+/// read surfaces that address a ticket by id (`similar`, TCK-0030) so
+/// the 404 envelope stays byte-identical everywhere.
+pub fn require(resolved: &ResolvedProject, id: &str) -> Result<Ticket, TicketError> {
+    resolved
+        .store
+        .get_ticket(id)?
+        .ok_or_else(|| not_found(resolved, id))
+}
+
+/// [`require`] plus the live rule: a soft-deleted target answers with
+/// the SAME NotFound envelope (deleted tickets are not subjects of
+/// similarity — their chunks may still sit in the index until the next
+/// build, but the query-time live filter keeps them out, and the
+/// target itself must exist live).
+pub fn require_live(resolved: &ResolvedProject, id: &str) -> Result<Ticket, TicketError> {
+    match require(resolved, id) {
+        Ok(ticket) if ticket.deleted_at.is_none() => Ok(ticket),
+        // Deleted = same envelope as unknown (it is gone from every
+        // live surface; `task <ID> restore` is the recovery path).
+        _ => Err(not_found(resolved, id)),
+    }
+}
+
+/// The shared NotFound error for an addressed ticket.
+fn not_found(resolved: &ResolvedProject, id: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::NotFound,
+        format!(
+            "ticket {id} not found in project {} — check the id, or run `ticket list`",
+            resolved.shortcode
+        ),
+    )
 }
 
 /// Parse a `--status` / `move` argument (fails fast, before resolution).
