@@ -1,4 +1,4 @@
-# Ticket gate runner — the three gate commands from docs/plan/CONVENTIONS.md,
+# Ticket gate runner — the three gate commands from docs/CONVENTIONS.md,
 # plus the golden-contract governance check (TCK-0009).
 # Note: `-D warnings` must follow `--` (cargo 1.95 rejects it before);
 # see CONVENTIONS "Discovered gotchas".
