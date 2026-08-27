@@ -1,3 +1,7 @@
+# AI Use Transparency
+
+This paragraph is the only thing written by a human; this project secondary purpose was to test long horizon development with GLM5.3 and ZCode. [You can read about the process here](./docs/HISTORY.md).
+
 # Ticket
 
 A deliberately simple task tracker for personal, single-user projects, optimized
