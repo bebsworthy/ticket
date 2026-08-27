@@ -213,8 +213,10 @@
     border-radius: var(--tk-radius);
     cursor: grab;
     display: flex;
-    /* the drag ghost is this element, position:fixed by Board — never
-       clipped by the board's horizontal scroll container */
+    /* relative is vestigial (CardMenu's popover anchors to its own .wrap),
+       but it documents the TCK-0039 trap: this scoped rule out-specifies
+       Board's unscoped .drag-ghost class, so the ghost's fixed positioning
+       is applied INLINE by Board — never rely on the class cascade here. */
     position: relative;
     touch-action: none; /* pointer DnD owns touch gestures on cards */
     user-select: none;

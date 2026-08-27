@@ -157,6 +157,87 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator('[data-status="idea"] [data-id="BRD-0002"]')).toHaveCount(0);
   });
 
+  // TCK-0039: TicketCard's scoped `.card.svelte-x { position: relative }`
+  // (0-2-0) beats Board's unscoped `.drag-ghost { position: fixed }`
+  // (0-1-0), so the ghost must get its positioning INLINE — under relative
+  // the left/top offsets drift away from the pointer and the column
+  // scroller clips them. Regression: mid-drag, the ghost's computed
+  // position is `fixed` and its box sits exactly at pointer − grab offset.
+  // Cancel path (Escape) is asserted state-neutral so tests stay orderable.
+  test("drag ghost tracks the pointer (inline fixed); Escape cancels without leftovers", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    const card = page.locator('[data-id="BRD-0002"]');
+    await expect(card).toBeVisible();
+    const from = await card.boundingBox();
+    if (!from) throw new Error("missing card box");
+    const startX = from.x + from.width / 2;
+    const startY = from.y + from.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 8, startY + 8); // cross the 5px threshold
+    const dragTo = { x: startX + 120, y: startY + 140 };
+    await page.mouse.move(dragTo.x, dragTo.y);
+
+    const mid = await page.evaluate(() => {
+      const ghost = document.querySelector<HTMLElement>(".drag-ghost");
+      if (!ghost) return null;
+      const r = ghost.getBoundingClientRect();
+      return {
+        position: getComputedStyle(ghost).position,
+        width: r.width,
+        x: r.x,
+        y: r.y,
+      };
+    });
+    expect(mid).not.toBeNull();
+    expect(mid!.position).toBe("fixed");
+    expect(Math.abs(mid!.x - (dragTo.x - from.width / 2))).toBeLessThan(1.5);
+    expect(Math.abs(mid!.y - (dragTo.y - from.height / 2))).toBeLessThan(1.5);
+    expect(Math.abs(mid!.width - from.width)).toBeLessThan(1.5);
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".drag-ghost")).toHaveCount(0);
+    // No imperative inline styles left behind: under the restored
+    // `.card { position: relative }` a stray left/top would displace the
+    // dropped card's paint from its slot.
+    const after = await card.evaluate((el) => ({
+      cssText: el.style.cssText,
+      position: getComputedStyle(el).position,
+    }));
+    expect(after.cssText).toBe("");
+    expect(after.position).toBe("relative");
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+  });
+
+  test("a completed drop clears the card's inline drag styles (no slot displacement)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    const card = page.locator('[data-id="BRD-0002"]');
+    await expect(card).toBeVisible();
+    const from = await card.boundingBox();
+    if (!from) throw new Error("missing card box");
+    const startX = from.x + from.width / 2;
+    const startY = from.y + from.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 120, startY + 140, { steps: 6 });
+    // Drop back onto the origin column: onDragEnd still runs its cleanup,
+    // while `over === from` keeps the fixture state untouched.
+    await page.mouse.move(startX, startY, { steps: 6 });
+    await page.mouse.up();
+
+    const after = await card.evaluate((el) => ({
+      cssText: el.style.cssText,
+      position: getComputedStyle(el).position,
+    }));
+    expect(after.cssText).toBe("");
+    expect(after.position).toBe("relative");
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+  });
+
   test("a failed PATCH (mocked 422) reverts the card and toasts the message", async ({ page }) => {
     await page.goto(`${base}/BRD`);
     await page.route("**/api/tasks/BRD-0003", (route) =>

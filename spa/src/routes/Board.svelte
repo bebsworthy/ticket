@@ -298,8 +298,9 @@
   }
 
   // --- pointer DnD ---------------------------------------------------------------------
-  // The ghost IS the card element (position:fixed, pointer-events:none),
-  // so elementFromPoint during a drag hit-tests the COLUMN underneath.
+  // The ghost IS the card element (position:fixed — applied INLINE in
+  // onDragStart, see there — pointer-events:none), so elementFromPoint
+  // during a drag hit-tests the COLUMN underneath.
   // Drop targets: column sections (header + body) of the six canonical
   // columns — the collapsed Closed group is not one (expand it first).
 
@@ -320,6 +321,13 @@
   function onDragStart(ticket: Ticket, element: HTMLElement, grab: DragGrab): void {
     drag = { id: ticket.id, from: ticket.status, over: null, el: element, grab };
     element.classList.add("drag-ghost");
+    // position/width go INLINE, not in the .drag-ghost class: TicketCard's
+    // scoped `.card.svelte-x { position: relative; width: 100% }` (0-2-0)
+    // beats an unscoped class (0-1-0), and relative + left/top offsets from
+    // the card's own slot — the ghost drifts away from the pointer and is
+    // clipped by the column scroller (TCK-0039). Inline beats both; width
+    // must be pinned because fixed resolves 100% against the viewport.
+    element.style.position = "fixed";
     element.style.width = `${grab.width}px`;
     positionGhost(grab.x, grab.y);
     window.addEventListener("keydown", onDragKey);
