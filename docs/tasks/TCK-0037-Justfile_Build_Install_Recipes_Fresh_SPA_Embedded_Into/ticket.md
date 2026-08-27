@@ -4,6 +4,7 @@ title: 'justfile: build + install recipes (fresh SPA embedded into installed bin
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T13:09:07Z
 modified: 2026-08-27T13:12:36Z
 closed: 2026-08-27T13:12:36Z
@@ -13,4 +14,3 @@ related: []
 ---
 
 # Description
-

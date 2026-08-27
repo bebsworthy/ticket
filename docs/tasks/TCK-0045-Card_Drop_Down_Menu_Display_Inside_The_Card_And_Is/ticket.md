@@ -1,16 +1,16 @@
 ---
 id: TCK-0045
 title: Card drop-down menu display inside the card and is therefore unusable
-status: backlog
+status: todo
 theme: web-ui
 release:
+priority: none
 created: 2026-08-27T19:11:49Z
-modified: 2026-08-27T19:14:46Z
+modified: 2026-08-27T20:42:09Z
 closed:
-revision: b1667d0f3ed3af77
+revision: 6cf03fcfd39cc24f
 blocks: []
 related: []
 ---
 
 # Description
-

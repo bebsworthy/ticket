@@ -4,6 +4,7 @@ title: 'web-ui P1 · close loops: create-ticket UI, themes validation, status de
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T11:20:11Z
 modified: 2026-08-27T11:37:22Z
 closed: 2026-08-27T11:37:22Z
@@ -13,4 +14,3 @@ related: [TCK-0032]
 ---
 
 # Description
-

@@ -1,13 +1,14 @@
 ---
 id: TCK-0040
 title: Generated ticket mirror can fail git diff check at EOF
-status: backlog
+status: done
 theme: mirror-sync
 release:
+priority: none
 created: 2026-08-27T18:47:38Z
-modified: 2026-08-27T19:14:25Z
-closed:
-revision: c6c597c99cc3c6f2
+modified: 2026-08-27T21:01:12Z
+closed: 2026-08-27T21:01:12Z
+revision: f2bf631d03cc7265
 blocks: []
 related: []
 ---

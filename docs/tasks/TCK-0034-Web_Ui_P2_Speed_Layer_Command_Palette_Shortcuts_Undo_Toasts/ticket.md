@@ -4,6 +4,7 @@ title: 'web-ui P2 · speed layer: command palette, shortcuts, undo toasts, badge
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T11:20:11Z
 modified: 2026-08-27T11:50:45Z
 closed: 2026-08-27T11:50:45Z
@@ -13,4 +14,3 @@ related: [TCK-0032]
 ---
 
 # Description
-

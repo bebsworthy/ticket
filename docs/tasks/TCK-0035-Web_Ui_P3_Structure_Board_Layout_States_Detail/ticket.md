@@ -4,6 +4,7 @@ title: 'web-ui P3 · structure: board layout/states, detail recomposition, inbox
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T11:20:11Z
 modified: 2026-08-27T12:10:01Z
 closed: 2026-08-27T12:10:01Z
@@ -13,4 +14,3 @@ related: [TCK-0032]
 ---
 
 # Description
-

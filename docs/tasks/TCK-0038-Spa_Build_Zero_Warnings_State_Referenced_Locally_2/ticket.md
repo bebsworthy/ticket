@@ -4,6 +4,7 @@ title: 'spa build: zero warnings — state_referenced_locally ×2, misspelled sv
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T13:17:19Z
 modified: 2026-08-27T13:28:23Z
 closed: 2026-08-27T13:19:34Z
@@ -13,4 +14,3 @@ related: []
 ---
 
 # Description
-

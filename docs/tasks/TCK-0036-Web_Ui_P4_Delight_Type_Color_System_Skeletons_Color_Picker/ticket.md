@@ -4,6 +4,7 @@ title: 'web-ui P4 · delight: type/color system, skeletons, color picker, humane
 status: done
 theme:
 release:
+priority: none
 created: 2026-08-27T11:20:11Z
 modified: 2026-08-27T12:36:09Z
 closed: 2026-08-27T12:36:09Z
@@ -13,4 +14,3 @@ related: [TCK-0032]
 ---
 
 # Description
-
