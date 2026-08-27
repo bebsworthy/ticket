@@ -1,0 +1,308 @@
+# Architecture
+
+The map of the system for anyone (human or agent) who needs to work on it
+without reading 31 build journals. Layered: read §0 for the mental model,
+§2 to find where something lives, §7 when you need the deep primary source.
+
+Maintenance rule: this file is a **map plus the load-bearing invariants**.
+Facts that have a source of truth in code (CLI tree, schema DDL, perf
+numbers, route list) are referenced, never restated — update the pointer,
+not the copy. History lives in `docs/plan/` and `docs/HISTORY.md`; this
+file links to it, it does not retell it.
+
+Behavioral contract: [SPEC.md](SPEC.md) · conventions & gotchas:
+[CONVENTIONS.md](CONVENTIONS.md) · build choreography: [build.md](build.md).
+
+## 0. The system in one page
+
+`ticket` is a single-binary Rust task tracker for personal, single-user
+projects, designed as the primary tracking interface for LLM coding agents:
+one embedded SQLite database per project, a git-friendly markdown mirror
+agents can read and hand-edit, and a web UI served from the same binary.
+Everything is local; the only optional network is the one-time embedding
+model download behind `--features embeddings`.
+
+```
+┌─ interfaces ──────────────────────────────────────────────────────────┐
+│  cli/      clap tree — FROZEN contract (SPEC §6); payloads via stdin  │
+│  server/   axum on 127.0.0.1 (loopback only): JSON API + SSE + SPA    │
+│  skill/    `ticket skill install` → agent SKILL.md + AGENTS.md block  │
+└───────────────────────────┬───────────────────────────────────────────┘
+                            ▼   CLI and server call the SAME `*_with` cores
+┌─ cores ───────────────────────────────────────────────────────────────┐
+│  task/  theme/  comments.rs  questions.rs  search.rs  project/        │
+└───────────────────────────┬───────────────────────────────────────────┘
+                            ▼
+┌─ persistence ─────────────────────────────────────────────────────────┐
+│  store/    SQLite (WAL) + FTS5 + mirror_state — ALL SQL lives here    │
+│  mirror/   DB → docs/tasks/<ID>-<Slug>/{ticket,spec}.md, atomic write │
+│  sync/     files → DB: auto-import, conflict resolution, lost+found   │
+│  embed/    optional `--features embeddings`: index build + `similar`  │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+Invariants that constrain every change:
+
+1. **SQLite is authoritative; markdown is a projection.** Every mutation
+   imports drifted files *first*, writes the DB, then regenerates the
+   mirror atomically (temp file + rename). Hand edits are never silently
+   destroyed (SPEC §5.2.1).
+2. **The surfaces are frozen contracts**: the CLI tree/help (pinned by the
+   committed `Cargo.lock`), the markdown output format (`MD_FMT_VERSION` +
+   golden files, `scripts/check-goldens.sh`), the JSON envelope
+   `{"ok":bool,…}`, and exit codes — 0 ok · 1 error · 2 needs-attention
+   (clap also exits 2 on usage errors; documented overload).
+3. **Migrations are append-only**; destructive DDL forbidden. Version =
+   `STORAGE_SCHEMA_VERSION` in `crates/ticket/src/consts.rs`, enforced at
+   runtime by `store::migrate`.
+4. **All SQL lives in `src/store/`** — FTS and mirror correctness ride the
+   store helpers; a raw SQL write silently goes unindexed.
+5. **CLI and server are the same engine**: HTTP handlers call the same
+   `*_with` cores on `spawn_blocking` (parity by construction; the parity
+   harness in `tests/` proves it).
+6. **The binary ships the SPA from committed bytes**: `spa/` builds into
+   `crates/ticket/spa/dist/` (rust-embed folder, committed, rebuilt
+   byte-deterministically via `just spa`); release embeds it, debug reads
+   disk — `cargo build` needs no node. Initial-JS budget ≤ 300 KB gzip.
+7. **Testing is hermetic**: temp-dir projects, no network, env exports
+   (`HOME`, `TICKET_REGISTRY`, `TICKET_EMBED_MODELS_DIR`) before the first
+   binary invocation. The repo root itself is the live dogfood project —
+   read-only for tests and probes.
+8. **MSRV 1.85** (workspace `rust-version`). Dependency pins respect it —
+   notably `fastembed =5.7.0` stays until MSRV ≥ 1.88 (ADR-0002).
+9. **No `unwrap`/`expect`/panics on CLI paths**; errors flow through
+   `TicketError` (`error.rs`: NotFound | Conflict | Invalid | Storage |
+   Io | NotImplemented).
+10. **Embeddings are optional**: the default build gains zero dependencies;
+    feature-off hides `index`/`similar` and answers invocation with a
+    build-feature hint (exit 1; HTTP twin answers 501).
+
+## 1. Concepts and data model
+
+- **Ticket** — `PRJ-NNNN`, allocated from a per-project counter (gaps after
+  rolled-back transactions are accepted: numbers are never reused).
+  Fields: title, status (`backlog|idea|todo|doing|done`…), theme, release,
+  timestamps, `closed`, and a 16-hex **revision** — a composite content
+  hash over everything that matters (defined once in `hashes.rs`; the
+  staleness currency for sync, SSE, and embeddings).
+- **Links** — `blocks` (stored once on the lower ID; cycle-checked, with
+  iterative/`reaches`-style traversal that survives deep chains) and
+  `related`. Traversable via `ticket task <ID> chain`.
+- **Comments** — anchored to a byte/line span of the description or spec;
+  re-anchored heuristically when the text shifts (ADR-0001). DB/JSON only —
+  **never written to the mirror**.
+- **Questions** — the agent↔human dialogue: `question add` (JSONL stdin) →
+  `answer` → `resolve`. Unresolved questions are a "needs-attention" state:
+  exit 2 on the CLI, HTTP 409 with `ok:true` — an expected condition, not
+  an error.
+- **Themes** — a managed registry (`ticket theme add`); ticket themes are
+  registry-guarded, slugged, colored.
+- **Project** — a root containing `.ticket/{config.toml,ticket.db}` plus
+  the task dir (default `docs/tasks/`). Resolution: `--project` /
+  `TICKET_PROJECT`, else walk up from CWD to the nearest `.ticket/`.
+  The global registry `~/.config/ticket/projects.toml` lists them
+  (shortcodes are globally unique).
+
+Direction contract: **DB → files on every write; files → DB on detected
+hand-edits.** Auto-import when only the file changed; conflict when both
+changed or the file fails to parse; never auto-decide a conflict.
+
+## 2. Component map
+
+Rust (`crates/ticket/src/`) — each module's `//!` header restates its
+purpose and ticket provenance:
+
+| Module | Purpose |
+|---|---|
+| `main.rs` · `lib.rs` | entry point: parse → dispatch → envelope → exit code |
+| `cli/mod.rs` | clap derive tree mirroring SPEC §6 — the frozen CLI contract |
+| `envelope.rs` | markdown/JSON dual rendering of results |
+| `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
+| `hashes.rs` | document hashing + the composite ticket revision |
+| `model/mod.rs` | typed entities — one struct per table row |
+| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, priority) |
+| `theme/mod.rs` | `ticket theme …` commands |
+| `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
+| `search.rs` | FTS5 search command |
+| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order |
+| `render/mod.rs` | the markdown output contract (stable section order; goldens) |
+| `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, `git mv` dir renames) · files → DB import |
+| `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
+| `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
+| `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
+| `server/api.rs` | the `/api` subtree — REST twin of the CLI + `/api/events` SSE |
+| `server/events.rs` | per-project EventHub + reconcile fingerprints + `synthetic_seq` |
+| `server/assets.rs` | SPA asset source (rust-embed) + static-file semantics |
+| `skill/` | local skill install for coding agents (SKILL.md + AGENTS.md/CLAUDE.md blocks) |
+| `embed/` | optional embeddings: `model` (pinned sha256, self-managed cache), `chunk`, `runner` (fastembed user-defined model, batch size 1), `commands` (`index status/build`), `similar` |
+
+SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
+
+| Area | Purpose |
+|---|---|
+| `src/api/` | typed fetch clients + the envelope unwrapper |
+| `src/state/queries.svelte.ts` | the query cache — **every project-scoped key goes through `projectKey(code, path)`** (`"CODE|path"`); warm project switch must never show another project's rows |
+| `src/events/feed.svelte.ts` | SSE subscription → cache invalidation |
+| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` |
+| `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions, markdown, theme slug, status color, router |
+| `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
+| `e2e/` | Playwright specs (state-agnostic against the live dogfood — see the smoke spec's header contract) |
+
+## 3. Key flows
+
+**Write path (CLI).** clap parse → command impl → `*_with` core → store
+transaction (FTS maintained by the store helpers) → mirror regeneration
+(temp + rename) → `mirror_state` hash update → result rendered by
+`envelope.rs` (markdown default, `--json`) → exit code.
+
+**Sync / import.** Before any mutation (and in `ticket sync`): hash each
+mirror file, compare against `mirror_state` and the DB. Clean → regenerate
+freely. File changed, DB unchanged since last generation → **auto-import**
+(frontmatter + description from `ticket.md`, body from `spec.md`) then
+regenerate. Both changed / unparseable → **conflict**: `sync --keep-file`
+(refuses, with pointer) or `--keep-db` (archives the file to
+`.ticket/lost+found/<id>-<stem>-<utc>.md`, regenerates). `sync` exits 2
+while drift/conflicts remain. Kill-point tests (`tests/kill_points.rs`,
+real SIGKILL via poison hooks + a foreign-process crasher) prove every
+interruption window lands in a state the next `sync` heals.
+
+**Serve.** `ticket serve` binds loopback only. Routes call the same cores
+on `spawn_blocking`. Every write publishes to the per-project EventHub; a
+watcher additionally reconciles cheap fingerprints (per-ticket revision;
+theme count + FNV mass over slug/name/description/color; per-ticket link
+count + max rowid) and emits id-less `theme`/`link` synthetic events, so
+external CLI writes reach already-open browsers. Events carry `delta_kinds`
+and a monotonically floored `synthetic_seq` for ordering. The SPA turns
+events into cache invalidations by kind.
+
+**Embeddings (feature-gated).** `--features embeddings` pulls fastembed +
+ureq and nothing else. The model (all-MiniLM-L6-v2, revision-pinned,
+sha256-verified per file — ADR-0002) self-manages into
+`~/.cache/ticket/models/<name>-<rev>/` (`TICKET_EMBED_MODELS_DIR`
+overrides), downloaded on first `index build` — the only sanctioned
+runtime network use. The `embeddings` table is created lazily, not by
+migration. Chunks: title always alone; desc/spec split on headings, then
+paragraphs, 1500-char cap. `index build` is incremental by
+`embedded_revision`; deletes cascade. `similar <ID>` embeds the target
+(**batch size 1, always** — padding changes vectors), brute-force cosines
+every other ticket's chunks, ranks by per-ticket max, warns when
+revisions are stale. Non-finite vector components score as 0.
+
+## 4. Storage
+
+```
+<project>/.ticket/config.toml      shortcode, name, task_dir, schema version
+<project>/.ticket/ticket.db        SQLite WAL: the authority
+<task_dir>/<ID>-<Title_slug>/      ticket.md (frontmatter + description)
+                                   spec.md · questions.md (generated view)
+.ticket/lost+found/                --keep-db archives, never pruned
+~/.config/ticket/projects.toml     the global project registry
+~/.cache/ticket/models/…           optional embedding model cache
+```
+
+Schema history (append-only; truth in `store/schema.rs` + `consts.rs`):
+v1 base · v2 FTS5 table + backfill (TCK-0016) · v3 `idx_tickets_num`
+(TCK-0031 perf). Mirror directory names follow title changes via `git mv`
+in git repos (plain rename otherwise); the ID is the stable identity.
+`questions.md` is generated, never imported; comments are DB-only.
+
+## 5. Contracts and conventions
+
+- **Exit codes**: 0 ok · 1 operational error · 2 needs-attention (mirror
+  drift on a mutation; `sync` with drift/missing/extra remaining; non-TTY
+  `task <ID> edit`; clap usage errors overload 2 — documented, accepted).
+- **JSON envelope**: `{"ok":true,"data":…}` /
+  `{"ok":false,"error":{code,message,details}}`. Needs-attention over HTTP
+  is **409 with `ok:true`** — same philosophy as exit 2.
+- **Markdown output** is a versioned contract (`MD_FMT_VERSION`); golden
+  files under `crates/ticket/tests/golden/` pin it, and
+  `scripts/check-goldens.sh` enforces that golden changes and
+  `MD_FMT_VERSION` move in the same diff.
+- **Feature gates**: `index`/`similar` hidden from help when built without
+  `embeddings`; invoking anything in their namespace prints the
+  build-feature hint (exit 1); the server twin answers 501 with the same
+  hint.
+- **Perf budgets** (10k-ticket fixture, ±3× CI ceilings; truth in
+  `crates/ticket/tests/perf.rs`): `show` 50 ms · `list` 100 ms ·
+  `search` 150 ms · clean-`sync` 2 s. Regressions are filed, not tuned
+  around.
+- **Concurrency**: last-write-wins in v1 (single user, low contention);
+  WAL mode; no optimistic locking.
+
+## 6. Testing map
+
+All hermetic; the full battery is what CI runs (`.github/workflows/ci.yml`).
+
+| Suite | Guards | Command |
+|---|---|---|
+| Rust tests (~690 at v1) | everything: CRUD, mirror, sync, kill-points, e2e loop, deterministic 10⁶-iteration parser fuzz | `cargo test` |
+| Feature-on leg (~720) | the embeddings surface | `cargo test --features embeddings` |
+| MSRV leg | the 1.85 floor | `cargo +1.85 check --all-targets` |
+| Lint / format | zero warnings | `cargo clippy --all-targets -- -D warnings` · `cargo fmt --check` |
+| Golden governance | markdown contract co-change | `scripts/check-goldens.sh` |
+| SPA gates | types, ~203 vitest units, real build, ≤300 KB gz | `just check-spa` |
+| Browser e2e (~39) | the served UI against the live dogfood (state-agnostic) | `cd spa && npx playwright test` |
+| Perf budgets | hot-path ceilings on a 10k fixture | `cargo test --release perf_ -- --ignored --test-threads=1` — **serial is load-bearing** (shared fixture world) |
+| E2E loop | the whole agent loop in one shell walk (macOS + Linux) | `scripts/e2e-loop.sh` |
+| cargo-fuzz targets | `parse_ticket_md`, `parse_spec_md`, `frontmatter_yaml` | `fuzz/` (libFuzzer; the committed deterministic harness runs in `cargo test`) |
+
+Environment gotchas that bite (full list in
+[CONVENTIONS.md](CONVENTIONS.md)): `~/.cargo/bin` is not on non-interactive
+PATH; node comes from nvm (`source ~/.nvm/nvm.sh && nvm use default
+--silent`); **env exports before the first binary invocation in any
+script**; zsh does not word-split unquoted variables.
+
+## 7. Deep-dive index and traceability
+
+Where the truth lives:
+
+| Question | Source |
+|---|---|
+| Exact CLI surface / flags | `ticket --help` (every subcommand) · SPEC §6 |
+| Behavior semantics | [SPEC.md](SPEC.md) (§4 data model, §5 storage/mirror, §6 CLI, §7 server, §8 init, §10 integrity) |
+| Schema DDL, migrations | `crates/ticket/src/store/schema.rs`, `consts.rs` |
+| Markdown format | `render/mod.rs` + `tests/golden/` |
+| SPA ↔ binary ↔ CI choreography | [build.md](build.md) |
+| Decisions of record | `docs/adr/0001-anchored-comment-editor.md` · `docs/adr/0002-embedding-model.md` |
+| Conventions, gotchas, test patterns | [CONVENTIONS.md](CONVENTIONS.md) |
+| Why it was built this way (history) | [HISTORY.md](HISTORY.md) · `docs/plan/` (frozen process archive: plan, STATE ledger, 31 run journals) |
+| Open decisions | `docs/QUESTIONS.md` · the tracker itself (`ticket list`) |
+| Release notes | `CHANGELOG.md` |
+
+v1 build traceability (what each ticket delivered; run details in
+`docs/plan/journal/TCK-*.md`):
+
+| Ticket | Delivered | Where |
+|---|---|---|
+| TCK-0001 | workspace + CLI scaffold, frozen help tree, exit codes | `cli/`, `main.rs` |
+| TCK-0002 | SQLite storage layer, schema v1, append-only migrations | `store/` |
+| TCK-0003 | `init`, project registry, resolution order | `project/` |
+| TCK-0004 | task CRUD, ID allocation, lifecycle | `task/`, `store/tickets.rs` |
+| TCK-0005 | document hashes + composite revision | `hashes.rs` |
+| TCK-0006 | description & spec commands | `task/mod.rs` |
+| TCK-0007 | links (`blocks`/`related`), cycle checks | `store/links.rs` |
+| TCK-0008 | theme registry | `theme/`, `store/themes.rs` |
+| TCK-0009 | markdown output contract + goldens + `list` | `render/` |
+| TCK-0010 | one-way mirror generation | `mirror/mod.rs` |
+| TCK-0011 | drift detection, sync audit (warn-only) | `store/mirror_state.rs`, `sync/` |
+| TCK-0012 | local skill install (+ drift test vs `--help`) | `skill/` |
+| TCK-0013 | comments model & CLI | `comments.rs`, `store/comments.rs` |
+| TCK-0014 | anchor re-anchoring engine | `comments.rs` (spike: ADR-0001) |
+| TCK-0015 | questions lifecycle, needs-attention semantics | `questions.rs`, `store/questions.rs` |
+| TCK-0016 | FTS5 search, schema v2 | `search.rs`, `store/fts.rs` |
+| TCK-0017 | mirror auto-import (import-before-write) | `mirror/import.rs` |
+| TCK-0018 | conflict resolution + full `ticket sync`, lost+found | `sync/resolve.rs` |
+| TCK-0019 | `serve` + rust-embed assets, dist determinism | `server/mod.rs`, `server/assets.rs` |
+| TCK-0020 | JSON API + parity harness | `server/api.rs` |
+| TCK-0021 | SSE change feed | `server/events.rs` |
+| TCK-0022 | anchored-comment-editor spike | ADR-0001 |
+| TCK-0023 | SPA foundation, query cache, dist pipeline, `check-spa` | `spa/` |
+| TCK-0024–0027 | board · editor · anchored commenting UI · Q&A panel | `spa/src/routes/`, `components/` |
+| TCK-0028 | themes & links UI; deep-graph `chain`/`reaches` hardening | `Themes.svelte`, `store/links.rs` |
+| TCK-0029 | embedding runner behind `--features embeddings` | `embed/`, ADR-0002 |
+| TCK-0030 | `ticket similar` ranking | `embed/similar.rs` |
+| TCK-0031 | v1 hardening: kill-points, e2e loop, fuzz, perf budgets (schema v3), staleness fingerprints, docs | `tests/`, `server/events.rs` |
+
+Post-v1, the tracker dogfoods itself: TCK-0032–0039 (UX review + web-UI
+polish passes, justfile recipes, drag-ghost fix) landed after v1; later
+tickets are open backlog — `ticket list` is the live truth, not this file.

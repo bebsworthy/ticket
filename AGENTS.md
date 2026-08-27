@@ -7,3 +7,68 @@ This project uses `ticket` (CLI). Track work there, not in chat:
 `ticket task <ID> question add` (JSONL stdin). Markdown by default, `--json` if
 you must parse. Full help: `ticket --help` and every subcommand.
 <!-- ticket:skill:end -->
+
+# Working in this repo
+
+`ticket` is a single-binary Rust task tracker (embedded SQLite per project,
+git-friendly markdown mirror, web UI embedded in the binary). **Read
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before any non-trivial change** —
+module map, key flows, frozen contracts, test layout. Behavioral spec:
+[docs/SPEC.md](docs/SPEC.md). Conventions & gotchas:
+[docs/CONVENTIONS.md](docs/CONVENTIONS.md).
+
+## Ground rules
+
+- **The repo root is the live dogfood project**: `.ticket/` and `docs/tasks/`
+  hold real data. Treat them as read-only in tests and probes; run anything
+  that executes the binary in a hermetic temp world.
+- Hermetic wrapper — exports **before the first binary invocation** (cwd
+  walk-up otherwise resolves the dogfood project): `HOME=<tmp>/home`,
+  `TICKET_REGISTRY=<tmp>/registry`, `TICKET_EMBED_MODELS_DIR=<tmp>/models`,
+  `mkdir -p "$HOME"`. Never touch the real `~/.config/ticket/` or
+  `~/.cache/ticket/`.
+- The CLI tree, help text, and markdown output are **frozen contracts**
+  (SPEC §6, golden files). Changing them is a contract change: goldens and
+  `MD_FMT_VERSION` must move in the same diff (`scripts/check-goldens.sh`
+  enforces). Exit codes: 0 ok · 1 error · 2 needs-attention (drift,
+  unresolved sync).
+- SQLite migrations are **append-only**; bump `STORAGE_SCHEMA_VERSION`
+  (`crates/ticket/src/consts.rs`). All SQL lives in `crates/ticket/src/store/`
+  — raw SQL writes silently bypass the FTS index.
+- `crates/ticket/spa/dist/` is **committed and byte-deterministic**: rebuild
+  with `just spa`, never hand-edit. Release embeds it, debug reads disk;
+  initial-JS budget ≤ 300 KB gzip.
+- No `unwrap`/`expect` on CLI paths; errors flow through `TicketError`.
+  MSRV is Rust 1.85 — dependency pins must respect it.
+- Keep disk lean: no `cargo clean` once `target/` is ~10 GB.
+
+## Build & verify
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"               # cargo: not on non-interactive PATH
+source ~/.nvm/nvm.sh && nvm use default --silent   # node via nvm (SPA work only)
+cargo test                          # full default suite (hermetic)
+just check                          # test + clippy + fmt + goldens + SPA gates
+cargo test --features embeddings    # feature-on leg
+cargo +1.85 check --all-targets     # MSRV leg
+cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is load-bearing
+cd spa && npx playwright test       # browser e2e (build the SPA first)
+```
+
+## Where things are
+
+- `docs/ARCHITECTURE.md` — system map, flows, invariants, testing layout (**start here**)
+- `docs/SPEC.md` — behavioral contract (§5 storage/mirror, §6 CLI, §7 server)
+- `docs/CONVENTIONS.md` — engineering conventions + every discovered gotcha
+- `docs/build.md` — SPA ↔ rust-embed ↔ CI choreography
+- `docs/adr/` — decisions of record (anchored-comment editor, embedding model)
+- `docs/plan/` + `docs/HISTORY.md` — the v1 build process archive (history, not reference)
+- `CHANGELOG.md` · `docs/QUESTIONS.md` — what changed; human-decision inbox
+
+## Definition of done
+
+`just check` green (incl. SPA gates); `cargo test --features embeddings` green;
+`cargo +1.85 check --all-targets` green; perf leg green when touching hot
+paths; Playwright green when touching the SPA; `scripts/e2e-loop.sh` green
+when touching sync/mirror behavior. SPEC.md changes ride in the same commit
+with a CHANGELOG line. Commit per ticket: `feat(TCK-NNNN): <title>`.

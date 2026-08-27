@@ -1,0 +1,181 @@
+# Conventions — Accumulated Process Knowledge
+
+Curated at milestone gates; appended by agents via journals. **Every implementer
+reads this file first and follows it; every discovered convention or gotcha lands
+here (through the journal + reviewer curation), never in someone's memory.**
+
+> Promoted from `docs/plan/CONVENTIONS.md` when v1 completed — this is now the
+> living engineering-conventions file, and `docs/plan/` is the frozen process
+> archive of the build. The Process section below describes that completed
+> build; the repository/Rust/test rules and every gotcha remain binding.
+
+## Repository
+
+- Repo `/Users/boyd/wip/ticket`, branch `main`. One commit per ticket:
+  `feat(TCK-NNNN): <title>` including plan-state files. WIP commits only per
+  AUTONOMOUS-PLAN §3 P6. Never rewrite history.
+- Layout (from TCK-0001 spec, evolved through TCK-0003/0005 — update here if it
+  evolves): `crates/ticket/src/{cli,task,project,hashes,clock,store,model,render,
+  mirror,sync,server,skill,envelope,error,tty,consts}` (`hashes` added by TCK-0005
+  as the single canonicalization/hashing source; `task`/`project`/`clock` by
+  TCK-0003/0004).
+
+## Rust
+
+- Edition 2021; `clap` derive; errors flow through `TicketError`
+  (`error.rs`): kinds `NotFound|Conflict|Invalid|Storage|Io|NotImplemented`.
+- Exit codes: 0 ok · 1 operational error · 2 "needs attention"
+  (mirror drift on a mutation, `sync` with drift/missing/extra remaining,
+  non-TTY `task <ID> edit`). The skill-not-installed **hint** on `init` is
+  exit 0 by design (a hint is advice, not a gate — TCK-0012). Clap also
+  exits 2 on usage errors (overload documented below).
+- JSON envelope: `{"ok":true,"data":…}` / `{"ok":false,"error":{code,message,details}}`.
+- No `unwrap`/`expect`/panics on CLI paths (tests may). Indexing audited at review.
+- Gates: `cargo test` · `cargo clippy --all-targets -- -D warnings` ·
+  `cargo fmt --check` (plus `cargo +1.85 check` for MSRV, and
+  `just check` = all three + `just check-goldens`) before every report;
+  verifiers re-run all of them.
+- Timestamps: one helper `now_utc()` → `"%Y-%m-%dT%H:%M:%SZ"`; never ad-hoc.
+- SQLite: all SQL lives in `src/store/`; migrations append-only; destructive
+  DDL forbidden (SPEC §5.1).
+- Newline/hash canonicalization is defined once in TCK-0005 and imported from
+  there — no second implementation.
+
+## Tests
+
+- Tempdir projects for anything touching storage; no global state; suite is
+  hermetic (no network — mock the one M4 download test locally).
+- Golden files under `crates/ticket/tests/golden/` pin the markdown contract
+  (TCK-0009); co-change with `MD_FMT_VERSION` is test-enforced.
+- Parity harness (TCK-0020) and the e2e loop (TCK-0031) are load-bearing:
+  any change that touches shared behavior must keep them green.
+
+## Process
+
+- Sub-agents: self-contained briefs (AUTONOMOUS-PLAN §4), double persistence
+  (journal + final message), never commit, never touch STATE.md.
+- Deviations logged in STATE `## Deviations`; SPEC.md changes ride in the same
+  commit with a Changelog line.
+- `docs/QUESTIONS.md` = human-decision inbox; interim choices marked as such.
+
+## Discovered gotchas
+
+(from TCK-0001 research, journal Run 1 — verified on this machine)
+
+- `~/.cargo/bin` is **not** on non-interactive shell PATH — every brief/script
+  must `export PATH="$HOME/.cargo/bin:$PATH"` before cargo gates.
+- **Clippy gate form:** `cargo clippy -D warnings` fails on cargo 1.95 (`-D`
+  rejected before `--`). The correct gate everywhere (justfile, CI, briefs):
+  `cargo clippy --all-targets -- -D warnings`.
+- `cargo new` defaults to `edition = "2024"` — the workspace must set
+  `edition = "2021"` explicitly.
+- **Commit `Cargo.lock`** (single-binary workspace): pinning clap exactly is
+  what actually freezes `--help` output.
+- Toolchain: rustup stable = 1.95.0 (clippy + rustfmt installed); MSRV policy
+  = 1.85 (`rust-version` in Cargo.toml), raised only when a dependency bump
+  requires it, recorded as a deviation.
+- clap 4: global flags need `global = true` on the root; `task <ID> …` needs
+  `external_subcommand` capture + two-stage re-parse (post-ID flags are
+  swallowed otherwise); do NOT set `args_conflicts_with_subcommands`; keep
+  `wrap_help` disabled for byte-stable help; clap exits **2** on unknown
+  command/flag (overloads our "needs attention" 2 — documented, accepted).
+- `tracing-subscriber` needs `default-features = false, features =
+  ["env-filter", "fmt"]` (env-filter alone lacks `fmt()`); init via
+  `EnvFilter::from_default_env()` → silent unless `RUST_LOG` set.
+- No `rustfmt.toml` — `cargo fmt --check` is clean by default with edition 2021.
+- Test hygiene: **zsh does not word-split unquoted `$var`** — probe loops must
+  pass explicit argv (`ticket task $tokens` sends `"desc get"` as ONE token and
+  can fake a parse result).
+
+(from TCK-0012 + GATE-1, verified on this machine)
+
+- **BSD `script(1)` forwards `^D` into the pty when its own stdin closes** —
+  it silently consumed the first prompt answer when observed live. Pty tests
+  must spawn `script` with piped stdin and **hold the pipe open until the
+  child exits** (take the handle, don't drop it): see `run_under_pty` in
+  `crates/ticket/tests/skill_cli.rs` (handles both BSD and util-linux argv
+  forms). Under the ZCode harness, `script` fed from a plain shell fifo can
+  also die with `tcgetattr/ioctl: Operation not supported on socket` —
+  the piped-stdin Python/`Stdio::piped()` spawn is the reliable shape.
+- **Skill install target paths** (conventions-checked 2026-08-24, TCK-0012):
+  zcode → `~/.agents/skills/ticket/SKILL.md` + `AGENTS.md` at the project
+  root; claude → `<project>/.claude/skills/ticket/SKILL.md` + `CLAUDE.md`;
+  cursor → `<project>/.cursor/skills/ticket/SKILL.md` + `AGENTS.md`. The
+  table lives in `Agent::skill_path`/`Instructions::files` (one-place fix on
+  a convention shift). GATE-1 hardening: `skill install` refuses a project
+  root that equals `$HOME` (canonicalized both sides) unless
+  `--instructions none` — mirrors `init`'s SPEC §8 guard.
+- **M1 mirror-drift trap (E2E finding, resolved as designed in M2):** a
+  mirror file deleted while its hash is recorded in `mirror_state` audits as
+  **drifted**, not missing — `sync --repair` will not recreate it (never
+  destroy / never resurrect), and there is no force-regenerate in M1, so
+  every later mutation exits 2 with the drift warning. The only M1
+  resolutions: restore the exact canonical bytes (possible when they were
+  committed after the last regeneration — `git checkout -- <file>`; the
+  clean check is content-based against the recorded hash), or wait for
+  TCK-0018's `--keep-db`. Briefs for TCK-0017/0018 should treat
+  "deleted-with-recorded-hash" as a first-class conflict case.
+  *(GATE-2: verified resolved — it is a conflict; `--keep-db` regenerates,
+  `--keep-file` refuses with a pointer.)*
+
+(from M2 + GATE-2, verified on this machine)
+
+- **Both-sides conflicts cannot be produced by sequential CLI use** — every
+  mutating command imports drifted files FIRST, then writes (TCK-0017), so a
+  clean hand edit always converges. A real both-sides conflict needs a DB
+  write outside the import pass: a crash window (DB committed, file write
+  lost — the TCK-0018 poison-hook shape) or a foreign tool touching the DB
+  (tests use a direct `sqlite3 UPDATE` — see `conflicted()` in
+  `tests/resolve_cli.rs`). E2E probes must do the same.
+- **FTS index correctness rides the store helpers** — raw SQL writes bypass
+  the index (the TCK-0016 fixture lesson; `sync --reindex` repairs). Any new
+  mutation path (M3 serve/API included) must land through `src/store/`
+  helpers or reindex in the same transaction, or rows are silently
+  unsearchable.
+- `--keep-db` archives to `.ticket/lost+found/<id>-<stem>-<utc>.md`; the
+  filename contains `:` (unix-legal, Windows-hostile — on record, TCK-0018).
+  Never pruned by anything.
+
+- **node/npm are NOT on the default PATH** — nvm is installed with
+  v22.22.2 / v24.13.1 / v24.19.0 (default alias → v24.19.0). Every
+  sub-agent brief that builds or probes the SPA (TCK-0022+ / any
+  `npm`/`node` work) must start shells with:
+  `source ~/.nvm/nvm.sh && nvm use default --silent`
+  (verify with `node --version`). npm installs stay inside the spike/ or
+  spa/ project dirs — never global.
+
+- **SPA query-cache keys are project-scoped** (GATE-3): every
+  project-scoped `useQuery` key goes through `projectKey(code, path)`
+  (`"CODE|path"`) in `spa/src/state/queries.svelte.ts` — a warm
+  project switch must never render another project's cached rows.
+  `invalidate()` takes the unscoped path and strips the scope itself.
+  New project-scoped queries that bypass this will pass cold-load tests
+  and bleed cross-project on warm switch — the GATE-3 blind-spot class.
+- **Connected-SPA staleness blind spot** (GATE-3 finding → fixed in
+  TCK-0031): external CLI writes to themes/links used to emit no SSE
+  event, and the fallback poll only runs while a view is paused — a
+  *connected* view (theme manager) stayed stale until reload. TCK-0031
+  closed it SERVER-side: the watcher's reconcile fingerprints the theme
+  registry (count + FNV mass) and the link tables (per-ticket count +
+  max rowid), synthesizing id-less `theme`/`link` events that ride the
+  existing client invalidation map — no SPA change. LESSON: when a
+  display-freshness gap is caused by a missing server announcement,
+  prefer extending the announce side over adding client polls; the
+  invalidation map already knew what to do with the event. Residual
+  (documented in `server/events.rs`): aggregates cannot name the row;
+  same-tick net-zero changes wait for the paused-only fallback poll.
+
+- **Env exports come BEFORE the first binary invocation in ANY script**
+  (TCK-0029 lesson, twice-bitten: implementer INCIDENT + verifier F8): a
+  probe/test script that runs `ticket` (even a "read-only" status) without
+  first exporting `HOME`/`TICKET_REGISTRY`/`TICKET_EMBED_MODELS_DIR` can
+  resolve the repo's live dogfood project via cwd walk-up or touch the real
+  `~/.cache/ticket`. Hermetic wrapper first line: set exports, then run.
+
+- **Dogfood-state test assumptions break at pipeline completion**
+  (GATE-4 F5 lesson): e2e specs that assume ">=1 open ticket" go red the
+  day the backlog empties. Specs against the live dogfood must be
+  state-agnostic (fall back to done tickets; expand the Closed group) —
+  the smoke spec's header comment documents the contract. Same class as
+  the perf leg's shared-fixture serial requirement: document the
+  precondition where the test lives.

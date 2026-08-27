@@ -7,7 +7,9 @@ This paragraph is the only thing written by a human; this project secondary purp
 A deliberately simple task tracker for personal, single-user projects, optimized
 as the primary tracking interface for LLM coding agents: one binary, one embedded
 SQLite database per project, and a git-friendly markdown mirror.
-Full specification: [docs/SPEC.md](docs/SPEC.md). Status: **v1 shipped**
+Full specification: [docs/SPEC.md](docs/SPEC.md). Architecture map (modules,
+flows, contracts, tests): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Status: **v1 shipped**
 (all four milestones — core CLI + storage + mirror sync engine, comments,
 questions, full-text search, the web UI served from the single binary, and the
 optional local-embedding `similar` search behind `--features embeddings`).
