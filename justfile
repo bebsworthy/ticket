@@ -31,3 +31,24 @@ check-goldens:
 # (CONVENTIONS: not on the default PATH); installs stay inside spa/.
 check-spa:
 	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npm ci && npm run check && npm test && npm run build && npm run check:bundle
+
+# The SPA alone, gates-free (TCK-0037): npm ci is lockfile-pinned, and
+# vite writes STRAIGHT into crates/ticket/spa/dist (the rust-embed
+# folder) — so anything that compiles the binary afterwards ships this
+# exact UI in release builds (release EMBEDS dist; debug reads the disk).
+spa:
+	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npm ci && npm run build
+
+# Build everything the binary ships: fresh SPA first, then both Rust
+# profiles stay honest against it.
+build: spa
+	cargo build --all-targets
+
+# Install/UPDATE ~/.cargo/bin/ticket from this tree. Order matters:
+# `build` already refreshed dist, and the release profile embeds it — an
+# install without a prior spa build would ship STALE UI bytes. --force
+# guarantees the in-place replacement even at an unchanged version; if
+# cargo ever feels skippish, delete the old one first: `cargo uninstall ticket`.
+install: build
+	cargo install --path crates/ticket --locked --force
+	ticket --version
