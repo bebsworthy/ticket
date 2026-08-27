@@ -40,6 +40,7 @@ fn create_ticket(store: &Store, title: &str, theme: Option<&str>) -> ticket::mod
                 status: TicketStatus::Todo,
                 theme: theme.map(str::to_string),
                 release: None,
+                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap()

@@ -24,6 +24,7 @@ fn new_ticket(title: &str) -> NewTicket {
         status: TicketStatus::Todo,
         theme: None,
         release: None,
+        priority: ticket::model::Priority::None_,
     }
 }
 
@@ -150,6 +151,7 @@ fn create_with_initial_closed_status_sets_closed_at() {
         status: TicketStatus::Done,
         theme: None,
         release: None,
+        priority: ticket::model::Priority::None_,
     };
     let ticket = store.create_ticket("TCK", input).unwrap();
     assert_eq!(
@@ -206,6 +208,7 @@ fn update_applies_each_field_and_reports_before_after() {
         status: Some(TicketStatus::Doing),
         theme: Some(Some("cli".to_string())),
         release: Some(Some(3)),
+        priority: Some(ticket::model::Priority::High),
     };
     let (old, new) = store.update_ticket(&id, &patch).unwrap();
     assert_eq!(old.title, "Original");
@@ -449,6 +452,7 @@ fn list_filters_cover_status_theme_release_open_closed_and_deleted() {
                     status,
                     theme: theme.map(str::to_string),
                     release,
+                    priority: ticket::model::Priority::None_,
                 },
             )
             .unwrap()

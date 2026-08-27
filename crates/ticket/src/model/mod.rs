@@ -63,6 +63,61 @@ impl TicketStatus {
     }
 }
 
+/// The five ticket priorities (TCK-0041): one coarse importance axis,
+/// orthogonal to `status` (progress). `None_` is the default — most tickets
+/// are unprioritized, and renders/mirrors treat it as absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Urgent,
+    High,
+    Medium,
+    Low,
+    None_,
+}
+
+impl Priority {
+    /// Every priority in urgency order (the sort order: urgent first).
+    pub const ALL: [Priority; 5] = [
+        Priority::Urgent,
+        Priority::High,
+        Priority::Medium,
+        Priority::Low,
+        Priority::None_,
+    ];
+
+    /// The `|`-joined name list used in error messages and help text.
+    pub const NAMES: &str = "urgent|high|medium|low|none";
+
+    /// The canonical wire/storage spelling (`none` for the default — the
+    /// column is NOT NULL, so absence is spelled, not NULL).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Urgent => "urgent",
+            Priority::High => "high",
+            Priority::Medium => "medium",
+            Priority::Low => "low",
+            Priority::None_ => "none",
+        }
+    }
+
+    /// Parse one priority name (case-sensitive; the schema CHECK is too).
+    pub fn parse(s: &str) -> Option<Priority> {
+        Priority::ALL.into_iter().find(|pr| pr.as_str() == s)
+    }
+
+    /// Sort rank: urgent sorts first, `none` last (SQL and SPA share the
+    /// order; ties fall back to `num`).
+    pub fn rank(self) -> u8 {
+        match self {
+            Priority::Urgent => 0,
+            Priority::High => 1,
+            Priority::Medium => 2,
+            Priority::Low => 3,
+            Priority::None_ => 4,
+        }
+    }
+}
+
 /// A ticket row (SPEC §4.1 / schema v1 `tickets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -77,6 +132,9 @@ pub struct Ticket {
     pub theme: Option<String>,
     /// Target application release, or `None`.
     pub release: Option<i64>,
+    /// Importance axis (TCK-0041), stored as the canonical word; `none`
+    /// means unprioritized (the column is NOT NULL — see [`Priority`]).
+    pub priority: String,
     /// Canonical UTC timestamp ([`crate::clock`]).
     pub created_at: String,
     pub modified_at: String,

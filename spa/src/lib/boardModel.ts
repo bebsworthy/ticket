@@ -19,11 +19,13 @@
 // card's NEWEST dispatched move (applyMoveResponse) — a superseded
 // response is dropped instead of flickering the card back.
 //
-// Drop position inside a column is irrelevant: every list is sorted by
-// `num` (server order, re-sorted after local merges).
+// Drop position inside a column is irrelevant: every list is sorted by the
+// board's sort mode — `num` (server order) or urgency (TCK-0041:
+// priority rank, then `num`) — re-sorted after local merges.
 
 import type { Ticket } from "../api/types.ts";
 import { STATUS_ORDER, isKnownStatus } from "./statusColor.ts";
+import { priorityRank } from "./priority.ts";
 import { clientTextMatch } from "./boardFilters.ts";
 
 export interface Column {
@@ -44,6 +46,11 @@ export interface BoardModel {
 
 export type StatusOverrides = Record<string, string>;
 
+/** Column ordering (TCK-0041): creation order, or urgency (priority rank
+ * ascending — urgent first, none last — ties by `num`). Mirrors the SQL
+ * CASE behind `ticket list --sort priority`. */
+export type SortMode = "created" | "priority";
+
 /** What a card hands the board when its press crosses the drag threshold. */
 export interface DragGrab {
   /** Press origin (client coords) — the threshold anchor. */
@@ -56,7 +63,10 @@ export interface DragGrab {
   width: number;
 }
 
-function sortTickets(rows: Ticket[]): Ticket[] {
+function sortTickets(rows: Ticket[], mode: SortMode): Ticket[] {
+  if (mode === "priority") {
+    return [...rows].sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.num - b.num);
+  }
   return [...rows].sort((a, b) => a.num - b.num);
 }
 
@@ -74,6 +84,7 @@ export function buildBoard(
   closedRows: Ticket[],
   overrides: StatusOverrides,
   q: string,
+  sort: SortMode = "created",
 ): BoardModel {
   const buckets = new Map<string, Ticket[]>();
   const bucket = (status: string): Ticket[] => {
@@ -92,10 +103,10 @@ export function buildBoard(
   for (const ticket of openRows) place(ticket);
   for (const ticket of closedRows) place(ticket);
   return {
-    open: OPEN_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? []) })),
-    closed: CLOSED_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? []) })),
+    open: OPEN_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? [], sort) })),
+    closed: CLOSED_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? [], sort) })),
     other: (buckets.get("other") ?? []).length > 0
-      ? { status: "other", tickets: sortTickets(buckets.get("other") as Ticket[]) }
+      ? { status: "other", tickets: sortTickets(buckets.get("other") as Ticket[], sort) }
       : null,
     closedCount: CLOSED_STATUSES.reduce(
       (sum, status) => sum + (buckets.get(status)?.length ?? 0),
@@ -114,6 +125,7 @@ export function mergeServerTicket(
   openRows: Ticket[],
   closedRows: Ticket[],
   ticket: Ticket,
+  sort: SortMode = "created",
 ): { open: Ticket[]; closed: Ticket[] } {
   const without = (rows: Ticket[], id: string): Ticket[] => rows.filter((row) => row.id !== id);
   const open = without(openRows, ticket.id);
@@ -122,8 +134,8 @@ export function mergeServerTicket(
   // client just routes the row to its group (SPEC §4.1 — server-side).
   const goesClosed = isKnownStatus(ticket.status) && CLOSED_STATUSES.includes(ticket.status);
   return goesClosed
-    ? { open, closed: sortTickets([...closed, ticket]) }
-    : { open: sortTickets([...open, ticket]), closed };
+    ? { open, closed: sortTickets([...closed, ticket], sort) }
+    : { open: sortTickets([...open, ticket], sort), closed };
 }
 
 // --- out-of-order PATCH guard --------------------------------------------------------
@@ -156,9 +168,10 @@ export function applyMoveResponse(
   seqs: MoveSeqs,
   seq: number,
   ticket: Ticket,
+  sort: SortMode = "created",
 ): { open: Ticket[]; closed: Ticket[]; overrides: StatusOverrides } | null {
   if (!isCurrentMove(seqs, ticket.id, seq)) return null;
-  const merged = mergeServerTicket(openRows, closedRows, ticket);
+  const merged = mergeServerTicket(openRows, closedRows, ticket, sort);
   const nextOverrides = { ...overrides };
   delete nextOverrides[ticket.id];
   return { open: merged.open, closed: merged.closed, overrides: nextOverrides };

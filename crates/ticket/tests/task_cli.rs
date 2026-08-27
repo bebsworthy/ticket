@@ -154,7 +154,7 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
     let row = conn
         .query_row(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-             desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
+             desc_hash, spec_hash, revision, description, spec, deleted_at, priority FROM tickets \
              WHERE id = 'TCK-0001'",
             (),
             |r| {
@@ -165,6 +165,7 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
                     status: r.get(3)?,
                     theme: r.get(4)?,
                     release: r.get(5)?,
+                    priority: r.get(15)?,
                     created_at: r.get(6)?,
                     modified_at: r.get(7)?,
                     closed_at: r.get(8)?,

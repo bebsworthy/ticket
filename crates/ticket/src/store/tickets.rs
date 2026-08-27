@@ -36,7 +36,7 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::comments::ReanchorReport;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, recompute_hashes};
-use crate::model::{Ticket, TicketStatus};
+use crate::model::{Priority, Ticket, TicketStatus};
 
 use super::{map_ticket, Store};
 
@@ -61,6 +61,8 @@ pub struct NewTicket {
     pub theme: Option<String>,
     /// Target application release.
     pub release: Option<i64>,
+    /// Importance axis (TCK-0041).
+    pub priority: Priority,
 }
 
 /// Input for [`Store::adopt_ticket`] (TCK-0017 mirror adoption): a ticket
@@ -78,6 +80,9 @@ pub struct AdoptTicket {
     pub status: TicketStatus,
     pub theme: Option<String>,
     pub release: Option<i64>,
+    /// Importance axis (TCK-0041); the frontmatter word, `none` when the
+    /// file predates the field.
+    pub priority: Priority,
     pub created_at: String,
     pub modified_at: String,
     pub closed_at: Option<String>,
@@ -94,6 +99,8 @@ pub struct TicketPatch {
     pub status: Option<TicketStatus>,
     pub theme: Option<Option<String>>,
     pub release: Option<Option<i64>>,
+    /// `Some(level)` sets the priority (TCK-0041); `none` clears it.
+    pub priority: Option<Priority>,
 }
 
 impl TicketPatch {
@@ -150,14 +157,29 @@ pub struct TicketFilter {
     pub themes: Vec<String>,
     /// Exact release match.
     pub release: Option<i64>,
+    /// Exact priority match (the canonical word; TCK-0041).
+    pub priority: Option<String>,
     /// Only Open statuses (idea|backlog|todo|doing).
     pub open_only: bool,
     /// Only Closed statuses (done|canceled).
     pub closed_only: bool,
     /// Deleted-ticket visibility (default: exclude).
     pub deleted: DeletedFilter,
+    /// Result ordering (default: `num`).
+    pub sort: TicketSort,
     /// Maximum rows (applied in SQL).
     pub limit: Option<usize>,
+}
+
+/// `ticket list` orderings (TCK-0041): the default creation order, or
+/// urgency (`urgent` first, `none` last, ties by `num`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TicketSort {
+    /// `ORDER BY num` — the historical default.
+    #[default]
+    Num,
+    /// `ORDER BY priority-rank, num` — urgency first.
+    Priority,
 }
 
 /// What a purge removed — printed so agents can verify the cascade.
@@ -526,11 +548,11 @@ impl Store {
         })
     }
 
-    /// List tickets matching `filter`, ordered by `num` ascending. The
+    /// List tickets matching `filter`, ordered by `filter.sort`. The
     /// default deleted-visibility excludes tombstones — the surface
     /// TCK-0009's `list [--all]` consumes.
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
-        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, created_at, \
+        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, priority, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
@@ -539,7 +561,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(" ORDER BY num");
+        sql.push_str(order_by(filter.sort));
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));
@@ -561,7 +583,7 @@ impl Store {
         &self,
         filter: &TicketFilter,
     ) -> Result<Vec<ListedTicket>, TicketError> {
-        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, created_at, \
+        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, priority, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
@@ -576,7 +598,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(" ORDER BY num");
+        sql.push_str(order_by(filter.sort));
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));
@@ -663,6 +685,7 @@ fn create_ticket_tx(
         status: input.status.as_str().to_string(),
         theme: input.theme,
         release: input.release,
+        priority: input.priority.as_str().to_string(),
         created_at: now.to_string(),
         modified_at: now.to_string(),
         closed_at: closed_at.clone(),
@@ -675,9 +698,9 @@ fn create_ticket_tx(
     };
     recompute_hashes(&mut draft);
     conn.execute(
-        "INSERT INTO tickets (id, num, title, status, theme, release, created_at, modified_at, \
-         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)",
+        "INSERT INTO tickets (id, num, title, status, theme, release, priority, created_at, \
+         modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
         params![
             draft.id,
             draft.num,
@@ -685,6 +708,7 @@ fn create_ticket_tx(
             draft.status,
             draft.theme,
             draft.release,
+            draft.priority,
             now,
             closed_at,
             draft.desc_hash,
@@ -743,6 +767,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         status: input.status.as_str().to_string(),
         theme: input.theme,
         release: input.release,
+        priority: input.priority.as_str().to_string(),
         created_at: input.created_at,
         modified_at: input.modified_at,
         closed_at: input.closed_at,
@@ -755,9 +780,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     };
     recompute_hashes(&mut draft);
     conn.execute(
-        "INSERT INTO tickets (id, num, title, status, theme, release, created_at, modified_at, \
-         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
+        "INSERT INTO tickets (id, num, title, status, theme, release, priority, created_at, \
+         modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL)",
         params![
             draft.id,
             draft.num,
@@ -765,6 +790,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.status,
             draft.theme,
             draft.release,
+            draft.priority,
             draft.created_at,
             draft.modified_at,
             draft.closed_at,
@@ -807,14 +833,24 @@ fn update_ticket_tx(
         None => old.theme.clone(),
     };
     let release = patch.release.unwrap_or(old.release);
+    let old_priority = Priority::parse(&old.priority);
+    let new_priority = patch.priority.or(old_priority);
+    // Same raw-fallback rule as status: a stored priority always parses
+    // (schema CHECK); re-writing an unparseable hand-edited value back
+    // unchanged is the least surprising behavior.
+    let priority = new_priority
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| old.priority.clone());
 
     // Only write (and bump modified_at) when something actually differs;
     // a repeated value inside a patch is a no-op for that column.
     let status_changed = patch.status.is_some() && patch.status != old_status;
+    let priority_changed = patch.priority.is_some() && patch.priority != old_priority;
     let changed = title != old.title
         || status_changed
         || (patch.theme.is_some() && theme != old.theme)
-        || (patch.release.is_some() && release != old.release);
+        || (patch.release.is_some() && release != old.release)
+        || priority_changed;
     if !changed {
         return Ok((old.clone(), old));
     }
@@ -847,17 +883,20 @@ fn update_ticket_tx(
     next.status = status;
     next.theme = theme;
     next.release = release;
+    next.priority = priority;
     next.modified_at = modified_at;
     next.closed_at = closed_at;
     recompute_hashes(&mut next);
     conn.execute(
-        "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, modified_at = ?5, \
-         closed_at = ?6, desc_hash = ?7, spec_hash = ?8, revision = ?9 WHERE id = ?10",
+        "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, priority = ?5, \
+         modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10 \
+         WHERE id = ?11",
         params![
             next.title,
             next.status,
             next.theme,
             next.release,
+            next.priority,
             next.modified_at,
             next.closed_at,
             next.desc_hash,
@@ -878,8 +917,9 @@ fn update_ticket_tx(
 /// (Shared with the links module — TCK-0007.)
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
-        "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-         desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
+        "SELECT id, num, title, status, theme, release, priority, created_at, modified_at, \
+         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
+         WHERE id = ?1",
         params![id],
         map_ticket,
     )
@@ -995,6 +1035,20 @@ pub fn invalid_status(status: &str) -> TicketError {
     .with_details(serde_json::json!({ "status": status, "valid": TicketStatus::NAMES }))
 }
 
+/// The shared invalid-priority error (schema CHECK wording) — also used by
+/// the CLI layer's `--priority`/`priority` parsing so the message has one
+/// source (TCK-0041).
+pub fn invalid_priority(priority: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "invalid priority {priority:?}: must be one of {}",
+            Priority::NAMES
+        ),
+    )
+    .with_details(serde_json::json!({ "priority": priority, "valid": Priority::NAMES }))
+}
+
 // --- filter SQL helpers ------------------------------------------------------
 
 /// The shared WHERE-clause builder for [`Store::list_tickets`],
@@ -1013,6 +1067,10 @@ fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
     if let Some(release) = filter.release {
         values.push(SqlValue::from(release));
         clauses.push(format!("release = ?{}", values.len()));
+    }
+    if let Some(priority) = &filter.priority {
+        values.push(SqlValue::Text(priority.clone()));
+        clauses.push(format!("priority = ?{}", values.len()));
     }
     if filter.open_only {
         clauses.push("status IN ('idea','backlog','todo','doing')".to_string());
@@ -1040,4 +1098,19 @@ fn in_clause(column: &str, items: &[String], values: &mut Vec<SqlValue>) -> Stri
         .collect::<Vec<_>>()
         .join(", ");
     format!("{column} IN ({placeholders})")
+}
+
+/// The ORDER BY tail for one sort mode (TCK-0041): a SQL CASE ranks the
+/// priority words so `urgent` sorts first and `none` last, ties by `num`.
+/// The CASE must spell the same order [`crate::model::Priority::rank`]
+/// defines — the SPA's client-side sort mirrors both.
+fn order_by(sort: TicketSort) -> &'static str {
+    match sort {
+        TicketSort::Num => " ORDER BY num",
+        TicketSort::Priority => {
+            " ORDER BY CASE priority \
+             WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 \
+             ELSE 4 END, num"
+        }
+    }
 }

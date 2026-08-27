@@ -128,6 +128,13 @@ pub enum Commands {
         /// Filter by target application release
         #[arg(long, value_name = "N")]
         release: Option<u32>,
+        /// Filter by priority (urgent|high|medium|low|none)
+        #[arg(long, value_name = "LEVEL")]
+        priority: Option<String>,
+        /// Result ordering: creation order (default) or urgency
+        /// (urgent first, none last, ties by creation)
+        #[arg(long, value_name = "created|priority")]
+        sort: Option<String>,
         /// Only open tickets (idea, backlog, todo, doing) — the default scope
         #[arg(long, conflicts_with = "closed")]
         open: bool,
@@ -380,6 +387,9 @@ pub enum TaskCommand {
         /// Target application release
         #[arg(long, value_name = "N")]
         release: Option<u32>,
+        /// Initial priority (urgent|high|medium|low|none; default none)
+        #[arg(long, value_name = "LEVEL")]
+        priority: Option<String>,
     },
 
     /// `ticket task <ID> …` — operate on an existing ticket
@@ -408,8 +418,9 @@ pub enum TaskCommand {
 /// Operate on an existing ticket by ID (`ticket task <ID> …`)
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
-/// update · edit · move <status> · delete [--purge] · restore · desc [get|set] ·
-/// spec [get|set|append] · comment add|list|close|reopen|edit|remove ·
+/// update · edit · move <status> · priority <level> · delete [--purge] ·
+/// restore · desc [get|set] · spec [get|set|append] ·
+/// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|resolve · link add|remove · links
 #[derive(Debug, Parser)]
 #[command(
@@ -457,6 +468,11 @@ pub enum TaskIdCommand {
     Move {
         /// New status (idea|backlog|todo|doing|done|canceled)
         status: String,
+    },
+    /// Set the priority (convenience for `update {"priority": …}`)
+    Priority {
+        /// New priority (urgent|high|medium|low|none)
+        priority: String,
     },
     /// Soft-delete the ticket (hidden from list; `restore` recovers it)
     Delete {

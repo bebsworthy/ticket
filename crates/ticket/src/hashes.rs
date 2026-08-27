@@ -33,7 +33,19 @@
 //! - `revision` = sha256(desc_hash ‖ `0x1f` ‖ spec_hash ‖ `0x1f` ‖ meta),
 //!   lowercase hex, first [`HASH_LEN`] chars, where
 //!   `meta` = title ‖ `0x1f` ‖ status ‖ `0x1f` ‖ theme-or-`-` ‖ `0x1f` ‖
-//!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖ id.
+//!   release-or-`-` ‖ `0x1f` ‖ priority ‖ `0x1f` ‖ closed_at-or-`-` ‖
+//!   `0x1f` ‖ id.
+//!
+//! TCK-0041 widened `meta` by inserting the `priority` slot between
+//! `release` and `closed_at` (SPEC changelog 0.4): priority is an
+//! importable mirror frontmatter field, and every importable field must be
+//! revision-covered — the sync engine's both-sides-changed detection
+//! (`mirror_state.ticket_revision` equality) would otherwise miss a
+//! DB-side priority change and silently clobber it through an auto-import.
+//! The widening changes every stored `revision` value once, on each
+//! ticket's next write (the established self-heal pattern — TCK-0005); the
+//! doc hashes anchors pin are untouched, so no comment ever drifts from
+//! it.
 //!
 //! `0x1f` (ASCII unit separator) delimits fields, so no concatenation of
 //! adjacent values can collide with a single longer value.
@@ -90,10 +102,11 @@ pub fn doc_hash(content: &str) -> String {
 
 /// The composite ticket revision (SPEC §4.1) over the document hashes plus
 /// the identity/state metadata. The exact byte stream is a frozen contract —
-/// see the module docs.
+/// see the module docs (TCK-0041 inserted the `priority` slot between
+/// `release` and `closed_at`).
 pub fn revision(ticket: &Ticket) -> String {
     let meta = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         ticket.title,
         ticket.status,
         ticket.theme.as_deref().unwrap_or("-"),
@@ -101,6 +114,7 @@ pub fn revision(ticket: &Ticket) -> String {
             .release
             .map(|release| release.to_string())
             .unwrap_or_else(|| "-".to_string()),
+        ticket.priority,
         ticket.closed_at.as_deref().unwrap_or("-"),
         ticket.id,
     );

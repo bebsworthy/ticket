@@ -66,7 +66,7 @@ impl Sandbox {
     fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, title, TicketStatus::Todo, None, None).unwrap();
+        new_with(&mut resolved, title, TicketStatus::Todo, None, None, ticket::model::Priority::None_).unwrap();
         (sb, resolved)
     }
 }
@@ -426,6 +426,7 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
             status: "todo".to_string(),
             theme: None,
             release: None,
+            priority: "none".to_string(),
             created_at: "2026-08-24T10:00:00Z".to_string(),
             modified_at: "2026-08-24T12:30:00Z".to_string(),
             closed_at: None,
@@ -470,6 +471,7 @@ fn content_summary_with_comments_extends_the_frozen_line() {
             status: "todo".to_string(),
             theme: None,
             release: None,
+            priority: "none".to_string(),
             created_at: "2026-08-24T10:00:00Z".to_string(),
             modified_at: "2026-08-24T12:30:00Z".to_string(),
             closed_at: None,

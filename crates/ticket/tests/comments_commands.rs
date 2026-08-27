@@ -67,7 +67,7 @@ impl Sandbox {
     fn with_desc(desc: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, "Anchors", TicketStatus::Todo, None, None).unwrap();
+        new_with(&mut resolved, "Anchors", TicketStatus::Todo, None, None, ticket::model::Priority::None_).unwrap();
         content_with(
             &mut resolved,
             "TCK-0001",

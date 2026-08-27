@@ -178,7 +178,7 @@ export class EditorPane {
 
 // --- the sidebar's currency-guarded PATCHes -------------------------------------------
 
-export type MetaField = "status" | "theme" | "release";
+export type MetaField = "status" | "theme" | "release" | "priority";
 export type MetaValue = string | number | null;
 export type MetaOverrides = Partial<Record<MetaField, MetaValue>>;
 
@@ -205,6 +205,7 @@ export function layerMeta(ticket: Ticket, overrides: MetaOverrides): Ticket {
   if (overrides.status !== undefined) next.status = overrides.status as string;
   if (overrides.theme !== undefined) next.theme = overrides.theme as string | null;
   if (overrides.release !== undefined) next.release = overrides.release as number | null;
+  if (overrides.priority !== undefined) next.priority = overrides.priority as string;
   return next;
 }
 

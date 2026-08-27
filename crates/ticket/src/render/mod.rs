@@ -11,7 +11,10 @@
 //! - `show` header: `# <ID> · <Title>      [STATUS]` (six spaces before the
 //!   bracket; status uppercased). Absent theme/release render `-` (they are
 //!   fixed segments of the meta line, unlike relations, which are omitted
-//!   entirely when empty).
+//!   entirely when empty). Priority rides the meta line additively — a
+//!   `· priority: <word>` segment only when set (TCK-0041), so
+//!   unprioritized tickets render byte-identically to the pre-priority
+//!   contract.
 //! - Dates in markdown headers are `YYYY-MM-DD` (`modified` adds `HH:MM`);
 //!   full ISO timestamps appear in `--json` only. Mutation feedback lines
 //!   (`changed:`, tombstone, content summary) keep full precision — they
@@ -61,6 +64,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// surface (search-basic.md, search-empty.md pin it), no existing render
 /// changes — and MD_FMT_VERSION stays `1` for the same reason, with this
 /// paragraph as the paired marker.
+/// TCK-0041's priority is **additive in shape, not in bytes**: the show
+/// meta line gains a segment only when priority is set (unprioritized
+/// tickets render byte-identically), but the revision hash widened its
+/// meta stream (see `hashes.rs`), so the 16-hex `revision:` values inside
+/// existing goldens changed and the goldens were re-pinned — a value
+/// change behind an unchanged parse shape, so MD_FMT_VERSION stays `1`,
+/// with this paragraph as the paired marker.
 pub const MD_FMT_VERSION: u32 = 1;
 
 /// How many characters of a target's title render inline (show relations,
@@ -117,6 +127,13 @@ pub fn ticket_show(
         header_date(&ticket.created_at),
         header_datetime(&ticket.modified_at),
     );
+    // TCK-0041: priority rides the meta line ADDITIVELY — only when set
+    // (`none` is the overwhelming default and stays invisible), the same
+    // conditional-additive pattern the comments sections use — so every
+    // unprioritized ticket's output is byte-identical to before.
+    if ticket.priority != "none" {
+        meta.push_str(&format!(" · priority: {}", ticket.priority));
+    }
     // Relations: `blocks` + `blocked-by` share one `·`-joined line,
     // `related` sits on its own; each part (and the whole block) is omitted
     // entirely when empty — no `related: -` placeholders.
@@ -525,8 +542,10 @@ pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
 
 /// The bare `field: old -> new` entry per mutated field (TCK-0004 spec:
 /// agents verify without re-reading). Field order is fixed: title, status,
-/// theme, release, closed, deleted, description (metadata first, content
-/// last). `None` renders as `(none)`; description renders as char counts.
+/// theme, release, priority, closed, deleted, description (metadata first,
+/// content last). `None` renders as `(none)`; description renders as char
+/// counts. Priority renders its words — `none -> high` reads as "set",
+/// `high -> none` as "cleared" (TCK-0041).
 pub fn changed_entries(old: &Ticket, new: &Ticket) -> Vec<String> {
     fn optional(value: &Option<String>) -> &str {
         value.as_deref().unwrap_or("(none)")
@@ -555,6 +574,9 @@ pub fn changed_entries(old: &Ticket, new: &Ticket) -> Vec<String> {
             release(old.release),
             release(new.release)
         ));
+    }
+    if old.priority != new.priority {
+        entries.push(format!("priority: {} -> {}", old.priority, new.priority));
     }
     if old.closed_at != new.closed_at {
         entries.push(format!(

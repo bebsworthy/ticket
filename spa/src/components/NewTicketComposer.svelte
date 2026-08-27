@@ -9,6 +9,7 @@
   import { taskCreate } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
+  import { PRIORITY_ORDER } from "../lib/priority.ts";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
   import type { ThemeRow } from "../api/types.ts";
 
@@ -39,6 +40,7 @@
   let status = $state("todo");
   let theme = $state("");
   let release = $state("");
+  let priority = $state("none");
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -63,6 +65,7 @@
       const created = await taskCreate({
         title: name,
         status,
+        priority,
         ...(theme ? { theme } : {}),
         ...(parseRelease() !== undefined ? { release: parseRelease() } : {}),
       });
@@ -127,6 +130,14 @@
         placeholder="none"
         bind:value={release}
       />
+    </label>
+    <label>
+      priority
+      <select data-testid="composer-priority" bind:value={priority}>
+        {#each PRIORITY_ORDER as level (level)}
+          <option value={level}>{level}</option>
+        {/each}
+      </select>
     </label>
   </div>
   {#if error}

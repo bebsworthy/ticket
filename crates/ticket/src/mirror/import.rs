@@ -10,11 +10,12 @@
 //! frontmatter strictly (must start with `---\n`, must close with `\n---\n`;
 //! EOF before the close is a parse error), parses the frontmatter with
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
-//! rendered set (`id, title, status, theme, release, created, modified,
-//! closed, revision, blocks, related, deleted`); an unknown key is an error
-//! naming the line, because silently dropping a human edit is the one
-//! failure this engine must never make — and requires the frontmatter `id`
-//! to match the directory's id (catches moved files). The body's
+//! rendered set (`id, title, status, theme, release, priority, created,
+//! modified, closed, revision, blocks, related, deleted`); an unknown key
+//! is an error naming the line, because silently dropping a human edit is
+//! the one failure this engine must never make — and requires the
+//! frontmatter `id` to match the directory's id (catches moved files). The
+//! body's
 //! description is the content after the first exact `# Description` H1, or
 //! the whole body when the heading is absent (tolerant read).
 //! [`parse_spec_md`] canonicalizes and returns the entire bytes as the
@@ -70,7 +71,7 @@ use serde::Deserialize;
 
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, file_hash};
-use crate::model::{MirrorState, Ticket, TicketStatus};
+use crate::model::{MirrorState, Priority, Ticket, TicketStatus};
 use crate::project::resolution::ResolvedProject;
 use crate::render::canonical_line_count;
 use crate::store::{AdoptTicket, ContentTarget, TicketPatch};
@@ -211,6 +212,9 @@ pub struct ParsedTicketMd {
     pub status: String,
     pub theme: Option<String>,
     pub release: Option<i64>,
+    /// The priority word (TCK-0041); `none` when the line is absent (a
+    /// pre-priority file). Validated at the use sites, like `status`.
+    pub priority: String,
     pub created: Option<String>,
     pub modified: Option<String>,
     pub closed: Option<String>,
@@ -241,6 +245,7 @@ struct RawFrontmatter {
     status: String,
     theme: Option<String>,
     release: Option<i64>,
+    priority: Option<String>,
     created: Option<String>,
     modified: Option<String>,
     closed: Option<String>,
@@ -282,6 +287,9 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         status: raw.status,
         theme: raw.theme,
         release: raw.release,
+        // An absent `priority:` line is a pre-priority file — `none`, the
+        // column default (TCK-0041); never a conflict.
+        priority: raw.priority.unwrap_or_else(|| "none".to_string()),
         created: raw.created,
         modified: raw.modified,
         closed: raw.closed,
@@ -679,6 +687,16 @@ fn apply_ticket_md(
             return Ok(conflict(err.message));
         }
     };
+    let priority = match Priority::parse(&parsed.priority) {
+        Some(priority) => priority,
+        None => {
+            let err = crate::store::invalid_priority(&parsed.priority);
+            if force {
+                return Err(err);
+            }
+            return Ok(conflict(err.message));
+        }
+    };
 
     let mut fields: Vec<&str> = Vec::new();
     let mut patch = TicketPatch::default();
@@ -697,6 +715,10 @@ fn apply_ticket_md(
     if parsed.release != ticket.release {
         patch.release = Some(parsed.release);
         fields.push("release");
+    }
+    if priority.as_str() != ticket.priority {
+        patch.priority = Some(priority);
+        fields.push("priority");
     }
     if !patch.is_empty() {
         if let Err(err) = resolved.store.update_ticket(&ticket.id, &patch) {
@@ -934,6 +956,15 @@ pub(crate) fn adopt_dir(
             return Ok(conflict(err.message));
         }
     };
+    // TCK-0041: the priority word is validated like status; an absent line
+    // (a pre-priority mirror file) adopts as `none`, never a conflict.
+    let priority = match Priority::parse(&parsed.priority) {
+        Some(priority) => priority,
+        None => {
+            let err = crate::store::invalid_priority(&parsed.priority);
+            return Ok(conflict(err.message));
+        }
+    };
 
     // Timestamps: preserved verbatim from the frontmatter, so they must be
     // well-formed (the canonical second-precision UTC format — everything
@@ -996,6 +1027,7 @@ pub(crate) fn adopt_dir(
         status,
         theme: parsed.theme,
         release: parsed.release,
+        priority,
         created_at,
         modified_at,
         closed_at,

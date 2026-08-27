@@ -28,6 +28,7 @@
   import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
+  import { PRIORITY_ORDER } from "../lib/priority.ts";
   import {
     ageOf,
     groupQuestions,
@@ -896,6 +897,21 @@
                 event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
               )}
           />
+        </label>
+        <label>
+          priority
+          <select
+            data-testid="meta-priority"
+            value={ticket.priority}
+            onchange={(event) => void patchMeta("priority", event.currentTarget.value)}
+          >
+            {#if !PRIORITY_ORDER.includes(ticket.priority as (typeof PRIORITY_ORDER)[number])}
+              <option value={ticket.priority}>{ticket.priority}</option>
+            {/if}
+            {#each PRIORITY_ORDER as level (level)}
+              <option value={level}>{level}</option>
+            {/each}
+          </select>
         </label>
         <dl class="dates">
           <!-- D2 (TCK-0035): humans get RELATIVE time at a glance; the

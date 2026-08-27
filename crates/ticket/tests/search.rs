@@ -27,6 +27,7 @@ fn add_ticket(resolved: &ResolvedProject, title: &str) {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
+                priority: ticket::model::Priority::None_,
             },
         )
         .expect("create");

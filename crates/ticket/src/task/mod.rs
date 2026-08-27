@@ -33,18 +33,18 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::canonicalize_document;
 use crate::mirror;
-use crate::model::{Ticket, TicketStatus};
+use crate::model::{Priority, Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
 use crate::store::{
-    invalid_link_kind, invalid_status, ContentTarget, DeletedFilter, LinkEntries, LinkEntry,
-    LinkKind, NewTicket, TicketFilter, TicketPatch,
+    invalid_link_kind, invalid_priority, invalid_status, ContentTarget, DeletedFilter, LinkEntries,
+    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketPatch, TicketSort,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
 /// the desc/spec commands, TCK-0006).
-const PATCH_FIELDS: [&str; 4] = ["title", "status", "theme", "release"];
+const PATCH_FIELDS: [&str; 5] = ["title", "status", "theme", "release", "priority"];
 
 // --- new -----------------------------------------------------------------------
 
@@ -97,17 +97,20 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
         .collect()
 }
 
-/// `task new <title> [--status] [--theme] [--release]` (env wrapper).
+/// `task new <title> [--status] [--theme] [--release] [--priority]` (env
+/// wrapper).
 pub fn cmd_new(
     title: &str,
     status: Option<&str>,
     theme: Option<&str>,
     release: Option<u32>,
+    priority: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let status = parse_status_arg(status)?;
+    let priority = parse_priority_arg(priority)?;
     let mut resolved = resolve(ctx)?;
-    new_with(&mut resolved, title, status, theme, release)
+    new_with(&mut resolved, title, status, theme, release, priority)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
@@ -119,12 +122,14 @@ pub fn new_with(
     status: TicketStatus,
     theme: Option<&str>,
     release: Option<u32>,
+    priority: Priority,
 ) -> Result<Output, TicketError> {
     let input = NewTicket {
         title: title.to_string(),
         status,
         theme: theme.map(str::to_string),
         release: release.map(i64::from),
+        priority,
     };
     let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
     events::emit(resolved, events::Change::task("created", &ticket));
@@ -252,6 +257,36 @@ pub fn move_with(
 ) -> Result<Output, TicketError> {
     let patch = TicketPatch {
         status: Some(status),
+        ..TicketPatch::default()
+    };
+    let mut report = mirror::import_pass(resolved, id)?;
+    let (old, new) = resolved.store.update_ticket(id, &patch)?;
+    if old != new {
+        events::emit(resolved, events::Change::task("updated", &new));
+    }
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    mutation_output(resolved, &old, &new).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
+    })
+}
+
+/// `task <ID> priority <level>` (env wrapper, TCK-0041) = `update
+/// {"priority": …}` — symmetric with `move`.
+pub fn cmd_priority(id: &str, level: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let priority = Priority::parse(level).ok_or_else(|| invalid_priority(level))?;
+    let mut resolved = resolve(ctx)?;
+    priority_with(&mut resolved, id, priority)
+}
+
+/// Priority with the level already parsed (same output shape as `update`).
+pub fn priority_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    priority: Priority,
+) -> Result<Output, TicketError> {
+    let patch = TicketPatch {
+        priority: Some(priority),
         ..TicketPatch::default()
     };
     let mut report = mirror::import_pass(resolved, id)?;
@@ -954,6 +989,10 @@ pub struct ListQuery {
     pub themes: Vec<String>,
     /// `--release N` (exact match).
     pub release: Option<u32>,
+    /// `--priority LEVEL` (exact word match; TCK-0041).
+    pub priority: Option<String>,
+    /// `--sort created|priority` (default `created`; TCK-0041).
+    pub sort: TicketSort,
     /// `--open` (explicit open group — the default scope).
     pub open: bool,
     /// `--closed` (explicit closed group).
@@ -983,12 +1022,19 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
     // An explicit-but-empty status intersection (e.g. `--status todo
     // --closed`) matches nothing; the store's empty `statuses` vec means
     // "no filter", so short-circuit instead of querying.
+    // The priority word validates before any query runs (the shared
+    // error names the valid set).
+    if let Some(word) = &query.priority {
+        Priority::parse(word).ok_or_else(|| invalid_priority(word))?;
+    }
     let (rows, total) = if matches!(&status_set, Some(set) if set.is_empty()) {
         (Vec::new(), 0usize)
     } else {
         let mut filter = TicketFilter {
             themes: query.themes.clone(),
             release: query.release.map(i64::from),
+            priority: query.priority.clone(),
+            sort: query.sort,
             deleted: if query.all {
                 DeletedFilter::Include
             } else {
@@ -1130,6 +1176,28 @@ fn parse_status_arg(status: Option<&str>) -> Result<TicketStatus, TicketError> {
     }
 }
 
+/// Parse a `--priority` argument (fails fast, before resolution; TCK-0041).
+fn parse_priority_arg(priority: Option<&str>) -> Result<Priority, TicketError> {
+    match priority {
+        None => Ok(Priority::None_),
+        Some(raw) => Priority::parse(raw).ok_or_else(|| invalid_priority(raw)),
+    }
+}
+
+/// Parse `ticket list --sort` (TCK-0041): `created` (default) or `priority`.
+pub fn parse_sort_arg(raw: Option<&str>) -> Result<TicketSort, TicketError> {
+    match raw {
+        None | Some("created") => Ok(TicketSort::Num),
+        Some("priority") => Ok(TicketSort::Priority),
+        Some(other) => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "invalid sort {other:?}: must be one of created|priority"
+            ),
+        )),
+    }
+}
+
 /// The shared mutation output: full ticket render (comment sections
 /// included — mutations print the updated entity, and comments ride along)
 /// + `changed:` lines (markdown), ticket + bare changed entries (JSON).
@@ -1178,9 +1246,9 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
     if raw.trim().is_empty() {
         return Err(TicketError::new(
             ErrorKind::Invalid,
-            "empty patch on stdin — pass a JSON object over {title,status,theme,release} \
-             (null clears the optional fields); refusing to treat it as a no-op to catch \
-             piping mistakes",
+            "empty patch on stdin — pass a JSON object over \
+             {title,status,theme,release,priority} (null clears the optional fields); refusing \
+             to treat it as a no-op to catch piping mistakes",
         ));
     }
     let value: Value = serde_json::from_str(raw.trim()).map_err(|err| {
@@ -1194,7 +1262,7 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         None => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
-                "patch must be a JSON object over {title,status,theme,release}",
+                "patch must be a JSON object over {title,status,theme,release,priority}",
             ))
         }
     };
@@ -1249,6 +1317,13 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
                 return Err(type_error(other, "release", "an integer or null"));
             }
         };
+    }
+    if let Some(value) = map.get("priority") {
+        // TCK-0041: the word set, validated by the shared error so CLI,
+        // PATCH, and mirror import speak identically. Unlike theme/release
+        // there is no null form — `none` IS the clear.
+        let priority = expect_string(value, "priority")?;
+        patch.priority = Some(Priority::parse(&priority).ok_or_else(|| invalid_priority(&priority))?);
     }
     Ok(patch)
 }

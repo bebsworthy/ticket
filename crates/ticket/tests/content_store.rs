@@ -23,6 +23,7 @@ fn create(store: &Store, title: &str) -> ticket::model::Ticket {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
+                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap_or_else(|err| panic!("create {title:?}: {err}"))

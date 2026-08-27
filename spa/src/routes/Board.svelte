@@ -31,6 +31,7 @@
     type Column,
     type DragGrab,
     type MoveSeqs,
+    type SortMode,
     type StatusOverrides,
   } from "../lib/boardModel.ts";
   import TicketCard from "../components/TicketCard.svelte";
@@ -156,7 +157,7 @@
   // claims one, and a response only touches state while it is still the
   // card's newest move (a reordered stale response is dropped).
   let moveSeqs: MoveSeqs = {};
-  let model = $derived(buildBoard(openRows, closedRows, overrides, filters.q));
+  let model = $derived(buildBoard(openRows, closedRows, overrides, filters.q, sortMode));
   let boardEmpty = $derived(
     model.open.every((column) => column.tickets.length === 0) &&
       model.other === null &&
@@ -203,6 +204,7 @@
       moveSeqs,
       seq,
       ticket,
+      sortMode,
     );
     if (!applied) return; // stale: a newer move owns the card — drop it
     open.data = { ...open.data, rows: applied.open };
@@ -256,6 +258,20 @@
       toast(ticket.id); // clipboard unavailable — show the id to copy by eye
     }
   }
+
+  // --- column ordering (TCK-0041): created ↔ priority, default priority ----------------
+
+  const sortKey = `ticket.spa.board.${projectCode}.sort`;
+
+  function readSort(): SortMode {
+    try {
+      return localStorage.getItem(sortKey) === "created" ? "created" : "priority";
+    } catch {
+      return "priority";
+    }
+  }
+
+  let sortMode = $state<SortMode>(readSort());
 
   // --- closed group (collapsed by default, localStorage per project) -------------------
 
@@ -531,6 +547,27 @@
           value={filters.q}
           oninput={(event) => setFilter("q", event.currentTarget.value)}
         />
+      </label>
+      <!-- TCK-0041: column ordering — priority leads (the default), creation
+           order one select away. Persisted per project like the closed
+           group's expansion. -->
+      <label>
+        sort
+        <select
+          data-testid="sort-select"
+          value={sortMode}
+          onchange={(event) => {
+            sortMode = event.currentTarget.value === "created" ? "created" : "priority";
+            try {
+              localStorage.setItem(sortKey, sortMode);
+            } catch {
+              // storage unavailable — the choice still applies in-memory
+            }
+          }}
+        >
+          <option value="priority">priority</option>
+          <option value="created">created</option>
+        </select>
       </label>
       {#if hasActiveFilters}
         <button type="button" data-testid="filter-clear" onclick={clearFilters}>clear</button>

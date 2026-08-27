@@ -26,6 +26,7 @@ function baseTicket(overrides: Partial<Ticket> = {}): Ticket {
     status: "todo",
     theme: null,
     release: null,
+    priority: "none",
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,

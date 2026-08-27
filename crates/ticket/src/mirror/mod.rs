@@ -26,11 +26,15 @@
 //! ## Format contract
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
-//! order `id, title, status, theme, release, created, modified, closed,
-//! revision, blocks, related` (plus `deleted:` when tombstoned), flow-style
-//! lists (`blocks: [TCK-0031]`, exactly the example's style), `closed:`
-//! rendered bare when null, and the body `blank line · # Description ·
-//! blank line · canonical description bytes`. `blocked-by` is never
+//! order `id, title, status, theme, release, priority, created, modified,
+//! closed, revision, blocks, related` (plus `deleted:` when tombstoned),
+//! flow-style lists (`blocks: [TCK-0031]`, exactly the example's style),
+//! `closed:` rendered bare when null, and the body `blank line ·
+//! # Description · blank line · canonical description bytes`. TCK-0041
+//! inserted `priority` after `release` — always the word (`none` for
+//! unprioritized; the column is NOT NULL) — and pre-priority files simply
+//! lack the line (imports as `none`, never a conflict), so regeneration
+//! churns each file once on its next mutation. `blocked-by` is never
 //! written (derived on read, SPEC §4.4). `spec.md` is the stored spec
 //! bytes verbatim; `questions.md` is a generated read-only view (Q-034)
 //! that renders the real per-question sections since TCK-0015 — a
@@ -382,6 +386,10 @@ pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) 
         Some(release) => format!("release: {release}\n"),
         None => "release:\n".to_string(),
     });
+    // TCK-0041: always the word (the column is NOT NULL — `none` is
+    // spelled, not empty); pre-priority files simply lack the line and
+    // import as `none`.
+    out.push_str(&format!("priority: {}\n", yaml_scalar(&ticket.priority)));
     out.push_str(&format!("created: {}\n", yaml_scalar(&ticket.created_at)));
     out.push_str(&format!("modified: {}\n", yaml_scalar(&ticket.modified_at)));
     out.push_str(&optional_text("closed", &ticket.closed_at));

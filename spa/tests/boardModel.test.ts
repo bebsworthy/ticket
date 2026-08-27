@@ -25,6 +25,7 @@ function ticket(id: string, status: string, num = Number(id.split("-")[1]), titl
     status,
     theme: null,
     release: null,
+    priority: "none",
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,
@@ -160,5 +161,53 @@ describe("reordered PATCH responses (out-of-order guard)", () => {
         .open.find((column) => column.status === "doing")
         ?.tickets.map((row) => row.id),
     ).toEqual([]);
+  });
+});
+
+describe("column ordering (TCK-0041)", () => {
+  it("priority mode ranks urgent first, none last, ties by num", () => {
+    const rows = [
+      ticket("TCK-0001", "todo"),
+      { ...ticket("TCK-0002", "todo"), priority: "low" },
+      { ...ticket("TCK-0003", "todo"), priority: "urgent" },
+      { ...ticket("TCK-0004", "todo") },
+      { ...ticket("TCK-0005", "todo"), priority: "high" },
+    ];
+    const model = buildBoard(rows, [], {}, "", "priority");
+    const ids = model.open
+      .find((column) => column.status === "todo")
+      ?.tickets.map((entry) => entry.id);
+    expect(ids).toEqual(["TCK-0003", "TCK-0005", "TCK-0002", "TCK-0001", "TCK-0004"]);
+  });
+
+  it("created mode (the default) keeps server num order", () => {
+    const rows = [
+      { ...ticket("TCK-0001", "todo"), priority: "low" },
+      { ...ticket("TCK-0002", "todo"), priority: "urgent" },
+    ];
+    const model = buildBoard(rows, [], {}, "");
+    const ids = model.open
+      .find((column) => column.status === "todo")
+      ?.tickets.map((entry) => entry.id);
+    expect(ids).toEqual(["TCK-0001", "TCK-0002"]);
+  });
+
+  it("merged rows re-sort under the board's mode", () => {
+    const open = [ticket("TCK-0001", "todo"), { ...ticket("TCK-0002", "todo"), priority: "urgent" }];
+    const moved = { ...ticket("TCK-0009", "done"), priority: "urgent", status: "todo" };
+    const merged = mergeServerTicket(open, [], moved, "priority");
+    expect(merged.open.map((entry) => entry.id)).toEqual(["TCK-0002", "TCK-0009", "TCK-0001"]);
+  });
+
+  it("unknown priority words sort last without breaking the render", () => {
+    const rows = [
+      { ...ticket("TCK-0001", "todo"), priority: "urgent" },
+      { ...ticket("TCK-0002", "todo"), priority: "someday" },
+    ];
+    const model = buildBoard(rows, [], {}, "", "priority");
+    const ids = model.open
+      .find((column) => column.status === "todo")
+      ?.tickets.map((entry) => entry.id);
+    expect(ids).toEqual(["TCK-0001", "TCK-0002"]);
   });
 });

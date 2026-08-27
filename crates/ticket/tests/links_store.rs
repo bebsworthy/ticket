@@ -29,6 +29,7 @@ fn store_with(n: usize) -> (tempfile::TempDir, Store) {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
+                    priority: ticket::model::Priority::None_,
                 },
             )
             .unwrap();

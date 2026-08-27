@@ -71,7 +71,7 @@ impl Sandbox {
 }
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None, ticket::model::Priority::None_).expect("task new");
     out.data["id"].as_str().expect("id").to_string()
 }
 
@@ -259,12 +259,12 @@ fn strictness_unknown_key_names_the_line() {
     assert_strict_conflict(
         |dir| {
             let text = std::fs::read_to_string(dir.join("ticket.md")).expect("ticket.md");
-            // `priority` sits on line 5 of the frontmatter (after id,
+            // `urgency` sits on line 5 of the frontmatter (after id,
             // title, status, theme).
-            let edited = text.replace("status: todo\n", "status: todo\npriority: high\n");
+            let edited = text.replace("status: todo\n", "status: todo\nurgency: high\n");
             std::fs::write(dir.join("ticket.md"), edited).unwrap();
         },
-        "unknown field `priority`",
+        "unknown field `urgency`",
     );
 }
 
@@ -710,6 +710,7 @@ fn create_with_control_char_title_is_rejected() {
             status: TicketStatus::Todo,
             theme: None,
             release: None,
+            priority: ticket::model::Priority::None_,
         };
         resolved.store.create_ticket(&resolved.shortcode, input)
     }

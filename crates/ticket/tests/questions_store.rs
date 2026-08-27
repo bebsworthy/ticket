@@ -15,6 +15,7 @@ use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{NewQuestion, QuestionFilter};
+use ticket::model::Priority;
 use ticket::task::new_with;
 
 // --- sandbox ------------------------------------------------------------------
@@ -63,7 +64,7 @@ impl Sandbox {
     fn with_ticket() -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, "Questions", TicketStatus::Todo, None, None).unwrap();
+        new_with(&mut resolved, "Questions", TicketStatus::Todo, None, None, Priority::None_).unwrap();
         (sb, resolved)
     }
 }
@@ -518,8 +519,8 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
 #[test]
 fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
     let (_sb, mut resolved) = Sandbox::with_ticket();
-    new_with(&mut resolved, "Beta host", TicketStatus::Todo, None, None).unwrap();
-    new_with(&mut resolved, "Gamma host", TicketStatus::Todo, None, None).unwrap();
+    new_with(&mut resolved, "Beta host", TicketStatus::Todo, None, None, Priority::None_).unwrap();
+    new_with(&mut resolved, "Gamma host", TicketStatus::Todo, None, None, Priority::None_).unwrap();
 
     // q-000001 on TCK-0001 (answered via approve), q-000002 on TCK-0002
     // (open), q-000003 on TCK-0003 (resolved via answer+resolve).

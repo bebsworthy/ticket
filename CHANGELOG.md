@@ -5,6 +5,25 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0041 — task priority.** One importance axis on every ticket:
+  `urgent|high|medium|low|none` (schema v4, one appended column with a
+  CHECK), flowing the whole existing field path — store (create/patch/
+  list filter + `--sort priority` with urgent-first/none-last/num-ties
+  SQL), CLI (`task new --priority`, a dedicated `task <ID> priority
+  <level>` symmetric with `move`, the `update` patch field), mirror
+  frontmatter (`priority:` after `release:`, always the word; files
+  predating the field import as `none`, never a conflict), API (POST/
+  PATCH via the shared parser, `?priority=` list filter) and SPA (card
+  word-chip in four new priority tokens, detail sidebar select, board
+  sort created↔priority toggle defaulting to priority and persisted per
+  project, composer select). The revision hash's metadata stream gained
+  the priority slot — an importable field must be revision-covered — so
+  stored revisions change once on each ticket's next write (self-heal,
+  TCK-0005 pattern); render goldens re-pinned for the new values
+  (MD_FMT_VERSION stays 1: additive shape, values-only churn). 701 Rust
+  tests (11 new priority integration tests), 207 SPA units (4 new sort
+  tests), 43 e2e (2 new: board ordering/toggle/persist + detail
+  PATCH/chip), clippy clean, bundle 88.5 KB gzip / 300 KB budget.
 - **TCK-0031 — v1 hardening.** The closing pass: crash-recovery proofs
   (six kill-point rows — DB-commit/mirror-write, mirror-write/state,
   counter/insert, txn begin/commit with a real foreign-process crasher,

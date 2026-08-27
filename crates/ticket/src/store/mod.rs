@@ -49,8 +49,9 @@ pub use questions::{
 };
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
-    format_ticket_id, invalid_status, AdoptTicket, ContentTarget, ContentWrite, DeletedFilter,
-    ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketPatch,
+    format_ticket_id, invalid_priority, invalid_status, AdoptTicket, ContentTarget, ContentWrite,
+    DeletedFilter, ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks,
+    TicketPatch, TicketSort,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another
@@ -223,8 +224,8 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at \
-             FROM tickets WHERE id = ?1",
+             closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at, \
+             priority FROM tickets WHERE id = ?1",
         )?;
         let mut rows = stmt.query([id])?;
         match rows.next()? {
@@ -338,6 +339,7 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         status: row.get("status")?,
         theme: row.get("theme")?,
         release: row.get("release")?,
+        priority: row.get("priority")?,
         created_at: row.get("created_at")?,
         modified_at: row.get("modified_at")?,
         closed_at: row.get("closed_at")?,

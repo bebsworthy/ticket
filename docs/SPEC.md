@@ -89,6 +89,7 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 | `status` | enum | `idea` \| `backlog` \| `todo` \| `doing` \| `done` \| `canceled`. Transitions are free-form. |
 | `theme` | ref \| null | Slug into the theme registry. |
 | `release` | integer \| null | Target application release. Formerly `version` in the concept. |
+| `priority` | enum | `urgent` \| `high` \| `medium` \| `low` \| `none` (default). Importance axis, orthogonal to `status` (progress). Orthogonal to ordering too: `num` stays creation order; priority is a sort key, not a rank field (TCK-0041). |
 | `created_at` | datetime | ISO-8601 UTC. Set once. |
 | `modified_at` | datetime | Updated on every write. |
 | `closed_at` | datetime \| null | Auto-set on entering a Closed status; cleared on reopen. |
@@ -101,7 +102,11 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 | `links` | Link[] | §4.4. |
 | `deleted_at` | datetime \| null | Soft delete; tombstones retained. |
 
-`revision` = hash(`desc_hash`, `spec_hash`, metadata fields).
+`revision` = hash(`desc_hash`, `spec_hash`, metadata fields) — the metadata
+stream covers every mirror-importable field: title, status, theme, release,
+**priority** (inserted between release and closed_at by TCK-0041, changelog
+0.4 — an importable field must be revision-covered or a concurrent DB-side
+change of it could be silently clobbered by an auto-import), closed_at, id.
 
 ### 4.2 Comment
 
@@ -203,6 +208,7 @@ title: Implement the smurf in the zorglub
 status: doing
 theme: user-experience
 release: 2
+priority: high
 created: 2026-08-24T10:00:00Z
 modified: 2026-08-24T12:30:00Z
 closed:
@@ -269,11 +275,12 @@ ticket serve [--port N] [--no-open]
 
 ticket project list|show|register|unregister
 
-ticket task new <title> [--status S] [--theme T] [--release N] [--json]   # prints new ID
+ticket task new <title> [--status S] [--theme T] [--release N] [--priority LEVEL] [--json]   # prints new ID
 ticket task <ID>                                              # show (desc+meta+links+comments)
 ticket task <ID> update              # merge JSON patch from stdin → fields incl. status
 ticket task <ID> edit                # $EDITOR on description (humans)
 ticket task <ID> move <status>       # convenience for update {"status": …}
+ticket task <ID> priority <level>    # convenience for update {"priority": …} (TCK-0041)
 ticket task <ID> delete [--purge]    # soft delete; --purge behind typed confirmation
 
 ticket task <ID> desc [get]          # raw description markdown
@@ -296,7 +303,7 @@ ticket task <ID> question resolve <qid>
 ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
 ticket task <ID> links
 
-ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N]
+ticket list [--status …] [--theme …] [--release N] [--priority LEVEL] [--sort created|priority] [--open|--closed] [--limit N]
 ticket search <query> [--scope title|desc|spec|comments|questions|all]   # FTS
 ticket similar <ID>                      # M4, embedding similarity
 
@@ -404,6 +411,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.4 (2026-08-27, TCK-0041):** §4.1 `priority` added (`urgent|high|medium|low|none`, default `none`; schema v4 — one appended column with a CHECK). The revision formula's metadata stream gained a `priority` slot between `release` and `closed_at`: priority is a mirror-importable frontmatter field, and every importable field must be revision-covered (the sync engine's both-sides-changed detection leans on it) — stored revision values change once, on each ticket's next write, and self-heal (the established TCK-0005 pattern). §5.2's `ticket.md` example gains `priority:` after `release:` — always the word (`none` included); pre-0.4 files simply lack the line and import as `none`, never a conflict. §6 tree: `task <ID> priority <level>`, `--priority` on `new`/`list`, `list --sort created|priority`. The API gains the field on POST/PATCH (via the shared patch parser) and a `?priority=` list filter. Markdown show output gains `· priority: <word>` on the meta line ONLY when set (unprioritized tickets render byte-identically); `changed: priority: old -> new` joins the mutation lines; the list table is unchanged.
+- **0.3.5 (2026-08-27, TCK-0031):**
 - **0.3.5 (2026-08-27, TCK-0031):** §7: the external theme/link staleness limitation (0.3.4) closed — the SSE watcher's reconcile now fingerprints the theme registry and the link tables, so external CLI theme/link writes announce like every other cross-process write. Wording updated in place.
 - **0.3.4 (2026-08-26, GATE-3):** §7: known v1 limitation recorded — external CLI theme/link writes emit no SSE event and the fallback poll only runs while paused, so a connected view can stay stale until reload (fix scheduled in M4 hardening). No behavior change.
 - **0.3.3 (2026-08-25, TCK-0013):** §6 tree: `comment add` takes its body on stdin with an optional `--src-text` cross-check (ticket-spec-wins over the `--stdin-text` sketch, GATE-1 adjudication); anchor positions are `L-C` char-based.

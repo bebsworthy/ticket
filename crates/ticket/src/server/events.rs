@@ -1880,7 +1880,7 @@ fn gap_frame(reason: GapReason) -> SseEvent {
 mod tests {
     use super::*;
     use crate::comments::Anchor;
-    use crate::model::TicketStatus;
+    use crate::model::{Priority, TicketStatus};
     use crate::store::{ContentTarget, NewQuestion, NewTicket, Store};
 
     /// Payloads carry identity, present fields only.
@@ -1895,6 +1895,7 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
+                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2117,6 +2118,7 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
+                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2281,6 +2283,7 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
+                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2454,6 +2457,7 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
+                    priority: Priority::None_,
                 },
             )
             .expect("ticket");

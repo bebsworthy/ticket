@@ -36,10 +36,9 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, Row};
 
 use crate::error::{ErrorKind, TicketError};
-use crate::model::Ticket;
 
 use super::tickets::finish_tx;
-use super::{map_ticket, Store};
+use super::Store;
 
 /// Schema v2 DDL (spec-exact): the FTS5 table with the join key and source
 /// tag unindexed, `body` the one indexed column, and the tokenizer config
@@ -114,7 +113,7 @@ pub fn chunk_body(doc: &str) -> Vec<String> {
 /// id-ascending) — deterministic output keeps rebuild ≡ incremental.
 fn rows_for_ticket(
     conn: &Connection,
-    ticket: &Ticket,
+    ticket: &IndexedDoc,
 ) -> Result<Vec<(&'static str, String)>, TicketError> {
     let mut rows = vec![(SOURCE_TITLE, ticket.title.clone())];
     for body in chunk_body(&ticket.description) {
@@ -156,11 +155,11 @@ fn rows_for_ticket(
 /// own transaction; every searchable-text write path calls this.
 pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
     conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
-    let ticket = match ticket_in_tx(conn, id)? {
+    let ticket = match doc_in_tx(conn, id)? {
         Some(ticket) => ticket,
         None => return Ok(()),
     };
-    if ticket.deleted_at.is_some() {
+    if ticket.deleted {
         return Ok(());
     }
     for (source, body) in rows_for_ticket(conn, &ticket)? {
@@ -181,7 +180,9 @@ pub(super) fn remove_ticket_rows_in_tx(conn: &Connection, id: &str) -> Result<()
 
 /// The v2 migration backfill: index every non-deleted ticket through the
 /// same helpers the live write paths use (journal note — no second
-/// indexing path). Runs inside the migration transaction.
+/// indexing path). Runs inside the migration transaction — which is why
+/// [`doc_in_tx`] projects a fixed column set instead of mapping the whole
+/// (still partially-migrated) ticket row.
 pub(crate) fn backfill_v2(conn: &Connection) -> Result<(), TicketError> {
     let mut stmt = conn.prepare("SELECT id FROM tickets WHERE deleted_at IS NULL ORDER BY id")?;
     let ids = stmt
@@ -193,15 +194,37 @@ pub(crate) fn backfill_v2(conn: &Connection) -> Result<(), TicketError> {
     Ok(())
 }
 
-/// Fetch one ticket row inside a transaction, `Ok(None)` when absent.
-fn ticket_in_tx(conn: &Connection, id: &str) -> Result<Option<Ticket>, TicketError> {
+/// What indexing needs from one ticket row (see [`doc_in_tx`]).
+struct IndexedDoc {
+    id: String,
+    title: String,
+    description: String,
+    spec: String,
+    deleted: bool,
+}
+
+/// Fetch one ticket's indexable projection, `Ok(None)` when absent.
+/// Deliberately NOT the full [`Ticket`] row mapping: migration post-hooks
+/// (the v2 FTS backfill) run while older schema levels are still applying,
+/// so a whole-row SELECT here would break the moment a later migration
+/// adds a column (TCK-0041's `priority` did exactly that). This projection
+/// is the stable indexing contract — id, title, description, spec,
+/// deleted_at — and new columns can't break it.
+fn doc_in_tx(conn: &Connection, id: &str) -> Result<Option<IndexedDoc>, TicketError> {
     match conn.query_row(
-        "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-         desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
+        "SELECT id, title, description, spec, deleted_at FROM tickets WHERE id = ?1",
         params![id],
-        map_ticket,
+        |row| {
+            Ok(IndexedDoc {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                description: row.get(2)?,
+                spec: row.get(3)?,
+                deleted: row.get::<_, Option<String>>(4)?.is_some(),
+            })
+        },
     ) {
-        Ok(ticket) => Ok(Some(ticket)),
+        Ok(doc) => Ok(Some(doc)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(other) => Err(other.into()),
     }

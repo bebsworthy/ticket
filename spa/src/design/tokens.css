@@ -26,6 +26,12 @@
   --tk-status-done: #1a7f37; /* green */
   --tk-status-canceled: #cf222e; /* red */
 
+  /* priority tokens (fixed semantic four, TCK-0041) */
+  --tk-priority-urgent: #cf222e; /* red — drop everything */
+  --tk-priority-high: #bc4c00; /* orange — soon */
+  --tk-priority-medium: #0969da; /* blue — scheduled intent */
+  --tk-priority-low: #57606a; /* slate — whenever */
+
   /* spacing / radius */
   --tk-space-1: 4px;
   --tk-space-2: 8px;
@@ -129,4 +135,9 @@ body {
   --tk-status-doing: #d4a72c;
   --tk-status-done: #57ab5a;
   --tk-status-canceled: #f47067;
+
+  --tk-priority-urgent: #f85149;
+  --tk-priority-high: #f0883e;
+  --tk-priority-medium: #539bf5;
+  --tk-priority-low: #8b949e;
 }

@@ -27,6 +27,8 @@ export interface Ticket {
   status: string;
   theme: string | null;
   release: number | null;
+  /** Importance word (TCK-0041); always present — unset is `"none"`. */
+  priority: string;
   created_at: string;
   modified_at: string;
   closed_at: string | null;

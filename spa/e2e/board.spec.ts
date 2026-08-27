@@ -75,6 +75,12 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       },
     );
 
+    // TCK-0041 fixture: priorities for the ordering/chip surface. BRD-0002
+    // carries urgent through the whole serial flow; BRD-0003's low pairs
+    // with the (unset) BRD-0001 in `doing` for the order assertions.
+    cli(["task", "BRD-0002", "priority", "urgent"]);
+    cli(["task", "BRD-0003", "priority", "low"]);
+
     server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
       cwd: project,
       env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
@@ -322,5 +328,56 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     } finally {
       await context2.close();
     }
+  });
+
+  test("columns order by priority by default; the toggle flips to created and persists", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    const doingIds = () =>
+      page
+        .locator('[data-status="doing"] [data-testid="ticket-card"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-id")));
+    // Fresh context → the default sort is priority: BRD-0003 (low) leads
+    // BRD-0001 (none) in doing.
+    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible();
+    expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
+    // The chip surface: a set priority wears its word; none renders nothing.
+    await expect(page.locator('[data-id="BRD-0003"] [data-testid="priority-chip"]')).toHaveText("low");
+    await expect(page.locator('[data-id="BRD-0001"] [data-testid="priority-chip"]')).toHaveCount(0);
+
+    // Flip to created: server num order returns.
+    await page.getByTestId("sort-select").selectOption("created");
+    expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
+    // The choice persists across reload (localStorage, per project).
+    await page.reload();
+    expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
+    // And back to priority (leaves the default state behind).
+    await page.getByTestId("sort-select").selectOption("priority");
+    expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
+    await page.evaluate(() => localStorage.clear());
+  });
+
+  test("detail sidebar priority select PATCHes the ticket and the board chip follows", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/BRD/t/BRD-0002`);
+    const select = page.getByTestId("meta-priority");
+    await expect(select).toHaveValue("urgent");
+    await select.selectOption("high");
+    // The PATCH landed server-side…
+    await expect
+      .poll(async () => (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket.priority)
+      .toBe("high");
+    // …and the board renders the word on the card.
+    await page.goto(`${base}/BRD`);
+    await expect(page.locator('[data-id="BRD-0002"] [data-testid="priority-chip"]')).toHaveText("high");
+    // Restore the fixture word (state-neutral for anything after).
+    await page.goto(`${base}/BRD/t/BRD-0002`);
+    await page.getByTestId("meta-priority").selectOption("urgent");
+    await expect
+      .poll(async () => (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket.priority)
+      .toBe("urgent");
   });
 });

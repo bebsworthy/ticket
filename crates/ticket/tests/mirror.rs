@@ -69,7 +69,7 @@ impl Sandbox {
 }
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None, ticket::model::Priority::None_).expect("task new");
     out.data["id"].as_str().expect("id").to_string()
 }
 
@@ -113,7 +113,8 @@ fn fix_timestamps(
 fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-         desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets WHERE id = ?1",
+         desc_hash, spec_hash, revision, description, spec, deleted_at, priority FROM tickets \
+         WHERE id = ?1",
         params![id],
         |row| {
             Ok(ticket::model::Ticket {
@@ -123,6 +124,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 status: row.get(3)?,
                 theme: row.get(4)?,
                 release: row.get(5)?,
+                priority: row.get(15)?,
                 created_at: row.get(6)?,
                 modified_at: row.get(7)?,
                 closed_at: row.get(8)?,
@@ -320,6 +322,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          status: done\n\
          theme: mirror-sync\n\
          release: 2\n\
+         priority: none\n\
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T12:30:00Z\n\
          closed: 2026-08-24T12:30:00Z\n\
@@ -370,6 +373,7 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          status: todo\n\
          theme:\n\
          release:\n\
+         priority: none\n\
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T10:00:00Z\n\
          closed:\n\

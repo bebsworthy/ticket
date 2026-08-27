@@ -145,6 +145,18 @@ pub(crate) fn migrations() -> &'static [Migration] {
             sql: "CREATE INDEX IF NOT EXISTS idx_tickets_num ON tickets(num);",
             post_fn: None,
         },
+        Migration {
+            // TCK-0041: the importance axis — `tickets.priority` with the
+            // same enum-CHECK shape as `status`. Existing rows backfill to
+            // 'none' via the column DEFAULT (the ADD COLUMN runs it), and
+            // old mirror files simply lack the `priority:` frontmatter
+            // line, which imports as 'none' — no backfill hook needed.
+            // Append-only: one added column, no destructive DDL.
+            version: 4,
+            sql: "ALTER TABLE tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'none' \
+                  CHECK (priority IN ('urgent','high','medium','low','none'));",
+            post_fn: None,
+        },
     ]
 }
 

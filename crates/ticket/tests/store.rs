@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 3);
+    assert_eq!(first.schema_version().unwrap(), 4);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 3);
+        assert_eq!(second.schema_version().unwrap(), 4);
     }
     // Seeds ran once, not per open: exactly 3 counters at 0, 9 themes.
     let counters = first.list_counters().unwrap();
@@ -138,8 +138,8 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        3,
-        "version must bump 0 → 3 (v1 tables, v2 fts, v3 num index)"
+        4,
+        "version must bump 0 → 4 (v1 tables, v2 fts, v3 num index, v4 priority)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -155,7 +155,7 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 3);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 4);
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 4, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 3, "round {round}");
     }
 }
@@ -448,6 +448,7 @@ fn ticket_rows_map_fully_onto_the_typed_struct() {
             status: "doing".to_string(),
             theme: Some("storage".to_string()),
             release: Some(1),
+            priority: "none".to_string(),
             created_at: "2026-08-24T10:00:00Z".to_string(),
             modified_at: "2026-08-24T12:30:00Z".to_string(),
             closed_at: None,
