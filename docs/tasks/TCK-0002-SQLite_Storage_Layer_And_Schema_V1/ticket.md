@@ -5,9 +5,9 @@ status: done
 theme: storage
 release: 1
 created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T17:48:21Z
-closed: 2026-08-24T17:48:21Z
-revision: 890866a201b2e9ec
+modified: 2026-08-27T12:35:11Z
+closed: 2026-08-27T12:35:11Z
+revision: d238c54c1c99362c
 blocks: [TCK-0003, TCK-0004]
 related: []
 ---

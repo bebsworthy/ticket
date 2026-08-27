@@ -1,0 +1,2 @@
+Implements docs/ux-review-web-ui.md §7 phase 4 (TCK-0032).
+Acceptance: dark mode token override + persisted toggle; reduced-motion + focus ring; raised surfaces for popovers/menus; skeletons board/detail/inbox; theme preset swatches + live chip preview; humane thread popover header (coords → tooltip); amber comment band; root welcome panel. Gates: vitest 203, e2e 39, tsc clean, bundle 85.7/300 KB gzip.
