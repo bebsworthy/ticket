@@ -222,6 +222,7 @@ related: [PRJ-0007]
 The zorglub needs a smurf because …
 ```
 
+- `ticket.md` ends on the canonical description bytes — exactly one terminating newline. When the description is **empty** the file ends at the `# Description` heading plus that single newline: the heading's separator blank line only ever precedes content, so a lone separator would read as a blank line at EOF and fail `git diff --check` (TCK-0040). The import path strips at most one newline after the heading, so both shapes round-trip to the same stored description.
 - Mirror writes are atomic (temp file + rename) so git never observes partial states.
 
 ### 5.2.1 Mirror sync engine
@@ -411,6 +412,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.4.1 (2026-08-27, TCK-0040):** §5.2: the empty-description EOF rule — `ticket.md` for an empty description ends at the `# Description` heading plus the single terminating newline instead of keeping the separator blank line (which `git diff --check` reports as a new blank line at EOF). Values-only churn: no schema, hash or revision change; affected mirrors heal on their next regeneration, and pre-fix files import unchanged (both shapes parse to the same stored description).
 - **0.4 (2026-08-27, TCK-0041):** §4.1 `priority` added (`urgent|high|medium|low|none`, default `none`; schema v4 — one appended column with a CHECK). The revision formula's metadata stream gained a `priority` slot between `release` and `closed_at`: priority is a mirror-importable frontmatter field, and every importable field must be revision-covered (the sync engine's both-sides-changed detection leans on it) — stored revision values change once, on each ticket's next write, and self-heal (the established TCK-0005 pattern). §5.2's `ticket.md` example gains `priority:` after `release:` — always the word (`none` included); pre-0.4 files simply lack the line and import as `none`, never a conflict. §6 tree: `task <ID> priority <level>`, `--priority` on `new`/`list`, `list --sort created|priority`. The API gains the field on POST/PATCH (via the shared patch parser) and a `?priority=` list filter. Markdown show output gains `· priority: <word>` on the meta line ONLY when set (unprioritized tickets render byte-identically); `changed: priority: old -> new` joins the mutation lines; the list table is unchanged.
 - **0.3.5 (2026-08-27, TCK-0031):**
 - **0.3.5 (2026-08-27, TCK-0031):** §7: the external theme/link staleness limitation (0.3.4) closed — the SSE watcher's reconcile now fingerprints the theme registry and the link tables, so external CLI theme/link writes announce like every other cross-process write. Wording updated in place.

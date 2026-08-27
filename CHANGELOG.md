@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0040 — mirror EOF whitespace.** An empty description made
+  `ticket.md` end on the `# Description` heading's separator blank line,
+  so staging a fresh mirror tripped `git diff --check` ("new blank line
+  at EOF") — first seen in Brawler, then in this repo's own TCK-0045.
+  The renderer now ends such files at the heading plus the single
+  terminating newline (`spec.md` was already clean: an empty spec is the
+  0-byte form; `questions.md`'s trailing block newline was already
+  single). Values-only churn, no schema/hash/revision change; pre-fix
+  files import unchanged (both shapes parse to the same stored
+  description) and affected mirrors heal on their next regeneration.
+  New `mirror_eof` integration suite (4 tests) runs the
+  `git diff --check` equivalent — one terminating newline, no blank line
+  at EOF, no trailing whitespace — across representative ticket, spec
+  and questions mirrors, including the legacy-form round-trip.
 - **TCK-0041 — task priority.** One importance axis on every ticket:
   `urgent|high|medium|low|none` (schema v4, one appended column with a
   CHECK), flowing the whole existing field path — store (create/patch/

@@ -30,7 +30,12 @@
 //! closed, revision, blocks, related` (plus `deleted:` when tombstoned),
 //! flow-style lists (`blocks: [TCK-0031]`, exactly the example's style),
 //! `closed:` rendered bare when null, and the body `blank line ·
-//! # Description · blank line · canonical description bytes`. TCK-0041
+//! # Description · blank line · canonical description bytes` — with one
+//! TCK-0040 exception: an EMPTY description ends the file at the
+//! `# Description` heading plus the single terminating newline, because the
+//! separator blank line alone would read as a blank line at EOF and fail
+//! `git diff --check` (the import path strips at most one newline after
+//! the heading, so both shapes round-trip to ""). TCK-0041
 //! inserted `priority` after `release` — always the word (`none` for
 //! unprioritized; the column is NOT NULL) — and pre-priority files simply
 //! lack the line (imports as `none`, never a conflict), so regeneration
@@ -403,8 +408,17 @@ pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) 
     if let Some(deleted) = &ticket.deleted_at {
         out.push_str(&format!("deleted: {}\n", yaml_scalar(deleted)));
     }
-    out.push_str("---\n\n# Description\n\n");
-    out.push_str(&ticket.description);
+    // TCK-0040: the separator blank line only ever precedes content — an
+    // empty description must not leave it behind as a trailing blank line
+    // at EOF (`git diff --check`: "new blank line at EOF"). A non-empty
+    // description is canonical (exactly one trailing LF, hashes.rs), so the
+    // body form below already ends the file on a single terminator.
+    if ticket.description.is_empty() {
+        out.push_str("---\n\n# Description\n");
+    } else {
+        out.push_str("---\n\n# Description\n\n");
+        out.push_str(&ticket.description);
+    }
     out
 }
 

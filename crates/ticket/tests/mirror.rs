@@ -382,8 +382,7 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          related: []\n\
          ---\n\
          \n\
-         # Description\n\
-         \n",
+         # Description\n",
         id = ticket.id,
         revision = ticket.revision,
     );
@@ -391,7 +390,9 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
     assert_eq!(
         std::fs::read(dir.join("ticket.md")).unwrap(),
         expected.as_bytes(),
-        "optional fields render bare (the example's `closed:` null style), empty lists flow-empty"
+        "optional fields render bare (the example's `closed:` null style), empty lists flow-empty; \
+         an empty description ends at the heading (TCK-0040: the separator blank alone would be \
+         a blank line at EOF)"
     );
 }
 
