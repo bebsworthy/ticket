@@ -1,8 +1,9 @@
 <script lang="ts">
   // Root route (/) — no project in the URL: resolve the server's primary
-  // via GET /api/health and redirect to its board (deep-linkable state
-  // lives under /:code/...). A failed health check falls back to the
-  // switcher listing (a user can still pick a project).
+  // via GET /api/health and redirect to its board. Q2 (TCK-0036): when a
+  // human lands here (fresh install, or server restarted) the picker is
+  // a welcome panel — project cards with counts, the init hint for new
+  // ones. A failed health check falls back to this listing too.
   import { health, projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -35,49 +36,92 @@
 
 <section class="root" data-testid="root">
   <h1>ticket</h1>
+  <p class="tagline" data-testid="root-tagline">pick a project</p>
   {#if status.data}
-    <p data-testid="root-primary">
+    <p class="primary-note" data-testid="root-primary">
       serving <strong>{status.data.project}</strong> · {status.data.tickets} tickets ·{" "}
       {status.data.themes} themes
     </p>
   {:else if status.error}
     <p class="error" data-testid="root-error">{(status.error as Error).message}</p>
   {/if}
-  <ul>
+  <ul data-testid="project-list">
     {#each projects.data ?? [] as project (project.shortcode)}
       <li>
-        <button type="button" onclick={() => go(project.shortcode)}>
-          {project.shortcode}
-          {project.tickets === null ? "(unavailable)" : `· ${project.tickets} tickets`}
+        <button type="button" data-testid="project-card" onclick={() => go(project.shortcode)}>
+          <span class="code mono">{project.shortcode}</span>
+          <span class="meta">
+            {project.tickets === null ? "(unavailable)" : `${project.tickets} tickets`}
+          </span>
         </button>
       </li>
     {/each}
   </ul>
+  {#if (projects.data ?? []).length === 0 && !projects.loading}
+    <p class="hint">
+      none yet — create one with
+      <code>ticket init CODE --path ./your-repo</code>
+    </p>
+  {/if}
 </section>
 
 <style>
   h1 {
     font-size: var(--tk-font-size-lg);
+    letter-spacing: 0.02em;
+    margin: var(--tk-space-4) 0 0;
+    text-transform: lowercase;
+  }
+  .tagline,
+  .hint {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-1) 0 0;
+  }
+  .hint code {
+    font-family: var(--tk-font-mono);
+    overflow-wrap: anywhere;
+  }
+  .primary-note {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-2) 0 0;
   }
   ul {
     display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-2);
+    flex-wrap: wrap;
+    gap: var(--tk-space-3);
     list-style: none;
-    margin: var(--tk-space-4) 0 0;
+    margin: var(--tk-space-5) 0 0;
     padding: 0;
   }
   button {
-    background: none;
+    background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
     font: inherit;
-    padding: var(--tk-space-2) var(--tk-space-3);
+    gap: var(--tk-space-1);
+    min-width: 12rem;
+    padding: var(--tk-space-3) var(--tk-space-4);
     text-align: left;
   }
   button:hover {
     border-color: var(--tk-accent);
+  }
+  .code {
+    color: var(--tk-text);
+    font-size: var(--tk-font-size-lg);
+    font-weight: 600;
+  }
+  .mono {
+    font-family: var(--tk-font-mono);
+  }
+  .meta {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
   }
   .error {
     color: var(--tk-danger);

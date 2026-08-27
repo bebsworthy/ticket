@@ -5,6 +5,7 @@
   // gives every project its own cache entry (projectKey) and its own
   // mount tracking, so a warm switch fetches the fresh project's count
   // instead of rendering the prior project's cached rows.
+  import { untrack } from "svelte";
   import { useQuery, trackMounted, projectKey } from "../state/queries.svelte.ts";
   import { questionsInbox } from "../api/questions.ts";
   import { openQuestionCount } from "../lib/questions.ts";
@@ -12,10 +13,15 @@
 
   let { code }: { code: string } = $props();
 
+  // Captured ONCE (App remounts the badge per project via `{#key code}`
+  // — same pattern as Board/Detail; `untrack` keeps it explicit and the
+  // state_referenced_locally warning honest).
+  const projectCode = untrack(() => code);
+
   // Same key family as the inbox route (the /api/questions prefix), so
   // question SSE events refresh the badge live.
   const open = useQuery<QuestionInboxData>(
-    projectKey(code, "/api/questions?status=open"),
+    projectKey(projectCode, "/api/questions?status=open"),
     () => questionsInbox(["open"]),
   );
 

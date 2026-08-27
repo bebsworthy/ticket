@@ -141,20 +141,22 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const list = page.getByTestId("inbox-list");
     await expect(list).toBeVisible();
 
-    // Open + answered across tickets, oldest first; resolved hidden.
+    // TCK-0035 Q1: segmented views. OPEN queue first (oldest-first);
+    // answered sits one tab away; resolved stays hidden entirely.
     const rows = list.getByTestId("inbox-row");
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toHaveAttribute("data-qid", "q-000001");
     await expect(rows.nth(0)).toHaveAttribute("data-status", "open");
     await expect(rows.nth(0)).toContainText("QST-0001");
     await expect(rows.nth(0)).toContainText("Mirror regeneration");
-    await expect(rows.nth(1)).toHaveAttribute("data-qid", "q-000002");
-    await expect(rows.nth(1)).toHaveAttribute("data-status", "answered");
-    await expect(rows.nth(2)).toHaveAttribute("data-qid", "q-000004");
-    await expect(rows.nth(2)).toContainText("Search tuning");
+    await expect(rows.nth(1)).toHaveAttribute("data-qid", "q-000004");
+    await expect(rows.nth(1)).toContainText("Search tuning");
     expect(await list.getByTestId("inbox-excerpt").first().textContent()).toContain(
       "Should the mirror regenerate",
     );
+    await page.getByTestId("inbox-view-answered").click();
+    await expect(list.getByTestId("inbox-row")).toHaveCount(1);
+    await expect(list.getByTestId("inbox-row")).toHaveAttribute("data-qid", "q-000002");
 
     // The nav badge counts the OPEN rows only (q-000001 + q-000004).
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 2");
@@ -201,9 +203,21 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("resolved-chip").filter({ hasText: "q-000005" })).toBeVisible({
       timeout: 15_000,
     });
-    // The inbox dropped it too (open+answered only).
+    // Resolved leaves BOTH views (open+answered only). The project still
+    // has q-000001 + q-000004 OPEN; q-000002 waits under Answered; and
+    // q-000005 appears in NEITHER list anymore.
     await page.goto(`${base}/QST/q`);
-    await expect(page.getByTestId("inbox-row")).toHaveCount(3);
+    const rows = page.getByTestId("inbox-row");
+    await expect(rows).toHaveCount(2);
+    const ids = [];
+    for (let i = 0; i < (await rows.count()); i++) {
+      ids.push(await rows.nth(i).getAttribute("data-qid"));
+    }
+    expect(ids).toEqual(["q-000001", "q-000004"]);
+    await page.getByTestId("inbox-view-answered").click();
+    const answeredRows = page.getByTestId("inbox-row");
+    await expect(answeredRows).toHaveCount(1);
+    await expect(answeredRows.first()).toHaveAttribute("data-qid", "q-000002");
   });
 
   test("the tab groups by status: open expanded, answered collapsed + expandable, resolved chips", async ({

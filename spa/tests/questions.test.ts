@@ -575,10 +575,20 @@ describe("the inbox route", () => {
     );
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
+    // TCK-0035 Q1: views are segmented — OPEN first, then answered.
     await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) {
-        throw new Error("rows not rendered");
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1) {
+        throw new Error("open rows not rendered");
       }
+    });
+    const openRow = harness.target.querySelector('[data-testid="inbox-row"]')!;
+    expect(openRow.getAttribute("data-qid")).toBe("q-000001"); // oldest first within a view
+    expect(openRow.getAttribute("data-status")).toBe("open");
+    expect(openRow.querySelector('[data-testid="inbox-excerpt"]')?.textContent).toBe("first one");
+    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
+    await waitFor(() => {
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1)
+        throw new Error("answered rows not rendered");
     });
     const rows = harness.target.querySelectorAll('[data-testid="inbox-row"]');
     expect(rows[0]?.getAttribute("data-qid")).toBe("q-000002");
@@ -586,7 +596,6 @@ describe("the inbox route", () => {
     expect(rows[0]?.getAttribute("data-status")).toBe("answered");
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
-    expect(rows[1]?.querySelector('[data-testid="inbox-excerpt"]')?.textContent).toBe("first one");
     expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
   });
 
@@ -642,8 +651,10 @@ describe("the inbox route", () => {
     );
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
+    // The deleted host's question is ANSWERED — flip to that view.
+    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
     await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) {
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1) {
         throw new Error("rows not rendered");
       }
     });

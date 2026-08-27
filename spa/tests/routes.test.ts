@@ -321,7 +321,9 @@ describe("App route smoke (jsdom)", () => {
     const title = await waitForNode('[data-testid="detail-title"]');
     expect(title.textContent).toBe("Foundation");
     const facts = target.querySelector(".facts")?.textContent ?? "";
-    expect(facts).toContain("1 open comments");
+    // TCK-0034: pluralization is correct — one comment reads singular.
+    expect(facts).toContain("1 open comment");
+    expect(facts).not.toContain("1 open comments");
     expect(facts).toContain("2 open questions");
     // The description went through the sanitized renderer:
     const rendered = target.querySelector(".md-render");
@@ -355,12 +357,14 @@ describe("App route smoke (jsdom)", () => {
     const target = mountApp();
     const rows = await waitForNode('[data-testid="themes-row"]');
     expect(target.querySelectorAll('[data-testid="themes-row"]')).toHaveLength(2);
-    expect(rows.textContent).toContain("web-ui");
-    expect(rows.querySelector('[data-testid="theme-name"]')?.textContent).toBe("Web UI");
-    expect(rows.querySelector('[data-testid="theme-usage"]')?.textContent).toBe("1");
+    // TCK-0035 T2: used-first ordering — find web-ui wherever it sorts.
+    const uiRow = target.querySelector('[data-testid="themes-row"][data-slug="web-ui"]');
+    expect(uiRow?.querySelector('[data-testid="theme-name"]')?.textContent).toContain("Web UI");
+    expect(uiRow?.querySelector('[data-testid="theme-usage"]')?.textContent).toBe("1");
     // jsdom normalizes hex colors in the style attribute to rgb() — the
-    // point is the API color reached the swatch's inline style.
-    expect(target.querySelector('[data-testid="theme-swatch"]')?.getAttribute("style")).toContain(
+    // point is the API color reached the SYNC-ENGINE swatch's style.
+    // web-ui carries the seeded color in this fixture.
+    expect(uiRow?.querySelector('[data-testid="theme-swatch"]')?.getAttribute("style")).toContain(
       "rgb(9, 105, 218)",
     );
     // The manager carries the create form with its live slug preview line.
@@ -372,9 +376,11 @@ describe("App route smoke (jsdom)", () => {
     await goto("/TCK/q");
     const target = mountApp();
     const list = await waitForNode('[data-testid="inbox-list"]');
-    const rows = list.querySelectorAll('[data-testid="inbox-row"]');
-    expect(rows.length).toBe(2);
-    // Oldest first (id order), each row carrying its ticket join + excerpt.
+    // TCK-0035 Q1: segmented views — default shows the OPEN queue.
+    target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-open"]');
+    let rows = list.querySelectorAll('[data-testid="inbox-row"]');
+    expect(rows.length).toBe(1);
+    // Oldest first within the view; row carries its ticket join + excerpt.
     expect(rows[0]?.getAttribute("data-qid")).toBe("q-000001");
     expect(rows[0]?.getAttribute("data-status")).toBe("open");
     expect(rows[0]?.textContent).toContain("TCK-0001");
@@ -382,7 +388,12 @@ describe("App route smoke (jsdom)", () => {
     expect(rows[0]?.textContent).toContain("Which DB driver");
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]');
     expect(link?.getAttribute("href")).toBe("/TCK/t/TCK-0001?tab=questions&focus=q-000001");
-    expect(rows[1]?.getAttribute("data-status")).toBe("answered");
+    // The answered queue is one click away, not interleaved.
+    target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
+    await waitForNode('[data-testid="inbox-view-answered"][aria-selected="true"]');
+    rows = list.querySelectorAll('[data-testid="inbox-row"]');
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.getAttribute("data-status")).toBe("answered");
     // The nav badge rides the same route's open-status count.
     const badge = target.querySelector('[data-testid="nav-questions-badge"]');
     expect(badge?.textContent).toContain("Q 1");

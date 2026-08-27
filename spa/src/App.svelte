@@ -10,6 +10,12 @@
   import { ProjectFeed } from "./events/feed.svelte.ts";
   import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
   import QuestionsBadge from "./components/QuestionsBadge.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
+  import ShortcutHelp from "./components/ShortcutHelp.svelte";
+  import ThemeToggle from "./components/ThemeToggle.svelte";
+  import { requestNewTicket } from "./lib/newTicket.svelte.ts";
+  import { togglePalette } from "./lib/palette.svelte.ts";
+  import { help } from "./lib/help.svelte.ts";
   import Root from "./routes/Root.svelte";
   import Board from "./routes/Board.svelte";
   import Detail from "./routes/Detail.svelte";
@@ -40,13 +46,48 @@
   function nav(path: string): void {
     router.go(path);
   }
+
+  // G2 (TCK-0034): the shell-level keys — ⌘K palette, `?` help sheet.
+  // Typing targets win everywhere; view-local bindings (j/k, /, digits)
+  // stay owned by the Board so they can never double-handle.
+  function onShellKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      togglePalette();
+      return;
+    }
+    if (event.key !== "?" || event.metaKey || event.ctrlKey || event.altKey) return;
+    const el = event.target as Element | null;
+    if (el?.closest("input, textarea, select, [contenteditable]")) return;
+    event.preventDefault();
+    help.open = true;
+  }
 </script>
+
+<svelte:window onkeydown={onShellKeydown} />
 
 <div class="app">
   <header class="top">
     {#if code}
       <ProjectSwitcher {code} />
-      <nav class="nav" aria-label="views">
+      <div class="right">
+        <!-- G1 (TCK-0033): creation lives on every project page — press
+             from any view; the board receives the request and opens the
+             composer. -->
+        <button
+          type="button"
+          class="new"
+          data-testid="nav-new-ticket"
+          onclick={() => {
+            if (route.name !== "board") router.go(`/${code}`);
+            requestNewTicket();
+          }}
+        >
+          + New
+        </button>
+        <nav class="nav" aria-label="views">
+          <!-- board · themes · questions (ThemeToggle sits OUTSIDE this
+               group — nav semantics stay view-only) -->
         <button
           type="button"
           class="link"
@@ -79,7 +120,9 @@
             {/key}
           {/if}
         </button>
-      </nav>
+        </nav>
+        <ThemeToggle />
+      </div>
     {/if}
   </header>
 
@@ -115,6 +158,11 @@
       {/if}
     {/key}
   </main>
+
+  {#if code}
+    <CommandPalette {code} />
+    <ShortcutHelp />
+  {/if}
 </div>
 
 <style>
@@ -134,6 +182,24 @@
   .nav {
     display: flex;
     gap: var(--tk-space-2);
+  }
+  .right {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-3);
+  }
+  .new {
+    background: var(--tk-accent);
+    border: 1px solid var(--tk-accent);
+    border-radius: var(--tk-radius);
+    color: #fff;
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .new:hover {
+    filter: brightness(1.08);
   }
   .link {
     background: none;

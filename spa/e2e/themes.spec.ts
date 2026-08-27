@@ -160,8 +160,16 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
       await name.fill(fixture.name);
       if (fixture.kind === "refused") {
         // The twin refuses BEFORE the round-trip…
-        await expect(preview.locator(".error")).toContainText(/cannot derive a slug|characters \(max 32\)/);
+        // TCK-0036 T1: the form speaks UI, not flags — a BLANK name is
+        // at rest (no red), everything else gets honest inline guidance.
         await expect(submit).toBeDisabled();
+        if (fixture.name.trim().length === 0) {
+          await expect(preview.locator(".error")).toHaveCount(0);
+        } else {
+          await expect(preview.locator(".error")).toContainText(
+            /needs at least one letter|exceed 32 characters|cannot derive/,
+          );
+        }
         // …and the server refuses the same name (both sides refuse).
         const response = await page.request.post(`${base}/api/themes`, {
           headers: { "X-Ticket-Project": "THM" },
@@ -177,7 +185,16 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
       await submit.click();
       if (fixture.kind === "create") {
         // …and the SERVER assigns exactly those bytes (the parity spine).
-        await expect(page.locator(`[data-testid="themes-row"][data-slug="${slug}"]`)).toBeVisible();
+        // TCK-0035 T2: fresh themes start UNUSED — unfold the group when
+        // the row is not already inline.
+        const row = page.locator(`[data-testid="themes-row"][data-slug="${slug}"]`);
+        if ((await row.count()) === 0) {
+          const toggle = page.getByTestId("themes-unused-toggle");
+          if ((await toggle.count()) === 1 && !(await toggle.innerText()).includes("\u25be")) {
+            await toggle.click(); // only when still folded (\u25be means open)
+          }
+        }
+        await expect(row).toBeVisible();
         await expect(page.getByTestId("theme-create-error")).toHaveCount(0);
       } else {
         // Collision: the derived slug already exists (the derivation
@@ -201,6 +218,12 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("theme-slug-preview").locator("code")).toHaveText("ops-backend");
     await page.getByTestId("theme-create-submit").click();
     const row = page.locator('[data-testid="themes-row"][data-slug="ops-backend"]');
+    if ((await row.count()) === 0) {
+      const toggle = page.getByTestId("themes-unused-toggle");
+      if ((await toggle.count()) === 1 && !(await toggle.innerText()).includes("\u25be")) {
+        await toggle.click();
+      }
+    }
     await expect(row).toBeVisible();
     await expect(row.getByTestId("theme-usage")).toHaveText("0");
     await expect(row.getByTestId("theme-swatch")).toHaveAttribute("style", /rgb\(158, 206, 106\)/);
@@ -218,12 +241,17 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     await modal.getByTestId("theme-edit-color").fill("#f7768e");
     await modal.getByTestId("theme-edit-save").click();
     await expect(modal).toHaveCount(0);
-    await expect(row.getByTestId("theme-name")).toHaveText("Ops Backend Team");
+    await expect(row.getByTestId("theme-name")).toContainText("Ops Backend Team");
     await expect(row).toHaveAttribute("data-slug", "ops-backend"); // rename-safe
     await page.reload();
-    await expect(page.locator('[data-testid="themes-row"][data-slug="ops-backend"]').getByTestId("theme-name")).toHaveText(
-      "Ops Backend Team",
-    );
+    const reloaded = page.locator('[data-testid="themes-row"][data-slug="ops-backend"]');
+    if ((await reloaded.count()) === 0) {
+      const toggle = page.getByTestId("themes-unused-toggle");
+      if ((await toggle.count()) === 1 && !(await toggle.innerText()).includes("\u25be")) {
+        await toggle.click();
+      }
+    }
+    await expect(reloaded.getByTestId("theme-name")).toContainText("Ops Backend Team");
 
     // Delete on an unreferenced theme lands.
     await page.locator('[data-testid="themes-row"][data-slug="ops-backend"]').getByTestId("theme-delete").click();

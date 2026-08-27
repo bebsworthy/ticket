@@ -196,6 +196,14 @@ describe("the detail editor route", () => {
   it("save PUTs the draft, toasts the summary with re-anchor counts, clears the guard", async () => {
     const feed = new ProjectFeed();
     const target = mountDetail(feed);
+    // D4 (TCK-0035): read-by-default — an explicit Edit session opens
+    // the split editor these flows exercise.
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-edit"]'))
+        throw new Error("no edit button yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
     await waitFor(() => {
       if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
     });
@@ -222,9 +230,10 @@ describe("the detail editor route", () => {
       );
     });
     // Clean again: Save disabled, the crash guard cleared, rev display new.
+    // D4 (TCK-0035): a clean save returns to the read view.
     await waitFor(() => {
-      const save = target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]');
-      if (!save?.disabled) throw new Error("save not disabled");
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-read"]')) throw new Error("not back to read");
     });
     expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBeNull();
     expect(target.querySelector('[data-testid="meta-revision"]')?.textContent).toBe("e0f5aa42");
@@ -233,6 +242,14 @@ describe("the detail editor route", () => {
   it("a failed save keeps the draft (never lose keystrokes)", async () => {
     putMode = "invalid";
     const target = mountDetail(new ProjectFeed());
+    // D4 (TCK-0035): read-by-default — an explicit Edit session opens
+    // the split editor these flows exercise.
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-edit"]'))
+        throw new Error("no edit button yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
     await waitFor(() => {
       if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
     });
@@ -251,6 +268,14 @@ describe("the detail editor route", () => {
     const feed = new ProjectFeed({ fetchImpl: async () => sseRespond() });
     feed.start("EDT");
     const target = mountDetail(feed);
+    // D4 (TCK-0035): read-by-default — an explicit Edit session opens
+    // the split editor these flows exercise.
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-edit"]'))
+        throw new Error("no edit button yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
     await waitFor(() => {
       if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
     });
@@ -282,11 +307,12 @@ describe("the detail editor route", () => {
   it("sidebar PATCH is optimistic with rollback on failure", async () => {
     patchMode = "invalid";
     const target = mountDetail(new ProjectFeed());
+    // D1 (TCK-0033): the header status pill is THE status control now.
     const select = await (async () => {
       await waitFor(() => {
-        if (!target.querySelector('[data-testid="meta-status"]')) throw new Error("not loaded");
+        if (!target.querySelector('[data-testid="header-status"]')) throw new Error("not loaded");
       });
-      return target.querySelector<HTMLSelectElement>('[data-testid="meta-status"]')!;
+      return target.querySelector<HTMLSelectElement>('[data-testid="header-status"]')!;
     })();
     expect(select.value).toBe("todo");
     select.value = "doing";
@@ -298,7 +324,7 @@ describe("the detail editor route", () => {
     expect(patches[0]!.body).toBe(JSON.stringify({ status: "doing" })); // the CLI patch shape
     await waitFor(() => {
       // Rolled back: the select snapped onto the server's truth.
-      const after = target.querySelector<HTMLSelectElement>('[data-testid="meta-status"]')!;
+      const after = target.querySelector<HTMLSelectElement>('[data-testid="header-status"]')!;
       if (after.value !== "todo") throw new Error("not rolled back");
       const toast = target.querySelector('[data-testid="editor-toast"]');
       if (!toast?.textContent?.includes('invalid status "wat"')) throw new Error("no toast");

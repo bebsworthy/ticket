@@ -35,6 +35,13 @@
   } from "../lib/boardModel.ts";
   import TicketCard from "../components/TicketCard.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
+  import NewTicketComposer from "../components/NewTicketComposer.svelte";
+  // G1 (TCK-0033): the shell's "+ New" routes here with a pending request
+  // — consume it once on mount so the composer opens even though this
+  // component instance is fresh.
+  import { consumeNewTicketRequest } from "../lib/newTicket.svelte.ts";
+  import { router } from "../lib/router.svelte.ts";
+  import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
 
   let { code }: { code: string } = $props();
 
@@ -157,12 +164,18 @@
   );
 
   let conflict = $state<{ commands: string[]; reason: string } | null>(null);
-  let toasts = $state<{ id: number; text: string }[]>([]);
+  // G4 (TCK-0034): toasts may carry one UNDO action — a move's counter-move.
+  let toasts = $state<
+    { id: number; text: string; action?: { label: string; run: () => void } }[]
+  >([]);
   let toastSeq = 0;
 
-  function toast(text: string): void {
+  function toast(
+    text: string,
+    action?: { label: string; run: () => void },
+  ): void {
     const id = ++toastSeq;
-    toasts = [...toasts, { id, text }];
+    toasts = [...toasts, { id, text, action }];
     setTimeout(() => {
       toasts = toasts.filter((entry) => entry.id !== id);
     }, 5000);
@@ -200,6 +213,7 @@
   async function moveTicket(id: string, to: string): Promise<void> {
     const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
     if (!row || effectiveStatus(row, overrides) === to) return;
+    const from = effectiveStatus(row, overrides); // the Undo target (G4)
     const seq = claimMove(moveSeqs, id); // this move's guard token
     overrides[id] = to; // optimistic: the card jumps columns immediately
     conflict = null;
@@ -208,6 +222,12 @@
       // closed_at (SPEC §4.1) — the client sends status only.
       const result = await taskUpdate(id, JSON.stringify({ status: to }));
       mergeIntoQueries(result.ticket, seq);
+      // G4 (TCK-0034): every successful move is undoable for its toast
+      // lifetime — the counter-move rides the same guarded path.
+      if (isCurrentMove(moveSeqs, id, seq)) {
+        const label = `${result.ticket.id} → ${to}`;
+        toast(label, { label: "Undo", run: () => void moveTicket(id, from) });
+      }
     } catch (error) {
       if (!isCurrentMove(moveSeqs, id, seq)) return; // superseded: the newer move owns the rollback
       delete overrides[id]; // revert: the card snaps back
@@ -258,6 +278,23 @@
     } catch {
       // storage unavailable (private mode) — the toggle still works in-memory
     }
+  }
+
+  // --- creation (G1, TCK-0033) -----------------------------------------------------------
+
+  let composerOpen = $state(false);
+
+  $effect(() => {
+    if (consumeNewTicketRequest()) composerOpen = true;
+  });
+
+  /** The composer landed one: reveal it even if active filters would
+   * hide it, then toast. The lists refetch via the tasks-family sweep. */
+  function onCreated(id: string): void {
+    composerOpen = false;
+    if (hasActiveFilters) clearFilters();
+    invalidate("/api/tasks");
+    toast(`created ${id}`);
   }
 
   // --- pointer DnD ---------------------------------------------------------------------
@@ -312,7 +349,92 @@
       void moveTicket(current.id, current.over);
     }
   }
+
+  // --- keyboard triage layer (G2, TCK-0034) --------------------------------------------
+  // One selection cursor over the visible cards: j/k walk it, 1..6 move
+  // the selected ticket through the canonical six (same guarded PATCH
+  // path as the menu/drag), Enter opens detail, Escape clears. `/` is
+  // the find shortcut even when the selection is empty. Typing targets
+  // always win — the board never steals keystrokes from the composer,
+  // menus, or filters.
+
+  let selectedId = $state<string | null>(null);
+
+  let orderedIds = $derived.by(() => {
+    const ids: string[] = [];
+    for (const col of model.open) {
+      for (const ticket of col.tickets) ids.push(ticket.id);
+    }
+    if (model.other) {
+      for (const ticket of model.other.tickets) ids.push(ticket.id);
+    }
+    return ids;
+  });
+
+  // A selection that filters/columns no longer render goes quiet instead
+  // of pointing at a stale card.
+  $effect(() => {
+    if (selectedId !== null && !orderedIds.includes(selectedId)) selectedId = null;
+  });
+
+  $effect(() => {
+    if (!selectedId) return;
+    document
+      .querySelector(`[data-testid="ticket-card"][data-id="${CSS.escape(selectedId)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  });
+
+  function typingInto(event: KeyboardEvent): boolean {
+    const el = event.target as Element | null;
+    return !!el?.closest("input, textarea, select, [contenteditable]");
+  }
+
+  function moveSelection(delta: 1 | -1): void {
+    if (orderedIds.length === 0) return;
+    const index = selectedId === null ? -1 : orderedIds.indexOf(selectedId);
+    if (index === -1) {
+      selectedId = delta === 1 ? orderedIds[0] : orderedIds[orderedIds.length - 1];
+      return;
+    }
+    const next = index + delta;
+    selectedId =
+      next < 0
+        ? orderedIds[0]
+        : next >= orderedIds.length
+          ? orderedIds[orderedIds.length - 1]
+          : orderedIds[next];
+  }
+
+  function onBoardKeydown(event: KeyboardEvent): void {
+    if (composerOpen || typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "/") {
+      // Only when the find field actually exists on this view.
+      const find = document.querySelector<HTMLInputElement>('[data-testid="filter-text"]');
+      if (!find) return;
+      event.preventDefault();
+      find.focus();
+      return;
+    }
+    if (event.key === "j") {
+      event.preventDefault();
+      moveSelection(1);
+    } else if (event.key === "k") {
+      event.preventDefault();
+      moveSelection(-1);
+    } else if (event.key === "Enter" && selectedId !== null && !drag) {
+      event.preventDefault();
+      router.go(`/${projectCode}/t/${encodeURIComponent(selectedId)}`);
+    } else if (/^[1-6]$/.test(event.key)) {
+      if (selectedId === null || drag) return;
+      event.preventDefault();
+      void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]);
+    } else if (event.key === "Escape") {
+      if (selectedId !== null) selectedId = null;
+    }
+  }
 </script>
+
+<svelte:window onkeydown={onBoardKeydown} />
 
 <section class="board" data-testid="board">
   <h1>{code} board</h1>
@@ -328,7 +450,12 @@
         data-drop={droppable ? col.status : undefined}
         class:drop-target={drag?.over === col.status}
       >
-        <h2>{col.status} <span class="count">{col.tickets.length}</span></h2>
+        <h2>
+          <!-- B1 (TCK-0035): the column header wears its status token, so
+               the color system is visible even before reading. -->
+          <span class="hdot" style={`background:${statusColor(col.status)}`} aria-hidden="true"></span>
+          {col.status} <span class="count">{col.tickets.length}</span>
+        </h2>
         <div class="body">
           {#each col.tickets as ticket (ticket.id)}
             <TicketCard
@@ -336,6 +463,7 @@
               code={projectCode}
               themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
               themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
+              selected={selectedId === ticket.id}
               onDragStart={onDragStart}
               onDragMove={onDragMove}
               onDragEnd={onDragEnd}
@@ -346,6 +474,14 @@
         </div>
       </section>
     {/snippet}
+
+    {#if composerOpen}
+      <NewTicketComposer
+        code={projectCode}
+        onCreated={onCreated}
+        onCancel={() => (composerOpen = false)}
+      />
+    {/if}
 
     <div class="filters" data-testid="board-filters">
       <label>
@@ -394,23 +530,67 @@
     </div>
 
     {#if !openQuery?.data && !closedQuery?.data}
-      <p data-testid="board-loading">loading…</p>
+      <!-- G5 (TCK-0036): bones first, words for AT/tests. -->
+      <div class="loading" data-testid="board-loading" role="status">
+        <p class="sr">loading…</p>
+        <div class="columns open-grid">
+          {#each ["idea", "backlog", "todo", "doing"] as skelCol (skelCol)}
+            <section class="column">
+              <!-- Real column names, visually hidden: the shimmer bone is
+                   decoration, but the heading still SAYS which lane it is. -->
+              <h2>
+                <span class="tk-skel-line" style="width:3.5rem"></span>
+                <span class="sr">{skelCol}</span>
+              </h2>
+              <div class="body">
+                {#each [0, 1] as ghost (ghost)}
+                  <div class="tk-skel-card">
+                    <span class="tk-skel-line" style="width:40%"></span>
+                    <span class="tk-skel-line" style="width:85%"></span>
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {/each}
+        </div>
+      </div>
+    {:else if boardEmpty && !hasActiveFilters}
+      <!-- B3 (TCK-0035): a genuinely EMPTY project teaches the loop —
+           create right here, or learn the CLI twin. -->
+      <div class="empty-state" data-testid="board-empty-new">
+        <p class="headline">no tickets yet — create the first one</p>
+        <button type="button" class="primary" data-testid="board-empty-create" onclick={() => (composerOpen = true)}>
+          + New ticket
+        </button>
+        <p class="dim">from the CLI: <code>ticket task new "…"</code></p>
+      </div>
     {:else if boardEmpty}
-      <p data-testid="board-empty">no tickets match</p>
+      <!-- B3: filters active — say what is active, offer the way out. -->
+      <div class="empty-state" data-testid="board-empty">
+        <p class="headline" data-testid="board-empty-text">
+          no tickets match
+          {#if filters.theme}theme “{filters.theme}”{/if}
+          {#if filters.release}release {filters.release}{/if}
+          {#if filters.q}“{filters.q}”{/if}
+        </p>
+        <button type="button" data-testid="filter-clear" onclick={clearFilters}>clear filters</button>
+      </div>
     {:else}
-      <div class="columns">
-        {#each model.open as col (col.status)}
-          {@render columnView(col, true)}
-        {/each}
-        {#if model.other}
-          {@render columnView(model.other, false)}
+      <div class="workspace">
+        <div class="columns open-grid">
+          {#each model.open as col (col.status)}
+            {@render columnView(col, true)}
+          {/each}
+          {#if model.other}
+            {@render columnView(model.other, false)}
+          {/if}
+        </div>
+        {#if openTruncation}
+          <p class="truncated" data-testid="open-truncation">
+            showing {openTruncation.shown} of {openTruncation.total} — narrow the filters
+          </p>
         {/if}
       </div>
-      {#if openTruncation}
-        <p class="truncated" data-testid="open-truncation">
-          showing {openTruncation.shown} of {openTruncation.total} — narrow the filters
-        </p>
-      {/if}
     {/if}
 
     <section class="closed" data-testid="closed-group">
@@ -424,8 +604,9 @@
         closed ({model.closedCount}) {closedExpanded ? "▾" : "▸"}
       </button>
       {#if closedExpanded}
+        <!-- B3: zero-count closed sub-columns are noise; only non-empty ones render. -->
         <div class="columns">
-          {#each model.closed as col (col.status)}
+          {#each model.closed.filter((col) => col.tickets.length > 0) as col (col.status)}
             {@render columnView(col, true)}
           {/each}
         </div>
@@ -447,7 +628,12 @@
 
   <div class="toasts" aria-live="polite">
     {#each toasts as entry (entry.id)}
-      <p class="toast" data-testid="board-toast">{entry.text}</p>
+      <p class="toast" data-testid="board-toast">
+        {entry.text}
+        {#if entry.action}
+          <button type="button" onclick={entry.action.run}>{entry.action.label}</button>
+        {/if}
+      </p>
     {/each}
   </div>
 </section>
@@ -458,10 +644,33 @@
     margin: 0 0 var(--tk-space-4);
   }
   h2 {
+    align-items: center;
     color: var(--tk-text-muted);
+    display: flex;
     font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
     margin: 0 0 var(--tk-space-2);
     text-transform: lowercase;
+  }
+  .hdot {
+    border-radius: 50%;
+    flex: none;
+    height: 8px;
+    width: 8px;
+  }
+  .board {
+    /* B2 (TCK-0035): the open workspace fills the viewport under the
+       shell chrome (~7rem: top bar, h1, filters) so drags and scans do
+       not dead-end in empty page. */
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 7rem);
+  }
+  .workspace {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 16rem;
   }
   .filters {
     align-items: end;
@@ -500,10 +709,24 @@
     align-items: start;
     display: grid;
     gap: var(--tk-space-4);
-    grid-auto-columns: minmax(230px, 1fr);
+    /* B2: columns NEVER stretch to absurd widths when few are open
+       (the old closed-group 700px cards) — equal capped lanes instead. */
+    grid-auto-columns: minmax(230px, 420px);
     grid-auto-flow: column;
     overflow-x: auto;
     padding-bottom: var(--tk-space-3);
+  }
+  .open-grid {
+    align-items: stretch; /* columns FILL the workspace vertically */
+    flex: 1;
+    min-height: 0; /* let .column bodies scroll inside the workspace */
+  }
+  .open-grid .column,
+  .open-grid .body {
+    max-height: 100%;
+  }
+  .open-grid .body {
+    overflow-y: auto;
   }
   .column {
     background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
@@ -527,6 +750,48 @@
   }
   .count {
     color: var(--tk-text-muted);
+  }
+  /* B3 (TCK-0035): two honest empty states — new project vs. filters. */
+  .empty-state {
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    margin-top: var(--tk-space-4);
+    max-width: 30rem;
+    padding: var(--tk-space-5);
+    text-align: center;
+  }
+  .empty-state .headline {
+    color: var(--tk-text);
+    font-size: var(--tk-font-size);
+    margin: 0;
+  }
+  .empty-state .dim {
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  .empty-state code {
+    font-family: var(--tk-font-mono);
+    overflow-wrap: anywhere;
+  }
+  .empty-state button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    justify-content: center;
+    margin: 0 auto;
+    padding: var(--tk-space-1) var(--tk-space-3);
+  }
+  .empty-state button.primary {
+    background: var(--tk-accent);
+    border-color: var(--tk-accent);
+    color: #fff;
   }
   .truncated {
     color: var(--tk-text-muted);
@@ -581,15 +846,35 @@
     z-index: 200;
   }
   .toast {
+    align-items: center;
     background: var(--tk-text);
     border-radius: var(--tk-radius);
     color: var(--tk-bg);
+    display: flex;
     font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-3);
     margin: 0;
     max-width: 28rem;
     padding: var(--tk-space-2) var(--tk-space-3);
   }
+  .toast button {
+    background: none;
+    border: 1px solid currentcolor;
+    border-radius: var(--tk-radius);
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-2);
+  }
   .error {
     color: var(--tk-danger);
+  }
+  .sr {
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    width: 1px;
   }
 </style>

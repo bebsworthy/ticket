@@ -153,10 +153,10 @@
     color: var(--tk-text);
   }
   .menu {
-    background: var(--tk-surface);
+    background: var(--tk-surface-raised, var(--tk-surface));
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
-    box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+    box-shadow: var(--tk-shadow-pop, 0 4px 14px rgb(0 0 0 / 12%));
     display: flex;
     flex-direction: column;
     min-width: 9rem;

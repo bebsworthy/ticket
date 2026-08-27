@@ -17,6 +17,7 @@
   import type { TaskShowData, Ticket } from "../api/types.ts";
   import type { DragGrab } from "../lib/boardModel.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { statusColor } from "../lib/statusColor.ts";
   import ThemeChip from "./ThemeChip.svelte";
   import CardMenu from "./CardMenu.svelte";
 
@@ -25,6 +26,7 @@
     code,
     themeName = null,
     themeColor = null,
+    selected = false,
     onDragStart,
     onDragMove,
     onDragEnd,
@@ -40,6 +42,8 @@
      * falling back to the slug when the registry has not loaded. */
     themeName?: string | null;
     themeColor?: string | null;
+    /** The keyboard cursor (j/k) rests here — a pure visual ring. */
+    selected?: boolean;
     /** Pointer DnD (Board-owned): threshold-crossing start, then moves. */
     onDragStart: (ticket: Ticket, element: HTMLElement, grab: DragGrab) => void;
     onDragMove: (x: number, y: number) => void;
@@ -165,12 +169,17 @@
 
 <div
   class="card"
+  class:selected
   data-testid="ticket-card"
   data-id={ticket.id}
   use:cardInteractions
 >
   <button class="open" type="button" data-testid="card-open">
     <span class="head">
+      <!-- B1 (TCK-0035): the card's status travels WITH it — the six
+           semantic tokens on one dot, so a card is readable even when its
+           column (or the viewport) is off-screen. -->
+      <span class="dot" style={`background:${statusColor(ticket.status)}`} aria-hidden="true"></span>
       <span class="id">{ticket.id}</span>
       {#if ticket.theme}
         <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
@@ -179,7 +188,11 @@
     <span class="title" data-testid="card-title">{ticket.title}</span>
     <span class="badges">
       {#if openQuestions > 0}
-        <span class="badge questions" data-testid="open-questions-badge" title="{openQuestions} open question(s)">
+        <span
+          class="badge questions"
+          data-testid="open-questions-badge"
+          title="{openQuestions} open question{openQuestions === 1 ? '' : 's'} — answer in the questions inbox"
+        >
           {openQuestions}Q
         </span>
       {/if}
@@ -210,6 +223,10 @@
   .card:hover {
     border-color: var(--tk-accent);
   }
+  .card.selected {
+    border-color: var(--tk-accent);
+    box-shadow: inset 0 0 0 1px var(--tk-accent);
+  }
   .open {
     background: none;
     border: none;
@@ -230,6 +247,12 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
   }
+  .head .dot {
+    border-radius: 50%;
+    flex: none;
+    height: 8px;
+    width: 8px;
+  }
   .id {
     font-family: var(--tk-font-mono);
   }
@@ -249,7 +272,8 @@
     gap: var(--tk-space-2);
   }
   .badge.questions {
-    border: 1px solid var(--tk-status-doing);
+    background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--tk-status-doing) 45%, transparent);
     border-radius: 999px;
     color: var(--tk-status-doing);
     line-height: 1;
@@ -257,6 +281,12 @@
     white-space: nowrap;
   }
   .badge.blocked {
+    background: color-mix(in srgb, var(--tk-danger) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--tk-danger) 40%, transparent);
+    border-radius: 999px;
     color: var(--tk-danger);
+    line-height: 1;
+    padding: 2px 7px;
+    white-space: nowrap;
   }
 </style>

@@ -119,6 +119,8 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     );
 
     await page.goto(`/${code}/t/${encodeURIComponent(row.id)}`);
+    // D2 (TCK-0035): the sync probe lives inside the quiet disclosure.
+    await page.getByTestId("sync-summary").click();
     await page.getByRole("button", { name: "check sync" }).click();
     const commands = page.getByTestId("conflict-command");
     await expect(commands).toHaveCount(2);

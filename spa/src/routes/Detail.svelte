@@ -27,8 +27,9 @@
   } from "../api/types.ts";
   import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
-  import { STATUS_ORDER } from "../lib/statusColor.ts";
+  import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
   import {
+    ageOf,
     groupQuestions,
     isApprovable,
     parseQuestionsParams,
@@ -156,6 +157,16 @@
   let tab = $state<Tab>(deepLink.tab ?? "desc");
   let focusQid = $state(deepLink.focus);
 
+  // D4 (TCK-0035): the document reads by default — the split source/
+  // preview editor appears only for explicit Edit sessions (`?edit=1`
+  // deep-links straight in). A DIRTY pane forces editing back on so a
+  // recovered draft can never hide behind the read view.
+  let editing = $state(untrack(() => new URLSearchParams(location.search).get("edit") === "1"));
+
+  $effect(() => {
+    if (!editing && tab !== "questions" && panes[tab].dirty) editing = true;
+  });
+
   const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
 
   function switchTab(next: Tab): void {
@@ -207,6 +218,7 @@
         }
       }
       pane.markSaved();
+      editing = false; // D4: a clean save lands back on the read view
       knownRevs.add(data.new_revision); // suppress our own SSE echo
       toast(formatContentSummary(data));
       if (show.data) {
@@ -317,6 +329,9 @@
   let metaSeqs: Record<string, number> = {};
 
   let ticket = $derived(show.data ? layerMeta(show.data.ticket, metaOverrides) : null);
+
+  // The header facts line (TCK-0034): computed once, phrased inline.
+  const openComments = $derived(show.data ? openCommentCount(show.data.comments) : 0);
 
   async function patchMeta(field: MetaField, value: MetaValue): Promise<void> {
     if (!ticket) return;
@@ -511,26 +526,48 @@
         <header class="head">
           <p class="ident">
             <span class="id">{ticketId}</span>
-            <select
-              data-testid="header-status"
-              aria-label="status"
-              value={ticket.status}
-              onchange={(event) => void patchMeta("status", event.currentTarget.value)}
-            >
-              {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
-                <option value={ticket.status}>{ticket.status}</option>
-              {/if}
-              {#each STATUS_ORDER as status (status)}
-                <option value={status}>{status}</option>
-              {/each}
-            </select>
+            <!-- D1 (TCK-0033): THE status control (the sidebar dupe is
+                 gone). Color = the ticket's own status token, so the six
+                 semantic colors finally appear outside column order. -->
+            <span class="status-pill" style={`--st:${statusColor(ticket.status)}`}>
+              <span class="dot" aria-hidden="true"></span>
+              <select
+                data-testid="header-status"
+                aria-label="status"
+                value={ticket.status}
+                onchange={(event) => void patchMeta("status", event.currentTarget.value)}
+              >
+                {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
+                  <option value={ticket.status}>{ticket.status}</option>
+                {/if}
+                {#each STATUS_ORDER as status (status)}
+                  <option value={status}>{status}</option>
+                {/each}
+              </select>
+            </span>
           </p>
           <h1 data-testid="detail-title">{ticket.title}</h1>
           <p class="facts">
-            <span data-testid="open-comments-count">
-              {openCommentCount(show.data.comments)} open comments
-            </span>
-            <span>{show.data.open_questions} open questions</span>
+            <!-- D3 (TCK-0035): the facts are BUTTONS now — each jumps to
+                 its surface instead of being inert prose. -->
+            <button
+              type="button"
+              class="fact"
+              data-testid="open-comments-count"
+              title="show the description with its comments"
+              onclick={() => switchTab("desc")}
+            >
+              {openComments} open comment{openComments === 1 ? "" : "s"}
+            </button>
+            <button
+              type="button"
+              class="fact"
+              data-testid="open-questions-count"
+              title="answer in the Questions tab"
+              onclick={() => switchTab("questions")}
+            >
+              {show.data.open_questions} open question{show.data.open_questions === 1 ? "" : "s"}
+            </button>
           </p>
         </header>
 
@@ -571,6 +608,38 @@
             </div>
           {/if}
 
+          {#if !editing}
+            <!-- read view (D4): the canonical document, full width -->
+            <div class="docview" data-testid="editor-read">
+              <CommentableDoc
+                id={ticketId}
+                target={activePane.tab}
+                content={activePane.canonical}
+                comments={show.data.comments}
+                tombstones={removedComments}
+                showRemoved={showRemoved}
+                locked={false}
+                onToast={toast}
+                onRemoved={noteRemoved}
+              />
+            </div>
+
+            <footer class="bar">
+              <button type="button" class="accent" data-testid="editor-edit" onclick={() => (editing = true)}>
+                Edit
+              </button>
+              <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  data-testid="show-removed"
+                  checked={showRemoved}
+                  onchange={(event) => (showRemoved = event.currentTarget.checked)}
+                />
+                show removed
+              </label>
+            </footer>
+          {:else}
           <div class="split" data-testid="editor-split">
             <textarea
               class="source"
@@ -614,7 +683,22 @@
             >
               {saving ? "saving…" : "Save ⌘S"}
             </button>
-            <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+            <button
+              type="button"
+              data-testid="editor-done"
+              onclick={() => {
+                if (
+                  !activePane.dirty ||
+                  confirm("discard unsaved edits? (kept as a draft in localStorage until then)")
+                ) {
+                  if (activePane.dirty) activePane.revert();
+                  editing = false;
+                }
+              }}
+            >
+              Done
+            </button>
+            <span class="lines" data-testid="editor-lines-count">{activePane.lines} lines</span>
             {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
             <label class="toggle">
               <input
@@ -626,6 +710,7 @@
               show removed
             </label>
           </footer>
+          {/if}
           {#if desc.error && activePane.tab === "desc"}
             <p class="error">{(desc.error as Error).message}</p>
           {/if}
@@ -782,21 +867,6 @@
       <aside class="side" data-testid="detail-sidebar">
         <h2>metadata</h2>
         <label>
-          status
-          <select
-            data-testid="meta-status"
-            value={ticket.status}
-            onchange={(event) => void patchMeta("status", event.currentTarget.value)}
-          >
-            {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
-              <option value={ticket.status}>{ticket.status}</option>
-            {/if}
-            {#each STATUS_ORDER as status (status)}
-              <option value={status}>{status}</option>
-            {/each}
-          </select>
-        </label>
-        <label>
           theme
           <select
             data-testid="meta-theme"
@@ -828,31 +898,17 @@
           />
         </label>
         <dl class="dates">
+          <!-- D2 (TCK-0035): humans get RELATIVE time at a glance; the
+               absolute timestamps ride the tooltip. Machine internals
+               (revision/hashes/sync probe) fold into one quiet sync
+               disclosure — loud only when a conflict actually exists. -->
           <div>
             <dt>created</dt>
-            <dd title={ticket.created_at}>{ticket.created_at.slice(0, 10)}</dd>
+            <dd title={ticket.created_at}>{ageOf(ticket.created_at)}</dd>
           </div>
           <div>
             <dt>modified</dt>
-            <dd title={ticket.modified_at}>{ticket.modified_at.slice(0, 10)}</dd>
-          </div>
-          <div>
-            <dt>revision</dt>
-            <dd class="mono" data-testid="meta-revision" title={ticket.revision}>
-              {ticket.revision.slice(0, 8)}
-            </dd>
-          </div>
-          <div>
-            <dt>desc hash</dt>
-            <dd class="mono" data-testid="meta-desc-hash" title={ticket.desc_hash}>
-              {ticket.desc_hash.slice(0, 8)}
-            </dd>
-          </div>
-          <div>
-            <dt>spec hash</dt>
-            <dd class="mono" data-testid="meta-spec-hash" title={ticket.spec_hash}>
-              {ticket.spec_hash.slice(0, 8)}
-            </dd>
+            <dd title={ticket.modified_at}>{ageOf(ticket.modified_at)}</dd>
           </div>
         </dl>
 
@@ -864,25 +920,55 @@
           onChanged={refreshLinks}
         />
 
-        <section class="sync" data-testid="sync-probe">
-          <h2>sync</h2>
-          <button type="button" onclick={() => void checkSync()} disabled={syncState === "checking"}>
-            {syncState === "checking" ? "checking…" : "check sync"}
-          </button>
-          {#if syncState === "clean"}
-            <p class="clean">clean — no conflicts</p>
-          {/if}
-          {#if syncState === "error"}
-            <p class="error">{syncError}</p>
-          {/if}
-          {#if syncConflict}
-            <ConflictCommands commands={syncConflict.commands} reason={syncConflict.reason} />
-          {/if}
-        </section>
+        <details class="syncbox" data-testid="sync-details">
+          <summary data-testid="sync-summary">
+            sync <span class="mono" data-testid="meta-revision">{ticket.revision.slice(0, 8)}</span>
+          </summary>
+          <dl class="dates hashes">
+            <div>
+              <dt>revision</dt>
+              <dd class="mono" title={ticket.revision}>{ticket.revision.slice(0, 8)}</dd>
+            </div>
+            <div>
+              <dt>desc hash</dt>
+              <dd class="mono" data-testid="meta-desc-hash" title={ticket.desc_hash}>
+                {ticket.desc_hash.slice(0, 8)}
+              </dd>
+            </div>
+            <div>
+              <dt>spec hash</dt>
+              <dd class="mono" data-testid="meta-spec-hash" title={ticket.spec_hash}>
+                {ticket.spec_hash.slice(0, 8)}
+              </dd>
+            </div>
+          </dl>
+          <section class="sync" data-testid="sync-probe">
+            <button type="button" onclick={() => void checkSync()} disabled={syncState === "checking"}>
+              {syncState === "checking" ? "checking…" : "check sync"}
+            </button>
+            {#if syncState === "clean"}
+              <p class="clean">clean — no conflicts</p>
+            {/if}
+            {#if syncState === "error"}
+              <p class="error">{syncError}</p>
+            {/if}
+            {#if syncConflict}
+              <ConflictCommands commands={syncConflict.commands} reason={syncConflict.reason} />
+            {/if}
+          </section>
+        </details>
       </aside>
     </div>
   {:else}
-    <p data-testid="detail-loading">loading {ticketId}…</p>
+    <!-- G5 (TCK-0036): bones while the ticket lands. -->
+    <div class="loadinggrid" data-testid="detail-loading" role="status">
+      <p class="sr">loading {ticketId}…</p>
+      <div class="main">
+        <span class="tk-skel-line" style="width:10rem"></span>
+        <span class="tk-skel-line" style="width:42%"></span>
+        <div class="tk-skel-card" style="min-height:22rem"></div>
+      </div>
+    </div>
   {/if}
 
   <div class="toasts" aria-live="polite">
@@ -920,6 +1006,31 @@
   .id {
     font-family: var(--tk-font-mono);
   }
+  /* D1 (TCK-0033): the header status control, tinted by the ticket's own
+     status token (--st set inline from lib/statusColor). */
+  .status-pill {
+    display: inline-flex;
+    position: relative;
+  }
+  .status-pill .dot {
+    background: var(--st);
+    border-radius: 50%;
+    height: 8px;
+    left: 7px;
+    pointer-events: none;
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 8px;
+  }
+  .status-pill select {
+    appearance: auto;
+    background: color-mix(in srgb, var(--st) 13%, var(--tk-surface));
+    border: 1px solid color-mix(in srgb, var(--st) 55%, transparent);
+    color: var(--tk-text);
+    font-weight: 500;
+    padding-left: 20px;
+  }
   h1 {
     font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-2);
@@ -930,6 +1041,33 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-3);
     margin: 0;
+  }
+  .fact {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+  }
+  .fact:hover {
+    color: var(--tk-accent);
+    text-decoration: underline;
+  }
+  .syncbox summary {
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font-size: var(--tk-font-size-sm);
+  }
+  .syncbox summary:hover {
+    color: var(--tk-text);
+  }
+  .syncbox .hashes {
+    margin-top: var(--tk-space-2);
+  }
+  .side details.syncbox {
+    border-top: 1px dashed var(--tk-border);
+    padding-top: var(--tk-space-3);
   }
   select,
   .side input {
@@ -1048,6 +1186,16 @@
   .bar button:disabled {
     cursor: default;
     opacity: 0.55;
+  }
+  .bar .accent:not(:disabled) {
+    background: var(--tk-accent);
+    border-color: var(--tk-accent);
+    color: #fff;
+  }
+  .docview {
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    padding: var(--tk-space-4);
   }
   .unsaved {
     color: var(--tk-status-doing);
@@ -1324,5 +1472,17 @@
   }
   .error {
     color: var(--tk-danger);
+  }
+  .loadinggrid .main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-3);
+  }
+  .sr {
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    width: 1px;
   }
 </style>

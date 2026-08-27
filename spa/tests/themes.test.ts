@@ -125,7 +125,7 @@ afterEach(() => {
 });
 
 describe("the Themes manager route", () => {
-  it("renders the table: swatch, name, slug, description, usage", async () => {
+  it("renders the table: swatch, name+slug identity cell, usage link", async () => {
     const { target } = mountInto(Themes, { code: "THM" });
     await waitFor(() => {
       if (target.querySelectorAll('[data-testid="themes-row"]').length !== 2)
@@ -133,12 +133,16 @@ describe("the Themes manager route", () => {
     });
     const core = target.querySelector('[data-testid="themes-row"][data-slug="core"]');
     if (!core) throw new Error("core row missing");
-    expect(core.querySelector('[data-testid="theme-name"]')?.textContent).toBe("Core");
-    expect(core.querySelector('[data-testid="theme-slug"]')?.textContent).toContain("core");
+    // TCK-0035 T2: one identity cell (name + slug), no description column.
+    expect(core.querySelector('[data-testid="theme-name"]')?.textContent).toContain("Core");
+    expect(core.querySelector('[data-testid="theme-name"]')?.textContent).toContain("core");
     expect(core.querySelector('[data-testid="theme-slug"]')?.getAttribute("title")).toBe(
       "stable identity — references keep working across renames",
     );
     expect(core.querySelector('[data-testid="theme-usage"]')?.textContent).toBe("1");
+    expect(core.querySelector<HTMLAnchorElement>('[data-testid="theme-usage"]')?.href).toContain(
+      "/THM?theme=core",
+    );
     // jsdom normalizes hex colors to rgb() in inline styles.
     expect(core.querySelector('[data-testid="theme-swatch"]')?.getAttribute("style")).toContain(
       "rgb(122, 162, 247)",
@@ -156,12 +160,13 @@ describe("the Themes manager route", () => {
     name.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
     expect(target.querySelector('[data-testid="theme-slug-preview"]')?.textContent).toContain("mirror-sync");
-    // The preview mirrors the derive refusal before any round-trip.
+    // The refusal still shows BEFORE any round-trip — in UI wording now,
+    // not the CLI's --slug flag text (TCK-0033 T1).
     name.value = "!!!";
     name.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
     expect(target.querySelector('[data-testid="theme-slug-preview"]')?.textContent).toContain(
-      "cannot derive a slug",
+      "needs at least one letter or digit",
     );
     const submit = target.querySelector<HTMLButtonElement>('[data-testid="theme-create-submit"]')!;
     expect(submit.disabled).toBe(true);
@@ -184,9 +189,14 @@ describe("the Themes manager route", () => {
       JSON.stringify({ name: "Mirror Sync", description: "keeps files honest", color: "#9ece6a" }),
     );
     await waitFor(() => {
-      if (target.querySelectorAll('[data-testid="themes-row"]').length !== 3)
-        throw new Error("table not refreshed");
+      // TCK-0035 T2: a fresh theme starts UNUSed — the folded group
+      // announces it instead of dropping a bare zero row inline.
+      const toggle = target.querySelector('[data-testid="themes-unused-toggle"]');
+      if (!toggle?.textContent?.includes("unused (1)")) throw new Error("unused group not updated");
     });
+    target.querySelector<HTMLButtonElement>('[data-testid="themes-unused-toggle"]')!.click();
+    flushSync();
+    expect(target.querySelectorAll('[data-testid="themes-row"]').length).toBe(3);
   });
 
   it("edit modal: PATCHes display fields only; the slug row is read-only with the tooltip", async () => {
@@ -219,7 +229,7 @@ describe("the Themes manager route", () => {
     );
     await waitFor(() => {
       const row = target.querySelector('[data-testid="themes-row"][data-slug="core"]');
-      if (row?.querySelector('[data-testid="theme-name"]')?.textContent !== "Core Renamed")
+      if (!row?.querySelector('[data-testid="theme-name"]')?.textContent?.includes("Core Renamed"))
         throw new Error("rename not reflected");
     });
   });

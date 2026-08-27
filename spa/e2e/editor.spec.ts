@@ -128,6 +128,8 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     request,
   }) => {
     await page.goto(`${base}/EDT/t/EDT-0001`);
+    // D4 (TCK-0035): read by default — open an explicit edit session.
+    await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     await expect(page.getByTestId("editor-save")).toBeDisabled(); // clean on load
@@ -144,9 +146,12 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     const expectedTyped = canonical(`${typed}\t`);
     const served = await descGet("EDT-0001");
     expect(served.content).toBe(expectedTyped); // byte-equal canonical
-    // Preview renders the canonical form's code fence.
+    // D4: save returned to read; re-enter the session to eyeball the
+    // rendered canonical fence in the split preview.
+    await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-preview").locator("pre code")).toHaveText("fn main() {}");
     await page.reload();
+    await page.getByTestId("editor-edit").click(); // D4: reload returns to read
     await expect(page.getByTestId("editor-source")).toHaveValue(expectedTyped);
     await expect(page.getByTestId("editor-save")).toBeDisabled();
 
@@ -157,6 +162,8 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
       localStorage.setItem("ticket.spa.draft.EDT-0001.desc", draft);
     }, dirty);
     await page.reload();
+    // The dirty crash guard FORCES the editor back open (D4 guarantee).
+    await expect(page.getByTestId("editor-source")).toBeVisible({ timeout: 5000 });
     await expect(page.getByTestId("editor-save")).toBeEnabled();
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toContainText("CRLF");
     await page.getByTestId("editor-save").click();
@@ -164,6 +171,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     const servedCanonical = await descGet("EDT-0001");
     expect(servedCanonical.content).toBe("CRLF\nlines\n"); // exactly the twin's bytes
     await page.reload();
+    await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-source")).toHaveValue("CRLF\nlines\n");
     await expect(page.getByTestId("editor-save")).toBeDisabled();
   });
@@ -172,6 +180,8 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     page,
   }) => {
     await page.goto(`${base}/EDT/t/EDT-0001`);
+    // D4 (TCK-0035): read by default — open an explicit edit session.
+    await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     const revBefore = await page.getByTestId("meta-revision").textContent();
@@ -201,6 +211,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     request,
   }) => {
     await page.goto(`${base}/EDT/t/EDT-0002`);
+    await page.getByTestId("editor-edit").click(); // D4: read by default
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     const revBefore = await page.getByTestId("meta-revision").textContent();
@@ -224,7 +235,8 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect
       .poll(async () => page.getByTestId("meta-revision").textContent())
       .not.toBe(revBefore);
-    await expect(page.getByTestId("editor-save")).toBeDisabled();
+    // D4: the successful ⌘S lands back on the read view.
+    await expect(page.getByTestId("editor-read")).toBeVisible();
   });
 
   test("relations picker add/remove reflected in the panel and the board badge (SSE)", async ({
@@ -276,6 +288,8 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
 
   test("dirty guards: tab switch and route leave confirm; dismiss keeps the editor", async ({ page }) => {
     await page.goto(`${base}/EDT/t/EDT-0001`);
+    // D4 (TCK-0035): read by default — open an explicit edit session.
+    await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     await source.fill("unsaved on purpose\n");

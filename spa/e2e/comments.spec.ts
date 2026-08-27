@@ -62,7 +62,11 @@ function lineSpan(doc: string, lineNo: number, needle: string): { from: string; 
 /** Script a real DOM selection over `needle` inside the preview pane. */
 async function selectInPreview(page: Page, needle: string): Promise<void> {
   await page.evaluate((needle) => {
-    const host = document.querySelector('[data-testid="editor-preview"] .cdoc-host');
+    // D4 (TCK-0035): the same CommentableDoc hosts BOTH the read view and
+    // the split preview — try the read home first.
+    const host =
+      document.querySelector('[data-testid="editor-read"] .cdoc-host') ??
+      document.querySelector('[data-testid="editor-preview"] .cdoc-host');
     if (!host) throw new Error("no preview host");
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
     let node: Node | null = null;
@@ -282,6 +286,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     });
 
     await page.goto(`${base}/CMT/t/CMT-0001`);
+    // D4 (TCK-0035): the split preview lives inside an explicit edit
+    // session now — the anchored-selection battery runs there.
+    await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toBeVisible();
 
     // NOTE: the loop needles are RENDERED substrings (entities decode).
@@ -329,7 +336,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await page.goto(`${base}/CMT/t/CMT-0002`);
     const mark = page.locator(`[data-testid="comment-mark"][data-comment-id="${seeded.id}"]`);
     await expect(mark).toBeVisible();
-    await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comments");
+    await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment");
 
     // Close: dimmed mark, struck marker, count 0.
     await mark.first().click();
@@ -344,7 +351,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
 
     // Reopen: count back to 1.
     await page.getByTestId("thread-reopen").click();
-    await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comments", {
+    await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment", {
       timeout: 5000,
     });
     await expect(mark.first()).toHaveAttribute("data-status", "open");
@@ -427,7 +434,10 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     try {
       await page.goto(`${base}/CMT/t/CMT-0004`);
       await page2.goto(`${base}/CMT/t/CMT-0004`);
-      await expect(page2.getByTestId("editor-preview").locator(".md-render")).toBeVisible();
+      // D4 (TCK-0035): both tabs READ by default; the helper selects
+      // inside the read doc (or the split preview when one is open).
+      await expect(page2.locator(".md-render").first()).toBeVisible();
+      await expect(page.locator(".md-render").first()).toBeVisible();
 
       await selectInPreview(page, "The watched sentence lives here.");
       await expect(page.getByTestId("comment-action")).toBeVisible();
@@ -445,7 +455,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await expect(
         page2.locator(`[data-testid="comment-mark"][data-comment-id="${created?.id}"]`).first(),
       ).toBeVisible({ timeout: 6000 });
-      await expect(page2.getByTestId("open-comments-count")).toHaveText("1 open comments", {
+      await expect(page2.getByTestId("open-comments-count")).toHaveText("1 open comment", {
         timeout: 6000,
       });
     } finally {
@@ -457,6 +467,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     page,
   }) => {
     await page.goto(`${base}/CMT/t/CMT-0005`);
+    // D4 (TCK-0035): this F3 regression guards the SPLIT preview's panel
+    // clamping — open the explicit edit session first.
+    await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toBeVisible();
     const vh = page.viewportSize()?.height ?? 720;
 
@@ -513,6 +526,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     });
 
     await page.goto(`${base}/CMT/t/CMT-0006`);
+    // D4 (TCK-0035): the dirty-lock lives in the split editor — open it.
+    await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toBeVisible();
     await selectInPreview(page, "The locked sentence lives here.");
     await expect(page.getByTestId("comment-action")).toBeVisible();

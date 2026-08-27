@@ -1,21 +1,23 @@
 <script lang="ts">
-  // Open-questions inbox route (/:code/q) — the human's answering surface
-  // (TCK-0027): every open + answered question across the project in ONE
-  // call (GET /api/questions — the server-side join with ticket id +
-  // title), oldest first. Each row deep-links into the ticket's Questions
-  // tab with a focus pulse (`?tab=questions&focus=<qid>`); the nav's
-  // "Q N" badge (App) rides the same route's open-status count. Question
-  // SSE events invalidate the /api/questions family, so the inbox and the
-  // badge stay live across tabs and CLI subprocesses.
-  import { questionsInbox } from "../api/questions.ts";
-  import { useQuery, projectKey } from "../state/queries.svelte.ts";
-  import { ageOf, detailFocusLink, inboxExcerpt } from "../lib/questions.ts";
-  import type { QuestionInboxData } from "../api/types.ts";
+  // Questions inbox route (/:code/q) — the human's answering surface
+  // (TCK-0027), rebuilt as a WORKING surface (TCK-0035 Q1): rows expand
+  // in place with approve / answer / resolve so the loop closes without
+  // leaving the inbox; each row still deep-links into its ticket's tab
+  // with a focus pulse (`?tab=questions&focus=<qid>`) for full context.
+  // The nav's "Q N" badge rides this same route's open-status count; SSE
+  // question events keep both live across tabs and CLI subprocesses.
+  import { untrack } from "svelte";
+  import { questionAnswer, questionApprove, questionResolve, questionsInbox } from "../api/questions.ts";
+  import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
+  import { ConflictError } from "../api/envelope.ts";
+  import { ageOf, detailFocusLink } from "../lib/questions.ts";
+  import type { QuestionInboxData, QuestionInboxRow } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
 
+  const projectCode = untrack(() => code);
   const inbox = useQuery<QuestionInboxData>(
-    projectKey(code, "/api/questions?status=open&status=answered"),
+    projectKey(projectCode, "/api/questions?status=open&status=answered"),
     () => questionsInbox(["open", "answered"]),
   );
 
@@ -25,15 +27,124 @@
       inbox.mounted = false;
     };
   });
+
+  // Q1 (TCK-0035): opens first-class; answered one click away.
+  let view = $state<"open" | "answered">("open");
+  let expandedIds = $state<Set<string>>(new Set());
+  let drafts = $state<Record<string, string>>({});
+  let busy = $state<Record<string, boolean>>({});
+  let errors = $state<Record<string, string>>({});
+
+  function refresh(): void {
+    invalidate("/api/questions");
+  }
+
+  function noteError(row: QuestionInboxRow, cause: unknown): void {
+    if (cause instanceof ConflictError) {
+      // Committed with drift remaining — the refresh is authoritative.
+      errors[row.id] = "";
+      refresh();
+    } else {
+      errors[row.id] = (cause as Error).message;
+    }
+  }
+
+  async function approve(row: QuestionInboxRow, index: number): Promise<void> {
+    if (busy[row.id]) return;
+    busy = { ...busy, [row.id]: true };
+    errors = { ...errors, [row.id]: "" };
+    try {
+      await questionApprove(row.ticket, row.id, index + 1);
+      expandedIds = new Set(expandedIds).add(row.id); // ✓ stays visible
+      refresh();
+    } catch (cause) {
+      noteError(row, cause);
+    } finally {
+      busy = { ...busy, [row.id]: false };
+    }
+  }
+
+  async function answer(row: QuestionInboxRow): Promise<void> {
+    if (busy[row.id]) return;
+    const text = drafts[row.id] ?? "";
+    if (text.trim().length === 0) {
+      errors = { ...errors, [row.id]: "empty answer text — write the answer first" };
+      return;
+    }
+    busy = { ...busy, [row.id]: true };
+    errors = { ...errors, [row.id]: "" };
+    try {
+      await questionAnswer(row.ticket, row.id, text);
+      delete drafts[row.id];
+      refresh(); // the row flips to answered under its own view toggle
+    } catch (cause) {
+      noteError(row, cause);
+    } finally {
+      busy = { ...busy, [row.id]: false };
+    }
+  }
+
+  async function resolve(row: QuestionInboxRow): Promise<void> {
+    if (busy[row.id]) return;
+    if (!confirm(`resolve ${row.id}? agent action — force close (resolved is final)`)) return;
+    busy = { ...busy, [row.id]: true };
+    try {
+      await questionResolve(row.ticket, row.id);
+      refresh();
+    } catch (cause) {
+      noteError(row, cause);
+    } finally {
+      busy = { ...busy, [row.id]: false };
+    }
+  }
+
+  function toggle(id: string): void {
+    const next = new Set(expandedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    expandedIds = next;
+  }
 </script>
 
 <section class="inbox" data-testid="questions-inbox">
-  <h1>{code} questions</h1>
+  <h1>{projectCode} questions</h1>
   <p class="note">the agent's decisions land here — approve, answer, and the loop closes itself</p>
+
+  <div class="views" role="tablist" aria-label="question state" data-testid="inbox-views">
+    <button
+      type="button"
+      role="tab"
+      class:active={view === "open"}
+      aria-selected={view === "open"}
+      data-testid="inbox-view-open"
+      onclick={() => (view = "open")}
+    >
+      open {(inbox.data?.rows ?? []).filter((row) => row.status === "open").length}
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class:active={view === "answered"}
+      aria-selected={view === "answered"}
+      data-testid="inbox-view-answered"
+      onclick={() => (view = "answered")}
+    >
+      answered {(inbox.data?.rows ?? []).filter((row) => row.status === "answered").length}
+    </button>
+  </div>
+
   {#if inbox.error && !inbox.data}
     <p class="error" data-testid="inbox-error">{(inbox.error as Error).message}</p>
   {:else if inbox.loading && !inbox.data}
-    <p data-testid="inbox-loading">loading…</p>
+    <div class="skelwrap" data-testid="inbox-loading" role="status">
+      <p class="sr">loading…</p>
+      {#each [0, 1, 2] as ghost (ghost)}
+        <div class="tk-skel-card">
+          <span class="tk-skel-line" style="width:30%"></span>
+          <span class="tk-skel-line" style="width:70%"></span>
+        </div>
+      {/each}
+    </div>
   {:else if (inbox.data?.rows ?? []).length === 0}
     <div class="empty" data-testid="inbox-empty">
       <!-- The spec's empty state, VERBATIM — it teaches the loop. -->
@@ -46,23 +157,83 @@
     </div>
   {:else}
     <ul data-testid="inbox-list">
-      {#each inbox.data?.rows ?? [] as row (row.id)}
+      {#each (inbox.data?.rows ?? []).filter((row) => row.status === view) as row (row.id)}
+        {@const isOpen = expandedIds.has(row.id)}
         <li data-testid="inbox-row" data-qid={row.id} data-status={row.status}>
-          <a
-            data-testid="inbox-row-link"
-            href={detailFocusLink(code, row.ticket, row.id)}
-            class:answered={row.status === "answered"}
-          >
+          <header class="line">
+            <button type="button" class="expand" aria-expanded={isOpen} onclick={() => toggle(row.id)}>
+              {isOpen ? "▾" : "▸"}
+            </button>
             <span class="qid mono">{row.id}</span>
-            <span class="ticket mono">{row.ticket}</span>
+            <a
+              class="ticket mono"
+              data-testid="inbox-row-link"
+              href={detailFocusLink(projectCode, row.ticket, row.id)}
+            >
+              {row.ticket}
+            </a>
             <span class="title">{row.ticket_title}</span>
             {#if row.ticket_deleted}
               <span class="deleted-chip" data-testid="inbox-deleted-chip">deleted</span>
             {/if}
             <span class="status" data-status={row.status}>{row.status}</span>
             <span class="age" title={row.date}>{ageOf(row.date)}</span>
-          </a>
-          <p class="excerpt" data-testid="inbox-excerpt">{inboxExcerpt(row.question)}</p>
+          </header>
+
+          {#if !isOpen}
+            <p class="excerpt" data-testid="inbox-excerpt">{row.question}</p>
+          {:else}
+            <p class="qtext">{row.question}</p>
+            {#each row.suggestions as suggestion, index (index)}
+              <div class="suggestion" class:approved={suggestion.approved}>
+                <span class="mark">{suggestion.approved ? "✓" : "○"}</span>
+                <span class="stext">{suggestion.text}</span>
+                {#if suggestion.approved}
+                  <span class="tag">approved</span>
+                {:else if row.status === "open"}
+                  <button
+                    type="button"
+                    disabled={busy[row.id] === true}
+                    onclick={() => void approve(row, index)}
+                  >
+                    Approve
+                  </button>
+                {/if}
+              </div>
+            {/each}
+
+            {#if row.status === "open"}
+              <div class="composer">
+                <textarea
+                  rows="2"
+                  placeholder="or answer directly…"
+                  value={drafts[row.id] ?? ""}
+                  oninput={(event) => (drafts = { ...drafts, [row.id]: event.currentTarget.value })}
+                ></textarea>
+                <button type="button" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
+                  Answer
+                </button>
+              </div>
+            {:else if row.answer}
+              <blockquote class="answer">
+                <strong>Answer</strong> ({ageOf(row.answer.date)} ago): {row.answer.text}
+              </blockquote>
+              <div class="resolve">
+                <button type="button" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
+                  Resolve
+                </button>
+                <span class="agent-action">agent action — force close</span>
+              </div>
+            {/if}
+
+            <a class="context" href={detailFocusLink(projectCode, row.ticket, row.id)}>
+              open in {row.ticket} ↗
+            </a>
+          {/if}
+
+          {#if errors[row.id]}
+            <p class="error rowerror">{errors[row.id]}</p>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -77,7 +248,27 @@
   .note {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
-    margin: 0 0 var(--tk-space-4);
+    margin: 0 0 var(--tk-space-3);
+  }
+  .views {
+    display: flex;
+    gap: var(--tk-space-2);
+    margin-bottom: var(--tk-space-3);
+  }
+  .views button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-3);
+  }
+  .views button.active {
+    background: var(--tk-surface);
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
   }
   ul {
     display: flex;
@@ -88,6 +279,7 @@
     padding: 0;
   }
   li {
+    background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     display: flex;
@@ -95,28 +287,38 @@
     gap: var(--tk-space-1);
     padding: var(--tk-space-2) var(--tk-space-3);
   }
-  a {
+  .line {
     align-items: baseline;
-    color: var(--tk-text);
     display: flex;
     font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-3);
-    text-decoration: none;
+    gap: var(--tk-space-2);
   }
-  a:hover .title {
-    text-decoration: underline;
+  .expand {
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    padding: 0 var(--tk-space-1) 0 0;
   }
-  a.answered {
-    opacity: 0.8;
+  .expand:hover {
+    color: var(--tk-text);
   }
   .qid {
     color: var(--tk-text);
   }
   .ticket {
     color: var(--tk-accent);
+    text-decoration: none;
+  }
+  .ticket:hover {
+    text-decoration: underline;
   }
   .title {
     flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .status[data-status="open"] {
     color: var(--tk-status-doing);
@@ -128,17 +330,111 @@
     border: 1px solid var(--tk-danger);
     border-radius: 999px;
     color: var(--tk-danger);
-    font-size: var(--tk-font-size-sm);
+    font-size: var(--tk-font-size-xs, 11px);
     padding: 0 var(--tk-space-2);
   }
   .age {
     color: var(--tk-text-muted);
   }
-  .excerpt {
+  .excerpt,
+  .qtext,
+  .rowerror {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
-    margin: 0;
+    margin: 0 0 0 calc(var(--tk-space-4));
     overflow-wrap: anywhere;
+  }
+  .qtext {
+    color: var(--tk-text);
+  }
+  .suggestion {
+    align-items: center;
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    margin-left: var(--tk-space-4);
+  }
+  .suggestion .mark {
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+  }
+  .suggestion.approved .mark {
+    color: var(--tk-status-done);
+    font-weight: 600;
+  }
+  .suggestion .stext {
+    flex: 1;
+  }
+  .suggestion.approved .stext {
+    background: color-mix(in srgb, var(--tk-status-done) 14%, transparent);
+    border-radius: var(--tk-radius);
+    padding: 0 var(--tk-space-1);
+  }
+  .tag {
+    color: var(--tk-status-done);
+    font-size: var(--tk-font-size-sm);
+  }
+  .composer,
+  .resolve {
+    display: flex;
+    gap: var(--tk-space-2);
+    margin-left: var(--tk-space-4);
+  }
+  .composer textarea {
+    background: var(--tk-bg);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    flex: 1;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-1) var(--tk-space-2);
+    resize: vertical;
+  }
+  li button[type],
+  .suggestion button,
+  .composer button,
+  .resolve button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 2px var(--tk-space-2);
+  }
+  .suggestion button:hover:not(:disabled),
+  .composer button:hover:not(:disabled),
+  .resolve button:hover:not(:disabled) {
+    border-color: var(--tk-accent);
+  }
+  li button:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .answer {
+    border-left: 3px solid var(--tk-accent);
+    font-size: var(--tk-font-size-sm);
+    margin: 0 0 0 var(--tk-space-4);
+    padding-left: var(--tk-space-2);
+    white-space: pre-wrap;
+  }
+  .agent-action {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    font-style: italic;
+  }
+  .context {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs, 11px);
+    margin-left: var(--tk-space-4);
+    text-decoration: none;
+  }
+  .context:hover {
+    color: var(--tk-accent);
+    text-decoration: underline;
+  }
+  .mono {
+    font-family: var(--tk-font-mono);
   }
   .empty {
     border: 1px dashed var(--tk-border);
@@ -154,7 +450,23 @@
     font-family: var(--tk-font-mono);
     overflow-wrap: anywhere;
   }
+  .rowerror,
   .error {
     color: var(--tk-danger);
+  }
+  .skelwrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+  }
+  .sr {
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    width: 1px;
+  }
+  .rowerror {
+    font-size: var(--tk-font-size-sm);
   }
 </style>

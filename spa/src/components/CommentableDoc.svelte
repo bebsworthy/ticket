@@ -20,6 +20,7 @@
   import MarkdownView from "./MarkdownView.svelte";
   import { renderDocument } from "../lib/markdown/render.ts";
   import { RenderContext } from "../lib/markdown/anchor.ts";
+  import { ageOf } from "../lib/questions.ts";
   import {
     applyOverlays,
     buildCommentBody,
@@ -306,6 +307,12 @@
       save (or revert) to comment — highlights return once the preview matches the stored document
     </p>
   {/if}
+  <!-- The host is a SELECTION surface (floating 💬 action on text
+       ranges), not an interactive control — keyboard users reach every
+       comment through the rendered marks. Pointer-only by design, per
+       the spec's read-only document model. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="cdoc-host" bind:this={host} onclick={onHostClick}></div>
 
   {#if action && !composer && !thread}
@@ -370,8 +377,14 @@
       style="left:{clampX(thread.x)}px; top:{clampY(thread.y, 360)}px"
     >
       <header class="cdoc-head">
-        <span class="cdoc-meta" data-testid="thread-meta">
-          {threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}
+        <!-- D5 (TCK-0036): humans read "1h · description"; the anchor
+             coordinates + ISO stamp ride the tooltip for CLI round-trips. -->
+        <span
+          class="cdoc-meta"
+          data-testid="thread-meta"
+          title="{threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}"
+        >
+          {ageOf(threadRow.date)} ago · {threadRow.target}
         </span>
         <button
           type="button"
@@ -486,8 +499,11 @@
     text-decoration: line-through;
   }
   /* Overlays (imperatively created — global selectors on .cdoc-host). */
+  /* D6 (TCK-0036): open threads read as a soft amber band — visible at a
+     glance among body text, quiet next to real selection highlights. */
   .cdoc-host :global(mark.cmt-mark) {
-    background: color-mix(in srgb, var(--tk-accent) 22%, transparent);
+    background: color-mix(in srgb, var(--tk-status-doing) 24%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--tk-status-doing) 55%, transparent);
     border-radius: 2px;
     color: inherit;
     cursor: pointer;
@@ -495,6 +511,7 @@
   }
   .cdoc-host :global(mark.cmt-mark.closed) {
     background: color-mix(in srgb, var(--tk-text-muted) 14%, transparent);
+    border-bottom-color: transparent;
     color: var(--tk-text-muted);
   }
   .cdoc-host :global(mark.cmt-mark.removed) {
@@ -541,10 +558,10 @@
     z-index: 150;
   }
   .cdoc-panel {
-    background: var(--tk-surface);
+    background: var(--tk-surface-raised, var(--tk-surface));
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
-    box-shadow: 0 4px 18px rgb(0 0 0 / 25%);
+    box-shadow: var(--tk-shadow-pop, 0 4px 18px rgb(0 0 0 / 25%));
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
