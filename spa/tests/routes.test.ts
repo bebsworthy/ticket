@@ -9,6 +9,7 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
 import { router } from "../src/lib/router.svelte.ts";
+import { closePalette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
 
@@ -91,6 +92,9 @@ const DETAIL_MARKDOWN = [
 ].join("\n");
 
 let healthFails = false;
+// TCK-0055: every /api/search call the palette makes, in order — the
+// full-text fallback contract (title first; "all" only on a 3+-char miss).
+const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://spa.local");
@@ -192,6 +196,24 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       { slug: "storage", name: "Storage", description: "db + mirrors", color: null, tickets: 2 },
     ]);
   }
+  if (path === "/api/search") {
+    searchCalls.push({ q: url.searchParams.get("q"), scope: url.searchParams.get("scope") });
+    const q = url.searchParams.get("q") ?? "";
+    if (url.searchParams.get("scope") === "title") {
+      // "foundation" is a TITLE hit; everything else misses titles.
+      return respond(
+        q === "foundation"
+          ? [{ id: "TCK-0001", score: 1, hits: [{ source: "title", snippet: "Founda…tion" }] }]
+          : [],
+      );
+    }
+    // scope "all": one ticket matches ONLY in its body.
+    return respond(
+      q === "xylophone"
+        ? [{ id: "TCK-0003", score: 0.5, hits: [{ source: "desc", snippet: "…xylophone solo…" }] }]
+        : [],
+    );
+  }
   if (path === "/api/sync") return Promise.resolve(jsonResponse(SEEDED_409, 409));
   return respond({ unexpected: path, init });
 }
@@ -241,12 +263,14 @@ beforeEach(() => {
   resetQueries();
   navigate("/");
   healthFails = false;
+  searchCalls.length = 0;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
 
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  closePalette(); // no-op unless a palette test left it open
   vi.unstubAllGlobals();
 });
 
@@ -612,5 +636,52 @@ describe("App route smoke (jsdom)", () => {
     await waitForNode('[data-testid="themes-table"]');
     expect(location.pathname).toBe("/TCK/themes");
     expect(router.route).toEqual({ name: "themes", code: "TCK" });
+  });
+});
+
+// --- the command palette's full-text fallback (TCK-0055) ------------------------------
+
+describe("command palette full-text fallback (TCK-0055)", () => {
+  /** Open the palette (the shell's ⌘K stand-in) and type a query. */
+  async function openAndType(query: string): Promise<void> {
+    togglePalette();
+    flushSync();
+    const input = (await waitForNode('[data-testid="palette-input"]')) as HTMLInputElement;
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("a title hit searches titles only — no fallback second call", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("foundation");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
+    expect(searchCalls).toEqual([{ q: "foundation", scope: "title" }]);
+  });
+
+  it("a title miss at the server threshold falls back to a full-text pass, labelled body match", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("xylophone");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="TCK-0003"]');
+    expect(row.textContent).toContain("body match");
+    expect(searchCalls).toEqual([
+      { q: "xylophone", scope: "title" },
+      { q: "xylophone", scope: "all" },
+    ]);
+  });
+
+  it("a sub-threshold miss never falls back", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("zz");
+    // The empty state renders immediately (no command matches either);
+    // the pin is the search traffic: exactly one title call, no fallback.
+    const empty = await waitForNode('[data-testid="palette-empty"]');
+    expect(empty.textContent).toContain("no tickets match");
+    await vi.waitFor(() => {
+      expect(searchCalls).toEqual([{ q: "zz", scope: "title" }]);
+    }, { timeout: 2000 });
+    expect(empty.textContent).toContain("no tickets match");
   });
 });

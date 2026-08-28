@@ -5,6 +5,32 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0055 — the ⌘K palette acts, not just navigates.** The palette's
+  five hardcoded nav rows were the whole story; the SPA never called
+  /api/search beyond titles, and every board view change meant walking
+  to the board first. A command registry (`paletteCommands.svelte.ts`)
+  now feeds the palette one typed list — the legacy nav rows re-homed
+  verbatim, plus "switch project → <code>" per registry project,
+  "toggle dark mode" (theme state lifted out of ThemeToggle so the
+  header button and the command drive one switch), "copy link to this
+  ticket" on detail, and board-scoped "clear filters", "sort
+  priority|created", and one "theme filter: <slug>" per cached theme
+  row (the switcher's and board's own query cache entries, so no extra
+  fetches and no dead commands; board rows list only on the board).
+  Board commands ride a new queue channel (`boardCommands.svelte.ts`,
+  the new-ticket singleton generalized) that the board drains through
+  the same functions its controls call — URL sync, localStorage, and
+  fetch keys can't drift from the pointer path — with a `selectedId`
+  mirror banked for v1.5's selection commands. A title miss at the
+  server's 3-char threshold now falls back to a full-text
+  `scope=all` pass (closes the title-only-search gap, audit J9): body
+  hits jump too, labelled "body match". The input is a proper ARIA
+  combobox (`aria-controls`/`aria-activedescendant` onto keyed option
+  rows). vitest: registry contents + scope gating + theme-row
+  generation, channel drain semantics and unmounted-issue consumption,
+  set-filter/sort/clear URL contracts, fallback search-call matrix;
+  e2e: ⌘K/ctrl+k open, palette-applied clear/sort against a seeded
+  ?theme= URL, help sheet, and a body-only word jumping to its ticket.
 - **TCK-0059 — the board groups by theme or release, and cards wear their
   age.** The kanban's only lens was the six status columns — reading a
   theme's spread or a release's slippage meant eyeballing card chips

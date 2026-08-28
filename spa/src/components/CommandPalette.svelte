@@ -1,18 +1,27 @@
 <script lang="ts">
-  // CommandPalette (G2, TCK-0034) — the fast path: ⌘K anywhere, type a
-  // fragment of a title (or a ticket ID), Enter, and you are there.
+  // CommandPalette (G2, TCK-0034; actions TCK-0055) — the fast path: ⌘K
+  // anywhere, type a fragment of a title (or a ticket ID), Enter, and you
+  // are there — or run a COMMAND: navigation, project switch, dark mode,
+  // and (on the board) filter/sort/clear through the board command
+  // channel (lib/boardCommands.svelte.ts). The registry lives in
+  // lib/paletteCommands.svelte.ts; this component owns the interaction:
+  // one input, one list, substring filtering, arrow keys, Enter — no
+  // chrome beyond itself.
+  //
   // Jump results come from GET /api/search scoped to TITLES across ALL
   // statuses (unlike /api/tasks' open-scope list), so done/canceled
-  // tickets are reachable too. Static commands cover the three views and
-  // ticket creation. The palette is deliberately minimal: one input, one
-  // list, arrow keys, Enter — no chrome beyond itself.
+  // tickets are reachable too. A title miss at the server's 3-char
+  // threshold falls back to a full-text pass (`scope=all`) — body/spec
+  // hits jump as well, labelled "body match" (TCK-0055, audit J9).
   import { untrack } from "svelte";
-  import { search } from "../api/registry.ts";
-  import type { SearchRow } from "../api/types.ts";
+  import { projectsList, search, themesList } from "../api/registry.ts";
+  import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
+  import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
+  import { help } from "../lib/help.svelte.ts";
+  import { buildPaletteCommands } from "../lib/paletteCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
-  import { requestNewTicket } from "../lib/newTicket.svelte.ts";
-  import { help } from "../lib/help.svelte.ts";
+  import { projectKey, useQuery } from "../state/queries.svelte.ts";
 
   let { code }: { code: string } = $props();
 
@@ -26,70 +35,69 @@
   let busy = $state(false);
   let inputEl: HTMLInputElement | undefined = $state();
 
+  // The registry's dynamic rows read the SAME cache entries the switcher
+  // (projects) and the board/themes view (themes) mount — shared keys,
+  // so opening the palette costs no extra fetches where those live.
+  const projects = useQuery<ProjectRow[]>("/api/projects", projectsList);
+  const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
+
+  $effect(() => {
+    projects.mounted = true;
+    themes.mounted = true;
+    return () => {
+      projects.mounted = false;
+      themes.mounted = false;
+    };
+  });
+
   $effect(() => {
     if (palette.open) queueMicrotask(() => inputEl?.focus());
     else {
       query = "";
       rows = [];
       active = 0;
+      bodyFallback = false;
     }
   });
 
-  let commands = $derived([
-    {
-      id: "cmd-board",
-      label: "Go to board",
-      run: () => router.go(`/${projectCode}`),
-    },
-    {
-      id: "cmd-themes",
-      label: "Go to themes",
-      run: () => router.go(`/${projectCode}/themes`),
-    },
-    {
-      id: "cmd-questions",
-      label: "Go to questions",
-      run: () => router.go(`/${projectCode}/q`),
-    },
-    {
-      id: "cmd-new",
-      label: "New ticket",
-      hint: "opens on the board",
-      run: () => {
-        if (router.route.name !== "board") router.go(`/${projectCode}`);
-        requestNewTicket();
-      },
-    },
-    {
-      id: "cmd-help",
-      label: "Keyboard shortcuts",
-      hint: "?",
-      run: () => {
-        help.open = true;
-      },
-    },
-  ]);
+  let commands = $derived(
+    buildPaletteCommands(projectCode, {
+      projects: projects.data,
+      themes: themes.data,
+    }),
+  );
 
-  // Title search, debounced; every result navigates by ID. A command
-  // filter narrows the static list with plain substring matching so both
-  // halves behave identically while typing.
+  // A command filter narrows the registry with plain substring matching;
+  // jump rows (below) keep their own debounced search.
   let filteredCommands = $derived(
     commands.filter((command) =>
       command.label.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   );
 
+  // Whether the listed rows came from the full-text fallback (all of
+  // them did — the flag rides the search that produced them).
+  let bodyFallback = $state(false);
+
   async function runSearch(text: string): Promise<void> {
     const trimmed = text.trim();
     if (trimmed.length < 2) {
       rows = [];
+      bodyFallback = false;
       return;
     }
     busy = true;
     try {
       rows = await search(trimmed, "title", 8);
+      if (rows.length === 0 && trimmed.length >= SERVER_Q_MIN) {
+        rows = await search(trimmed, "all", 8);
+        bodyFallback = true;
+      } else {
+        bodyFallback = false;
+      }
     } catch {
       rows = []; // palette jumps degrade silently — never an error surface
+      bodyFallback = false;
     } finally {
       busy = false;
     }
@@ -126,6 +134,16 @@
     const titleHit = row.hits.find((hit) => hit.source === "title");
     return (titleHit ?? row.hits[0])?.snippet ?? "";
   }
+
+  // AT wiring: the input is a combobox whose options live in the listbox
+  // below; aria-activedescendant names the highlighted row's id.
+  const LIST_ID = "palette-listbox";
+  let activeDescendant = $derived.by(() => {
+    if (total === 0) return undefined;
+    return active < filteredCommands.length
+      ? `palette-command-${active}`
+      : `palette-result-${active - filteredCommands.length}`;
+  });
 </script>
 
 {#if palette.open}
@@ -143,6 +161,11 @@
         bind:this={inputEl}
         data-testid="palette-input"
         type="text"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls={LIST_ID}
+        aria-activedescendant={activeDescendant}
+        aria-label="command palette"
         placeholder="jump to a ticket, or type a command…"
         value={query}
         oninput={(event) => onInput(event.currentTarget.value)}
@@ -162,9 +185,14 @@
           }
         }}
       />
-      <ul role="listbox" data-testid="palette-list">
+      <ul role="listbox" id={LIST_ID} data-testid="palette-list">
         {#each filteredCommands as command, index (command.id)}
-          <li role="option" class:active={active === index} aria-selected={active === index}>
+          <li
+            role="option"
+            id={`palette-command-${index}`}
+            class:active={active === index}
+            aria-selected={active === index}
+          >
             <button
               type="button"
               data-testid="palette-command"
@@ -179,6 +207,7 @@
         {#each rows as row, index (row.id)}
           <li
             role="option"
+            id={`palette-result-${index}`}
             class:active={active === filteredCommands.length + index}
             aria-selected={active === filteredCommands.length + index}
           >
@@ -191,6 +220,7 @@
             >
               <span class="mono">{row.id}</span>
               <span class="snippet">{snippet(row)}</span>
+              {#if bodyFallback}<span class="hint">body match</span>{/if}
             </button>
           </li>
         {/each}

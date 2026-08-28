@@ -42,6 +42,8 @@
   // — consume it once on mount so the composer opens even though this
   // component instance is fresh.
   import { consumeNewTicketRequest } from "../lib/newTicket.svelte.ts";
+  // TCK-0055: the palette's board-scope commands arrive over this channel.
+  import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
   import { formatRelease } from "../lib/release.ts";
@@ -306,6 +308,18 @@
   // the board model and the select consume.
   let sortMode = $derived(filters.sort);
 
+  // The sort select's onchange body, extracted verbatim (TCK-0055): the
+  // palette's "sort" commands apply through the same named function, so
+  // the select and the channel can never drift.
+  function setSort(mode: SortMode): void {
+    setFilter("sort", mode); // rides the filters→URL sync
+    try {
+      localStorage.setItem(sortKey, mode);
+    } catch {
+      // storage unavailable — the choice still applies in-memory
+    }
+  }
+
   // --- closed group (collapsed by default, localStorage per project) -------------------
 
   const closedKey = `ticket.spa.board.${projectCode}.closedExpanded`;
@@ -335,6 +349,32 @@
 
   $effect(() => {
     if (consumeNewTicketRequest()) composerOpen = true;
+  });
+
+  // The palette's board commands (TCK-0055) drain through the SAME
+  // functions the pointer controls call below — setFilter / clearFilters
+  // / setSort / toggleClosed — so URL sync, localStorage, and fetch keys
+  // behave identically whichever path fired. Reading the queue tracks it
+  // (the newTicket pattern above): the drain empties it and the effect
+  // settles on the next pass.
+  $effect(() => {
+    for (const cmd of drainBoardCommands()) {
+      switch (cmd.kind) {
+        case "set-filter":
+          if (cmd.theme !== undefined) setFilter("theme", cmd.theme ?? null);
+          if (cmd.release !== undefined) setFilter("release", cmd.release ?? null);
+          break;
+        case "clear-filters":
+          clearFilters();
+          break;
+        case "set-sort":
+          setSort(cmd.sort);
+          break;
+        case "toggle-closed":
+          toggleClosed();
+          break;
+      }
+    }
   });
 
   /** The composer landed one: reveal it even if active filters would
@@ -439,9 +479,16 @@
   });
 
   // A selection that filters/columns no longer render goes quiet instead
-  // of pointing at a stale card.
+  // of pointing at a stale card. The value also MIRRORS to the board
+  // command channel (TCK-0055) — the palette will label its
+  // selection-targeted commands (v1.5) from there — and the mirror
+  // clears on unmount so a dead board can never leave an id behind.
   $effect(() => {
     if (selectedId !== null && !orderedIds.includes(selectedId)) selectedId = null;
+    boardCommands.selectedId = selectedId;
+    return () => {
+      boardCommands.selectedId = null;
+    };
   });
 
   $effect(() => {
@@ -650,12 +697,7 @@
           value={sortMode}
           onchange={(event) => {
             const next: SortMode = event.currentTarget.value === "created" ? "created" : "priority";
-            setFilter("sort", next); // rides the filters→URL sync
-            try {
-              localStorage.setItem(sortKey, next);
-            } catch {
-              // storage unavailable — the choice still applies in-memory
-            }
+            setSort(next);
           }}
         >
           <option value="priority">priority</option>

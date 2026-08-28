@@ -1,0 +1,217 @@
+// The palette command registry (TCK-0055) over jsdom: the re-homed five
+// navigation commands keep their ids/labels/run behavior, the new actor
+// rows (project switch, dark mode, copy link, board filter/sort/clear)
+// derive from the shared query cache, board-scope rows list only on the
+// board route, and the component's substring filter behaves exactly as
+// before — one list, narrowed by label substring.
+
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import CommandPalette from "../src/components/CommandPalette.svelte";
+import { drainBoardCommands, boardCommands } from "../src/lib/boardCommands.svelte.ts";
+import { help } from "../src/lib/help.svelte.ts";
+import { buildPaletteCommands } from "../src/lib/paletteCommands.svelte.ts";
+import { palette } from "../src/lib/palette.svelte.ts";
+import { theme } from "../src/lib/theme.svelte.ts";
+import { router } from "../src/lib/router.svelte.ts";
+import { resetQueries } from "../src/state/queries.svelte.ts";
+import { mountInto, navigate, ok } from "./helpers.ts";
+
+// --- the mocked world ---------------------------------------------------------------
+
+const PROJECTS = [
+  { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 2 },
+  { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null },
+];
+
+const THEMES = [
+  { slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 1 },
+  { slug: "storage", name: "Storage", description: "db + mirrors", color: null, tickets: 1 },
+];
+
+function apiFetch(input: RequestInfo | URL): Promise<Response> {
+  const path = new URL(String(input), "http://spa.local").pathname;
+  if (path === "/api/projects") return Promise.resolve(ok(PROJECTS));
+  if (path === "/api/themes") return Promise.resolve(ok(THEMES));
+  if (path === "/api/search") return Promise.resolve(ok([]));
+  return Promise.resolve(ok({ unexpected: path }));
+}
+
+// --- harness -------------------------------------------------------------------------
+
+let cleanup: (() => void) | null = null;
+
+/** Mount the palette (code TCK) and pop it open — the shell's ⌘K stand-in. */
+function openPalette(): HTMLElement {
+  const harness = mountInto(CommandPalette, { code: "TCK" });
+  cleanup = harness.destroy;
+  palette.open = true;
+  flushSync();
+  return harness.target;
+}
+
+function commandLabels(target: HTMLElement): string[] {
+  return [...target.querySelectorAll('[data-testid="palette-command"] .label')].map(
+    (el) => el.textContent ?? "",
+  );
+}
+
+/** Type into the palette input (Svelte's oninput needs the input event). */
+function type(target: HTMLElement, text: string): void {
+  const input = target.querySelector('[data-testid="palette-input"]') as HTMLInputElement;
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+async function until(predicate: () => void): Promise<void> {
+  await vi.waitFor(
+    () => {
+      flushSync();
+      predicate();
+    },
+    { timeout: 2000 },
+  );
+}
+
+beforeEach(() => {
+  resetQueries();
+  localStorage.clear();
+  boardCommands.pending = [];
+  boardCommands.selectedId = null;
+  navigate("/TCK");
+  vi.stubGlobal("fetch", vi.fn(apiFetch));
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  palette.open = false;
+  help.open = false; // cmd-help flips this module flag; keep tests orderable
+  vi.unstubAllGlobals();
+});
+
+// --- the registry (pure) --------------------------------------------------------------
+
+describe("palette command registry (TCK-0055)", () => {
+  it("globals survive the re-homing: the five legacy commands keep id, label, and scope", () => {
+    navigate("/TCK/themes");
+    const commands = buildPaletteCommands("TCK", {});
+    const byId = new Map(commands.map((command) => [command.id, command]));
+    for (const id of ["cmd-board", "cmd-themes", "cmd-questions", "cmd-new", "cmd-help", "cmd-dark-mode"]) {
+      const command = byId.get(id);
+      expect(command, id).toBeTruthy();
+      expect(command!.scope).toBe("global");
+    }
+    expect(byId.get("cmd-new")?.label).toBe("New ticket");
+    expect(byId.get("cmd-new")?.hint).toBe("opens on the board");
+    expect(byId.get("cmd-help")?.label).toBe("Keyboard shortcuts");
+    expect(byId.get("cmd-themes")?.label).toBe("Go to themes");
+  });
+
+  it("the re-homed nav commands navigate exactly as before", () => {
+    navigate("/TCK/themes");
+    const byId = new Map(buildPaletteCommands("TCK", {}).map((c) => [c.id, c]));
+    byId.get("cmd-board")!.run();
+    expect(location.pathname).toBe("/TCK");
+    byId.get("cmd-questions")!.run();
+    expect(location.pathname).toBe("/TCK/q");
+    expect(router.route).toEqual({ name: "questions", code: "TCK" });
+  });
+
+  it("switch project rows: one per registry project, the switcher's navigation", () => {
+    const commands = buildPaletteCommands("TCK", { projects: PROJECTS });
+    const alp = commands.find((command) => command.id === "cmd-project-ALP");
+    expect(alp?.label).toBe("switch project → ALP");
+    expect(alp?.scope).toBe("global");
+    alp!.run();
+    expect(location.pathname).toBe("/ALP");
+  });
+
+  it("scope gating: board rows list only on the board route, copy link only on detail", () => {
+    navigate("/TCK/themes");
+    let labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
+    expect(labels.join("|")).not.toContain("clear filters");
+    expect(labels.join("|")).not.toContain("sort priority");
+    expect(labels.join("|")).not.toContain("theme filter:");
+
+    navigate("/TCK");
+    labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
+    expect(labels).toContain("clear filters");
+    expect(labels).toContain("sort priority");
+    expect(labels).toContain("sort created");
+    expect(labels).not.toContain("copy link to this ticket");
+
+    navigate("/TCK/t/TCK-0001");
+    labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
+    expect(labels).toContain("copy link to this ticket");
+    expect(labels.join("|")).not.toContain("clear filters");
+  });
+
+  it("theme rows drive one board filter command each, through the board channel", () => {
+    navigate("/TCK");
+    const commands = buildPaletteCommands("TCK", { themes: THEMES });
+    const ui = commands.find((command) => command.id === "cmd-filter-theme-web-ui");
+    expect(ui?.label).toBe("theme filter: web-ui");
+    expect(ui?.scope).toBe("board");
+    expect(drainBoardCommands()).toEqual([]); // nothing until run
+    ui!.run();
+    expect(drainBoardCommands()).toEqual([{ kind: "set-filter", theme: "web-ui" }]);
+    expect(commands.some((command) => command.id === "cmd-filter-theme-storage")).toBe(true);
+  });
+
+  it("toggle dark mode flips the SHARED theme state (button + palette stay in sync)", () => {
+    const before = theme.mode;
+    const dark = buildPaletteCommands("TCK", {}).find((command) => command.id === "cmd-dark-mode")!;
+    dark.run();
+    expect(theme.mode).toBe(before === "dark" ? "light" : "dark");
+    expect(document.documentElement.dataset.theme).toBe(theme.mode);
+    theme.mode = before; // leave the module state as found
+  });
+});
+
+// --- the palette component over the registry ------------------------------------------
+
+describe("CommandPalette over the registry (jsdom)", () => {
+  it("the substring filter is unchanged: typing narrows by label substring", async () => {
+    const target = openPalette();
+    await until(() => expect(commandLabels(target).length).toBeGreaterThan(5));
+    type(target, "themes");
+    expect(commandLabels(target)).toEqual(["Go to themes"]);
+    type(target, "go");
+    expect(commandLabels(target)).toEqual(["Go to board", "Go to themes", "Go to questions"]);
+    type(target, "zzz");
+    expect(commandLabels(target)).toEqual([]);
+    expect(target.querySelector('[data-testid="palette-empty"]')).toBeTruthy();
+  });
+
+  it("board rows are mount-gated: absent on /TCK/themes, present on /TCK", async () => {
+    navigate("/TCK/themes");
+    const themesTarget = openPalette();
+    await until(() => expect(commandLabels(themesTarget)).toContain("Go to themes"));
+    await until(() => expect(commandLabels(themesTarget)).toContain("switch project → ALP"));
+    expect(commandLabels(themesTarget).join("|")).not.toContain("clear filters");
+    expect(commandLabels(themesTarget).join("|")).not.toContain("theme filter:");
+
+    cleanup?.();
+    cleanup = null;
+    palette.open = false;
+    navigate("/TCK");
+    const boardTarget = openPalette();
+    await until(() => expect(commandLabels(boardTarget)).toContain("theme filter: web-ui"));
+    const labels = commandLabels(boardTarget);
+    expect(labels).toContain("clear filters");
+    expect(labels).toContain("sort priority");
+    expect(labels).toContain("sort created");
+    expect(labels).toEqual(
+      expect.arrayContaining(["theme filter: web-ui", "theme filter: storage"]),
+    );
+  });
+
+  it("the detail scope mounts the copy-link row on a ticket page only", async () => {
+    navigate("/TCK/t/TCK-0001");
+    const target = openPalette();
+    await until(() => expect(commandLabels(target)).toContain("copy link to this ticket"));
+    expect(commandLabels(target).join("|")).not.toContain("clear filters");
+  });
+});

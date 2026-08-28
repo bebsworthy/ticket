@@ -1,14 +1,14 @@
 ---
 id: TCK-0055
 title: 'Command palette: actions beyond navigation'
-status: backlog
+status: done
 theme: web-ui
 release:
 priority: high
 created: 2026-08-28T09:14:37Z
-modified: 2026-08-28T09:14:38Z
-closed:
-revision: f1982f782d7668b1
+modified: 2026-08-28T16:18:01Z
+closed: 2026-08-28T16:18:01Z
+revision: a47537679f80118e
 blocks: []
 related: []
 ---
