@@ -19,6 +19,8 @@
 //  - the relations picker add/remove, reflected in the panel AND in the
 //    other tab's board badge via SSE.
 //  - the dirty guards (tab switch + route leave, native confirm).
+//  - esc (detail) — back to the board, dirty-guarded, picker deferred
+//    (TCK-0048).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -316,6 +318,45 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByTestId("nav-board").click();
     await expect(page.getByTestId("board")).toBeVisible();
+  });
+
+  // TCK-0048: the `?` sheet's "esc (detail) — back to the board". The same
+  // dirty leave guard as the nav buttons, and open floating surfaces keep
+  // the Escape for themselves.
+  test("esc (detail) routes back to the board; the dirty guard applies (TCK-0048)", async ({ page }) => {
+    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await expect(page.getByTestId("detail")).toBeVisible();
+
+    // Clean Escape → straight back to the board (no confirm).
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("board")).toBeVisible();
+
+    // Dirty Escape: dismissed confirm keeps the editor…
+    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.getByTestId("editor-edit").click();
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    await source.fill("unsaved on purpose\n");
+    await page.getByTestId("detail-title").click(); // focus off the textarea — Esc there only blurs (element handler)
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("detail")).toBeVisible();
+    // …accepted confirm navigates (the draft stays as a crash guard).
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("board")).toBeVisible();
+  });
+
+  test("esc with the relations picker open stays on the detail (TCK-0048)", async ({ page }) => {
+    await page.goto(`${base}/EDT/t/EDT-0003`);
+    await expect(page.getByTestId("detail")).toBeVisible();
+    await page.getByTestId("relations-add").click();
+    await expect(page.getByTestId("relations-picker")).toBeVisible();
+    // Focus sits on the add button, not the picker's search field, so the
+    // picker's own Escape handler never fires — Detail must defer anyway.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("relations-picker")).toBeVisible();
+    await expect(page.getByTestId("detail")).toBeVisible();
   });
 
   // TCK-0043: dark-mode readability is a base-layer contract. Form

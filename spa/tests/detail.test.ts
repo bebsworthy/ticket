@@ -10,6 +10,9 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Detail from "../src/routes/Detail.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
+import { help } from "../src/lib/help.svelte.ts";
+import { palette } from "../src/lib/palette.svelte.ts";
+import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
@@ -343,5 +346,112 @@ describe("the detail editor route", () => {
     // (baseTicket has no theme; the prop simply passes null here.)
     const panel = target.querySelector('[data-testid="relations-panel"]');
     expect(panel).toBeTruthy();
+  });
+});
+
+describe("esc-to-board on the detail route (TCK-0048)", () => {
+  // The `?` sheet's promised "esc (detail) — back to the board": a window
+  // Escape routes home through the SAME leave guard the nav buttons use,
+  // deferring to typing targets, the global overlays (palette/help), an
+  // in-flight save, and the detail-local floating surfaces.
+  const confirmState = { count: 0, next: true };
+  const confirmImpl = (): boolean => {
+    confirmState.count += 1;
+    return confirmState.next;
+  };
+
+  beforeEach(() => {
+    confirmState.count = 0;
+    confirmState.next = true;
+    vi.stubGlobal("confirm", confirmImpl);
+  });
+
+  afterEach(() => {
+    palette.open = false;
+    help.open = false;
+  });
+
+  function pressEscape(): void {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flushSync();
+  }
+
+  async function openEditor(target: HTMLElement): Promise<void> {
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-edit"]')) throw new Error("no edit button yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
+    });
+  }
+
+  it("a clean Esc routes back to the board", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="detail"]')) throw new Error("not loaded");
+    });
+    pressEscape();
+    expect(location.pathname).toBe("/EDT");
+    expect(router.route).toEqual({ name: "board", code: "EDT" });
+    expect(confirmState.count).toBe(0); // clean: the leave guard never asks
+    navigate("/EDT/t/EDT-0001");
+  });
+
+  it("a dirty Esc with the confirm dismissed stays on the detail", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await openEditor(target);
+    typeInto('[data-testid="editor-source"]', "unsaved on purpose\n");
+    confirmState.next = false;
+    pressEscape();
+    expect(confirmState.count).toBe(1);
+    expect(location.pathname).toBe("/EDT/t/EDT-0001");
+    expect(router.route).toEqual({ name: "detail", code: "EDT", id: ID });
+    navigate("/EDT/t/EDT-0001");
+  });
+
+  it("a dirty Esc with the confirm accepted navigates; the draft survives in localStorage", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await openEditor(target);
+    typeInto('[data-testid="editor-source"]', "precious draft\n");
+    pressEscape();
+    expect(confirmState.count).toBe(1);
+    expect(location.pathname).toBe("/EDT");
+    expect(router.route).toEqual({ name: "board", code: "EDT" });
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("precious draft\n");
+    navigate("/EDT/t/EDT-0001");
+  });
+
+  it("Esc while the palette or the help sheet is open never navigates", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="detail"]')) throw new Error("not loaded");
+    });
+    palette.open = true;
+    pressEscape();
+    expect(location.pathname).toBe("/EDT/t/EDT-0001");
+    palette.open = false;
+    help.open = true;
+    pressEscape();
+    expect(location.pathname).toBe("/EDT/t/EDT-0001");
+    expect(confirmState.count).toBe(0);
+  });
+
+  it("Esc in the source textarea blurs first; the second Esc navigates", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await openEditor(target);
+    typeInto('[data-testid="editor-source"]', "typed\n"); // dirty — a nav WOULD confirm
+    const area = document.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
+    area.focus();
+    area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flushSync();
+    expect(document.activeElement).not.toBe(area); // blurred by the element handler
+    expect(location.pathname).toBe("/EDT/t/EDT-0001"); // no nav, no confirm
+    expect(confirmState.count).toBe(0);
+    pressEscape(); // focus is off the textarea now → routes home (confirm accepted)
+    expect(location.pathname).toBe("/EDT");
+    expect(confirmState.count).toBe(1);
+    navigate("/EDT/t/EDT-0001");
   });
 });

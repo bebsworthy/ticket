@@ -27,6 +27,8 @@
   } from "../api/types.ts";
   import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { palette } from "../lib/palette.svelte.ts";
+  import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
   import { PRIORITY_ORDER } from "../lib/priority.ts";
   import {
@@ -248,11 +250,37 @@
 
   // --- keyboard: ⌘S / Esc / Tab-in-source ----------------------------------------------
 
+  // Typing targets win (the house rule — Board.svelte carries the twin).
+  // `instanceof` because a synthetic dispatch ON window targets the Window
+  // itself, which has no .closest (jsdom unit tests do exactly that).
+  function typingInto(event: KeyboardEvent): boolean {
+    const el = event.target;
+    return el instanceof Element && el.closest("input, textarea, select, [contenteditable]") !== null;
+  }
+
   function onWindowKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
       if (activePane?.dirty && !saving) void save(activePane);
+      return;
     }
+    // TCK-0048: esc (detail) — back to the board, per the `?` sheet. One
+    // function on purpose (TCK-0069 rewraps these surfaces with Bits UI).
+    if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.defaultPrevented) return; // a focused surface consumed it (palette input, picker search, editor blur)
+    if (typingInto(event)) return; // typing targets win (house rule, Board.svelte)
+    if (palette.open || help.open) return; // the global overlays close themselves on their own Esc
+    if (saving) return; // never yank the route mid-PUT
+    // detail-local floating surfaces keep v1 ownership of their own Esc — TCK-0069 rewraps these
+    if (
+      document.querySelector(
+        '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"]',
+      )
+    ) {
+      return;
+    }
+    event.preventDefault();
+    router.go(`/${projectCode}`); // the leave guard prompts when a pane is dirty
   }
 
   function onBeforeUnload(event: BeforeUnloadEvent): void {
