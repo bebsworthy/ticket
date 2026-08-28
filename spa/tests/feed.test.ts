@@ -251,6 +251,59 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("task created -> the registry counts refetch too (switcher + health, TCK-0053)", async () => {
+    const board = probe("/api/tasks");
+    const projects = probe("/api/projects");
+    const health = probe("/api/health");
+    const themes = probe("/api/themes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "created", id: "TCK-0001" }, 5),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(board.calls()).toBe(2);
+    // The switcher's registry rows and Root's health both carry
+    // per-project ticket totals; themes is unrelated and stays home.
+    expect(projects.calls()).toBe(2);
+    expect(health.calls()).toBe(2);
+    expect(themes.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("task updated (a drag/status move) leaves the registry counts alone", async () => {
+    const board = probe("/api/tasks");
+    const projects = probe("/api/projects");
+    const health = probe("/api/health");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, 6),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(board.calls()).toBe(2);
+    // /api/projects opens every registered project's DB to count — a
+    // status move must not pay for it.
+    expect(projects.calls()).toBe(1);
+    expect(health.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("task deleted/restored sweep the registry counts as well", async () => {
+    const projects = probe("/api/projects");
+    const health = probe("/api/health");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "deleted", id: "TCK-0001" }, 7),
+      frame("task", { type: "task", kind: "restored", id: "TCK-0001" }, 8),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(projects.calls()).toBe(3); // initial + deleted + restored
+    expect(health.calls()).toBe(3);
+    feed.stop();
+  });
+
   it("theme -> the themes query", async () => {
     const themes = probe("/api/themes");
     const board = probe("/api/tasks");

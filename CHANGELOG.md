@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0053 — the project switcher's counts go live.** Creating a ticket
+  left the switcher stale ("KITE · 15" over a board showing 16, audit F9):
+  the SSE invalidation map covered every project-scoped query but not the
+  registry/server-wide ones feeding ProjectSwitcher. `created`/`deleted`/
+  `restored` task events now also invalidate `/api/projects` and
+  `/api/health` (both carry the per-project ticket totals), while `updated`
+  stays out — `/api/projects` opens every registered project's DB to count,
+  so drags and status moves, which never change a total, don't pay for it.
+  vitest: three feed invalidation tests (created sweeps + health, updated
+  doesn't, deleted/restored sweep); e2e: the board composer test asserts
+  the switcher bumps 5 → 6 with no reload inside the SSE budget.
 - **TCK-0052 — empty-state invitations for fresh tickets.** A brand-new
   ticket's detail page was three dead ends at once (audit F5): an empty
   bordered box reading "0 lines", a facts line counting zeros ("0 open

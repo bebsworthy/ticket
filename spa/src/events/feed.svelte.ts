@@ -17,16 +17,19 @@
 // updates paused" banner and poll-refetch every `fallback.poll_ms` (10 s)
 // while retrying the stream; a received `hello` clears the banner.
 //
-// Invalidation map (journal): task -> the ticket family + the board list;
-// comment -> the ticket family; question -> the ticket family + that
-// ticket's badge + the /api/questions family (the project inbox and the
-// nav's "Q N" open count, TCK-0027); theme -> themes; link -> the ticket
-// family + board + badge; sync -> banner + everything visible; gap ->
-// everything visible. Board badges (TCK-0024: open-question counts +
-// blocked indicators ride per-card `task show` fetches cached under
-// `/api/badges/<id>`) add two edges: question and link events also
-// invalidate that ticket's badge entry — a status move alone never
-// changes a badge, so `task` events intentionally do NOT sweep them.
+// Invalidation map (journal): task -> the ticket family + the board list
+// (+ the registry counts on created/deleted/restored, TCK-0053: the
+// switcher's /api/projects rows and Root's /api/health carry per-project
+// ticket totals, which a status move does not change); comment -> the
+// ticket family; question -> the ticket family + that ticket's badge + the
+// /api/questions family (the project inbox and the nav's "Q N" open count,
+// TCK-0027); theme -> themes; link -> the ticket family + board + badge;
+// sync -> banner + everything visible; gap -> everything visible. Board
+// badges (TCK-0024: open-question counts + blocked indicators ride
+// per-card `task show` fetches cached under /api/badges/<id>) add two
+// edges: question and link events also invalidate that ticket's badge
+// entry — a status move alone never changes a badge, so `task` events
+// intentionally do NOT sweep them.
 
 import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
 
@@ -269,6 +272,17 @@ export class ProjectFeed {
       case "task":
         // The board counts AND the ticket family (mounted-only refetch).
         invalidate("/api/tasks");
+        // Project counts (TCK-0053): the switcher's registry rows and Root's
+        // health carry per-project ticket totals — created/deleted/restored
+        // change them; a status move does not. /api/projects opens every
+        // registered project's DB to count, so keep drags (kind "updated")
+        // out of it. The CLI-subprocess watcher synthesizes the same kind
+        // vocabulary (created/deleted/restored/updated) — revisit this gate
+        // if a new kind is ever added.
+        if (event.kind === "created" || event.kind === "deleted" || event.kind === "restored") {
+          invalidate("/api/projects");
+          invalidate("/api/health");
+        }
         break;
       case "comment":
       case "question":

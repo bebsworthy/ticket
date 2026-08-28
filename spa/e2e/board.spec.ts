@@ -479,10 +479,19 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.getByTestId("nav-new-ticket").click();
     const title = page.getByTestId("composer-title");
     await expect(title).toBeFocused(); // the composer IS intent — typing starts immediately
+    // TCK-0053 ride-along: the switcher's registry count goes stale exactly
+    // here (the ticket's birth is what it must track). The fixture registry
+    // holds the single BRD project at 5 tickets; target the counted option
+    // (the loading placeholder reads bare "BRD", no `·`).
+    const brdOption = page.getByTestId("project-switcher").locator("option", { hasText: "·" });
+    await expect(brdOption).toHaveText(/BRD · 5/);
     await title.fill("Composer-born ticket");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
     await expect(page.locator('[data-status="todo"] [data-id="BRD-0006"]')).toBeVisible();
+    // The create's SSE push refetches /api/projects, so the switcher bumps
+    // to 6 with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
+    await expect(brdOption).toHaveText(/BRD · 6/, { timeout: 1500 });
     // Exactly ONE ticket: the explicit keydown submit must suppress the
     // form's implicit Enter submission, or BRD-0007 would be minted too.
     await expect
