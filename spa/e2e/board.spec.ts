@@ -380,4 +380,80 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       .poll(async () => (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket.priority)
       .toBe("urgent");
   });
+
+  // TCK-0045: the old absolute-positioned dropdown was clipped flush at
+  // the column-body scroller's edge (only ~3 of 7 rows reachable on the
+  // last card) and focusing its first item auto-scrolled the column
+  // (scrollTop 0 -> 79 — the whole column jumped). Regression: the menu is
+  // inline-fixed, every item is hit-testable where it paints, opening it
+  // scrolls nothing, and any scroll closes it.
+  test("card menu escapes the column scroller: fixed, fully visible, no jump, closes on scroll (TCK-0045)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    // BRD-0001 is the LAST card in `doing` at this point of the serial
+    // flow (priority sort: [BRD-0003, BRD-0001]) — the worst case the
+    // ticket reported.
+    const kebab = page.locator('[data-id="BRD-0001"] [data-testid="card-menu-button"]');
+    await kebab.click();
+    await page.getByTestId("card-menu-move").click();
+    await expect(page.getByTestId("card-menu")).toBeVisible();
+
+    const checks = await page.evaluate(() => {
+      const menu = document.querySelector('[data-testid="card-menu"]');
+      const body = menu?.closest(".body");
+      if (!menu || !body) return null;
+      const items = [...menu.querySelectorAll<HTMLElement>("[data-menu-item]")];
+      // A clipped item paints nothing at its center — elementFromPoint
+      // returns whatever covers that spot instead of the item itself.
+      const hit = items.map((item) => {
+        const r = item.getBoundingClientRect();
+        const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return item.contains(at);
+      });
+      return {
+        position: getComputedStyle(menu).position,
+        itemCount: items.length,
+        allHitTestable: hit.every(Boolean),
+        bodyScrollTop: body.scrollTop,
+      };
+    });
+    expect(checks).not.toBeNull();
+    expect(checks!.position).toBe("fixed");
+    expect(checks!.itemCount).toBe(7); // back + six statuses
+    expect(checks!.allHitTestable, "every menu row is reachable where it paints").toBe(true);
+    expect(checks!.bodyScrollTop, "opening the menu must not scroll the column").toBe(0);
+
+    // Any scroll closes the anchored menu (it must not float over the
+    // wrong card). This fixture's column is too short to really scroll,
+    // so the event is dispatched on the scroller itself — the window
+    // CAPTURE listener is what hears real non-bubbling scroll events.
+    await page.evaluate(() => {
+      document.querySelector('[data-testid="card-menu"]')?.closest(".body")?.dispatchEvent(new Event("scroll"));
+    });
+    await expect(page.getByTestId("card-menu")).toHaveCount(0);
+
+    // Short viewport: below no longer fits, so the menu FLIPS above the
+    // kebab and stays fully inside the viewport.
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await kebab.click();
+    await page.getByTestId("card-menu-move").click();
+    await expect(page.getByTestId("card-menu")).toBeVisible();
+    const flip = await page.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>('[data-testid="card-menu"]');
+      // Scope to the SAME card the kebab clicked (querySelector alone would
+      // grab the first card in the column and "prove" the menu misplaced).
+      const kebabEl = document
+        .querySelector<HTMLElement>('[data-id="BRD-0001"]')
+        ?.querySelector<HTMLElement>('[data-testid="card-menu-button"]');
+      if (!menu || !kebabEl) return null;
+      const m = menu.getBoundingClientRect();
+      const k = kebabEl.getBoundingClientRect();
+      return { top: m.top, bottom: m.bottom, kebabTop: k.top, vh: window.innerHeight };
+    });
+    expect(flip).not.toBeNull();
+    expect(flip!.top).toBeGreaterThanOrEqual(0);
+    expect(flip!.bottom).toBeLessThanOrEqual(flip!.vh);
+    expect(flip!.bottom).toBeLessThanOrEqual(flip!.kebabTop); // it flipped ABOVE
+  });
 });

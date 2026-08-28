@@ -4,6 +4,13 @@
   // "Copy ID". Two pages (root / move-to) instead of a nested submenu —
   // arrows cycle the visible page's items, Escape closes and restores
   // focus to the kebab button, outside clicks close.
+  //
+  // TCK-0045: the popover layer is INLINE-fixed to the kebab's viewport
+  // rect. The old absolute dropdown was clipped flush at the column-body
+  // scroller's edge (and again by the horizontal lane grid — `overflow-x`
+  // makes overflow-y compute to auto), leaving ~3 of 7 rows reachable, and
+  // focusing the first item auto-scrolled the whole column. Any scroll now
+  // closes the menu instead of sliding the board under it.
   import { STATUS_ORDER } from "../lib/statusColor.ts";
 
   let {
@@ -39,6 +46,8 @@
   // Flips matter too: the previously focused button unmounts with the old
   // page, so without a re-focus the browser drops focus to <body> and the
   // menu's keys (the handler lives on the menu div) go dead until Tab.
+  // preventScroll: focus() would scroll the column body to "reveal" the
+  // menu — the whole column jumped under the old dropdown (TCK-0045).
   $effect(() => {
     if (!open) return;
     const menu = menuEl;
@@ -46,8 +55,49 @@
     if (!menu) return;
     queueMicrotask(() => {
       if (showing !== page) return; // a later flip queued its own focus
-      menu.querySelector<HTMLButtonElement>('[data-menu-item]:not([disabled])')?.focus();
+      menu.querySelector<HTMLButtonElement>('[data-menu-item]:not([disabled])')?.focus({
+        preventScroll: true,
+      });
     });
+  });
+
+  // TCK-0045: anchor the menu INLINE-fixed from the kebab's viewport rect.
+  // Fixed escapes both scroll containers that clipped the old absolute
+  // dropdown (column body, lane grid); left/top are inline because they
+  // are computed per-open, flip above the kebab when below would overflow
+  // the viewport. `page` is read so flips (which change the height)
+  // re-anchor.
+  $effect(() => {
+    if (!open) return;
+    const menu = menuEl;
+    const kebab = kebabEl;
+    page;
+    if (!menu || !kebab) return;
+    const k = kebab.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    const gap = 4; // var(--tk-space-1)
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.min(Math.max(k.right - m.width, margin), Math.max(margin, vw - m.width - margin));
+    let top = k.bottom + gap;
+    if (top + m.height > vh - margin) {
+      const above = k.top - m.height - gap;
+      top = above >= margin ? above : Math.max(margin, vh - m.height - margin);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  });
+
+  // Any scroll closes the menu: it is anchored to the kebab's CURRENT
+  // rect, so a scrolled board would slide the wrong cards under it.
+  // (capture: scroll does not bubble, but inner scrollers' events still
+  // pass the window capture phase — exactly what this listens to.)
+  $effect(() => {
+    if (!open) return;
+    const onScroll = (): void => close(false);
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
   });
 
   // Outside press closes (pointerdown so it wins the race with item clicks
@@ -161,9 +211,9 @@
     flex-direction: column;
     min-width: 9rem;
     padding: var(--tk-space-1);
-    position: absolute;
-    right: 0;
-    top: calc(100% + var(--tk-space-1));
+    /* TCK-0045: fixed (left/top inline from the kebab's rect) — absolute
+       was clipped by the column-body and lane-grid scrollers. */
+    position: fixed;
     z-index: 30;
   }
   .menu button {

@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0045 — card ⋮ menu escapes the column scroller.** The menu was
+  `position: absolute` anchored to the kebab's wrap, which as a flex child
+  stretches to the card's height — so the menu dropped just below the card
+  into TWO clipping scroll containers (`.open-grid .body`'s `overflow-y:
+  auto` and the lane grid's `overflow-x: auto`, which clips vertically by
+  computed side-effect). On the last card of a column the "Move to…" page
+  showed only ~3 of 7 rows (measured live: 76px of 164px visible), and
+  focusing the first item auto-scrolled the column (scrollTop 0→79 — the
+  whole column jumped). Fixed the TCK-0039 way, no portal/dependency: the
+  menu anchors INLINE-fixed from the kebab's viewport rect (verified: no
+  transform/filter ancestor exists), flips above when below would overflow
+  the viewport, focuses its first item with `preventScroll`, and closes on
+  any scroll (capture listener) so it never floats over the wrong card.
+  1 e2e regression with both legs (fully-visible/no-jump/scroll-close at
+  1280×720 + flip-above at 1280×400).
 - **TCK-0046 — toolchain floor is current stable.** The 1.85 MSRV floor
   is retired: `rust-version` now tracks the dev toolchain (1.95) — no
   back-compat promise below it, and dependency pins no longer respect
