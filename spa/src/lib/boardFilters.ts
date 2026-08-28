@@ -9,6 +9,9 @@
 //     round-trips for 1–2 chars would fight the typing cadence);
 //   - the whole state is URL-synced (shareable board states): the
 //     canonical querystring form round-trips through parseBoardFilters.
+//     Sort (TCK-0051) serializes ONLY when non-default — absence IS the
+//     default — and parsing is lenient: an absent/bogus `sort` falls back
+//     to "priority" (Board re-opens its localStorage chain from there).
 //
 // The board always fetches BOTH status groups explicitly (`status=open`,
 // `status=closed` — the group words of the CLI surface): the GET default
@@ -17,6 +20,7 @@
 
 import type { TaskListQuery } from "../api/tasks.ts";
 import { withQuery } from "../api/envelope.ts";
+import type { SortMode } from "./boardModel.ts";
 
 export interface BoardFilters {
   /** Theme slug (exact match), null = all themes. */
@@ -25,6 +29,8 @@ export interface BoardFilters {
   release: number | null;
   /** Raw text filter (may be short — see SERVER_Q_MIN). */
   q: string;
+  /** Column ordering (TCK-0041). View-only: never a wire param (TCK-0051). */
+  sort: SortMode;
 }
 
 /** Text shorter than this never leaves the client. */
@@ -32,24 +38,27 @@ export const SERVER_Q_MIN = 3;
 
 /** The empty filter (board default). */
 export function noFilters(): BoardFilters {
-  return { theme: null, release: null, q: "" };
+  return { theme: null, release: null, q: "", sort: "priority" };
 }
 
-/** Parse the shareable querystring form (`?theme=&release=&q=`). */
+/** Parse the shareable querystring form (`?theme=&release=&q=&sort=`). */
 export function parseBoardFilters(search: string): BoardFilters {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const theme = params.get("theme");
   const releaseRaw = params.get("release");
   const release = releaseRaw !== null && /^\d+$/.test(releaseRaw) ? Number(releaseRaw) : null;
-  return { theme: theme && theme.length > 0 ? theme : null, release, q: params.get("q") ?? "" };
+  const sortRaw = params.get("sort");
+  const sort: SortMode = sortRaw === "created" || sortRaw === "priority" ? sortRaw : "priority";
+  return { theme: theme && theme.length > 0 ? theme : null, release, q: params.get("q") ?? "", sort };
 }
 
-/** The canonical querystring for `filters` (empty params omitted). */
+/** The canonical querystring for `filters` (empty/default params omitted). */
 export function boardFiltersSearch(filters: BoardFilters): string {
   const params = new URLSearchParams();
   if (filters.theme) params.set("theme", filters.theme);
   if (filters.release !== null) params.set("release", String(filters.release));
   if (filters.q) params.set("q", filters.q);
+  if (filters.sort !== "priority") params.set("sort", filters.sort);
   return params.toString();
 }
 
@@ -58,7 +67,9 @@ export function isServerSideText(q: string): boolean {
   return q.trim().length >= SERVER_Q_MIN;
 }
 
-/** The list-query params for one status group under `filters`. */
+/** The list-query params for one status group under `filters`. Fields are
+ * picked explicitly: `sort` is view-only column ordering and must never
+ * leak into the wire params (or, via the spread below, the cache key). */
 export function boardListQuery(filters: BoardFilters, group: "open" | "closed"): TaskListQuery {
   return {
     status: [group],

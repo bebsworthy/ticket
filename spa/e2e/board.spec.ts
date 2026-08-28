@@ -13,8 +13,10 @@
 // mocked-422 revert + toast, the keyboard menu move, badge rendering,
 // closed-group collapse + localStorage persistence, the two-tab SSE
 // test (two real browser contexts; a CLI subprocess `move` flips a card
-// in both within the ~1s SSE budget), and the new-ticket composer's
-// keyboard contract (Enter creates, Escape cancels — TCK-0049).
+// in both within the ~1s SSE budget), the new-ticket composer's
+// keyboard contract (Enter creates, Escape cancels — TCK-0049), and the
+// filters' URL contract (reload persistence, deep links, sort in the
+// URL — TCK-0051).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -331,6 +333,33 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     }
   });
 
+  // TCK-0051: the filters' URL contract — a set filter survives a reload
+  // (the URL is the state) and a deep link filters on first paint. Both
+  // end cleared: state-neutral for the serial flow after them.
+  test("a set filter rides the URL and survives a reload", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    await page.getByTestId("filter-theme").selectOption("web-ui");
+    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0); // unthemed: filtered away
+    await expect(page).toHaveURL(/\?theme=web-ui$/);
+    await page.reload();
+    await expect(page.getByTestId("filter-theme")).toHaveValue("web-ui"); // restored on mount
+    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0);
+    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    await page.getByTestId("filter-clear").click();
+    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
+    await expect(page).toHaveURL(/\/BRD$/);
+  });
+
+  test("a deep link filters on first paint (?theme=web-ui)", async ({ page }) => {
+    await page.goto(`${base}/BRD?theme=web-ui`);
+    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible(); // the only themed card
+    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0);
+    await expect(page.locator('[data-id="BRD-0003"]')).toHaveCount(0);
+    await page.getByTestId("filter-clear").click();
+    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
+  });
+
   test("columns order by priority by default; the toggle flips to created and persists", async ({
     page,
   }) => {
@@ -354,12 +383,18 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // Flip to created: server num order returns.
     await page.getByTestId("sort-select").selectOption("created");
     expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
+    // TCK-0051: the non-default sort is shareable via the URL.
+    await expect(page).toHaveURL(/\?sort=created$/);
     // The choice persists across reload (localStorage, per project).
     await page.reload();
     expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
-    // And back to priority (leaves the default state behind).
+    // The URL rode along: the reload re-seeded the sort from `?sort=created`.
+    await expect(page).toHaveURL(/\?sort=created$/);
+    // And back to priority (leaves the default state behind) — the param
+    // goes with it: absence IS the default.
     await page.getByTestId("sort-select").selectOption("priority");
     expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
+    await expect(page).toHaveURL(/\/BRD$/);
     await page.evaluate(() => localStorage.clear());
   });
 

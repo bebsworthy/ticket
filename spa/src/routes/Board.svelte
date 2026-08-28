@@ -53,7 +53,23 @@
 
   // --- filters (URL-synced) ---------------------------------------------------------
 
+  // Column ordering (TCK-0041) is per-project state that TCK-0051 also made
+  // shareable via the URL. Seed order: URL > localStorage > "priority" —
+  // parse collapses an absent/bogus `sort` to the default, which re-opens
+  // the localStorage chain (only a canonical `sort=created` short-circuits
+  // it); the writes keep riding the select's localStorage persistence.
+  const sortKey = `ticket.spa.board.${projectCode}.sort`;
+
+  function readSort(): SortMode {
+    try {
+      return localStorage.getItem(sortKey) === "created" ? "created" : "priority";
+    } catch {
+      return "priority";
+    }
+  }
+
   const filters = $state(parseBoardFilters(location.search));
+  if (filters.sort === "priority") filters.sort = readSort();
 
   function syncUrl(): void {
     const search = boardFiltersSearch(filters);
@@ -73,6 +89,9 @@
     filters.theme = null;
     filters.release = null;
     filters.q = "";
+    // Sort stays: it is a view preference with its own control, not a
+    // filter — "clear filters" must not reset it (URL included, so a
+    // shared `?sort=created` link keeps sorting through a clear).
     syncUrl();
   }
 
@@ -261,17 +280,10 @@
 
   // --- column ordering (TCK-0041): created ↔ priority, default priority ----------------
 
-  const sortKey = `ticket.spa.board.${projectCode}.sort`;
-
-  function readSort(): SortMode {
-    try {
-      return localStorage.getItem(sortKey) === "created" ? "created" : "priority";
-    } catch {
-      return "priority";
-    }
-  }
-
-  let sortMode = $state<SortMode>(readSort());
+  // The sort STATE lives on `filters` (so syncUrl serializes it — TCK-0051)
+  // with the localStorage seed above; this derived is the read-side view
+  // the board model and the select consume.
+  let sortMode = $derived(filters.sort);
 
   // --- closed group (collapsed by default, localStorage per project) -------------------
 
@@ -557,17 +569,18 @@
         </span>
       </label>
       <!-- TCK-0041: column ordering — priority leads (the default), creation
-           order one select away. Persisted per project like the closed
-           group's expansion. -->
+           order one select away. Persisted per project (localStorage) and in
+           the URL as `?sort=created` — absent means the default (TCK-0051). -->
       <label>
         sort
         <select
           data-testid="sort-select"
           value={sortMode}
           onchange={(event) => {
-            sortMode = event.currentTarget.value === "created" ? "created" : "priority";
+            const next: SortMode = event.currentTarget.value === "created" ? "created" : "priority";
+            setFilter("sort", next); // rides the filters→URL sync
             try {
-              localStorage.setItem(sortKey, sortMode);
+              localStorage.setItem(sortKey, next);
             } catch {
               // storage unavailable — the choice still applies in-memory
             }

@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0051 — the board's sort joins the URL.** The audit report behind
+  this ticket was half stale — theme/release/find URL sync shipped with
+  TCK-0024 — so the residual gap was `sort`: column ordering lived only in
+  localStorage, invisible to reloads and shares. The sort select now
+  serializes as `?sort=created` (the priority default stays absent —
+  absence IS the default, so a bare `/<code>` remains canonical), the seed
+  order is URL > localStorage > default, and "clear filters" deliberately
+  keeps the sort (a view preference with its own control, not a filter).
+  Parsing stays lenient with no rewrite on mount (`?sort=bogus` mounts on
+  the default; `?release=abc` on all releases), and updates keep riding
+  direct `history.replaceState` — the router stays path-only on purpose,
+  since a `router.replace()` round-trip would remount the board per
+  keystroke via App's `{#key route}`. Sort never touches the fetch key
+  (`boardListQuery` picks its wire fields explicitly). vitest: sort
+  round-trip/leniency/omission pins, deep-link first-fetch ordering,
+  select↔URL sync with localStorage, clear-preserves-sort, invalid-param
+  mount; e2e: filter-survives-reload, a `?theme=web-ui` deep link
+  filtering on first paint, and URL assertions in the sort flow.
 - **TCK-0054 — Web UI nit sweep: questions rows, relative times, release
   labels, find placeholder.** Four audit items, one pass. The questions
   inbox row toggles from anywhere on its header (the ~14px arrow was the

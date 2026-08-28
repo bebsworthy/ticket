@@ -2,8 +2,9 @@
 // `task show` fetches, the closed-group collapse + localStorage toggle,
 // the kebab menu's keyboard move path, the optimistic move machine
 // (persist / 422 rollback + toast / 409 conflict commands), and the
-// filter row's URL sync. Pointer DnD itself is e2e-only (real hit
-// testing); here the menu exercises the same moveTicket core.
+// filter row's URL sync (TCK-0051: sort joined the URL — deep links,
+// lenient params, clear-preserves-sort). Pointer DnD itself is e2e-only
+// (real hit testing); here the menu exercises the same moveTicket core.
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -433,6 +434,95 @@ describe("Board (jsdom)", () => {
     });
     expect(listCalls.some((search) => search.includes("theme=web-ui"))).toBe(true);
     expect(location.search).toBe("?theme=web-ui");
+  });
+
+  // --- TCK-0051: sort in the URL, deep links, lenient params -------------
+
+  it("deep link: the FIRST list fetches carry the URL's filters (no unfiltered fetch first)", async () => {
+    navigate("/TCK?theme=web-ui&release=3&q=smu");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002"); // the only q=smu match the mock serves
+    // Filters were seeded before the queries ran: exactly the two group
+    // fetches, both born filtered.
+    expect(listCalls.length).toBe(2);
+    for (const search of listCalls) {
+      expect(search).toContain("theme=web-ui");
+      expect(search).toContain("release=3");
+      expect(search).toContain("q=smu");
+    }
+    // Mount restores, never rewrites: the URL stays as navigated.
+    expect(location.search).toBe("?theme=web-ui&release=3&q=smu");
+  });
+
+  it("sort select: URL carries ?sort=created, drops it back at priority; localStorage still written", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const fetches = listCalls.length; // sort is view-only: it must not refetch
+    const select = target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement;
+
+    select.value = "created";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(location.search).toBe("?sort=created");
+    expect(localStorage.getItem("ticket.spa.board.TCK.sort")).toBe("created");
+    expect(listCalls.length).toBe(fetches);
+
+    select.value = "priority";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(location.search).toBe(""); // absence IS the default
+    expect(localStorage.getItem("ticket.spa.board.TCK.sort")).toBe("priority");
+  });
+
+  it("sort seed precedence: a canonical URL sort wins; absence defers to localStorage", async () => {
+    localStorage.setItem("ticket.spa.board.TCK.sort", "created");
+    let target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    let select = target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement;
+    expect(select.value).toBe("created"); // localStorage chain (no URL param)
+    cleanup?.();
+    cleanup = null;
+
+    localStorage.clear();
+    navigate("/TCK?sort=created");
+    target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    select = target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement;
+    expect(select.value).toBe("created"); // the URL wins over empty storage
+  });
+
+  it("clear strips theme/release/q but keeps a non-default sort in the URL", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const theme = target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement;
+    theme.value = "web-ui";
+    theme.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => {
+      expect(location.search).toBe("?theme=web-ui");
+    });
+    const select = target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement;
+    select.value = "created";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(location.search).toBe("?theme=web-ui&sort=created");
+
+    (target.querySelector('[data-testid="filter-clear"]') as HTMLElement).click();
+    await until(() => {
+      expect(location.search).toBe("?sort=created"); // sort is a view preference, not a filter
+      expect(target.querySelector('[data-testid="filter-clear"]')).toBeNull(); // nothing active
+    });
+  });
+
+  it("invalid params mount leniently: unfiltered board, default sort, URL untouched", async () => {
+    navigate("/TCK?release=abc&sort=bogus");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await until(() => {
+      // release -> null (all releases), sort -> the default.
+      expect(target.querySelector('[data-id="TCK-0002"]')).not.toBeNull();
+      expect((target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement).value).toBe(
+        "priority",
+      );
+    });
+    // The lenient parse never rewrites the URL on mount.
+    expect(location.search).toBe("?release=abc&sort=bogus");
   });
 
   it("release options read R-labeled over numeric values (TCK-0054)", async () => {
