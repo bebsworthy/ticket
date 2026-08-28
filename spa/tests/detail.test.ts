@@ -55,6 +55,11 @@ const puts: Array<{ path: string; body: string }> = [];
 const patches: Array<{ path: string; body: string }> = [];
 let putMode: "ok" | "invalid" = "ok";
 let patchMode: "ok" | "invalid" = "ok";
+// TCK-0064: the brief fixture — a gate keeps the response pending so the
+// disabled-until-loaded state is observable deterministically.
+let briefText = "";
+let briefRequested = 0;
+let briefGate: { resolve: (response: Response) => void } | null = null;
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://spa.local");
@@ -144,6 +149,14 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       }),
     );
   }
+  if (path === `/api/tasks/${ID}/brief`) {
+    // TCK-0064: held until the test releases the gate (the copy-brief
+    // button's disabled-until-loaded state needs a pending fetch).
+    briefRequested += 1;
+    return new Promise((resolve) => {
+      briefGate = { resolve };
+    });
+  }
   return Promise.resolve(ok({ unexpected: path, method }));
 }
 
@@ -197,6 +210,15 @@ beforeEach(() => {
   patches.length = 0;
   putMode = "ok";
   patchMode = "ok";
+  briefText =
+    "# Brief · EDT-0001 — Round trip target\n\n" +
+    "theme: - · release: - · status: todo · created 2026-08-24 · modified 2026-08-24 18:00\n" +
+    "revision: 77bd0231e0f5aa42 · mirror: docs/tasks/EDT-0001-Round_trip_target/\n\n" +
+    "## Description\n\n(no description)\n\n" +
+    "## Reporting back\n\n" +
+    "- start: `ticket task EDT-0001 move doing`\n";
+  briefRequested = 0;
+  briefGate = null;
   streamController = null;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
@@ -260,6 +282,45 @@ describe("the detail editor route", () => {
     });
     expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBeNull();
     expect(target.querySelector('[data-testid="meta-revision"]')?.textContent).toBe("e0f5aa42");
+  });
+
+  it("Copy brief (TCK-0064): disabled until the brief lands, then the exact bytes hit the clipboard", async () => {
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="copy-brief"]')) throw new Error("no copy-brief button yet");
+    });
+    const button = target.querySelector<HTMLButtonElement>('[data-testid="copy-brief"]')!;
+    // The fetch went out; the held response keeps the button disabled.
+    expect(briefRequested).toBe(1);
+    expect(button.disabled).toBe(true);
+    briefGate?.resolve(ok({ id: ID, revision: ticket.revision, brief: briefText }));
+    await waitFor(() => {
+      flushSync();
+      if (button.disabled) throw new Error("button still disabled after the brief landed");
+    });
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          writes.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    button.click();
+    await waitFor(() => {
+      flushSync();
+      if (writes.length === 0) throw new Error("clipboard not written");
+    });
+    expect(writes[0]).toBe(briefText);
+    await waitFor(() => {
+      const toast = target.querySelector('[data-testid="editor-toast"]');
+      if (!toast) throw new Error("no toast");
+      expect(toast.textContent).toBe("briefing copied");
+    });
   });
 
   it("a failed save keeps the draft (never lose keystrokes)", async () => {

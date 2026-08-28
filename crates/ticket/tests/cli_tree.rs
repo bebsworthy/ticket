@@ -408,6 +408,20 @@ fn task_id_link_commands_parse() {
     ));
 }
 
+/// TCK-0064: the brief leaf parses bare and with post-ID global flags
+/// (the stage-two capture must keep swallowing `--json` after the ID).
+#[test]
+fn brief_parses_with_and_without_json() {
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "brief"]).command,
+        Some(TaskIdCommand::Brief)
+    ));
+    assert!(matches!(
+        parse_task(&["TCK-0001", "brief", "--json"]).command,
+        Some(TaskIdCommand::Brief)
+    ));
+}
+
 #[test]
 fn list_parses_with_all_flags() {
     let cli = parse(&[

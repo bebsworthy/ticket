@@ -23,6 +23,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::Fixture;
+use serde_json::json;
 use ticket::model::Ticket;
 use ticket::render;
 use ticket::task::{list_with, show_with, ListQuery};
@@ -294,7 +295,49 @@ fn search_empty_output_is_pinned() {
     check_or_bless("search-empty.md", &out.markdown);
 }
 
-// --- changed lines (synthetic pair; see module docs) -----------------------------
+// --- brief (TCK-0064; additive goldens, MD_FMT_VERSION stays 1) -------------------
+
+/// The full-case briefing from the fixture (desc+spec, all three link
+/// kinds, open q-000001/q-000002 + answered q-000003, resolved q-000004
+/// collapsed to the id line, open c-000001 verbatim, the fixed footer).
+#[test]
+fn brief_full_is_pinned() {
+    let mut resolved = Fixture::new().resolved();
+    let out = ticket::brief::brief_with(&mut resolved, "TCK-0006").expect("brief");
+    assert!(
+        out.markdown
+            .starts_with("# Brief · TCK-0006 — Markdown output contract and list\n"),
+        "{}",
+        out.markdown
+    );
+    // The JSON payload is the `desc get` pattern: `brief` is the markdown
+    // verbatim, the id rides beside the revision.
+    assert_eq!(out.data["id"], json!("TCK-0006"));
+    assert_eq!(out.data["brief"], out.markdown.as_str());
+    check_or_bless("brief-full.md", &out.markdown);
+}
+
+/// The minimal case (TCK-0005: no desc, no spec, no relations, no
+/// questions, no comments) — only header, meta, the `(no description)`
+/// placeholder, and the footer survive; every optional section is absent.
+#[test]
+fn brief_minimal_is_pinned() {
+    let mut resolved = Fixture::new().resolved();
+    let out = ticket::brief::brief_with(&mut resolved, "TCK-0005").expect("brief");
+    assert!(out.markdown.contains("## Description\n\n(no description)"));
+    for absent in [
+        "## Spec",
+        "## Open questions",
+        "## Answered questions",
+        "resolved questions:",
+        "## Links",
+        "## Open comments",
+    ] {
+        assert!(!out.markdown.contains(absent), "unexpected {absent}");
+    }
+    assert!(out.markdown.contains("## Reporting back"));
+    check_or_bless("brief-minimal.md", &out.markdown);
+}
 
 #[test]
 fn changed_lines_are_pinned() {
@@ -354,6 +397,11 @@ fn rendering_twice_from_two_connections_is_byte_identical() {
     let list_b = list_with(&second, &query()).expect("list b");
     assert_eq!(list_a.markdown, list_b.markdown);
     assert_eq!(list_a.data.to_string(), list_b.data.to_string());
+    // TCK-0064: the brief rides the same determinism rule.
+    let brief_a = ticket::brief::brief_with(&mut first, "TCK-0006").expect("brief a");
+    let brief_b = ticket::brief::brief_with(&mut second, "TCK-0006").expect("brief b");
+    assert_eq!(brief_a.markdown, brief_b.markdown);
+    assert_eq!(brief_a.data.to_string(), brief_b.data.to_string());
     // And against a fresh fixture build in the same process.
     let mut third = Fixture::new().resolved();
     let show_c = show_with(&mut third, "TCK-0006").expect("show c");

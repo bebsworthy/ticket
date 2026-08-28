@@ -1073,3 +1073,47 @@ fn chain_route_survives_a_2000_deep_chain() {
     // The process survived the walk: it still answers.
     ok(port, "GET", "/api/health", None);
 }
+
+// --- TCK-0064: the brief route -------------------------------------------------------
+
+#[test]
+fn brief_route_returns_the_rendered_brief() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "The briefed ticket");
+    create(port, "The deleted twin");
+    ok(
+        port,
+        "PUT",
+        "/api/tasks/TCK-0001/desc",
+        Some(r#"{"content":"Do the thing, carefully.\n"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions",
+        Some(r#"{"question":"Which way?"}"#),
+    );
+    let brief = ok(port, "GET", "/api/tasks/TCK-0001/brief", None);
+    assert_eq!(brief["id"], json!("TCK-0001"));
+    assert!(brief["revision"].is_string());
+    let text = brief["brief"].as_str().expect("brief string");
+    assert!(
+        text.starts_with("# Brief · TCK-0001 — The briefed ticket"),
+        "{text}"
+    );
+    assert!(text.contains("Do the thing, carefully."));
+    assert!(text.contains("q-000001"));
+    assert!(text.contains("## Reporting back"));
+    // Soft-deleted and unknown ids share the not-found envelope.
+    ok(port, "DELETE", "/api/tasks/TCK-0002", None);
+    let (code, body) = status(port, "GET", "/api/tasks/TCK-0002/brief", None);
+    assert_eq!(code, 404);
+    assert_eq!(error_code(&body), "not-found");
+    let (code, body) = status(port, "GET", "/api/tasks/TCK-9999/brief", None);
+    assert_eq!(code, 404);
+    assert_eq!(error_code(&body), "not-found");
+    // The house no-store header rides the route like every /api reply.
+    let reply = request(port, "GET", "/api/tasks/TCK-0001/brief", &[], None);
+    assert_eq!(reply.header("cache-control"), "no-store");
+}

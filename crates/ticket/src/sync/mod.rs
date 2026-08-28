@@ -928,8 +928,10 @@ fn list_names(
 }
 
 /// The expected directory name for a ticket with no rows and no directory
-/// (what regeneration would create).
-fn expected_dir_name(ticket: &Ticket) -> String {
+/// (what regeneration would create). Public for the brief renderer's
+/// mirror line (TCK-0064), which must reuse this `<ID>-<slug>` logic
+/// rather than re-derive it.
+pub fn expected_dir_name(ticket: &Ticket) -> String {
     format!("{}-{}", ticket.id, slug_for(&ticket.title))
 }
 

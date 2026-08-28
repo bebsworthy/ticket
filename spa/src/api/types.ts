@@ -184,6 +184,15 @@ export interface TaskChainData {
   chain: string[];
 }
 
+/** `GET /api/tasks/{id}/brief` data (TCK-0064) — the paste-ready agent
+ * briefing; `brief` is the exact markdown the CLI's
+ * `ticket task <ID> brief` prints (one Rust core, byte parity). */
+export interface TaskBriefData {
+  id: string;
+  revision: string;
+  brief: string;
+}
+
 // --- similar ---------------------------------------------------------------------------
 
 /** A `GET /api/tasks/{id}/similar` row under the embeddings engine

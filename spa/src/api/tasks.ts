@@ -6,6 +6,7 @@ import type {
   ContentData,
   ContentSetData,
   SimilarData,
+  TaskBriefData,
   TaskChainData,
   TaskListData,
   TaskShowData,
@@ -45,6 +46,12 @@ export function taskShow(id: string): Promise<TaskShowData> {
  * first, terminal root last; `chain` is empty when unblocked. */
 export function taskChain(id: string): Promise<TaskChainData> {
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/chain`);
+}
+
+/** The paste-ready agent briefing (TCK-0064) — the same markdown the CLI's
+ * `ticket task <ID> brief` prints, verbatim in `data.brief`. */
+export function taskBrief(id: string): Promise<TaskBriefData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}/brief`);
 }
 
 /** The similar-tickets rows for the detail sidebar (TCK-0060): engine-

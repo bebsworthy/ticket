@@ -11,7 +11,7 @@
   // same component); the Questions tab is the human's answering surface
   // (TCK-0027): status-grouped questions with approve/answer/resolve.
   import { untrack } from "svelte";
-  import { contentGet, contentSet, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
+  import { contentGet, contentSet, taskBrief, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
   import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
   import { useQuery, invalidate, projectKey } from "../state/queries.svelte.ts";
@@ -21,6 +21,7 @@
     ContentSetData,
     QuestionListData,
     QuestionView,
+    TaskBriefData,
     TaskChainData,
     TaskShowData,
     ThemeRow,
@@ -87,6 +88,12 @@
   const chain = useQuery<TaskChainData>(key(`/api/tasks/${ticketId}/chain`), () =>
     taskChain(ticketId),
   );
+  // The paste-ready agent briefing (TCK-0064): fetched eagerly under the
+  // ticket-family prefix (every task/link invalidation sweep refetches it),
+  // so Copy brief never waits on a cold fetch.
+  const brief = useQuery<TaskBriefData>(key(`/api/tasks/${ticketId}/brief`), () =>
+    taskBrief(ticketId),
+  );
 
   // The Questions tab's three status lists (the ticket-scoped route takes
   // ONE status per call — the CLI `--status` surface). Keys live under the
@@ -106,11 +113,11 @@
   );
 
   $effect(() => {
-    for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
+    for (const entry of [show, desc, spec, themes, chain, brief, qOpen, qAnswered, qResolved]) {
       entry.mounted = true;
     }
     return () => {
-      for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
+      for (const entry of [show, desc, spec, themes, chain, brief, qOpen, qAnswered, qResolved]) {
         entry.mounted = false;
       }
     };
@@ -196,6 +203,21 @@
     setTimeout(() => {
       toasts = toasts.filter((row) => row.id !== entry.id);
     }, 6000);
+  }
+
+  // --- the agent brief (TCK-0064) ------------------------------------------------------
+
+  /** Copy the fetched briefing verbatim to the clipboard (the button is
+   * disabled until the query lands, so the exact bytes are always there). */
+  async function copyBrief(): Promise<void> {
+    const text = brief.data?.brief;
+    if (text === undefined) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("briefing copied");
+    } catch (error) {
+      toast(`copy failed: ${(error as Error).message}`);
+    }
   }
 
   // --- the save flow ------------------------------------------------------------------
@@ -746,6 +768,17 @@
             <footer class="bar">
               <button type="button" class="accent" data-testid="editor-edit" onclick={() => (editing = true)}>
                 Edit
+              </button>
+              <!-- TCK-0064: the paste-ready agent briefing — disabled until
+                   the query lands (the clipboard gets the exact bytes). -->
+              <button
+                type="button"
+                data-testid="copy-brief"
+                disabled={brief.data === undefined}
+                title="copy the agent briefing for this ticket"
+                onclick={() => void copyBrief()}
+              >
+                Copy brief
               </button>
               {#if !paneEmpty}
                 <!-- TCK-0061: the pane's open-thread count jumps to the

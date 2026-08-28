@@ -54,6 +54,7 @@ ticket task <ID> question resolve
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
+ticket task <ID> brief
 ticket list
 ticket search
 ticket similar

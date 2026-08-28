@@ -71,6 +71,10 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// existing goldens changed and the goldens were re-pinned — a value
 /// change behind an unchanged parse shape, so MD_FMT_VERSION stays `1`,
 /// with this paragraph as the paired marker.
+/// TCK-0064's `ticket task <ID> brief` is a brand-new additive surface —
+/// the paste-ready agent briefing, pinned by brief-full.md /
+/// brief-minimal.md and touching no existing render — so MD_FMT_VERSION
+/// stays `1`, with this paragraph as the paired marker.
 pub const MD_FMT_VERSION: u32 = 1;
 
 /// How many characters of a target's title render inline (show relations,
@@ -753,6 +757,137 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
         line("blocked-by:", &entries.blocked_by),
         line("related:", &entries.related),
     )
+}
+
+/// The `task <ID> brief` agent briefing (TCK-0064) — one paste-ready
+/// markdown prompt compiling the ticket's context, then the fixed
+/// report-back footer. PURE function: every input is injected (the store
+/// calls live in [`crate::brief`]), and nothing here reads the clock, the
+/// environment, or an absolute path — the golden rule (the fixture pins
+/// `brief-full.md` / `brief-minimal.md` byte-for-byte).
+///
+/// Layout (frozen at implement; golden-governed like every render):
+///
+/// ```text
+/// # Brief · TCK-0006 — Markdown output contract and list
+///
+/// theme: cli · release: 1 · status: todo · created 2026-08-21 · modified 2026-08-22 09:15
+/// revision: <16 hex> · mirror: docs/tasks/TCK-0006-Markdown_Output_Contract_And_List/
+///
+/// ## Description
+/// …(raw markdown; `(no description)` inline when empty)
+/// ## Spec                    — only when the spec is non-empty
+/// ## Open questions          — one `question_block` per open question, verbatim
+/// ## Answered questions      — verbatim blocks (the `> **Answer**` quote rides inside)
+/// resolved questions: q-000004   — one collapsed id line, only when any exist
+/// ## Links                   — `blocks:`/`blocked-by:`/`related:` inline lines,
+///                              empty kinds omitted, section omitted when all are
+/// ## Open comments           — one `comment_block` per open comment, verbatim
+/// ## Reporting back          — the fixed four-line footer (wording frozen here)
+/// ```
+///
+/// The header is deliberately distinct from show's `# <ID> · <title>
+/// [STATUS]` so a pasted brief can never be mistaken for a `task show`
+/// render; status joins the meta line instead (the list-table's stored
+/// lowercase word). Every optional `##` section is omitted entirely when
+/// empty (the show/comments additive convention); `mirror_dir` is the
+/// project-relative task dir + the `<ID>-<slug>` directory name (what
+/// regeneration would create), always rendered with a trailing `/`.
+pub fn task_brief(
+    ticket: &Ticket,
+    links: &LinkEntries,
+    open: &[QuestionView],
+    answered: &[QuestionView],
+    resolved: &[String],
+    open_comments: &[Comment],
+    mirror_dir: &str,
+) -> String {
+    let release = ticket
+        .release
+        .map(|release| release.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let mut meta = format!(
+        "theme: {} · release: {release} · status: {} · created {} · modified {}",
+        ticket.theme.as_deref().unwrap_or("-"),
+        ticket.status,
+        header_date(&ticket.created_at),
+        header_datetime(&ticket.modified_at),
+    );
+    // The show meta line's additive priority segment (TCK-0041 convention).
+    if ticket.priority != "none" {
+        meta.push_str(&format!(" · priority: {}", ticket.priority));
+    }
+    let mut blocks = vec![
+        format!("# Brief · {} — {}", ticket.id, ticket.title),
+        format!(
+            "{meta}\nrevision: {} · mirror: {mirror_dir}/",
+            ticket.revision
+        ),
+        format!(
+            "## Description\n\n{}",
+            if ticket.description.is_empty() {
+                "(no description)".to_string()
+            } else {
+                // Canonical docs end in exactly one `\n`; the block join
+                // re-adds the separator.
+                ticket.description.trim_end_matches('\n').to_string()
+            }
+        ),
+    ];
+    if !ticket.spec.is_empty() {
+        blocks.push(format!("## Spec\n\n{}", ticket.spec.trim_end_matches('\n')));
+    }
+    if !open.is_empty() {
+        blocks.push(question_section("## Open questions", open));
+    }
+    if !answered.is_empty() {
+        blocks.push(question_section("## Answered questions", answered));
+    }
+    if !resolved.is_empty() {
+        blocks.push(format!("resolved questions: {}", resolved.join(", ")));
+    }
+    let mut link_lines: Vec<String> = Vec::new();
+    if !links.blocks.is_empty() {
+        link_lines.push(format!("blocks: {}", inline_list(&links.blocks)));
+    }
+    if !links.blocked_by.is_empty() {
+        link_lines.push(format!("blocked-by: {}", inline_list(&links.blocked_by)));
+    }
+    if !links.related.is_empty() {
+        link_lines.push(format!("related: {}", inline_list(&links.related)));
+    }
+    if !link_lines.is_empty() {
+        blocks.push(format!("## Links\n\n{}", link_lines.join("\n")));
+    }
+    if !open_comments.is_empty() {
+        let body = open_comments
+            .iter()
+            .map(|comment| comment_block(comment, ticket))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        blocks.push(format!("## Open comments\n\n{body}"));
+    }
+    blocks.push(format!(
+        "## Reporting back\n\n\
+         - start: `ticket task {} move doing`\n\
+         - ask: `ticket task {} question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer\n\
+         - record: `ticket task {} spec append` for plan notes\n\
+         - finish: `ticket task {} move done`",
+        ticket.id, ticket.id, ticket.id, ticket.id
+    ));
+    blocks.join("\n\n")
+}
+
+/// One brief questions section: the heading, then one [`question_block`]
+/// per view (verbatim bytes — suggestions render as checkboxes, an answer
+/// rides inside as the `> **Answer**` quote).
+fn question_section(heading: &str, views: &[QuestionView]) -> String {
+    let body = views
+        .iter()
+        .map(question_block)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!("{heading}\n\n{body}")
 }
 
 // --- shared partials ------------------------------------------------------------

@@ -191,6 +191,8 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     }
                 },
                 Some(TaskIdCommand::Links) => cmd_links(&target.id, ctx),
+                // The agent briefing (TCK-0064, SPEC §6).
+                Some(TaskIdCommand::Brief) => ticket::brief::cmd_brief(&target.id, ctx),
                 // Comment commands (TCK-0013, SPEC §4.2).
                 Some(TaskIdCommand::Comment { command }) => match command {
                     CommentCommand::Add {

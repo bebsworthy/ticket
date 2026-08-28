@@ -60,7 +60,7 @@ use crate::search::{
 use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch, TicketSort};
 use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
-use crate::{comments, questions, theme};
+use crate::{brief, comments, questions, theme};
 
 use super::AppState;
 
@@ -134,6 +134,7 @@ pub fn api_router() -> axum::Router<AppState> {
             axum::routing::post(link_add).delete(link_remove),
         )
         .route("/tasks/{id}/chain", axum::routing::get(task_chain))
+        .route("/tasks/{id}/brief", axum::routing::get(task_brief))
         .route("/tasks/{id}/similar", axum::routing::get(task_similar))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
@@ -1373,6 +1374,22 @@ async fn task_chain(
 ) -> Response {
     respond_with(&state, &headers, move |resolved| {
         task::chain_with(resolved, &id)
+    })
+    .await
+}
+
+/// `GET /api/tasks/{id}/brief` (TCK-0064) — the paste-ready agent briefing:
+/// `data = {id, revision, brief}` where `brief` is the exact markdown the
+/// CLI's `task <ID> brief --json` prints (one Rust core, byte parity by
+/// construction). Unknown or soft-deleted ids answer the shared 404
+/// envelope (`require_live`).
+async fn task_brief(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        brief::brief_with(resolved, &id)
     })
     .await
 }

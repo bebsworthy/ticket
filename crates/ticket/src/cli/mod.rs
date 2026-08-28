@@ -109,7 +109,8 @@ pub enum Commands {
     /// (SPEC §6): update · edit · move <status> · delete [--purge] · restore ·
     /// desc [get|set] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
-    /// question add|list|answer|approve|resolve · link add|remove · links
+    /// question add|list|answer|approve|resolve · link add|remove · links ·
+    /// brief
     #[command(alias = "t")]
     Task {
         #[command(subcommand)]
@@ -421,7 +422,8 @@ pub enum TaskCommand {
 /// update · edit · move <status> · priority <level> · delete [--purge] ·
 /// restore · desc [get|set] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
-/// question add|list|answer|approve|resolve · link add|remove · links
+/// question add|list|answer|approve|resolve · link add|remove · links ·
+/// brief
 #[derive(Debug, Parser)]
 #[command(
     name = "task",
@@ -514,6 +516,10 @@ pub enum TaskIdCommand {
     },
     /// List all links of the ticket
     Links,
+    /// Print the paste-ready agent briefing: meta, description, spec,
+    /// questions (open + answered), links, open comments, and the
+    /// report-back footer as one markdown prompt (TCK-0064)
+    Brief,
 }
 
 /// `ticket task <ID> desc …` subcommands (TCK-0006). `append` is the

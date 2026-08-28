@@ -303,6 +303,7 @@ ticket task <ID> question resolve <qid>
 
 ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
 ticket task <ID> links
+ticket task <ID> brief                # paste-ready agent briefing (TCK-0064)
 
 ticket list [--status …] [--theme …] [--release N] [--priority LEVEL] [--sort created|priority] [--open|--closed] [--limit N]
 ticket search <query> [--scope title|desc|spec|comments|questions|all]   # FTS
@@ -352,6 +353,7 @@ open questions: 2 (q-000045, q-000049) · open comments: 1
 - **Q&A panel** — read questions, approve suggestions, write free answers (§4.3 lifecycle).
 - **Link management**, **theme CRUD**.
 - **Similar tickets panel** (TCK-0060) — the detail sidebar's related-work list, fed by `GET /api/tasks/{id}/similar`: embeddings builds answer cosine-ranked rows tagged `data.engine: "embeddings"` (each row carrying the CLI's `Shares` markers), and every build falls back to title-match FTS rows tagged `data.engine: "fts"` (scoreless `{id, title, snippet}` rows — bm25 magnitudes never render beside cosines; an unknown id answers 404 and never falls back, a stale index keeps the 409 `ok:true` warnings shape).
+- **Agent briefing** (TCK-0064) — `GET /api/tasks/{id}/brief` serves the paste-ready markdown brief the CLI's `ticket task <ID> brief` prints: `data = {id, revision, brief}` with the brief string verbatim, through the one shared Rust core (route/CLI byte parity by construction). Unknown or soft-deleted ids answer the shared 404 envelope. The detail page's Copy brief button writes the brief to the clipboard.
 
 Cross-process staleness (closed in M4 hardening, TCK-0031): SSE
 announcements cover ticket/comment/question mutations directly, and the
@@ -413,6 +415,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.4.3 (2026-08-28, TCK-0064):** §6 tree + §7: the agent briefing. `ticket task <ID> brief` compiles meta, description, spec, questions (open + answered blocks verbatim, resolved collapsed to an id line), links, and open comments into one paste-ready markdown prompt closed by a fixed report-back footer — a NEW frozen markdown surface pinned by brief-full.md / brief-minimal.md (MD_FMT_VERSION stays `1`: additive). §7: `GET /api/tasks/{id}/brief` reuses the same core (`data = {id, revision, brief}`); the SPA detail page grows a Copy brief button.
 - **0.4.2 (2026-08-28, TCK-0060):** §7: similar-tickets panel added. `GET /api/tasks/{id}/similar` no longer answers 501 on default builds — the route serves the embeddings cosine core where available (`data.engine: "embeddings"`, rows gain the CLI's `Shares` cell) and falls back to the title-match FTS core (`data.engine: "fts"`, scoreless `{id, title, snippet}` rows) whenever the index/model/chunks are missing; 404 (unknown id) never falls back and the stale-index 409 shape is unchanged. Human-approved contract change (q-000005): the TCK-0029/0030 byte-pinned 501 is superseded.
 - **0.4.1 (2026-08-27, TCK-0040):** §5.2: the empty-description EOF rule — `ticket.md` for an empty description ends at the `# Description` heading plus the single terminating newline instead of keeping the separator blank line (which `git diff --check` reports as a new blank line at EOF). Values-only churn: no schema, hash or revision change; affected mirrors heal on their next regeneration, and pre-fix files import unchanged (both shapes parse to the same stored description).
 - **0.4 (2026-08-27, TCK-0041):** §4.1 `priority` added (`urgent|high|medium|low|none`, default `none`; schema v4 — one appended column with a CHECK). The revision formula's metadata stream gained a `priority` slot between `release` and `closed_at`: priority is a mirror-importable frontmatter field, and every importable field must be revision-covered (the sync engine's both-sides-changed detection leans on it) — stored revision values change once, on each ticket's next write, and self-heal (the established TCK-0005 pattern). §5.2's `ticket.md` example gains `priority:` after `release:` — always the word (`none` included); pre-0.4 files simply lack the line and import as `none`, never a conflict. §6 tree: `task <ID> priority <level>`, `--priority` on `new`/`list`, `list --sort created|priority`. The API gains the field on POST/PATCH (via the shared patch parser) and a `?priority=` list filter. Markdown show output gains `· priority: <word>` on the meta line ONLY when set (unprioritized tickets render byte-identically); `changed: priority: old -> new` joins the mutation lines; the list table is unchanged.

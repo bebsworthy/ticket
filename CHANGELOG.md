@@ -5,6 +5,33 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0064 — per-task agent briefing: `ticket task <ID> brief`.** Handing
+  an agent context on a ticket meant stitching together `show`, `desc get`,
+  `spec get`, `question list`, `links`, and `comment list` by hand. One
+  read-only command now compiles the whole picture into one paste-ready
+  markdown prompt: header + meta (theme/release/status, created/modified,
+  revision, and the ticket's mirror dir via the sync engine's `<ID>-<slug>`
+  logic), full description (`(no description)` when empty), full spec, open
+  questions and answered questions (each a `question_block` verbatim — the
+  `> **Answer**` quote rides inside), resolved questions collapsed to an
+  id line, the three link kinds inline (empty kinds omitted), OPEN comments
+  (`comment_block` verbatim — unaddressed feedback is context, closed
+  feedback is noise), and the fixed four-line report-back footer
+  (`move doing` / `question add` + `question resolve` / `spec append` /
+  `move done`). Every optional section is omitted entirely when empty; no
+  acceptance-criteria reference (that is TCK-0065's field). The renderer is
+  a pure function over injected data — no clock, no env, no absolute paths
+  — and the format is a NEW frozen surface: goldens brief-full.md /
+  brief-minimal.md pin it byte-for-byte with MD_FMT_VERSION staying `1`
+  (the additive-marker pattern). Deleted tickets refuse with the shared
+  NotFound envelope (`require_live`). `GET /api/tasks/{id}/brief` serves
+  the identical bytes through the same core (`data = {id, revision,
+  brief}`), and the SPA detail page grows a Copy brief button (disabled
+  until the brief lands) that puts the exact markdown on the clipboard
+  with a `briefing copied` toast. Contract surfaces moved in the same
+  diff: both help doc-comment command lists, the SKILL.md fence, SPEC §6
+  tree line + §7 sentence, CHANGELOG (SPEC 0.4.3).
+
 - **TCK-0060 — a similar-tickets panel on the detail page.** Related work
   was undiscoverable before creating a duplicate: nothing on the detail
   page pointed at it, and the `/api/tasks/{id}/similar` route answered 501
