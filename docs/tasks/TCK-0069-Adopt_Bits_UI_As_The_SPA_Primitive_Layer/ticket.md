@@ -1,14 +1,14 @@
 ---
 id: TCK-0069
 title: Adopt Bits UI as the SPA primitive layer
-status: todo
+status: done
 theme: web-ui
 release:
 priority: high
 created: 2026-08-28T09:47:28Z
-modified: 2026-08-28T16:57:37Z
-closed:
-revision: 91e9306bcdcdc25c
+modified: 2026-08-28T22:06:34Z
+closed: 2026-08-28T22:06:34Z
+revision: 24f2b0cb30a19f36
 blocks: []
 related: [TCK-0045, TCK-0048]
 ---

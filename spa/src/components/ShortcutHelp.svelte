@@ -2,6 +2,16 @@
   // ShortcutHelp (G2, TCK-0034) — the `?` sheet: every binding on one
   // card. Doubles as documentation for newcomers; the palette footer
   // links here too.
+  //
+  // TCK-0069: the sheet is a Bits UI Dialog now — focus trap + restore,
+  // Escape and outside-press dismissal come from the primitive (the
+  // hand-rolled svelte:window Esc handler is gone). `help.open` stays the
+  // single source of truth: the shell hotkey and the palette footer set
+  // it, the Dialog reports closes back through onOpenChange, and the
+  // detail-Esc ladder's `palette.open || help.open` guard keeps reading it
+  // (TCK-0048). Content renders inline (no portal) so test-scoped DOM
+  // queries keep seeing the testids.
+  import { Dialog } from "bits-ui";
   import { help } from "../lib/help.svelte.ts";
 
   const board = [
@@ -21,44 +31,51 @@
     ["⌘S (detail)", "save the open editor pane"],
     ["esc (detail)", "back to the board"],
   ];
-
-  function onKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape") help.open = false;
-  }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
-
 {#if help.open}
-  <div
-    class="overlay"
-    data-testid="help-overlay"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target === event.currentTarget) help.open = false;
-    }}
-  >
-    <div class="sheet" role="dialog" aria-label="keyboard shortcuts" data-testid="shortcut-help">
-      <h2>keyboard</h2>
-      <section>
-        <h3>board</h3>
-        {#each board as [keys, description] (keys)}
-          <p><kbd>{keys}</kbd><span>{description}</span></p>
-        {/each}
-      </section>
-      <section>
-        <h3>everywhere</h3>
-        {#each global as [keys, description] (keys)}
-          <p><kbd>{keys}</kbd><span>{description}</span></p>
-        {/each}
-      </section>
-      <button type="button" onclick={() => (help.open = false)}>close</button>
-    </div>
+  <!-- display:contents wrapper: gives the scoped styles a local anchor for
+       the class rendered by bits (bits renders the class prop verbatim —
+       no Svelte scope hash — so `.overlay` is reached via :global). -->
+  <div class="anchored">
+    <Dialog.Root open onOpenChange={(next) => (help.open = next)}>
+      <!-- The Content IS the overlay (fixed, full-viewport): a background
+           click lands on Content itself, so the old target === currentTarget
+           check still dismisses. -->
+      <Dialog.Content
+        class="overlay"
+        data-testid="help-overlay"
+        aria-label="keyboard shortcuts"
+        onclick={(event) => {
+          if (event.target === event.currentTarget) help.open = false;
+        }}
+      >
+        <div class="sheet" data-testid="shortcut-help">
+          <h2>keyboard</h2>
+          <section>
+            <h3>board</h3>
+            {#each board as [keys, description] (keys)}
+              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {/each}
+          </section>
+          <section>
+            <h3>everywhere</h3>
+            {#each global as [keys, description] (keys)}
+              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {/each}
+          </section>
+          <button type="button" onclick={() => (help.open = false)}>close</button>
+        </div>
+      </Dialog.Content>
+    </Dialog.Root>
   </div>
 {/if}
 
 <style>
-  .overlay {
+  .anchored {
+    display: contents;
+  }
+  .anchored :global(.overlay) {
     align-items: center;
     background: color-mix(in srgb, var(--tk-text) 25%, transparent);
     display: flex;

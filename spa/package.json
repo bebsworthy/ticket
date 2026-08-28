@@ -15,6 +15,7 @@
     "check:bundle": "node scripts/check-bundle-budget.mjs"
   },
   "dependencies": {
+    "bits-ui": "^2.18.1",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "svelte": "^5.0.0",

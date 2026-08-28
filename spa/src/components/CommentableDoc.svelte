@@ -21,6 +21,7 @@
   // until the pane is saved or reverted — the ADR's "the comment view's
   // doc is read-only" rule applied to the split view.
   import MarkdownView from "./MarkdownView.svelte";
+  import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
   import { RenderContext } from "../lib/markdown/anchor.ts";
   import { ageOf } from "../lib/questions.ts";
@@ -181,7 +182,9 @@
 
   function openComposer(): void {
     if (!action || locked) return;
-    composer = { span: action.span, x: action.x, y: composerY(action), text: "", saving: false };
+    // (x, y) is the pre-clamped anchor point the Popover is placed from —
+    // composerY keeps the flip-above-the-selection semantics (TCK-0069).
+    composer = { span: action.span, x: clampX(action.x), y: composerY(action), text: "", saving: false };
     action = null;
     document.getSelection()?.removeAllRanges();
   }
@@ -335,6 +338,33 @@
     return Math.max(8, Math.min(y, vh - est - 8));
   }
 
+  // TCK-0069: the composer/thread panels are Bits UI Popovers now. The
+  // hand-rolled clamping stays in the virtual ANCHOR the popover is
+  // placed from (jsdom has no layout, so the deterministic math must not
+  // move into the primitive), while bits' own collision handling
+  // (flip + shift, 8px padding) backs it up in real browsers where the
+  // panel's measured box matters. `strategy: "fixed"` keeps the pane
+  // scrolling UNDER the panel (F3). Outside presses are prevented —
+  // today's panels close only through their own Cancel/✕/save buttons
+  // (an outside click must never eat a draft), while Escape closes via
+  // the primitive.
+  function panelAnchor(x: number, y: number): { getBoundingClientRect: () => DOMRect } {
+    return {
+      getBoundingClientRect: () =>
+        ({
+          x,
+          y,
+          left: x,
+          top: y,
+          right: x,
+          bottom: y,
+          width: 0,
+          height: 0,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    };
+  }
+
   // Composer placement: naturally 36px under the (clamped) action, but
   // FLIPPED above the selection when that would overflow the viewport —
   // a below-fold selection must still get an on-screen composer.
@@ -377,54 +407,80 @@
   {/if}
 
   {#if composer}
-    <div
-      class="cdoc-panel cdoc-composer"
-      data-testid="comment-composer"
-      data-target={target}
-      role="dialog"
-      aria-label="new comment"
-      style="left:{clampX(composer.x)}px; top:{composer.y}px"
+    <Popover.Root
+      open
+      onOpenChange={(next) => {
+        if (!next) composer = null;
+      }}
     >
-      <blockquote class="cdoc-quote" data-testid="comment-composer-quote">
-        {#each composer.span.src_text.split("\n") as line, i (i)}
-          <span>&gt; {line}</span>
-        {/each}
-      </blockquote>
-      <p class="cdoc-range" data-testid="comment-composer-range">{composer.span.from}→{composer.span.to}</p>
-      <textarea
-        data-testid="comment-composer-text"
-        placeholder="comment (markdown)"
-        value={composer.text}
-        oninput={(event) => {
-          composer!.text = event.currentTarget.value;
-        }}
-      ></textarea>
-      <div class="cdoc-row">
-        <button type="button" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="primary"
-          data-testid="comment-composer-save"
-          disabled={composer.saving || composer.text.trim().length === 0}
-          onclick={() => void saveComposer()}
-        >
-          {composer.saving ? "saving…" : "Save"}
-        </button>
-      </div>
-    </div>
+      <Popover.Content
+        class="cdoc-panel cdoc-composer"
+        strategy="fixed"
+        align="start"
+        collisionPadding={8}
+        /* Non-modal on purpose (F4): the source pane stays editable while
+           the composer is open — no focus trap. */
+        trapFocus={false}
+        customAnchor={panelAnchor(composer.x, composer.y)}
+        onInteractOutside={(event) => event.preventDefault()}
+        data-testid="comment-composer"
+        data-target={target}
+        role="dialog"
+        aria-label="new comment"
+      >
+        <blockquote class="cdoc-quote" data-testid="comment-composer-quote">
+          {#each composer.span.src_text.split("\n") as line, i (i)}
+            <span>&gt; {line}</span>
+          {/each}
+        </blockquote>
+        <p class="cdoc-range" data-testid="comment-composer-range">{composer.span.from}→{composer.span.to}</p>
+        <textarea
+          data-testid="comment-composer-text"
+          placeholder="comment (markdown)"
+          value={composer.text}
+          oninput={(event) => {
+            composer!.text = event.currentTarget.value;
+          }}
+        ></textarea>
+        <div class="cdoc-row">
+          <button type="button" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="primary"
+            data-testid="comment-composer-save"
+            disabled={composer.saving || composer.text.trim().length === 0}
+            onclick={() => void saveComposer()}
+          >
+            {composer.saving ? "saving…" : "Save"}
+          </button>
+        </div>
+      </Popover.Content>
+    </Popover.Root>
   {/if}
 
   {#if thread && threadRow}
-    <div
-      class="cdoc-panel cdoc-thread"
-      data-testid="comment-thread"
-      data-comment-id={threadRow.id}
-      role="dialog"
-      aria-label="comment thread"
-      style="left:{clampX(thread.x)}px; top:{clampY(thread.y, 360)}px"
+    <Popover.Root
+      open
+      onOpenChange={(next) => {
+        if (!next) thread = null;
+      }}
     >
+      <Popover.Content
+        class="cdoc-panel cdoc-thread"
+        strategy="fixed"
+        align="start"
+        collisionPadding={8}
+        /* Same non-modal contract as the composer (F4). */
+        trapFocus={false}
+        customAnchor={panelAnchor(clampX(thread.x), clampY(thread.y, 360))}
+        onInteractOutside={(event) => event.preventDefault()}
+        data-testid="comment-thread"
+        data-comment-id={threadRow.id}
+        role="dialog"
+        aria-label="comment thread"
+      >
       <header class="cdoc-head">
         <!-- D5 (TCK-0036): humans read "1h · description"; the anchor
              coordinates + ISO stamp ride the tooltip for CLI round-trips. -->
@@ -497,7 +553,8 @@
           </div>
         {/if}
       {/if}
-    </div>
+      </Popover.Content>
+    </Popover.Root>
   {/if}
 </section>
 
@@ -633,7 +690,11 @@
     position: fixed;
     z-index: 150;
   }
-  .cdoc-panel {
+  /* TCK-0069: the panel div itself is rendered by bits-ui (the class prop
+     arrives verbatim — no Svelte scope hash), so its rules are reached
+     through :global from the local .cdoc anchor; everything INSIDE the
+     panel is still this component's template. */
+  .cdoc :global(.cdoc-panel) {
     background: var(--tk-surface-raised, var(--tk-surface));
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
@@ -648,7 +709,11 @@
     max-width: 22rem;
     overflow-y: auto;
     padding: var(--tk-space-3);
-    position: fixed;
+    /* TCK-0069: the panel must stay IN FLOW inside bits' floating
+       wrapper — a position:fixed child collapses the wrapper's measured
+       size to zero and the placement math with it. The wrapper itself is
+       the fixed layer (strategy="fixed"), so the pane still scrolls UNDER
+       the panel (F3). */
     width: max-content;
     z-index: 160;
   }
@@ -670,7 +735,7 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
   }
-  .cdoc-panel textarea {
+  .cdoc :global(.cdoc-panel textarea) {
     background: var(--tk-bg);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);

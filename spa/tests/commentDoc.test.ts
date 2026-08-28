@@ -779,8 +779,18 @@ describe("CommentableDoc component", () => {
     const realRect = Range.prototype.getBoundingClientRect;
     Range.prototype.getBoundingClientRect = () =>
       ({ left: 40, top: 600, bottom: 640, right: 200, width: 160, height: 40 }) as DOMRect;
-    const topOf = (el: HTMLElement): number =>
-      Number(/top:\s*(-?\d+(?:\.\d+)?)px/.exec(el.getAttribute("style") ?? "")?.[1] ?? NaN);
+    const topOf = (el: HTMLElement): number => {
+      // The floating action keeps its hand-rolled inline `top`; the
+      // composer (bits-ui Popover, TCK-0069) is positioned through its
+      // floating WRAPPER's inline transform. Same question, same pixels.
+      const own = /top:\s*(-?\d+(?:\.\d+)?)px/.exec(el.getAttribute("style") ?? "");
+      if (own) return Number(own[1]);
+      const wrapper = el.closest("[data-bits-floating-content-wrapper]");
+      const match = /translate\(-?\d+(?:\.\d+)?px,\s*(-?\d+(?:\.\d+)?)px\)/.exec(
+        wrapper?.getAttribute("style") ?? "",
+      );
+      return match ? Number(match[1]) : NaN;
+    };
     try {
       const { target, destroy } = mountInto(CommentableDoc, {
         id: "TST-0001",
@@ -829,8 +839,15 @@ describe("CommentableDoc component", () => {
     const realRect = Range.prototype.getBoundingClientRect;
     Range.prototype.getBoundingClientRect = () =>
       ({ left: 40, top: 100, bottom: 140, right: 200, width: 160, height: 40 }) as DOMRect;
-    const topOf = (el: HTMLElement): number =>
-      Number(/top:\s*(-?\d+(?:\.\d+)?)px/.exec(el.getAttribute("style") ?? "")?.[1] ?? NaN);
+    const topOf = (el: HTMLElement): number => {
+      // TCK-0069: the composer's top lives on the bits-ui floating
+      // wrapper's transform now (see the flip test above).
+      const wrapper = el.closest("[data-bits-floating-content-wrapper]");
+      const match = /translate\(-?\d+(?:\.\d+)?px,\s*(-?\d+(?:\.\d+)?)px\)/.exec(
+        wrapper?.getAttribute("style") ?? "",
+      );
+      return match ? Number(match[1]) : NaN;
+    };
     try {
       const { target, destroy } = mountInto(CommentableDoc, {
         id: "TST-0001",

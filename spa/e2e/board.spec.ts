@@ -457,8 +457,13 @@ test.describe("board (spawned server, hermetic temp project)", () => {
         const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
         return item.contains(at);
       });
+      // TCK-0069: the menu content is a bits-ui DropdownMenu — the fixed
+      // positioning that escapes the scrollers lives on bits' floating
+      // WRAPPER around the content now (the content itself must stay in
+      // flow for bits to measure it). Same layer, same escape.
+      const fixedLayer = menu.closest("[data-bits-floating-content-wrapper]") ?? menu;
       return {
-        position: getComputedStyle(menu).position,
+        position: getComputedStyle(fixedLayer).position,
         itemCount: items.length,
         allHitTestable: hit.every(Boolean),
         bodyScrollTop: body.scrollTop,

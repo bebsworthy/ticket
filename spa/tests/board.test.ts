@@ -313,11 +313,21 @@ describe("Board (jsdom)", () => {
     const menu = (await settled(() => target.querySelector('[data-testid="card-menu"]'))) as HTMLElement;
     const items = [...menu.querySelectorAll("[data-menu-item]")] as HTMLElement[];
     expect(document.activeElement).toBe(items[0]);
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    // TCK-0069: the menu is a bits-ui DropdownMenu — its roving focus is
+    // target-based, so the synthetic arrows are dispatched on the FOCUSED
+    // item, exactly where a real keyboard's keydown originates. The
+    // assertions (arrow moves focus, Escape closes + restores) are
+    // unchanged.
+    const pressKey = (key: string): void => {
+      (document.activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    };
+    pressKey("ArrowDown");
     expect(document.activeElement).toBe(items[1]);
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    pressKey("ArrowUp");
     expect(document.activeElement).toBe(items[0]);
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    pressKey("Escape");
     await until(() => {
       expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
     });
@@ -340,12 +350,17 @@ describe("Board (jsdom)", () => {
     await settled(() => (menu.contains(document.activeElement) ? document.activeElement : null));
     expect(document.activeElement).toBe(target.querySelector('[data-testid="card-menu-back"]'));
 
-    // The menu's own keydown handler still works on page 2: arrows cycle
-    // (todo is disabled as the current status, so idea follows back)…
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    // The menu's own keys still work on page 2 (dispatched on the focused
+    // item — TCK-0069, see the keyboard-path test): arrows cycle (todo is
+    // disabled as the current status, so idea follows back)…
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
     expect(document.activeElement?.getAttribute("data-status")).toBe("idea");
     // …and Escape closes with focus restored to the kebab.
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
     await until(() => {
       expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
     });

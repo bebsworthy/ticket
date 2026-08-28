@@ -5,6 +5,32 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0069 — Bits UI adopted as the SPA primitive layer.** The
+  interaction primitives (modals, menus, popovers) were hand-rolled and
+  their weakest surfaces had no focus management at all. `bits-ui`
+  (headless, Svelte 5 runes — the measured winner of
+  `research/reports/svelte-ui-fit.md`; no Tailwind, tokens.css stays
+  canonical) enters pinned at 2.18.1 with a four-primitive subset:
+  ShortcutHelp and the Themes edit modal are `Dialog`s, the Themes
+  delete confirmation an `AlertDialog` — all three gain real focus
+  trap/restore and Escape handling they never had; the card kebab menu
+  is a `DropdownMenu` (portal/fixed placement keeps the TCK-0045
+  anti-clipping guarantee, while scroll-close, focus-follows and the
+  synchronous horizontal flip stay hand-rolled — bits' open-autofocus
+  races the board re-render and its flip is async); the comment
+  composer and thread panels are `Popover`s over a customAnchor virtual
+  element, preserving the F4 non-modal contract (source pane stays
+  editable, outside presses can't eat a draft). Escape from any swapped
+  surface preventDefaults at the document level, so the TCK-0048
+  detail-Esc ladder still routes home. Every `data-testid` and the
+  `{#if open}` render shape survived — vitest 320/320 and Playwright
+  green with zero loosened assertions. Initial JS: 130.6 KB gzip,
+  +37.4 KB over the hand-rolled build, 43% of the 300 KB gate
+  (research projected +72.8 KB for the full primitive set). Deferred as
+  only-when-touched: native selects, title tooltips, remaining
+  `confirm()` guards, RelationsPanel Combobox; toasts stay the
+  hand-rolled aria-live stack.
+
 - **TCK-0064 — per-task agent briefing: `ticket task <ID> brief`.** Handing
   an agent context on a ticket meant stitching together `show`, `desc get`,
   `spec get`, `question list`, `links`, and `comment list` by hand. One

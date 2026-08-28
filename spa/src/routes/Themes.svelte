@@ -11,6 +11,7 @@
   // (TCK-0008); SSE `theme` events invalidate /api/themes so the table
   // (and every board chip) live-updates.
   import { untrack } from "svelte";
+  import { AlertDialog, Dialog } from "bits-ui";
   import { themeAdd, themeDelete, themeRename, themesList } from "../api/registry.ts";
   import { tasksList } from "../api/tasks.ts";
   import { ApiError } from "../api/envelope.ts";
@@ -216,16 +217,7 @@
       deletingBusy = false;
     }
   }
-
-  function onKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape") {
-      closeEdit();
-      closeDelete();
-    }
-  }
 </script>
-
-<svelte:window onkeydown={onKeydown} />
 
 <section class="themes" data-testid="themes">
   <h1>{code} themes</h1>
@@ -391,12 +383,22 @@
   </form>
 
   {#if editing}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="overlay" data-testid="theme-edit-modal" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeEdit(); }}>
-      <form
-        class="modal"
-        onsubmit={(event) => { event.preventDefault(); void submitEdit(); }}
+    <!-- TCK-0069: Bits UI Dialog — focus trap/restore + Escape come from
+         the primitive (the window-level Esc handler is gone). Content IS
+         the overlay, so the old target === currentTarget check still
+         dismisses on background clicks; renders inline (no portal) so
+         test-scoped queries keep seeing the testids. -->
+    <Dialog.Root open onOpenChange={(next) => { if (!next) closeEdit(); }}>
+      <Dialog.Content
+        class="overlay"
+        data-testid="theme-edit-modal"
+        aria-label="edit {editing.slug}"
+        onclick={(event) => { if (event.target === event.currentTarget) closeEdit(); }}
       >
+        <form
+          class="modal"
+          onsubmit={(event) => { event.preventDefault(); void submitEdit(); }}
+        >
         <h2>edit {editing.slug}</h2>
         <p class="slugline">
           slug
@@ -459,14 +461,25 @@
             {savingEdit ? "saving…" : "save"}
           </button>
         </footer>
-      </form>
-    </div>
+        </form>
+      </Dialog.Content>
+    </Dialog.Root>
   {/if}
 
   {#if deleting}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="overlay" data-testid="theme-delete-modal" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDelete(); }}>
-      <div class="modal">
+    <!-- TCK-0069: the delete confirm is a Bits UI AlertDialog (the
+         destructive-confirm primitive: focus trap/restore + Escape via the
+         same layering as Dialog). Content IS the overlay; the manual
+         target === currentTarget check keeps the old background-click
+         dismiss. -->
+    <AlertDialog.Root open onOpenChange={(next) => { if (!next) closeDelete(); }}>
+      <AlertDialog.Content
+        class="overlay"
+        data-testid="theme-delete-modal"
+        aria-label="delete {deleting.slug}"
+        onclick={(event) => { if (event.target === event.currentTarget) closeDelete(); }}
+      >
+        <div class="modal">
         <h2>delete {deleting.slug}?</h2>
         {#if refused !== null}
           <div class="refused" data-testid="theme-delete-refused">
@@ -518,8 +531,9 @@
             </button>
           {/if}
         </footer>
-      </div>
-    </div>
+        </div>
+      </AlertDialog.Content>
+    </AlertDialog.Root>
   {/if}
 </section>
 
@@ -714,7 +728,11 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
-  .overlay {
+  /* TCK-0069: the overlay div itself is rendered by bits-ui (the class
+     prop arrives verbatim — no Svelte scope hash), so its rule is reached
+     through :global from the local .themes anchor; everything INSIDE the
+     overlay is still this component's template. */
+  .themes :global(.overlay) {
     align-items: center;
     background: color-mix(in srgb, var(--tk-bg) 70%, transparent);
     display: flex;

@@ -77,5 +77,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
+    // jsdom has no layout; give tabbable (bits-ui) visible rects — see
+    // tests/setup-dom.ts.
+    setupFiles: ['tests/setup-dom.ts'],
   },
 });
