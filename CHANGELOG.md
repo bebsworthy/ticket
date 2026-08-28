@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0049 — the new-ticket composer submits on Enter.** The placeholder
+  promised "Enter to create", but submission rode only on implicit form
+  submission via the `type=submit` button — a path real keyboard flows (and
+  the automated ones, audit F2) never reliably trigger, so Enter in the
+  focused, filled title field did nothing. The title input now handles its
+  own keydown: Enter preventDefaults (suppressing the implicit submission,
+  so the server sees exactly one POST) and calls `submit()` — the existing
+  busy guard collapses a double-Enter into one creation and a failed POST
+  still surfaces `composer-error` with a working retry — while Escape keeps
+  cancelling. IME confirm-Enter is ignored (`isComposing`/keyCode 229, the
+  same guard RelationsPanel's picker uses). vitest: a new composer suite
+  (6 tests: submit/trim/empty/busy/fail-retry/Escape/IME); e2e: 3 board
+  composer tests on the hermetic server (Enter creates one card, Escape
+  creates nothing, empty Enter stays open).
 - **TCK-0045 — card ⋮ menu escapes the column scroller.** The menu was
   `position: absolute` anchored to the kebab's wrap, which as a flex child
   stretches to the card's height — so the menu dropped just below the card

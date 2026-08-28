@@ -11,9 +11,10 @@
 //
 // Covers: pointer drag -> persisted status (reload keeps the column),
 // mocked-422 revert + toast, the keyboard menu move, badge rendering,
-// closed-group collapse + localStorage persistence, and the two-tab SSE
+// closed-group collapse + localStorage persistence, the two-tab SSE
 // test (two real browser contexts; a CLI subprocess `move` flips a card
-// in both within the ~1s SSE budget).
+// in both within the ~1s SSE budget), and the new-ticket composer's
+// keyboard contract (Enter creates, Escape cancels — TCK-0049).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -455,5 +456,64 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     expect(flip!.top).toBeGreaterThanOrEqual(0);
     expect(flip!.bottom).toBeLessThanOrEqual(flip!.vh);
     expect(flip!.bottom).toBeLessThanOrEqual(flip!.kebabTop); // it flipped ABOVE
+  });
+
+  // TCK-0049: the placeholder promises "Enter to create", but submission
+  // rode only on implicit form submission, which the automated keyboard
+  // path never triggered. These run LAST in the serial flow (they mint
+  // BRD-0006); the API probes pin the server-side side effects, not just
+  // the DOM.
+  test("composer Enter creates the ticket: card lands on the board, exactly one POST (TCK-0049)", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    await page.getByTestId("nav-new-ticket").click();
+    const title = page.getByTestId("composer-title");
+    await expect(title).toBeFocused(); // the composer IS intent — typing starts immediately
+    await title.fill("Composer-born ticket");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0006"]')).toBeVisible();
+    // Exactly ONE ticket: the explicit keydown submit must suppress the
+    // form's implicit Enter submission, or BRD-0007 would be minted too.
+    await expect
+      .poll(async () => {
+        const body = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+        return body.data.rows.map((row: { id: string }) => row.id);
+      })
+      .toEqual(["BRD-0006"]);
+  });
+
+  test("composer Escape cancels: the composer closes and nothing is created (TCK-0049)", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    await page.getByTestId("nav-new-ticket").click();
+    const title = page.getByTestId("composer-title");
+    await expect(title).toBeFocused();
+    await title.fill("Ghostly");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
+    await expect
+      .poll(async () => (await (await request.get(`${base}/api/tasks?q=Ghostly`)).json()).data.rows)
+      .toHaveLength(0);
+  });
+
+  test("composer Enter on an empty title stays open and creates nothing (TCK-0049)", async ({
+    page,
+    request,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    await page.getByTestId("nav-new-ticket").click();
+    const title = page.getByTestId("composer-title");
+    await expect(title).toBeFocused();
+    const openTotal = async () =>
+      (await (await request.get(`${base}/api/tasks`)).json()).data.total as number;
+    const before = await openTotal();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("ticket-composer")).toBeVisible(); // stays for input
+    await expect.poll(openTotal).toBe(before); // and the server saw nothing
   });
 });

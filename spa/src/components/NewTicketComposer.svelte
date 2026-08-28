@@ -95,6 +95,14 @@
       aria-label="title"
       bind:value={title}
       onkeydown={(event) => {
+        // IME confirm-Enter is composition, not intent (keyCode 229 is the
+        // Safari shadow) — the same guard RelationsPanel's picker uses.
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter") {
+          event.preventDefault(); // stop implicit form submission from double-firing
+          void submit();
+          return;
+        }
         if (event.key === "Escape") onCancel();
       }}
     />
