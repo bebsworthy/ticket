@@ -14,9 +14,10 @@
 // closed-group collapse + localStorage persistence, the two-tab SSE
 // test (two real browser contexts; a CLI subprocess `move` flips a card
 // in both within the ~1s SSE budget), the new-ticket composer's
-// keyboard contract (Enter creates, Escape cancels — TCK-0049), and the
+// keyboard contract (Enter creates, Escape cancels — TCK-0049), the
 // filters' URL contract (reload persistence, deep links, sort in the
-// URL — TCK-0051).
+// URL — TCK-0051), and the grouping lens (headers/counts, URL, drag
+// under groups — TCK-0059).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -575,5 +576,67 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toBeVisible(); // stays for input
     await expect.poll(openTotal).toBe(before); // and the server saw nothing
+  });
+
+  // TCK-0059: the grouping lens. Runs LAST in the serial flow (after the
+  // composer tests minted BRD-0006), where the fixture's end-state is
+  // known: todo holds the two unthemed cards (BRD-0002, BRD-0006), doing
+  // holds BRD-0001 (theme web-ui, release 3) + the unthemed BRD-0003 —
+  // so `?group=theme` puts a `Web UI (1)` section beside `no theme (1)`
+  // in doing. Ends state-neutral: BRD-0006 back in todo, lens at none.
+  test("group lens: headers + counts, URL contract, drag lands in its group (TCK-0059)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD?group=theme`);
+    const todo = page.locator('[data-status="todo"]');
+    await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
+    // Deep link groups on first paint: todo is all-ungrouped here.
+    await expect(todo.locator('[data-group=""] .gname')).toHaveText("no theme");
+    await expect(todo.locator('[data-group=""] .count')).toHaveText("2");
+    await expect(todo.locator('[data-group="web-ui"]')).toHaveCount(0);
+    // doing: one themed card beside one unthemed one — themed first.
+    const doing = page.locator('[data-status="doing"]');
+    await expect(doing.locator('[data-group="web-ui"] .gname')).toHaveText("Web UI");
+    await expect(doing.locator('[data-group="web-ui"] .count')).toHaveText("1");
+    await expect(doing.locator('[data-group=""] .count')).toHaveText("1");
+    const keys = await doing
+      .locator("[data-group]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-group")));
+    expect(keys).toEqual(["web-ui", ""]); // ungrouped tail last
+
+    // URL contract: the select serializes the lens, reload persists it,
+    // none strips the param (absence IS the default).
+    await page.getByTestId("group-select").selectOption("release");
+    await expect(page).toHaveURL(/\?group=release$/);
+    await expect(doing.locator('[data-group="3"] .gname')).toHaveText("R3");
+    await page.reload();
+    await expect(page.getByTestId("group-select")).toHaveValue("release");
+    await expect(page.locator('[data-status="doing"] [data-group="3"] .gname')).toHaveText("R3");
+    await page.getByTestId("group-select").selectOption("none");
+    await expect(page).toHaveURL(/\/BRD$/);
+    await expect(page.locator("[data-group]")).toHaveCount(0);
+
+    // DnD under grouping: drop targets stay the status columns; the card
+    // lands in the matching section of the target column.
+    await page.getByTestId("group-select").selectOption("theme");
+    await expect(page).toHaveURL(/\?group=theme$/);
+    const card = page.locator('[data-status="todo"] [data-group=""] [data-id="BRD-0006"]');
+    const backlog = page.locator('[data-status="backlog"]');
+    const from = await card.boundingBox();
+    const to = await backlog.boundingBox();
+    if (!from || !to) throw new Error("missing card or column box");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    // Steps matter: the DnD threshold is 5px and the ghost follows the
+    // pointer via elementFromPoint — one hop per frame like a real drag.
+    await page.mouse.move(to.x + to.width / 2, to.y + 40, { steps: 12 });
+    await page.mouse.up();
+    await expect(page.locator('[data-status="backlog"] [data-group=""] [data-id="BRD-0006"]')).toBeVisible();
+
+    // State-neutral tail: BRD-0006 back in todo, lens off, param gone.
+    await cli(["task", "BRD-0006", "move", "todo"]);
+    await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
+    await page.getByTestId("group-select").selectOption("none");
+    await expect(page).toHaveURL(/\/BRD$/);
   });
 });

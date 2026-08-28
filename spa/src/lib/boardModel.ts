@@ -30,6 +30,22 @@ import { clientTextMatch } from "./boardFilters.ts";
 
 export interface Column {
   status: string;
+  /** The flat list. Ungrouped: the sort's order, exactly as always.
+   * Grouped: the concat of `groups` (see the invariant below). */
+  tickets: Ticket[];
+  /** TCK-0059: the column partitioned by the board's group lens —
+   * null when the lens is off ("none"). When non-null the invariant
+   * `col.tickets === col.groups.flatMap((g) => g.tickets)` holds: within
+   * a group the sort's order is preserved (stable partition), but the
+   * flat list follows group order (ungrouped last), because that is the
+   * order the column body renders. */
+  groups: TicketGroup[] | null;
+}
+
+/** One named section inside a grouped column. `key` is the theme slug,
+ * `String(release)`, or "" for the ungrouped tail ("no theme"/"no release"). */
+export interface TicketGroup {
+  key: string;
   tickets: Ticket[];
 }
 
@@ -51,6 +67,11 @@ export type StatusOverrides = Record<string, string>;
  * CASE behind `ticket list --sort priority`. */
 export type SortMode = "created" | "priority";
 
+/** TCK-0059: the grouping lens over each column's cards — the status
+ * columns themselves never change (Linear's in-column sections, not a
+ * swimlane matrix). View-only: never a fetch param (see boardFilters). */
+export type GroupMode = "none" | "theme" | "release";
+
 /** What a card hands the board when its press crosses the drag threshold. */
 export interface DragGrab {
   /** Press origin (client coords) — the threshold anchor. */
@@ -70,6 +91,40 @@ function sortTickets(rows: Ticket[], mode: SortMode): Ticket[] {
   return [...rows].sort((a, b) => a.num - b.num);
 }
 
+/** Group ordering (TCK-0059): theme = alphabetical by slug, release =
+ * descending numeric; the ungrouped tail ("") is ALWAYS last in both. */
+function orderGroupKeys(keys: string[], group: "theme" | "release"): string[] {
+  const named = keys.filter((key) => key !== "");
+  if (group === "theme") {
+    named.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  } else {
+    named.sort((a, b) => Number(b) - Number(a));
+  }
+  if (keys.includes("")) named.push("");
+  return named;
+}
+
+/** Stable partition of an already-sorted list into non-empty groups —
+ * within a group the input order survives untouched. Empty groups never
+ * materialize (the zero-noise rule the column body inherits). */
+function partitionGroups(tickets: Ticket[], group: "theme" | "release"): TicketGroup[] {
+  const buckets = new Map<string, Ticket[]>();
+  for (const ticket of tickets) {
+    const key =
+      group === "theme" ? (ticket.theme ?? "") : ticket.release === null ? "" : String(ticket.release);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(ticket);
+  }
+  return orderGroupKeys([...buckets.keys()], group).map((key) => ({
+    key,
+    tickets: buckets.get(key) as Ticket[],
+  }));
+}
+
 /** The six canonical statuses split by group. */
 export const OPEN_STATUSES: string[] = STATUS_ORDER.filter(
   (status) => status !== "done" && status !== "canceled",
@@ -78,13 +133,16 @@ export const CLOSED_STATUSES: string[] = STATUS_ORDER.filter(
   (status) => status === "done" || status === "canceled",
 );
 
-/** Group `rows` into the board's columns under overrides + text filter. */
+/** Group `rows` into the board's columns under overrides + text filter.
+ * `group` (TCK-0059) is the trailing view lens: "none" keeps `groups`
+ * null and the output byte-identical to the pre-grouping model. */
 export function buildBoard(
   openRows: Ticket[],
   closedRows: Ticket[],
   overrides: StatusOverrides,
   q: string,
   sort: SortMode = "created",
+  group: GroupMode = "none",
 ): BoardModel {
   const buckets = new Map<string, Ticket[]>();
   const bucket = (status: string): Ticket[] => {
@@ -102,11 +160,20 @@ export function buildBoard(
   };
   for (const ticket of openRows) place(ticket);
   for (const ticket of closedRows) place(ticket);
+  // The column constructor: sort first, then partition the SORTED list —
+  // group order reshuffles the flat list (ungrouped tail last), within a
+  // group the sort's order survives.
+  const column = (status: string): Column => {
+    const sorted = sortTickets(buckets.get(status) ?? [], sort);
+    if (group === "none") return { status, tickets: sorted, groups: null };
+    const groups = partitionGroups(sorted, group);
+    return { status, tickets: groups.flatMap((entry) => entry.tickets), groups };
+  };
   return {
-    open: OPEN_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? [], sort) })),
-    closed: CLOSED_STATUSES.map((status) => ({ status, tickets: sortTickets(buckets.get(status) ?? [], sort) })),
+    open: OPEN_STATUSES.map(column),
+    closed: CLOSED_STATUSES.map(column),
     other: (buckets.get("other") ?? []).length > 0
-      ? { status: "other", tickets: sortTickets(buckets.get("other") as Ticket[], sort) }
+      ? column("other")
       : null,
     closedCount: CLOSED_STATUSES.reduce(
       (sum, status) => sum + (buckets.get(status)?.length ?? 0),

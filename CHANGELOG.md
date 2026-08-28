@@ -5,6 +5,31 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0059 — the board groups by theme or release, and cards wear their
+  age.** The kanban's only lens was the six status columns — reading a
+  theme's spread or a release's slippage meant eyeballing card chips
+  column by column — and nothing on a card face said how stale a ticket
+  was. A grouping toggle now sits beside sort (`?group=theme|release`,
+  absence IS the default — a per-session, URL-only lens, deliberately no
+  localStorage, and like sort it never touches the fetch keys) and
+  partitions each column's body IN PLACE: Linear's in-column sections,
+  not a swimlane matrix, so the drag idiom, column counts, truncation
+  hints, and the closed group all keep working untouched. Sections render
+  non-empty groups only, under a small header — theme groups as a color
+  dot plus the registry display name (rename-safe), release groups as
+  `R#`, the ungrouped tail always last as "no theme"/"no release" — each
+  with a count and a chevron; collapsing a group is keyed by group across
+  ALL columns at once, and the j/k cursor walks the groups in render
+  order, pruning when its card hides. The model pins the invariant
+  flat list === concat(groups) with the per-column sort preserved inside
+  each group. Every card also gains a muted relative age ("3d" — the
+  questions inbox's m/h/d rule, date-only past a week) with the absolute
+  timestamp on the tooltip (house rule). vitest: partition ordering
+  (alphabetical / descending / ungrouped-last), flat===concat, override
+  carry-through, URL round-trip/leniency/omission, leak-free cache keys,
+  collapse + cursor prune, age wiring; e2e: deep-link grouping with
+  header counts, the URL contract across reload, and a drag that lands
+  in the right section under grouping.
 - **TCK-0061 — anchored comments gain reading-view presence.** The app's
   most differentiated feature rendered as a faint inline highlight plus a
   ~10px superscript bubble and appeared in no list surface (audit F8) —

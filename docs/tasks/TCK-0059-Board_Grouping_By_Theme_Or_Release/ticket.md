@@ -1,14 +1,14 @@
 ---
 id: TCK-0059
 title: Board grouping by theme or release
-status: backlog
+status: done
 theme: web-ui
 release:
 priority: high
 created: 2026-08-28T09:14:37Z
-modified: 2026-08-28T09:14:38Z
-closed:
-revision: 64c9c90921a64396
+modified: 2026-08-28T15:47:23Z
+closed: 2026-08-28T15:47:23Z
+revision: 94a337f1c7bb691a
 blocks: []
 related: []
 ---

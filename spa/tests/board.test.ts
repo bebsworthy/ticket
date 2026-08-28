@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
+import { ageOf } from "../src/lib/questions.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
@@ -562,5 +563,146 @@ describe("Board (jsdom)", () => {
     // window itself the target, which has no closest()).
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     expect(document.activeElement).toBe(target.querySelector('[data-testid="filter-text"]'));
+  });
+});
+
+describe("board grouping + card age (TCK-0059)", () => {
+  it("card age: the relative age renders muted with the absolute timestamp on the title", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const age = target.querySelector('[data-id="TCK-0001"] [data-testid="card-age"]') as HTMLElement;
+    expect(age.getAttribute("title")).toBe("2026-08-24T18:00:00Z");
+    expect(age.textContent).toBe(ageOf("2026-08-24T18:00:00Z")); // same m/h/d rule as the inbox
+    expect(target.querySelectorAll('[data-testid="card-age"]')).toHaveLength(3); // every mounted card (closed is collapsed)
+  });
+
+  it("group select: toggling rides the URL (?group=theme), absence is the default, no refetch", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const select = target.querySelector('[data-testid="group-select"]') as HTMLSelectElement;
+    expect(select.value).toBe("none");
+    const fetches = listCalls.length; // a view lens — toggling must not rebuild queries
+
+    select.value = "theme";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(location.search).toBe("?group=theme");
+    expect(listCalls.length).toBe(fetches);
+
+    select.value = "none";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(location.search).toBe("");
+  });
+
+  it("group=theme: headers + counts per column, registry name, ungrouped tail last", async () => {
+    navigate("/TCK?group=theme");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    const todo = target.querySelector('[data-status="todo"]') as HTMLElement;
+    const sections = [...todo.querySelectorAll("[data-group]")];
+    expect(sections.map((section) => section.getAttribute("data-group"))).toEqual(["web-ui", ""]);
+    expect(sections[0]?.querySelector(".gname")?.textContent).toBe("Web UI"); // registry display name
+    expect(sections[0]?.querySelector(".count")?.textContent).toBe("1");
+    expect(sections[1]?.querySelector(".gname")?.textContent).toBe("no theme");
+    // Render order follows the groups: themed TCK-0002 above ungrouped
+    // TCK-0001 despite the num order — the flat list is the concat.
+    const ids = [...todo.querySelectorAll('[data-testid="ticket-card"]')].map((el) => el.getAttribute("data-id"));
+    expect(ids).toEqual(["TCK-0002", "TCK-0001"]);
+    // The column count chip still reads the flat list.
+    expect(todo.querySelector("h2 .count")?.textContent).toBe("2");
+  });
+
+  it("group=release: descending groups, no-release tail labelled", async () => {
+    navigate("/TCK?group=release");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const todo = target.querySelector('[data-status="todo"]') as HTMLElement;
+    expect([...todo.querySelectorAll("[data-group]")].map((g) => g.getAttribute("data-group"))).toEqual(["3", ""]);
+    expect(todo.querySelector('[data-group=""] .gname')?.textContent).toBe("no release");
+    expect(todo.querySelector('[data-group="3"] .gname')?.textContent).toBe("R3");
+    const doing = target.querySelector('[data-status="doing"]') as HTMLElement;
+    expect([...doing.querySelectorAll("[data-group]")].map((g) => g.getAttribute("data-group"))).toEqual(["3"]);
+  });
+
+  it("collapsing a group hides its cards in EVERY column and prunes the j/k cursor", async () => {
+    // jsdom has no scrollIntoView; the cursor's scroll effect only fires
+    // once a selection exists, so the stub lives inside this test only.
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = () => {};
+    try {
+      navigate("/TCK?group=theme");
+      const target = mountBoard();
+      await cardIn(target, "TCK-0002");
+      // First j lands on the first VISIBLE card: web-ui's TCK-0002 (todo),
+      // which precedes ungrouped TCK-0001 in the grouped walk.
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      flushSync();
+      expect(target.querySelector('[data-id="TCK-0002"]')?.classList.contains("selected")).toBe(true);
+
+      // Collapse web-ui from the todo column — it collapses across columns
+      // (doing's web-ui section empties too), and the cursor resting on the
+      // now-hidden card is pruned to null.
+      (
+        target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="group-head"]') as HTMLElement
+      ).click();
+      await until(() => {
+        expect(target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="ticket-card"]')).toBeNull();
+        expect(target.querySelector('[data-status="doing"] [data-group="web-ui"] [data-testid="ticket-card"]')).toBeNull();
+        expect(target.querySelector(".card.selected")).toBeNull();
+      });
+      // Ungrouped cards stay reachable; the cursor re-enters on the tail.
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      flushSync();
+      expect(target.querySelector('[data-id="TCK-0001"]')?.classList.contains("selected")).toBe(true);
+    } finally {
+      Element.prototype.scrollIntoView = scrollIntoView;
+    }
+  });
+
+  it("a collapsed group is OUT of the cursor universe: j from an empty cursor skips it", async () => {
+    // The traversal pin: orderedIds must EXCLUDE collapsed groups' cards,
+    // not merely leave them unrendered. Collapse the group holding the
+    // traversal's FIRST card BEFORE any selection exists, then press j
+    // once from the empty cursor — it must land on the first VISIBLE card
+    // (TCK-0001, the ungrouped tail), never on the hidden TCK-0002. If the
+    // guard clause in orderedIds' walk were removed, collapsing would only
+    // unmount the card while the cursor universe still contained it, the
+    // first j would select the buried TCK-0002, and the assertion below
+    // would fail (no visible card would carry .selected).
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = () => {};
+    try {
+      navigate("/TCK?group=theme");
+      const target = mountBoard();
+      await cardIn(target, "TCK-0002"); // rendered: the web-ui group is still open
+      (
+        target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="group-head"]') as HTMLElement
+      ).click();
+      await until(() => {
+        expect(target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="ticket-card"]')).toBeNull();
+      });
+      // Precondition: a genuinely empty cursor — nothing selected anywhere.
+      expect(target.querySelector(".card.selected")).toBeNull();
+
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      flushSync();
+      // The ungrouped tail's TCK-0001 is the first VISIBLE card; the
+      // collapsed group's TCK-0002 must never take the cursor.
+      expect(target.querySelector('[data-id="TCK-0001"]')?.classList.contains("selected")).toBe(true);
+      expect(target.querySelector('[data-id="TCK-0002"]')).toBeNull(); // still hidden
+    } finally {
+      Element.prototype.scrollIntoView = scrollIntoView;
+    }
+  });
+
+  it("the lens never rebuilds queries: group changes ride the same cache keys", async () => {
+    navigate("/TCK?group=theme");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await until(() => {
+      expect(listCalls.length).toBe(2); // exactly the two group fetches, lens-free
+    });
+    for (const search of listCalls) {
+      expect(search).not.toContain("group=");
+    }
   });
 });

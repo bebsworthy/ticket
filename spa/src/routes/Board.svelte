@@ -30,6 +30,7 @@
     isCurrentMove,
     type Column,
     type DragGrab,
+    type GroupMode,
     type MoveSeqs,
     type SortMode,
     type StatusOverrides,
@@ -43,6 +44,7 @@
   import { consumeNewTicketRequest } from "../lib/newTicket.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
+  import { formatRelease } from "../lib/release.ts";
 
   let { code }: { code: string } = $props();
 
@@ -91,7 +93,8 @@
     filters.q = "";
     // Sort stays: it is a view preference with its own control, not a
     // filter — "clear filters" must not reset it (URL included, so a
-    // shared `?sort=created` link keeps sorting through a clear).
+    // shared `?sort=created` link keeps sorting through a clear). The
+    // group lens (TCK-0059) gets the same courtesy.
     syncUrl();
   }
 
@@ -176,7 +179,25 @@
   // claims one, and a response only touches state while it is still the
   // card's newest move (a reordered stale response is dropped).
   let moveSeqs: MoveSeqs = {};
-  let model = $derived(buildBoard(openRows, closedRows, overrides, filters.q, sortMode));
+  // --- grouping lens (TCK-0059): in-column sections ------------------------------------
+
+  // `filters.group` is consumed ONLY by the model derived below (and the
+  // template) — never by the query-mount effect above, whose boardListQuery
+  // picks its wire fields explicitly. Toggling the lens re-partitions the
+  // already-fetched rows; it must never rebuild a fetch.
+
+  // Collapse state: ONE in-memory map keyed by group key (theme slug,
+  // String(release), or "" for the ungrouped tail), so collapsing a group
+  // collapses it in EVERY column at once. Deliberately not localStorage —
+  // the lens itself is a per-session, URL-only view, so its collapse
+  // state dies with the page too.
+  let collapsedGroups = $state<Record<string, boolean>>({});
+
+  function toggleGroup(key: string): void {
+    collapsedGroups[key] = !collapsedGroups[key];
+  }
+
+  let model = $derived(buildBoard(openRows, closedRows, overrides, filters.q, sortMode, filters.group));
   let boardEmpty = $derived(
     model.open.every((column) => column.tickets.length === 0) &&
       model.other === null &&
@@ -397,13 +418,23 @@
   let selectedId = $state<string | null>(null);
 
   let orderedIds = $derived.by(() => {
+    // The cursor universe is what the column BODIES render: grouped
+    // columns walk their sections' cards (collapsed sections are out of
+    // reach — the prune effect below then clears a buried cursor);
+    // ungrouped columns walk the flat list as always.
     const ids: string[] = [];
-    for (const col of model.open) {
-      for (const ticket of col.tickets) ids.push(ticket.id);
-    }
-    if (model.other) {
-      for (const ticket of model.other.tickets) ids.push(ticket.id);
-    }
+    const walk = (col: Column): void => {
+      if (col.groups) {
+        for (const group of col.groups) {
+          if (collapsedGroups[group.key]) continue;
+          for (const ticket of group.tickets) ids.push(ticket.id);
+        }
+      } else {
+        for (const ticket of col.tickets) ids.push(ticket.id);
+      }
+    };
+    for (const col of model.open) walk(col);
+    if (model.other) walk(model.other);
     return ids;
   });
 
@@ -493,7 +524,7 @@
           {col.status} <span class="count">{col.tickets.length}</span>
         </h2>
         <div class="body">
-          {#each col.tickets as ticket (ticket.id)}
+          {#snippet card(ticket: Ticket)}
             <TicketCard
               {ticket}
               code={projectCode}
@@ -506,7 +537,48 @@
               onMove={(status) => void moveTicket(ticket.id, status)}
               onCopyId={(ticket) => void copyId(ticket)}
             />
-          {/each}
+          {/snippet}
+          {#if col.groups}
+            <!-- TCK-0059: grouped body — sections under small headers
+                 (non-empty only; the model never emits empty groups).
+                 Headers carry NO data-drop: the hit target for a drag is
+                 still the status-keyed column around them. -->
+            {#each col.groups as group (group.key)}
+              <section class="group" data-group={group.key}>
+                <button
+                  type="button"
+                  class="group-head"
+                  data-testid="group-head"
+                  aria-expanded={!collapsedGroups[group.key]}
+                  onclick={() => toggleGroup(group.key)}
+                >
+                  {#if group.key === ""}
+                    <span class="gname">{filters.group === "release" ? "no release" : "no theme"}</span>
+                  {:else if filters.group === "release"}
+                    <span class="gname">{formatRelease(Number(group.key))}</span>
+                  {:else}
+                    <span
+                      class="hdot"
+                      style={`background:${themeRows.get(group.key)?.color ?? "var(--tk-border)"}`}
+                      aria-hidden="true"
+                    ></span>
+                    <span class="gname">{themeRows.get(group.key)?.name ?? group.key}</span>
+                  {/if}
+                  <span class="count">{group.tickets.length}</span>
+                  <span class="chev" aria-hidden="true">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
+                </button>
+                {#if !collapsedGroups[group.key]}
+                  {#each group.tickets as ticket (ticket.id)}
+                    {@render card(ticket)}
+                  {/each}
+                {/if}
+              </section>
+            {/each}
+          {:else}
+            {#each col.tickets as ticket (ticket.id)}
+              {@render card(ticket)}
+            {/each}
+          {/if}
         </div>
       </section>
     {/snippet}
@@ -588,6 +660,22 @@
         >
           <option value="priority">priority</option>
           <option value="created">created</option>
+        </select>
+      </label>
+      <!-- TCK-0059: the in-column grouping lens — none/theme/release.
+           A view lens like sort: setFilter rides the URL sync, the model
+           consumes it, the fetches never do. Per-session (no
+           localStorage): absence IS the default. -->
+      <label>
+        group
+        <select
+          data-testid="group-select"
+          value={filters.group}
+          onchange={(event) => setFilter("group", event.currentTarget.value as GroupMode)}
+        >
+          <option value="none">no grouping</option>
+          <option value="theme">by theme</option>
+          <option value="release">by release</option>
         </select>
       </label>
       {#if hasActiveFilters}
@@ -835,6 +923,34 @@
     flex-direction: column;
     gap: var(--tk-space-2);
     min-height: var(--tk-space-5);
+  }
+  /* TCK-0059: one grouped section — a small header row (name/dot, count,
+     chevron) over its cards. The head is a real button (the collapse
+     control) styled down to the column's h2 tone. */
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+  }
+  .group-head {
+    align-items: center;
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    display: flex;
+    font: inherit;
+    font-size: var(--tk-font-size-xs);
+    gap: var(--tk-space-1);
+    padding: 0;
+    text-align: left;
+    text-transform: lowercase;
+  }
+  .group-head:hover {
+    color: var(--tk-text);
+  }
+  .group-head .chev {
+    flex: none;
   }
   .count {
     color: var(--tk-text-muted);

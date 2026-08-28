@@ -16,6 +16,7 @@
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import type { TaskShowData, Ticket } from "../api/types.ts";
   import type { DragGrab } from "../lib/boardModel.ts";
+  import { ageOf } from "../lib/questions.ts";
   import { priorityColor } from "../lib/priority.ts";
   import { router } from "../lib/router.svelte.ts";
   import { statusColor } from "../lib/statusColor.ts";
@@ -201,6 +202,11 @@
     </span>
     <span class="title" data-testid="card-title">{ticket.title}</span>
     <span class="badges">
+      <!-- TCK-0059: the card's age — the questions inbox's m/h/d rule
+           (date-only past a week). Always renders (every ticket has a
+           birthday), plain muted text rather than a chip, with the
+           absolute timestamp on the title tooltip (house rule). -->
+      <span class="age" data-testid="card-age" title={ticket.created_at}>{ageOf(ticket.created_at)}</span>
       {#if openQuestions > 0}
         <span
           class="badge questions"
@@ -296,6 +302,12 @@
     flex-wrap: wrap;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
+  }
+  .age {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    line-height: 1;
+    white-space: nowrap;
   }
   .badge.questions {
     background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);

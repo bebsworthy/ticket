@@ -20,7 +20,7 @@
 
 import type { TaskListQuery } from "../api/tasks.ts";
 import { withQuery } from "../api/envelope.ts";
-import type { SortMode } from "./boardModel.ts";
+import type { GroupMode, SortMode } from "./boardModel.ts";
 
 export interface BoardFilters {
   /** Theme slug (exact match), null = all themes. */
@@ -31,6 +31,10 @@ export interface BoardFilters {
   q: string;
   /** Column ordering (TCK-0041). View-only: never a wire param (TCK-0051). */
   sort: SortMode;
+  /** In-column grouping lens (TCK-0059). View-only like `sort` — never a
+   * fetch param — but unlike `sort` it is a per-session lens: URL-synced,
+   * never localStorage-persisted. */
+  group: GroupMode;
 }
 
 /** Text shorter than this never leaves the client. */
@@ -38,10 +42,10 @@ export const SERVER_Q_MIN = 3;
 
 /** The empty filter (board default). */
 export function noFilters(): BoardFilters {
-  return { theme: null, release: null, q: "", sort: "priority" };
+  return { theme: null, release: null, q: "", sort: "priority", group: "none" };
 }
 
-/** Parse the shareable querystring form (`?theme=&release=&q=&sort=`). */
+/** Parse the shareable querystring form (`?theme=&release=&q=&sort=&group=`). */
 export function parseBoardFilters(search: string): BoardFilters {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const theme = params.get("theme");
@@ -49,7 +53,11 @@ export function parseBoardFilters(search: string): BoardFilters {
   const release = releaseRaw !== null && /^\d+$/.test(releaseRaw) ? Number(releaseRaw) : null;
   const sortRaw = params.get("sort");
   const sort: SortMode = sortRaw === "created" || sortRaw === "priority" ? sortRaw : "priority";
-  return { theme: theme && theme.length > 0 ? theme : null, release, q: params.get("q") ?? "", sort };
+  // Group is lenient like sort: only the two non-default modes parse;
+  // absence or a bogus word is the default (TCK-0059).
+  const groupRaw = params.get("group");
+  const group: GroupMode = groupRaw === "theme" || groupRaw === "release" ? groupRaw : "none";
+  return { theme: theme && theme.length > 0 ? theme : null, release, q: params.get("q") ?? "", sort, group };
 }
 
 /** The canonical querystring for `filters` (empty/default params omitted). */
@@ -59,6 +67,7 @@ export function boardFiltersSearch(filters: BoardFilters): string {
   if (filters.release !== null) params.set("release", String(filters.release));
   if (filters.q) params.set("q", filters.q);
   if (filters.sort !== "priority") params.set("sort", filters.sort);
+  if (filters.group !== "none") params.set("group", filters.group);
   return params.toString();
 }
 
@@ -68,8 +77,9 @@ export function isServerSideText(q: string): boolean {
 }
 
 /** The list-query params for one status group under `filters`. Fields are
- * picked explicitly: `sort` is view-only column ordering and must never
- * leak into the wire params (or, via the spread below, the cache key). */
+ * picked explicitly: `sort` (TCK-0051) and `group` (TCK-0059) are
+ * view-only lenses and must never leak into the wire params (or, via the
+ * spread below, the cache key). */
 export function boardListQuery(filters: BoardFilters, group: "open" | "closed"): TaskListQuery {
   return {
     status: [group],

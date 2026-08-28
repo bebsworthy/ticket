@@ -211,3 +211,113 @@ describe("column ordering (TCK-0041)", () => {
     expect(ids).toEqual(["TCK-0001", "TCK-0002"]);
   });
 });
+
+describe("grouping lens (TCK-0059)", () => {
+  // Four todo cards across three themes/releases + an ungrouped one.
+  const rows = [
+    { ...ticket("TCK-0001", "todo"), theme: "web-ui", release: 3 },
+    { ...ticket("TCK-0002", "todo"), theme: "storage", release: null },
+    { ...ticket("TCK-0003", "todo"), theme: "web-ui", release: 1 },
+    { ...ticket("TCK-0004", "todo"), theme: null, release: 2 },
+  ];
+  const todoOf = (model: ReturnType<typeof buildBoard>) => model.open.find((column) => column.status === "todo");
+
+  it("theme mode partitions alphabetically with the ungrouped tail last", () => {
+    const todo = todoOf(buildBoard(rows, [], {}, "", "created", "theme"));
+    expect(todo?.groups?.map((group) => group.key)).toEqual(["storage", "web-ui", ""]);
+    expect(todo?.groups?.map((group) => group.tickets.map((row) => row.id))).toEqual([
+      ["TCK-0002"],
+      ["TCK-0001", "TCK-0003"],
+      ["TCK-0004"],
+    ]);
+  });
+
+  it("release mode partitions descending with the no-release tail last", () => {
+    const todo = todoOf(buildBoard(rows, [], {}, "", "created", "release"));
+    expect(todo?.groups?.map((group) => group.key)).toEqual(["3", "2", "1", ""]);
+    expect(todo?.groups?.map((group) => group.tickets.map((row) => row.id))).toEqual([
+      ["TCK-0001"],
+      ["TCK-0004"],
+      ["TCK-0003"],
+      ["TCK-0002"],
+    ]);
+  });
+
+  it("groups stay per-status: an unthemed card in each column never merges them", () => {
+    const model = buildBoard(
+      [
+        { ...ticket("TCK-0001", "todo"), theme: null },
+        { ...ticket("TCK-0002", "doing"), theme: null },
+      ],
+      [],
+      {},
+      "",
+      "created",
+      "theme",
+    );
+    expect(model.open.map((column) => column.groups?.map((group) => group.key))).toEqual([
+      [], // idea
+      [], // backlog
+      [""], // todo: TCK-0001, ungrouped
+      [""], // doing: TCK-0002, ungrouped — a separate section from todo's
+    ]);
+    expect(model.closed.map((column) => column.groups)).toEqual([[], []]);
+  });
+
+  it("the flat list is the concat of the groups (render order); the sort survives within a group", () => {
+    const priorityRows = [
+      { ...ticket("TCK-0001", "todo"), theme: "web-ui" },
+      { ...ticket("TCK-0002", "todo"), theme: "web-ui", priority: "urgent" },
+      { ...ticket("TCK-0003", "todo"), theme: "storage" },
+      { ...ticket("TCK-0004", "todo"), theme: null },
+    ];
+    const todo = todoOf(buildBoard(priorityRows, [], {}, "", "priority", "theme"));
+    // Group order: storage < web-ui, ungrouped last — but WITHIN web-ui
+    // the priority sort survives (urgent TCK-0002 first).
+    expect(todo?.tickets.map((row) => row.id)).toEqual(["TCK-0003", "TCK-0002", "TCK-0001", "TCK-0004"]);
+    // The pinned invariant: flat === concat(groups).
+    expect(todo?.groups?.flatMap((group) => group.tickets.map((row) => row.id))).toEqual(
+      todo?.tickets.map((row) => row.id),
+    );
+  });
+
+  it("an override carries the card — and its theme — into the target column's groups", () => {
+    const model = buildBoard(
+      [{ ...ticket("TCK-0001", "todo"), theme: "web-ui", release: 3 }],
+      [],
+      { "TCK-0001": "doing" },
+      "",
+      "created",
+      "theme",
+    );
+    const doing = model.open.find((column) => column.status === "doing");
+    expect(doing?.tickets.map((row) => row.id)).toEqual(["TCK-0001"]);
+    expect(doing?.groups?.map((group) => group.key)).toEqual(["web-ui"]);
+    const releaseDoing = buildBoard(
+      [{ ...ticket("TCK-0001", "todo"), theme: "web-ui", release: 3 }],
+      [],
+      { "TCK-0001": "doing" },
+      "",
+      "created",
+      "release",
+    ).open.find((column) => column.status === "doing");
+    expect(releaseDoing?.groups?.map((group) => group.key)).toEqual(["3"]);
+  });
+
+  it("empty groups never materialize; a cleared column partitions to []", () => {
+    const model = buildBoard([{ ...ticket("TCK-0001", "todo"), theme: "web-ui" }], [], {}, "", "created", "theme");
+    const todo = todoOf(model);
+    expect(todo?.groups?.map((group) => group.key)).toEqual(["web-ui"]); // no "" tail, no other slugs
+    expect(model.open.find((column) => column.status === "idea")?.groups).toEqual([]);
+  });
+
+  it("group=none keeps groups null and the output identical to the ungrouped model", () => {
+    const model = buildBoard(rows, [], {}, "", "created", "none");
+    const todo = todoOf(model);
+    expect(todo?.groups).toBeNull();
+    expect(todo?.tickets.map((row) => row.id)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"]);
+    // The trailing parameter defaults to "none": the pre-TCK-0059 call
+    // shape produces the exact same model.
+    expect(buildBoard(rows, [], {}, "")).toEqual(model);
+  });
+});

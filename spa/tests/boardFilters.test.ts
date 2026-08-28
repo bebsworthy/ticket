@@ -1,7 +1,8 @@
-// Board filter logic (TCK-0024 spec "Filters"; `sort` joined in TCK-0051):
-// the q threshold (client substring vs server `q`), the URL round-trip
-// (shareable board states — absence means the default), and the group-word
-// list params the two board fetches are keyed by.
+// Board filter logic (TCK-0024 spec "Filters"; `sort` joined in TCK-0051,
+// the grouping lens in TCK-0059): the q threshold (client substring vs
+// server `q`), the URL round-trip (shareable board states — absence means
+// the default), and the group-word list params the two board fetches are
+// keyed by.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -45,12 +46,14 @@ describe("URL sync round-trip", () => {
   it("canonical search parses back to the same filters (empty/default params omitted)", () => {
     const cases: BoardFilters[] = [
       noFilters(),
-      { theme: "web-ui", release: null, q: "", sort: "priority" },
-      { theme: null, release: 3, q: "", sort: "priority" },
-      { theme: "storage", release: 12, q: "smurf", sort: "priority" },
-      { theme: null, release: 0, q: "a", sort: "priority" },
-      { theme: "web-ui", release: 3, q: "smurf", sort: "created" },
-      { theme: null, release: null, q: "", sort: "created" },
+      { theme: "web-ui", release: null, q: "", sort: "priority", group: "none" },
+      { theme: null, release: 3, q: "", sort: "priority", group: "none" },
+      { theme: "storage", release: 12, q: "smurf", sort: "priority", group: "none" },
+      { theme: null, release: 0, q: "a", sort: "priority", group: "none" },
+      { theme: "web-ui", release: 3, q: "smurf", sort: "created", group: "none" },
+      { theme: null, release: null, q: "", sort: "created", group: "none" },
+      { theme: null, release: null, q: "", sort: "priority", group: "theme" },
+      { theme: null, release: null, q: "", sort: "priority", group: "release" },
     ];
     for (const filters of cases) {
       const search = boardFiltersSearch(filters);
@@ -73,14 +76,27 @@ describe("URL sync round-trip", () => {
     expect(parseBoardFilters("?sort=")).toEqual(noFilters());
   });
 
+  it("group (TCK-0059): only theme|release parse; absence/bogus is the default", () => {
+    expect(parseBoardFilters("?group=theme")).toEqual({ ...noFilters(), group: "theme" });
+    expect(parseBoardFilters("?group=release")).toEqual({ ...noFilters(), group: "release" });
+    expect(parseBoardFilters("?group=bogus")).toEqual(noFilters());
+    expect(parseBoardFilters("?group=")).toEqual(noFilters());
+    expect(parseBoardFilters("")).toEqual(noFilters());
+  });
+
   it("the filter drives the querystring (shareable board state)", () => {
-    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", sort: "priority" })).toBe(
-      "theme=web-ui&release=3&q=smurf",
-    );
+    expect(
+      boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", sort: "priority", group: "none" }),
+    ).toBe("theme=web-ui&release=3&q=smurf");
     // The non-default sort serializes; absence IS the default (TCK-0051).
-    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", sort: "created" })).toBe(
-      "theme=web-ui&release=3&q=smurf&sort=created",
-    );
+    expect(
+      boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", sort: "created", group: "none" }),
+    ).toBe("theme=web-ui&release=3&q=smurf&sort=created");
+    // Same rule for the group lens (TCK-0059) — and both lenses compose.
+    expect(boardFiltersSearch({ ...noFilters(), group: "theme" })).toBe("group=theme");
+    expect(
+      boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", sort: "created", group: "release" }),
+    ).toBe("theme=web-ui&release=3&q=smurf&sort=created&group=release");
   });
 });
 
@@ -90,10 +106,11 @@ describe("list params + keys", () => {
     expect(boardListQuery(noFilters(), "closed").status).toEqual(["closed"]);
   });
 
-  it("theme/release compose into both groups and the cache key; sort never leaks", () => {
-    const filters: BoardFilters = { theme: "web-ui", release: 3, q: "", sort: "created" };
+  it("theme/release compose into both groups and the cache key; sort and group never leak", () => {
+    const filters: BoardFilters = { theme: "web-ui", release: 3, q: "", sort: "created", group: "theme" };
     for (const group of ["open", "closed"] as const) {
-      // Explicit field picks: `sort` is view-only, never a wire param.
+      // Explicit field picks: `sort` (TCK-0051) and `group` (TCK-0059)
+      // are view-only lenses, never wire params.
       expect(boardListQuery(filters, group)).toEqual({
         status: [group],
         theme: ["web-ui"],
