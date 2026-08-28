@@ -49,6 +49,10 @@ build: spa
 # install without a prior spa build would ship STALE UI bytes. --force
 # guarantees the in-place replacement even at an unchanged version; if
 # cargo ever feels skippish, delete the old one first: `cargo uninstall ticket`.
+# The install opts INTO the embeddings feature (ADR 0002: `ticket similar`
+# / `ticket index`; model self-downloads to ~/.cache/ticket/models on
+# first use). Default builds and the CI feature-off leg stay feature-less
+# — this flag changes only the personal install, not the shipped contract.
 install: build
-	cargo install --path crates/ticket --locked --force
+	cargo install --path crates/ticket --locked --force --features embeddings
 	ticket --version
