@@ -121,9 +121,3 @@ export function parseQuestionsParams(search: string): QuestionsDeepLink {
 export function detailFocusLink(code: string, ticket: string, qid: string): string {
   return `/${code}/t/${encodeURIComponent(ticket)}?tab=questions&focus=${encodeURIComponent(qid)}`;
 }
-
-/** `2026-08-24T12:00:03Z` → `2026-08-24 12:00` (the spec sketch's header
- * form). */
-export function shortDateTime(dateIso: string): string {
-  return dateIso.length >= 16 ? `${dateIso.slice(0, 10)} ${dateIso.slice(11, 16)}` : dateIso;
-}

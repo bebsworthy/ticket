@@ -534,19 +534,27 @@
         >
           <option value="">all</option>
           {#each releases as release (release)}
-            <option value={String(release)}>{release}</option>
+            <!-- TCK-0054: numeric wire value, R-prefixed display label. -->
+            <option value={String(release)}>{`R${release}`}</option>
           {/each}
         </select>
       </label>
       <label>
         find
-        <input
-          data-testid="filter-text"
-          type="search"
-          placeholder="filter titles — 3+ chars goes server-side"
-          value={filters.q}
-          oninput={(event) => setFilter("q", event.currentTarget.value)}
-        />
+        <!-- TCK-0054: human placeholder; the kbd / hint (the shortcut is
+             real — onBoardKeydown) yields as soon as there's text. The
+             3+ chars server-side rule lives in the tooltip. -->
+        <span class="findwrap">
+          <input
+            data-testid="filter-text"
+            type="search"
+            placeholder="Filter titles…"
+            title="3+ chars goes server-side"
+            value={filters.q}
+            oninput={(event) => setFilter("q", event.currentTarget.value)}
+          />
+          {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
+        </span>
       </label>
       <!-- TCK-0041: column ordering — priority leads (the default), creation
            order one select away. Persisted per project like the closed
@@ -615,7 +623,7 @@
         <p class="headline" data-testid="board-empty-text">
           no tickets match
           {#if filters.theme}theme “{filters.theme}”{/if}
-          {#if filters.release}release {filters.release}{/if}
+          {#if filters.release}release {`R${filters.release}`}{/if}
           {#if filters.q}“{filters.q}”{/if}
         </p>
         <button type="button" data-testid="filter-clear" onclick={clearFilters}>clear filters</button>
@@ -739,6 +747,28 @@
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .findwrap {
+    position: relative;
+  }
+  .findwrap input {
+    padding-right: 2.4rem; /* the kbd hint's lane — text never runs under it */
+    width: 13rem;
+  }
+  /* ShortcutHelp's kbd recipe minus the sheet's min-width/centering. */
+  .findhint {
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-xs, 11px);
+    line-height: 1;
+    padding: 1px var(--tk-space-2);
+    pointer-events: none;
+    position: absolute;
+    right: var(--tk-space-2);
+    top: 50%;
+    transform: translateY(-50%);
   }
   .filters button {
     background: none;

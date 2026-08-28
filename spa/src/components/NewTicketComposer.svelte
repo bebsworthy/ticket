@@ -11,6 +11,7 @@
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { PRIORITY_ORDER } from "../lib/priority.ts";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
+  import { parseRelease } from "../lib/release.ts";
   import type { ThemeRow } from "../api/types.ts";
 
   let {
@@ -49,25 +50,21 @@
     titleEl?.focus(); // start typing immediately — the composer IS intent
   });
 
-  function parseRelease(): number | undefined {
-    const trimmed = release.trim();
-    if (trimmed.length === 0) return undefined;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-
   async function submit(): Promise<void> {
     const name = title.trim();
     if (!name || busy) return;
     busy = true;
     error = null;
+    // TCK-0054: the shared twin takes "3" or "R3"; junk stays undefined
+    // and simply omits the field (the server default).
+    const releaseNumber = parseRelease(release);
     try {
       const created = await taskCreate({
         title: name,
         status,
         priority,
         ...(theme ? { theme } : {}),
-        ...(parseRelease() !== undefined ? { release: parseRelease() } : {}),
+        ...(releaseNumber !== undefined ? { release: releaseNumber } : {}),
       });
       onCreated(created.id);
     } catch (cause) {
@@ -131,10 +128,11 @@
     </label>
     <label>
       release
+      <!-- TCK-0054: "3" or "R3" both parse; the wire format stays numeric. -->
       <input
         data-testid="composer-release"
-        type="number"
-        min="0"
+        type="text"
+        inputmode="numeric"
         placeholder="none"
         bind:value={release}
       />

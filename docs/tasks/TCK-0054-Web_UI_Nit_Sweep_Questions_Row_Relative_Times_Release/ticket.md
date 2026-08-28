@@ -1,14 +1,14 @@
 ---
 id: TCK-0054
 title: 'Web UI nit sweep — questions row, relative times, release labels, find placeholder'
-status: todo
+status: done
 theme: web-ui
 release:
 priority: urgent
 created: 2026-08-28T09:14:20Z
-modified: 2026-08-28T09:14:21Z
-closed:
-revision: 3ce656fe6b1e465f
+modified: 2026-08-28T13:06:14Z
+closed: 2026-08-28T13:06:14Z
+revision: 00f5f3449750a4c7
 blocks: []
 related: []
 ---

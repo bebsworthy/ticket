@@ -342,6 +342,42 @@ describe("the detail editor route", () => {
     });
   });
 
+  it("meta-release (TCK-0054): R-label display; empty clears, R-prefixed sets, junk never PATCHes", async () => {
+    ticket = baseTicket({ release: 3 });
+    const target = mountDetail(new ProjectFeed());
+    const input = await (async () => {
+      await waitFor(() => {
+        if (!target.querySelector('[data-testid="meta-release"]')) throw new Error("not loaded");
+      });
+      return target.querySelector<HTMLInputElement>('[data-testid="meta-release"]')!;
+    })();
+    expect(input.value).toBe("R3"); // humans read R3; the wire value stays numeric
+
+    // Empty clears — every sidebar field resets from the UI.
+    input.value = "";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    await waitFor(() => {
+      if (patches.length !== 1) throw new Error("no clear PATCH");
+    });
+    expect(patches[0]!.body).toBe(JSON.stringify({ release: null }));
+
+    // "R4" parses to the number 4.
+    input.value = "R4";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    await waitFor(() => {
+      if (patches.length !== 2) throw new Error("no set PATCH");
+    });
+    expect(patches[1]!.body).toBe(JSON.stringify({ release: 4 }));
+
+    // Junk leaves the release unchanged (no PATCH).
+    input.value = "abc";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(patches.length).toBe(2);
+  });
+
   it("the sidebar renders the transitive chain line under blocked-by (TCK-0028)", async () => {
     const target = mountDetail(new ProjectFeed());
     await waitFor(() => {

@@ -37,8 +37,8 @@
     isApprovable,
     parseQuestionsParams,
     shouldConfirmAnswerOverwrite,
-    shortDateTime,
   } from "../lib/questions.ts";
+  import { formatRelease, parseRelease } from "../lib/release.ts";
   import {
     EditorPane,
     applyMetaResponse,
@@ -833,16 +833,19 @@
                     data-testid="question-expand"
                     data-qid={view.id}
                     aria-expanded={isOpen}
+                    title={view.answer?.date}
                     onclick={() => toggleExpand(view.id)}
                   >
                     {isOpen ? "▾" : "▸"} {view.id} · {view.status.toUpperCase()}
-                    {#if view.answer}({shortDateTime(view.answer.date)}){/if} —
+                    {#if view.answer}({ageOf(view.answer.date)}){/if} —
                     {isOpen ? "collapse" : "expand"}
                   </button>
                 {:else}
                   <span class="qid mono">{view.id}</span>
                   <span class="qstatus" data-status={view.status}>{view.status.toUpperCase()}</span>
-                  <span class="qdate">{shortDateTime(view.date)}</span>
+                  <!-- TCK-0054: relative age at a glance, the absolute
+                       timestamp riding the tooltip (the house rule). -->
+                  <span class="qdate" title={view.date}>{ageOf(view.date)}</span>
                 {/if}
               </header>
 
@@ -927,7 +930,8 @@
 
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
-                    <strong>Answer</strong> ({shortDateTime(view.answer.date)}): {view.answer.text}
+                    <strong>Answer</strong> (<span title={view.answer.date}>{ageOf(view.answer.date)}</span>):
+                    {view.answer.text}
                   </blockquote>
                 {/if}
 
@@ -1007,17 +1011,25 @@
         </label>
         <label>
           release
+          <!-- TCK-0054: the wire value is a bare number, humans read "R3" —
+               text input with the shared format/parse twins. Empty clears
+               (every sidebar field resets from the UI); a non-empty value
+               that doesn't parse leaves the release unchanged. -->
           <input
             data-testid="meta-release"
-            type="number"
-            min="0"
+            type="text"
+            inputmode="numeric"
             placeholder="none"
-            value={ticket.release ?? ""}
-            onchange={(event) =>
-              void patchMeta(
-                "release",
-                event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-              )}
+            value={formatRelease(ticket.release)}
+            onchange={(event) => {
+              const text = event.currentTarget.value;
+              if (text.trim().length === 0) {
+                void patchMeta("release", null);
+                return;
+              }
+              const parsed = parseRelease(text);
+              if (parsed !== undefined) void patchMeta("release", parsed);
+            }}
           />
         </label>
         <label>

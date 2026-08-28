@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0054 — Web UI nit sweep: questions rows, relative times, release
+  labels, find placeholder.** Four audit items, one pass. The questions
+  inbox row toggles from anywhere on its header (the ~14px arrow was the
+  only hit target) — links and buttons keep their own semantics, the arrow
+  gains an `aria-label`, and keyboard a11y stays with the button. The Detail
+  Questions tab's three absolute timestamps (`2026-08-27 10:49`) become
+  relative ages with the absolute riding the tooltip, the house rule; the
+  now-unused `shortDateTime` helper is gone. Releases read the way humans
+  say them — "R3" on the board's filter options and filtered-empty chip,
+  and the Detail sidebar / composer inputs take `3` or `R3` alike via a new
+  shared `formatRelease`/`parseRelease` twin (wire format untouched; empty
+  clears the release, a parse miss leaves it unchanged). The board's find
+  placeholder is
+  human again — "Filter titles…" with a `kbd` `/` hint while the field is
+  empty (the shortcut was always real); the 3+-chars-server-side rule
+  moved into the tooltip. vitest: new release twin pins, board
+  option/placeholder/hint/shortcut tests, inbox row-toggle matrix, and a
+  Questions-tab relative-age test with clock-relative fixtures.
 - **TCK-0053 — the project switcher's counts go live.** Creating a ticket
   left the switcher stale ("KITE · 15" over a board showing 16, audit F9):
   the SSE invalidation map covered every project-scoped query but not the

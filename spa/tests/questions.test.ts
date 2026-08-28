@@ -372,6 +372,43 @@ describe("the Detail Questions tab", () => {
     expect([...chips].map((chip) => chip.textContent)).toEqual(["q-000003"]);
   });
 
+  it("question headers show relative ages; the absolutes ride the tooltip (TCK-0054)", async () => {
+    // Clock-relative fixtures: ageOf's fallback (the bare date) kicks in
+    // past a week, so pinned ISO dates would rot as the calendar moves.
+    const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+    world.open[0]!.date = hoursAgo(3);
+    world.answered[0]!.date = hoursAgo(30);
+    world.answered[0]!.answer!.date = hoursAgo(20);
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-card"]')) throw new Error("not loaded");
+    });
+    // The open card's header (always expanded) is relative…
+    const open = target.querySelector(
+      '[data-testid="question-card"][data-qid="q-000001"]',
+    ) as HTMLElement;
+    const qdate = open.querySelector(".qdate") as HTMLElement;
+    expect(qdate.textContent).toBe("3h");
+    expect(qdate.getAttribute("title")).toBe(world.open[0]!.date); // the absolute lives in the tooltip
+    // …the collapsed answered card carries the ANSWER's age on its toggle…
+    const answered = target.querySelector(
+      '[data-testid="question-card"][data-qid="q-000002"]',
+    ) as HTMLElement;
+    const toggle = answered.querySelector('[data-testid="question-expand"]') as HTMLButtonElement;
+    expect(toggle.textContent).toContain("(20h)");
+    expect(toggle.getAttribute("title")).toBe(world.answered[0]!.answer!.date);
+    // …and the answer blockquote stays relative once expanded.
+    toggle.click();
+    await waitFor(() => {
+      if (!answered.querySelector('[data-testid="question-answer"]')) throw new Error("not expanded");
+    });
+    const stamp = answered.querySelector('[data-testid="question-answer"] span') as HTMLElement;
+    expect(stamp.textContent).toBe("20h");
+    expect(stamp.getAttribute("title")).toBe(world.answered[0]!.answer!.date);
+    // No absolute timestamp renders anywhere in the tab.
+    expect(target.querySelector('[data-testid="questions-tab"]')?.textContent).not.toMatch(/20\d\d-/);
+  });
+
   it("approve is select..submit: a bare pick never commits (TCK-0042)", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
@@ -622,6 +659,45 @@ describe("the inbox route", () => {
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
     expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+  });
+
+  it("the row body toggles expansion; the link never does (TCK-0054)", async () => {
+    const row = {
+      ...view({ id: "q-000001", status: "open", question: "toggle me" }),
+      ticket: "TCK-0001",
+      ticket_title: "Toggle host",
+      ticket_deleted: false,
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ rows: [row], total: 1, shown: 1 })));
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
+    });
+    const rowEl = harness.target.querySelector('[data-testid="inbox-row"]') as HTMLElement;
+    const expanded = (): Element | null => rowEl.querySelector(".qtext"); // the expanded question body
+    expect(expanded()).toBeNull(); // collapsed initially
+
+    // The title span toggles…
+    (rowEl.querySelector(".title") as HTMLElement).click();
+    flushSync();
+    expect(expanded()).toBeTruthy();
+    // …and the arrow button still toggles EXACTLY once (the header's
+    // bubbled click skips a/button targets).
+    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
+    flushSync();
+    expect(expanded()).toBeNull();
+
+    // Expand via the body again, then hit the deep link: navigation must
+    // not flip expansion.
+    (rowEl.querySelector(".title") as HTMLElement).click();
+    flushSync();
+    expect(expanded()).toBeTruthy();
+    const link = rowEl.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
+    link.addEventListener("click", (event) => event.preventDefault()); // no jsdom navigation
+    link.click();
+    flushSync();
+    expect(expanded()).toBeTruthy();
   });
 
   it("approve is select..submit in the inbox too: a bare pick never commits (TCK-0042)", async () => {

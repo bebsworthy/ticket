@@ -193,10 +193,27 @@
       {#each (inbox.data?.rows ?? []).filter((row) => row.status === view) as row (row.id)}
         {@const isOpen = expandedIds.has(row.id)}
         <li data-testid="inbox-row" data-qid={row.id} data-status={row.status}>
-          <header class="line">
-            <button type="button" class="expand" aria-expanded={isOpen} onclick={() => toggle(row.id)}>
-              {isOpen ? "▾" : "▸"}
-            </button>
+            <!-- TCK-0054: the whole row body toggles (the ~14px arrow was
+                 the only hit target); the link and the arrow button keep
+                 their own semantics — the guard skips them. -->
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <header
+              class="line"
+              onclick={(event) => {
+                if ((event.target as Element).closest("a, button")) return;
+                toggle(row.id);
+              }}
+            >
+              <button
+                type="button"
+                class="expand"
+                aria-expanded={isOpen}
+                aria-label="toggle question"
+                onclick={() => toggle(row.id)}
+              >
+                {isOpen ? "▾" : "▸"}
+              </button>
             <span class="qid mono">{row.id}</span>
             <a
               class="ticket mono"
@@ -350,6 +367,7 @@
   }
   .line {
     align-items: baseline;
+    cursor: pointer; /* the row body toggles (TCK-0054); the arrow button stays the keyboard path */
     display: flex;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);

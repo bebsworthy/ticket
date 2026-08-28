@@ -434,4 +434,43 @@ describe("Board (jsdom)", () => {
     expect(listCalls.some((search) => search.includes("theme=web-ui"))).toBe(true);
     expect(location.search).toBe("?theme=web-ui");
   });
+
+  it("release options read R-labeled over numeric values (TCK-0054)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001"); // fixture releases: 3 (open) + 2 (closed)
+    const select = target.querySelector('[data-testid="filter-release"]') as HTMLSelectElement;
+    const options = [...select.querySelectorAll("option")];
+    expect(options.map((option) => option.textContent)).toEqual(["all", "R3", "R2"]);
+    expect(options.map((option) => option.value)).toEqual(["", "3", "2"]); // wire value stays numeric
+  });
+
+  it("the filtered-empty chip says release R2, not the bare number (TCK-0054)", async () => {
+    listOverride = []; // every card filtered out → the filtered-empty state
+    navigate("/TCK?release=2");
+    const target = mountBoard();
+    const headline = (await settled(() => target.querySelector('[data-testid="board-empty-text"]'))) as HTMLElement;
+    expect(headline.textContent).toContain("release R2");
+  });
+
+  it("find placeholder is human, with a kbd / hint that yields to typing (TCK-0054)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const input = target.querySelector('[data-testid="filter-text"]') as HTMLInputElement;
+    expect(input.getAttribute("placeholder")).toBe("Filter titles…");
+    expect(target.querySelector(".findhint")?.textContent).toBe("/");
+    input.value = "sm";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => {
+      expect(target.querySelector(".findhint")).toBeNull(); // the shortcut is moot mid-typing
+    });
+  });
+
+  it("/ focuses the find field", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    // On body, like a real keystroke (dispatching on window would make the
+    // window itself the target, which has no closest()).
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    expect(document.activeElement).toBe(target.querySelector('[data-testid="filter-text"]'));
+  });
 });
