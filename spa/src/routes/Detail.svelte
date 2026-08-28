@@ -54,7 +54,7 @@
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
-  import { openCommentCount } from "../lib/commentDoc.ts";
+  import { firstThread, openCommentCount, visibleComments } from "../lib/commentDoc.ts";
   import type { CommentView } from "../api/types.ts";
 
   let {
@@ -361,6 +361,27 @@
 
   // The header facts line (TCK-0034): computed once, phrased inline.
   const openComments = $derived(show.data ? openCommentCount(show.data.comments) : 0);
+
+  // The read view's per-pane thread chip (TCK-0061): the open threads on
+  // the ACTIVE pane's target — the same visible-row rule the overlays use
+  // (drifted open rows count, removed excluded unless the toggle reveals
+  // them), scoped to this pane instead of the whole ticket. The chip jumps
+  // via the CommentableDoc handle's openThreadFor (first thread in
+  // document order).
+  let docview: { openThreadFor: (commentId: string) => void } | undefined = $state();
+  const paneRows = $derived.by(() => {
+    const paneTab = activePane?.tab;
+    if (!show.data || !paneTab) return [];
+    return visibleComments(
+      show.data.comments.filter((row) => row.target === paneTab),
+      removedComments.filter((row) => row.target === paneTab),
+      showRemoved,
+    );
+  });
+  const paneThreads = $derived(openCommentCount(paneRows));
+  const firstThreadId = $derived(firstThread(paneRows));
+  const threadsNoun = $derived(paneThreads === 1 ? "thread" : "threads");
+
   // TCK-0052: the empty pane's invitation — trim() so whitespace-only
   // counts as empty, and the lines chip hides with it (a "1 lines" chip
   // under the invitation is the same noise the fix removes).
@@ -704,7 +725,10 @@
                   <p class="dim">from the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
                 </div>
               {:else}
+                <!-- bind:this: the read view's thread chip jumps through
+                     the handle's openThreadFor (TCK-0061). -->
                 <CommentableDoc
+                  bind:this={docview}
                   id={ticketId}
                   target={activePane.tab}
                   content={activePane.canonical}
@@ -723,6 +747,22 @@
                 Edit
               </button>
               {#if !paneEmpty}
+                <!-- TCK-0061: the pane's open-thread count jumps to the
+                     first thread (read view only — the edit session's
+                     preview is locked while dirty, so no chip there). -->
+                {#if paneThreads > 0}
+                  <button
+                    type="button"
+                    class="chipbtn"
+                    data-testid="threads-count"
+                    title="{paneThreads} {threadsNoun} on this {activePane.tab} — click to open the first"
+                    onclick={() => {
+                      if (firstThreadId) docview?.openThreadFor(firstThreadId);
+                    }}
+                  >
+                    {paneThreads} {threadsNoun}
+                  </button>
+                {/if}
                 <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
               {/if}
               <label class="toggle">
@@ -1342,6 +1382,22 @@
     background: var(--tk-accent);
     border-color: var(--tk-accent);
     color: var(--tk-on-accent);
+  }
+  /* TCK-0061: the read view's per-pane thread chip — the house chip idiom
+     (border + radius + sm font) on a button, hover accent like .fact. */
+  .bar .chipbtn {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-2);
+  }
+  .bar .chipbtn:hover {
+    border-color: var(--tk-accent);
+    color: var(--tk-accent);
   }
   .docview {
     border: 1px solid var(--tk-border);

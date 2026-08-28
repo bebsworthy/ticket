@@ -19,6 +19,10 @@
 //      stay in the viewport (Save pointer-reachable, not just DOM-clickable).
 //  (f) DIRTY-PANE LOCK (F4) — a composer opened while clean CLOSES when
 //      the pane goes dirty; no POST escapes the lock.
+//  (g) READING PRESENCE (TCK-0061) — anchored comments band their
+//      paragraph, the read view's thread chip counts the pane's open
+//      threads and jumps to the first, and drifted rows count WITHOUT
+//      banding.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -549,5 +553,71 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await page.getByTestId("editor-save").click();
     await expect(page.getByTestId("comments-locked")).toHaveCount(0, { timeout: 5000 });
     await page.unroute("**/api/tasks/*/comments");
+  });
+
+  test("(g) reading presence (TCK-0061): paragraph band, per-pane thread chip jumps to the first thread", async ({
+    page,
+  }) => {
+    // Test (b) soft-removed the lifecycle host's seeded row, so seed a
+    // fresh OPEN pair on the SAME paragraph — the chip must read "2
+    // threads" and band the block once.
+    const fullSpan = lineSpan(LIFE_DOC, 3, "The anchored sentence lives here.");
+    const innerSpan = lineSpan(LIFE_DOC, 3, "anchored sentence");
+    cli(["task", "CMT-0002", "comment", "add", "--target", "desc", "--from", fullSpan.from, "--to", fullSpan.to], {
+      input: "band pair — full sentence",
+    });
+    cli(["task", "CMT-0002", "comment", "add", "--target", "desc", "--from", innerSpan.from, "--to", innerSpan.to], {
+      input: "band pair — inner span",
+    });
+    const rows = await apiComments("CMT-0002");
+    const full = rows.find((c) => c.text === "band pair — full sentence");
+    const inner = rows.find((c) => c.text === "band pair — inner span");
+    expect(full && inner).toBeTruthy();
+
+    await page.goto(`${base}/CMT/t/CMT-0002`);
+    const band = page.locator('[data-testid="editor-read"] p.cmt-band');
+    await expect(band).toHaveCount(1); // two comments, one paragraph, ONE band
+    const bandText = await band.evaluate((el) => el.textContent?.replace(/💬/g, ""));
+    expect(bandText).toContain("The anchored sentence lives here.");
+    // The band IS the soft inset shadow (zero layout shift) — not a border.
+    const shadow = await band.evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(shadow).toContain("inset");
+    expect(shadow).not.toContain("none");
+
+    // The chip counts the pane's open threads and jumps to the FIRST in
+    // document order (L3-C1 = the full-sentence row).
+    const chip = page.getByTestId("threads-count");
+    await expect(chip).toHaveText("2 threads");
+    await chip.click();
+    const thread = page.getByTestId("comment-thread");
+    await expect(thread).toBeVisible();
+    expect(await thread.getAttribute("data-comment-id")).toBe(full?.id);
+    await expect(thread.getByTestId("thread-text")).toContainText("band pair — full sentence");
+    // The jumped-to mark is in view and the open thread lifts its band.
+    await expect(
+      page.locator(`[data-testid="comment-mark"][data-comment-id="${full?.id}"]`).first(),
+    ).toBeVisible();
+    await expect(page.locator("p.cmt-band.cmt-band-active")).toHaveCount(1);
+
+    // Close both → the chip is GONE (TCK-0052: not rendered). The band
+    // STAYS — closed threads keep their paragraph presence, dimmed only.
+    await page.getByTestId("thread-close").click();
+    await expect(chip).toHaveText("1 thread", { timeout: 5000 });
+    // Dismiss the popover so it can't intercept the inner mark's click.
+    await page.getByTestId("thread-dismiss").click();
+    await page.locator(`[data-testid="comment-mark"][data-comment-id="${inner?.id}"]`).first().click();
+    await expect(thread).toHaveAttribute("data-comment-id", inner!.id);
+    await page.getByTestId("thread-close").click();
+    await expect(page.getByTestId("threads-count")).toHaveCount(0, { timeout: 5000 });
+    await expect(band).toHaveCount(1);
+    const closedShadow = await band.evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(closedShadow).toContain("inset");
+
+    // The drifted host (test (c) left CMT-0003's row drifted): NO band —
+    // ADR 0001 §4 renders the marker only — but its open thread still
+    // counts in the chip.
+    await page.goto(`${base}/CMT/t/CMT-0003`);
+    await expect(page.locator('[data-testid="editor-read"] .cmt-band')).toHaveCount(0);
+    await expect(page.getByTestId("threads-count")).toHaveText("1 thread");
   });
 });

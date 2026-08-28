@@ -13,7 +13,7 @@
 //                        "(drifted)" chip in the popover — never hidden
 //   removed (soft)    -> visible ONLY under the show-removed toggle
 
-import { applyDriftNotice, RenderContext, type RenderedLeaf } from "./markdown/anchor.ts";
+import { applyDriftNotice, parseAnchor, RenderContext, type Anchor, type RenderedLeaf } from "./markdown/anchor.ts";
 import type { CommentView } from "../api/types.ts";
 
 /** A selection's anchor triple — `selectionToAnchor`'s shape. */
@@ -55,6 +55,38 @@ export function visibleComments(
  */
 export function openCommentCount(rows: CommentView[]): number {
   return rows.filter((row) => row.status === "open" && !row.deleted_at).length;
+}
+
+/**
+ * The OPEN threads in document order (anchor line, then char) — the
+ * reading-view presence chip's count and its jump target share this one
+ * derivation (TCK-0061). Drifted open rows COUNT (they need attention and
+ * render a marker) and sort by their stored (stale) `from`; removed rows
+ * are excluded; closed rows are excluded — the band/mark stay visible for
+ * closed threads, but the chip counts only what still wants a read. An
+ * unparseable stored anchor sorts last rather than throwing (the plan
+ * degrades it to drifted elsewhere; here it just sinks).
+ */
+export function threadOrder(rows: CommentView[]): CommentView[] {
+  const key = (raw: string): Anchor => {
+    try {
+      return parseAnchor(raw);
+    } catch {
+      return { line: Number.MAX_SAFE_INTEGER, char: Number.MAX_SAFE_INTEGER };
+    }
+  };
+  return rows
+    .filter((row) => row.status === "open" && !row.deleted_at)
+    .sort((a, b) => {
+      const aa = key(a.from);
+      const bb = key(b.from);
+      return aa.line - bb.line || aa.char - bb.char;
+    });
+}
+
+/** The first open thread's id in document order — `undefined` when none. */
+export function firstThread(rows: CommentView[]): string | undefined {
+  return threadOrder(rows)[0]?.id;
 }
 
 // --- overlay planning -----------------------------------------------------------------
@@ -193,6 +225,13 @@ function makeMarker(dom: Document, comment: CommentView): HTMLElement {
  * the marker beside the block at the stale `from` position (the spike's
  * applyDriftNotice, verbatim).
  *
+ * Also stamps the reading-view presence band (TCK-0061): every block
+ * hosting an anchored comment's span gets `cmt-band` (one per block even
+ * under overlap — the class list dedupes). Drifted rows never band (ADR
+ * 0001 §4: drift renders the notice/marker only) and removed rows never
+ * band (they render struck under the show-removed toggle); the locked
+ * pane never reaches here (overlays suspended outright).
+ *
  * Returns a FRESH RenderContext describing the post-overlay DOM: wrapping
  * requires splitText, which orphans the pristine context's node→leaf map
  * (the split parts are new text nodes the map has never seen), so every
@@ -203,6 +242,20 @@ function makeMarker(dom: Document, comment: CommentView): HTMLElement {
  */
 export function applyOverlays(ctx: RenderContext, dom: Document, rows: CommentView[]): RenderContext {
   const items = planOverlays(ctx, rows);
+  // The presence band first — it reads the PRISTINE leaves' blocks, and
+  // classList on block elements is untouched by the splitText/wrap pass.
+  const banded = new Set<Element>();
+  for (const item of items) {
+    if (item.kind !== "anchored") continue; // drifted: notice/marker only, no band
+    if (item.comment.deleted_at) continue; // removed: struck rendering, no band
+    for (const piece of item.pieces) {
+      const block = piece.leaf.block;
+      if (!banded.has(block)) {
+        banded.add(block);
+        block.classList.add("cmt-band");
+      }
+    }
+  }
   for (const item of items) {
     if (item.kind !== "drifted") continue;
     applyDriftNotice(

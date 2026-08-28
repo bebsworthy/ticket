@@ -18,9 +18,11 @@ import { RenderContext, parseAnchor } from "../src/lib/markdown/anchor.ts";
 import {
   applyOverlays,
   buildCommentBody,
+  firstThread,
   openCommentCount,
   planOverlays,
   planSegments,
+  threadOrder,
   u16ForChars,
   visibleComments,
 } from "../src/lib/commentDoc.ts";
@@ -442,6 +444,40 @@ describe("visibleComments / openCommentCount", () => {
   });
 });
 
+// --- the reading-view presence helpers (TCK-0061) --------------------------------------------
+
+describe("threadOrder / firstThread", () => {
+  it("orders open rows in document order — line first, then char on a line", () => {
+    const rows = [
+      comment({ id: "c-l5", from: "L5-C1", to: "L5-C9" }),
+      comment({ id: "c-l3b", from: "L3-C9", to: "L3-C14" }),
+      comment({ id: "c-l3a", from: "L3-C5", to: "L3-C8" }),
+    ];
+    expect(threadOrder(rows).map((row) => row.id)).toEqual(["c-l3a", "c-l3b", "c-l5"]);
+    expect(firstThread(rows)).toBe("c-l3a");
+  });
+
+  it("counts open only: closed and removed excluded, drifted open rows kept", () => {
+    const rows = [
+      comment({ id: "c-open", from: "L3-C5", to: "L3-C8" }),
+      comment({ id: "c-closed", from: "L3-C6", to: "L3-C8", status: "closed" }),
+      comment({ id: "c-gone", from: "L3-C7", to: "L3-C8", deleted_at: "2026-08-24T19:00:00Z" }),
+      comment({ id: "c-drift", from: "L3-C99", to: "L3-C99", drifted: true }),
+    ];
+    // The drifted open row counts AND sorts by its stored (stale) anchor.
+    expect(threadOrder(rows).map((row) => row.id)).toEqual(["c-open", "c-drift"]);
+    expect(firstThread(rows)).toBe("c-open");
+    expect(firstThread([comment({ id: "c-x", status: "closed" })])).toBeUndefined();
+    expect(firstThread([])).toBeUndefined();
+  });
+
+  it("an unparseable stored anchor sorts last instead of throwing", () => {
+    const rows = [comment({ id: "c-bad", from: "garbage", to: "x" }), comment({ id: "c-ok", from: "L3-C5" })];
+    expect(threadOrder(rows).map((row) => row.id)).toEqual(["c-ok", "c-bad"]);
+    expect(firstThread(rows)).toBe("c-ok");
+  });
+});
+
 // --- the component (jsdom) -------------------------------------------------------------------
 
 describe("CommentableDoc component", () => {
@@ -486,7 +522,7 @@ describe("CommentableDoc component", () => {
   });
 
   it("a drifted comment renders its marker and the (drifted) chip — never hidden", async () => {
-    const { target, destroy } = mountInto(CommentableDoc, {
+    const { target, instance, destroy } = mountInto(CommentableDoc, {
       id: "TST-0001",
       target: "desc",
       content: FIXTURE,
@@ -499,6 +535,84 @@ describe("CommentableDoc component", () => {
     await vi.waitFor(() => {
       expect(target.querySelector('[data-testid="thread-drifted"]')).not.toBeNull();
     });
+    // The chip's jump path works through the drifted `sup` too — and a
+    // drifted host never bands (ADR 0001 §4: notice/marker only).
+    const host = target.querySelector(".cdoc-host") as HTMLElement;
+    expect(host.querySelector(".cmt-band")).toBeNull();
+    (target.querySelector('[data-testid="thread-dismiss"]') as HTMLElement).click();
+    instance.openThreadFor("c-9");
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-thread"]')).not.toBeNull();
+    });
+    destroy();
+  });
+
+  it("bands the paragraph hosting anchored comments — one band per block; drifted/removed/locked never band (TCK-0061)", () => {
+    const two = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(
+        comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat" }),
+        comment({ id: "c-2", from: "L3-C9", to: "L3-C14", src_text: "jumps" }),
+      ),
+    });
+    const host = two.target.querySelector(".cdoc-host") as HTMLElement;
+    // Two comments, ONE paragraph → exactly one banded block (deduped).
+    expect(host.querySelectorAll("p.cmt-band")).toHaveLength(1);
+    // (textContent carries the 💬 marker chips — strip them for the check.)
+    expect(host.querySelector("p.cmt-band")?.textContent?.replaceAll("💬", "")).toContain(
+      "The cat jumps on the table.",
+    );
+    // Other blocks (headings, the trailing paragraph) stay unbanded.
+    expect(host.querySelectorAll(".cmt-band")).toHaveLength(1);
+    two.destroy();
+
+    const removed = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: [],
+      tombstones: rows(comment({ id: "c-8", deleted_at: "2026-08-24T19:00:00Z" })),
+      showRemoved: true, // the struck rendering is visible — still no band
+    });
+    expect(removed.target.querySelector("mark.cmt-mark.removed")).not.toBeNull();
+    expect(removed.target.querySelector(".cmt-band")).toBeNull();
+    removed.destroy();
+
+    const locked = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(comment({ id: "c-1", from: "L3-C5", to: "L3-C8" })),
+      locked: true,
+    });
+    expect(locked.target.querySelector(".cmt-band")).toBeNull();
+    locked.destroy();
+  });
+
+  it("openThreadFor opens the named thread's popover and lifts its band (TCK-0061)", async () => {
+    const { target, instance, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(
+        comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "about the cat" }),
+        comment({ id: "c-2", from: "L3-C9", to: "L3-C14", src_text: "jumps", text: "about jumps" }),
+      ),
+    });
+    const host = target.querySelector(".cdoc-host") as HTMLElement;
+    instance.openThreadFor("c-2");
+    await vi.waitFor(() => {
+      const thread = target.querySelector('[data-testid="comment-thread"]');
+      expect(thread?.getAttribute("data-comment-id")).toBe("c-2");
+    });
+    // The emphasis classes ride the same open: the shared paragraph's band
+    // lifts once; only the opened thread's marks carry cmt-active.
+    expect(host.querySelector("p.cmt-band.cmt-band-active")).not.toBeNull();
+    expect(host.querySelectorAll(".cmt-band-active")).toHaveLength(1);
+    expect(host.querySelector('mark.cmt-mark.cmt-active[data-comment-id="c-2"]')).not.toBeNull();
+    expect(host.querySelector('mark.cmt-mark.cmt-active[data-comment-id="c-1"]')).toBeNull();
     destroy();
   });
 

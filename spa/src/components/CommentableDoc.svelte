@@ -10,7 +10,10 @@
   // src_text,text}), and the overlays from lib/commentDoc.ts (highlight
   // marks → thread popover with close/reopen/edit/remove; closed = dimmed
   // + struck marker; drifted = marker without a span — never hidden;
-  // soft-removed visible only under the show-removed toggle).
+  // soft-removed visible only under the show-removed toggle), and the
+  // reading-view presence layer (TCK-0061): the cmt-band block band, the
+  // open-thread emphasis, and the exported openThreadFor jump the detail
+  // read view's thread chip calls.
   //
   // While the editor pane is DIRTY the preview shows draft bytes the
   // server does not hold: anchors would validate against the stored
@@ -87,6 +90,31 @@
       hostEl.replaceChildren();
       ctx = null;
     };
+  });
+
+  // Open-thread emphasis (TCK-0061): while a thread's popover is open, its
+  // band block lifts to `cmt-band-active` and its own marks/marker lift to
+  // `cmt-active` — explicit class toggling (no :has(): jsdom doesn't know
+  // it). Declared AFTER the overlay effect so a rebuild (a lifecycle op's
+  // invalidate → refetch wipes the classes while the popover stays open)
+  // re-runs this after the fresh overlays land.
+  $effect(() => {
+    const hostEl = host;
+    const openId = thread?.id ?? null;
+    // Track the overlay inputs so this re-runs after every rebuild.
+    void content;
+    void comments;
+    void tombstones;
+    void showRemoved;
+    void locked;
+    if (!hostEl) return;
+    for (const el of hostEl.querySelectorAll(".cmt-band-active")) el.classList.remove("cmt-band-active");
+    for (const el of hostEl.querySelectorAll(".cmt-active")) el.classList.remove("cmt-active");
+    if (!openId) return;
+    for (const el of hostEl.querySelectorAll(`[data-comment-id="${CSS.escape(openId)}"]`)) {
+      el.classList.add("cmt-active");
+      el.closest(".cmt-band")?.classList.add("cmt-band-active");
+    }
   });
 
   // --- selection → floating action -------------------------------------------------------
@@ -194,6 +222,27 @@
     editing = false;
     action = null;
     composer = null;
+  }
+
+  /**
+   * Jump-and-open for the reading view's thread chip (TCK-0061): open the
+   * named thread's popover AND bring its anchor into view. Works for both
+   * renderings — the `mark` and a drifted `sup` carry the same
+   * `data-comment-id`. Exported on the component instance (Detail's
+   * `bind:this` handle).
+   */
+  export function openThreadFor(commentId: string): void {
+    const hostEl = host;
+    if (!hostEl) return;
+    const hit = hostEl.querySelector(`[data-comment-id="${CSS.escape(commentId)}"]`);
+    if (!hit) return;
+    // jsdom degrade, same shape as the selection action's Range guard.
+    const rect =
+      typeof hit.getBoundingClientRect === "function"
+        ? hit.getBoundingClientRect()
+        : { left: 0, bottom: 0 };
+    hit.scrollIntoView?.({ block: "center" }); // jsdom: not implemented — optional
+    openThread(commentId, { x: rect.left, y: rect.bottom + 8 });
   }
 
   function onHostClick(event: MouseEvent): void {
@@ -500,14 +549,32 @@
   }
   /* Overlays (imperatively created — global selectors on .cdoc-host). */
   /* D6 (TCK-0036): open threads read as a soft amber band — visible at a
-     glance among body text, quiet next to real selection highlights. */
+     glance among body text, quiet next to real selection highlights.
+     TCK-0061: the amber is the --tk-comment alias now (one-line retheme). */
   .cdoc-host :global(mark.cmt-mark) {
-    background: color-mix(in srgb, var(--tk-status-doing) 24%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--tk-status-doing) 55%, transparent);
+    background: color-mix(in srgb, var(--tk-comment) 24%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--tk-comment) 55%, transparent);
     border-radius: 2px;
     color: inherit;
     cursor: pointer;
     padding: 0 1px;
+  }
+  /* TCK-0061: the reading-view presence layer — a soft persistent band on
+     every block hosting an anchored comment (drifted/removed never band;
+     suspended while locked). Inset shadow: zero layout shift, unlike a
+     border-left which would reflow every line box. */
+  .cdoc-host :global(.cmt-band) {
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--tk-comment) 45%, transparent);
+  }
+  .cdoc-host :global(.cmt-band-active) {
+    box-shadow: inset 3px 0 0 var(--tk-comment);
+  }
+  /* The open thread's own elements lift while its popover is up. */
+  .cdoc-host :global(mark.cmt-mark.cmt-active) {
+    background: color-mix(in srgb, var(--tk-comment) 45%, transparent);
+  }
+  .cdoc-host :global(.cmt-marker.cmt-active) {
+    opacity: 1;
   }
   .cdoc-host :global(mark.cmt-mark.closed) {
     background: color-mix(in srgb, var(--tk-text-muted) 14%, transparent);
@@ -519,11 +586,20 @@
     color: var(--tk-text-muted);
     text-decoration: line-through;
   }
+  /* TCK-0061: the ~10px bubble keeps its visual size but grows a ~24px
+     pointer target via an ::after hit area (padding+negative-margin would
+     shift the line boxes). user-select stays off — selections pass under. */
   .cdoc-host :global(.cmt-marker) {
     cursor: pointer;
     font-size: 0.72em;
     margin-left: 2px;
+    position: relative;
     user-select: none;
+  }
+  .cdoc-host :global(.cmt-marker)::after {
+    content: "";
+    inset: -8px;
+    position: absolute;
   }
   .cdoc-host :global(.cmt-marker.closed) {
     opacity: 0.6;

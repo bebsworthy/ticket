@@ -5,6 +5,34 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0061 — anchored comments gain reading-view presence.** The app's
+  most differentiated feature rendered as a faint inline highlight plus a
+  ~10px superscript bubble and appeared in no list surface (audit F8) —
+  threads were effectively undiscoverable at body sizes. Every block
+  hosting an anchored comment now carries a soft persistent gutter band
+  (an inset 3px box-shadow — zero layout shift, unlike a border-left),
+  drawn in a new `--tk-comment` token that aliases `--tk-status-doing` in
+  both theme blocks so a future retheme is a one-line change; drifted rows
+  never band (ADR 0001 §4: marker only), removed rows never band (struck),
+  and the band suspends with every other overlay while the editor pane is
+  locked. The comment bubble keeps its visual size but grows a ~24px
+  pointer target via an `::after` hit area (no line-box shift). The read
+  view's footer gains a per-pane chipbtn — "2 threads" — counting the
+  active pane's open threads by the same rules the header fact uses
+  (drifted open rows count, removed excluded, show-removed respected,
+  closed excluded) and jumping on click through CommentableDoc's new
+  exported `openThreadFor`: scroll the anchor to center, open that
+  thread's popover, and lift its band + marks to full-strength while the
+  popover is up (explicit class toggling — no `:has()`, which jsdom lacks).
+  Closing every open thread removes the chip (the TCK-0052 not-rendered
+  rule); the band persists for closed threads, dimmed only. Scope note:
+  the edit-session footer is excluded — its preview is locked while the
+  pane is dirty, so its chip is a follow-up. vitest: threadOrder/
+  firstThread ordering and open/drifted/removed counting, band
+  dedupe/drifted/removed/locked pins, openThreadFor + emphasis, chip
+  zero/one/two-thread rendering and the jump; e2e: band + inset-shadow
+  assertion, chip count → jump → close-both → chip-gone, and the drifted
+  host counting without banding.
 - **TCK-0051 — the board's sort joins the URL.** The audit report behind
   this ticket was half stale — theme/release/find URL sync shipped with
   TCK-0024 — so the residual gap was `sort`: column ordering lived only in

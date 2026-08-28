@@ -48,20 +48,23 @@ export function sseStream(chunks: string[] = [], hold = true): Response {
   });
 }
 
-/** Mount a component into a fresh body-mounted target; `destroy` tears it down. */
+/** Mount a component into a fresh body-mounted target; `destroy` tears it
+ * down. `instance` is the component's exported-function handle (the
+ * `bind:this` surface — e.g. CommentableDoc's openThreadFor). */
 // Component props are structurally incompatible across generics (Svelte's
 // Component<Props> is contravariant in Props), so the harness takes the
 // loose form; every caller passes the component's own props object.
 export function mountInto(
   component: Component<Record<string, any>>,
   props: Record<string, any>,
-): { target: HTMLElement; destroy: () => void } {
+): { target: HTMLElement; destroy: () => void; instance: Record<string, any> } {
   const target = document.createElement("div");
   document.body.appendChild(target);
-  const instance = mount(component, { target, props });
+  const instance: Record<string, any> = mount(component, { target, props });
   flushSync();
   return {
     target,
+    instance,
     destroy: () => {
       flushSync(() => unmount(instance));
       target.remove();

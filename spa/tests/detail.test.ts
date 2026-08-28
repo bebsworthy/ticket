@@ -579,6 +579,8 @@ describe("fresh-ticket empty states (TCK-0052)", () => {
       "2 open questions",
     );
     expect(target.querySelector('[data-testid="tab-questions"]')?.textContent?.trim()).toBe("Questions (2)");
+    // TCK-0061: the pane's thread chip rides the same non-zero rule.
+    expect(target.querySelector('[data-testid="threads-count"]')?.textContent?.trim()).toBe("1 thread");
   });
 
   it("whitespace-only content counts as empty (the invitation stays)", async () => {
@@ -588,5 +590,64 @@ describe("fresh-ticket empty states (TCK-0052)", () => {
     const target = await readView();
     expect(target.querySelector('[data-testid="editor-empty"]')).toBeTruthy();
     expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();
+  });
+});
+
+describe("the read view's per-pane threads chip (TCK-0061)", () => {
+  // The chip counts the ACTIVE pane's open threads (drifted open rows
+  // count, removed excluded) and jumps to the first in document order.
+  const descComment = (overrides: Partial<CommentView> = {}): CommentView => ({
+    id: "c-000001",
+    date: "2026-08-24T19:00:00Z",
+    target: "desc",
+    target_revision: "77bd0231e0f5aa42",
+    from: "L1-C1",
+    to: "L1-C10",
+    src_text: "# Original",
+    text: "words about the original",
+    status: "open",
+    drifted: false,
+    ...overrides,
+  });
+
+  async function readView(): Promise<HTMLElement> {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-read"]')) throw new Error("read view not loaded");
+    });
+    return target;
+  }
+
+  it("is hidden at zero comments (TCK-0052: not rendered, never display:none)", async () => {
+    const target = await readView();
+    expect(target.querySelector('[data-testid="threads-count"]')).toBeNull();
+  });
+
+  it("counts the pane's open threads and jumps to the first on click", async () => {
+    comments = [
+      descComment(), // c-000001 · open · L1 — first in document order
+      descComment({ id: "c-000002", from: "L3-C1", to: "L3-C5", src_text: "body" }),
+      descComment({ id: "c-000003", from: "L3-C6", to: "L3-C9", src_text: "od", status: "closed" }),
+      descComment({ id: "c-000004", target: "spec", from: "L1-C1", to: "L1-C10", src_text: "# Spec" }),
+    ];
+    const target = await readView();
+    const chip = target.querySelector('[data-testid="threads-count"]');
+    // 2 open desc threads — the closed desc row and the spec row don't
+    // count — pluralized like the header fact.
+    expect(chip?.textContent?.trim()).toBe("2 threads");
+    // Click → the first thread in document order (L1 before L3) opens.
+    (chip as HTMLButtonElement).click();
+    await waitFor(() => {
+      const thread = target.querySelector('[data-testid="comment-thread"]');
+      if (!thread) throw new Error("thread popover did not open");
+      expect(thread.getAttribute("data-comment-id")).toBe("c-000001");
+    });
+  });
+
+  it("singular label for one thread; a drifted open row still counts", async () => {
+    comments = [descComment({ id: "c-000005", drifted: true })];
+    const target = await readView();
+    expect(target.querySelector('[data-testid="threads-count"]')?.textContent?.trim()).toBe("1 thread");
   });
 });

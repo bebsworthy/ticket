@@ -35,6 +35,11 @@
   --tk-status-done: #1a7f37; /* green */
   --tk-status-canceled: #cf222e; /* red */
 
+  /* TCK-0061: comment presence (marks, bands, the threads chip) — an
+     ALIAS of the doing amber so a future retheme is a one-line change;
+     components never hardcode the pairing. */
+  --tk-comment: var(--tk-status-doing);
+
   /* priority tokens (fixed semantic four, TCK-0041) */
   --tk-priority-urgent: #cf222e; /* red — drop everything */
   --tk-priority-high: #bc4c00; /* orange — soon */
@@ -162,6 +167,9 @@ body {
   --tk-status-doing: #d4a72c;
   --tk-status-done: #57ab5a;
   --tk-status-canceled: #f47067;
+
+  /* TCK-0061: comment presence — same alias as the light theme. */
+  --tk-comment: var(--tk-status-doing);
 
   --tk-priority-urgent: #f85149;
   --tk-priority-high: #f0883e;
