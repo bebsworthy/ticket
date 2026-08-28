@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0046 — toolchain floor is current stable.** The 1.85 MSRV floor
+  is retired: `rust-version` now tracks the dev toolchain (1.95) — no
+  back-compat promise below it, and dependency pins no longer respect
+  1.85. The CI "MSRV 1.85" job and the embeddings msrv-check leg are
+  gone; cargo-dist's `rust-toolchain-version` follows the floor.
+  fastembed stays `=5.7.0` as the re-probed known-good — the ort 1.88
+  blocker is gone, so the bump is unblocked (ADR-0002 amended; still
+  gated on re-running the determinism probes).
 - **TCK-0043 — dark-mode control readability.** Form controls don't
   inherit the page `color` (UA default is a fixed black), so every
   component rule that set a background without a `color:` read as

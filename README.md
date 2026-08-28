@@ -15,7 +15,7 @@ questions, full-text search, the web UI served from the single binary, and the
 optional local-embedding `similar` search behind `--features embeddings`).
 Build notes (SPA ↔ binary choreography): [docs/build.md](docs/build.md).
 
-## Build / install (from source, MSRV Rust 1.85)
+## Build / install (from source, Rust 1.95+)
 
 ```sh
 cargo build --release        # binary: target/release/ticket

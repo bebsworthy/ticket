@@ -8,7 +8,10 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+# TCK-0046: the floor IS the dev toolchain — no back-compat promise below
+# current stable (rust-version stays so cargo's resolver picks dep versions
+# the floor can actually build).
+rust-version = "1.95"
 
 # cargo-dist packaging config (TCK-0031, Q-031: distribution POSTPONED —
 # this config is committed so it rots visibly in CI instead of in
@@ -18,7 +21,7 @@ rust-version = "1.85"
 # distribution is un-postponed, review this table and the workflow then.
 [workspace.metadata.dist]
 cargo-dist-version = "0.32.0"
-rust-toolchain-version = "1.85"
+rust-toolchain-version = "1.95"
 ci = ["github"]
 installers = []
 targets = [

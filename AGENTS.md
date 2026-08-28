@@ -43,7 +43,8 @@ module map, key flows, frozen contracts, test layout. Behavioral spec:
   with `just spa`, never hand-edit. Release embeds it, debug reads disk;
   initial-JS budget ≤ 300 KB gzip.
 - No `unwrap`/`expect` on CLI paths; errors flow through `TicketError`.
-  MSRV is Rust 1.85 — dependency pins must respect it.
+  Toolchain floor is current stable (`rust-version` in Cargo.toml, TCK-0046);
+  dependency pins must respect it — no back-compat promise below it.
 - Keep disk lean: no `cargo clean` once `target/` is ~10 GB.
 
 ## Build & verify
@@ -54,7 +55,6 @@ source ~/.nvm/nvm.sh && nvm use default --silent   # node via nvm (SPA work only
 cargo test                          # full default suite (hermetic)
 just check                          # test + clippy + fmt + goldens + SPA gates
 cargo test --features embeddings    # feature-on leg
-cargo +1.85 check --all-targets     # MSRV leg
 cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is load-bearing
 cd spa && npx playwright test       # browser e2e (build the SPA first)
 ```
@@ -72,7 +72,6 @@ cd spa && npx playwright test       # browser e2e (build the SPA first)
 ## Definition of done
 
 `just check` green (incl. SPA gates); `cargo test --features embeddings` green;
-`cargo +1.85 check --all-targets` green; perf leg green when touching hot
-paths; Playwright green when touching the SPA; `scripts/e2e-loop.sh` green
+perf leg green when touching hot paths; Playwright green when touching the SPA; `scripts/e2e-loop.sh` green
 when touching sync/mirror behavior. SPEC.md changes ride in the same commit
 with a CHANGELOG line. Commit per ticket: `feat(TCK-NNNN): <title>`.

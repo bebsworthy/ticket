@@ -1,6 +1,8 @@
 # ADR 0002: Embedding model
 
-- **Status:** accepted (TCK-0029; TCK-0030 `ticket similar` builds on it)
+- **Status:** accepted (TCK-0029; TCK-0030 `ticket similar` builds on it);
+  the 1.85-MSRV half of the fastembed pin rationale was retired by TCK-0046
+  (2026-08-27) — see the amendment in §2
 - **Date:** 2026-08-26
 - **Ticket:** TCK-0029 — embedding runner (optional feature). Research:
   journal Run 1 (probe-verified evidence); corrections in Run 2.
@@ -49,6 +51,12 @@ unchanged (`index` is hidden without the feature).
   (probe-verified). 5.7.0 pins ort rc.10 (rust-version 1.81) — clean
   under 1.85. This freezes us behind upstream (6.0.1 as of 2026-08);
   lift when MSRV ≥ 1.88 and re-run the determinism probes.
+- **Amendment (TCK-0046, 2026-08-27):** the 1.85 MSRV floor is retired —
+  the workspace floor is now the dev stable (≥ 1.95), so the ort
+  rust-version 1.88 blocker no longer applies and a fastembed bump is
+  UNBLOCKED. The `=5.7.0` pin stays for now as the re-probed known-good;
+  lifting it still requires re-running the Run-1 determinism probes
+  (batch-1 padding behavior must be re-measured on the new version).
 - `UserDefinedEmbeddingModel` + `Pooling::Mean` +
   `QuantizationMode::None` (the file is pre-quantized; fastembed's
   Dynamic mode is batch-dependent — wrong), `max_length = 256`.

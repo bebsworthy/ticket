@@ -68,8 +68,10 @@ Invariants that constrain every change:
    (`HOME`, `TICKET_REGISTRY`, `TICKET_EMBED_MODELS_DIR`) before the first
    binary invocation. The repo root itself is the live dogfood project —
    read-only for tests and probes.
-8. **MSRV 1.85** (workspace `rust-version`). Dependency pins respect it —
-   notably `fastembed =5.7.0` stays until MSRV ≥ 1.88 (ADR-0002).
+8. **Toolchain floor = dev stable** (workspace `rust-version`, TCK-0046;
+   currently 1.95). No back-compat promise below it; dependency pins respect
+   it. `fastembed` stays `=5.7.0` as the re-probed known-good (ADR-0002's
+   MSRV blocker is gone; bumping is now unblocked, not yet done).
 9. **No `unwrap`/`expect`/panics on CLI paths**; errors flow through
    `TicketError` (`error.rs`: NotFound | Conflict | Invalid | Storage |
    Io | NotImplemented).
@@ -237,7 +239,6 @@ All hermetic; the full battery is what CI runs (`.github/workflows/ci.yml`).
 |---|---|---|
 | Rust tests (~690 at v1) | everything: CRUD, mirror, sync, kill-points, e2e loop, deterministic 10⁶-iteration parser fuzz | `cargo test` |
 | Feature-on leg (~720) | the embeddings surface | `cargo test --features embeddings` |
-| MSRV leg | the 1.85 floor | `cargo +1.85 check --all-targets` |
 | Lint / format | zero warnings | `cargo clippy --all-targets -- -D warnings` · `cargo fmt --check` |
 | Golden governance | markdown contract co-change | `scripts/check-goldens.sh` |
 | SPA gates | types, ~203 vitest units, real build, ≤300 KB gz | `just check-spa` |

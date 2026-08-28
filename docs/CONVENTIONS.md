@@ -32,9 +32,8 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - JSON envelope: `{"ok":true,"data":…}` / `{"ok":false,"error":{code,message,details}}`.
 - No `unwrap`/`expect`/panics on CLI paths (tests may). Indexing audited at review.
 - Gates: `cargo test` · `cargo clippy --all-targets -- -D warnings` ·
-  `cargo fmt --check` (plus `cargo +1.85 check` for MSRV, and
-  `just check` = all three + `just check-goldens`) before every report;
-  verifiers re-run all of them.
+  `cargo fmt --check` (`just check` = all three + `just check-goldens`)
+  before every report; verifiers re-run all of them.
 - Timestamps: one helper `now_utc()` → `"%Y-%m-%dT%H:%M:%SZ"`; never ad-hoc.
 - SQLite: all SQL lives in `src/store/`; migrations append-only; destructive
   DDL forbidden (SPEC §5.1).
@@ -71,9 +70,9 @@ here (through the journal + reviewer curation), never in someone's memory.**
   `edition = "2021"` explicitly.
 - **Commit `Cargo.lock`** (single-binary workspace): pinning clap exactly is
   what actually freezes `--help` output.
-- Toolchain: rustup stable = 1.95.0 (clippy + rustfmt installed); MSRV policy
-  = 1.85 (`rust-version` in Cargo.toml), raised only when a dependency bump
-  requires it, recorded as a deviation.
+- Toolchain: rustup stable = 1.95.0 (clippy + rustfmt installed); the floor
+  IS the dev stable (`rust-version` in Cargo.toml, TCK-0046) — no back-compat
+  promise below it; move it up with the toolchain when convenient.
 - clap 4: global flags need `global = true` on the root; `task <ID> …` needs
   `external_subcommand` capture + two-stage re-parse (post-ID flags are
   swallowed otherwise); do NOT set `args_conflicts_with_subcommands`; keep

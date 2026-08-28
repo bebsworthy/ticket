@@ -11,8 +11,9 @@ default = []
 # behind `ticket similar` (M4). Default builds gain ZERO dependencies —
 # every crate below is optional and only this feature pulls them in. The
 # exact versions are research-pinned (journal Run 1): fastembed =5.7.0
-# because 5.8+ pins ort rc.11+ which declares rust-version 1.88 and
-# hard-fails the `cargo +1.85` MSRV gate (probe-verified); user-defined-
+# as the re-probed known-good (5.8+ was blocked only by the retired 1.85
+# MSRV floor — TCK-0046 unblocked the bump; re-run the determinism
+# probes of ADR-0002 before lifting it); user-defined-
 # model API only (no hf-hub — fastembed then contains no download code at
 # all; the model fetch is our own ureq stream). Rationale + fallbacks:
 # docs/adr/0002-embedding-model.md.
@@ -27,10 +28,10 @@ clap = { version = "4.6", features = ["derive", "env"] }
 # TTY conflict picker (TCK-0018, SPEC §5.2.1): the `keep [f]ile · keep [d]b ·
 # [s]kip` prompt. Default features off — the editor/password extras pull
 # tempfile/zeroize we never use. Crate-declared MSRV 1.66 (its console 0.16:
-# 1.66) — below the workspace's 1.85.
+# 1.66) — below the workspace floor.
 dialoguer = { version = "0.12", default-features = false }
 # Registry writer serialization (TCK-0003): advisory flock-style exclusive
-# lock beside `projects.toml` — safe on MSRV 1.85, no raw FFI in our code.
+# lock beside `projects.toml` — safe on the workspace floor, no raw FFI in our code.
 fs2 = "0.4"
 # Atomic mirror writes (TCK-0010, SPEC §5.2): NamedTempFile created in the
 # target directory + persist() — same-filesystem rename, never a partial file.
@@ -45,17 +46,17 @@ serde_json = "1.0"
 # auto-import (`mirror::import`) — the same YAML family the renderer's
 # quoting was round-trip-pinned against in TCK-0010, so writer and reader
 # stay one dialect (promotion logged in the TCK-0017 journal). Crate-declared
-# MSRV is below the workspace's 1.85.
+# MSRV is below the workspace floor.
 serde_yaml = "0.9"
 # The picker's file-vs-database diff (TCK-0018, SPEC §5.2.1): unified diff
 # over the hand-edited bytes vs the canonical regenerate side. Crate-declared
-# MSRV 1.60 (2.x line) — below the workspace's 1.85.
+# MSRV 1.60 (2.x line) — below the workspace floor.
 similar = "2"
 # Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
-# count windows. Crate-declared MSRV 1.56 — below the workspace's 1.85.
+# count windows. Crate-declared MSRV 1.56 — below the workspace floor.
 strsim = "0.11"
-# `serve` HTTP stack (TCK-0019; exact lines probe-verified on `cargo +1.85`
-# by journal Run 1: axum 0.8.9 · tokio 1.53.1 · rust-embed 8.12.0 ·
+# `serve` HTTP stack (TCK-0019; exact lines probe-verified on the then-floor
+# toolchain by journal Run 1: axum 0.8.9 · tokio 1.53.1 · rust-embed 8.12.0 ·
 # mime_guess 2.0.5). Default features off: `http1`+`tokio` are the minimum
 # for `axum::serve`, `json` for the /api envelope — SPEC §2.1 also names
 # tower-http, but the hand-rolled static handler does mime+cache with zero
