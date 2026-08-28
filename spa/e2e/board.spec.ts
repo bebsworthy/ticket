@@ -16,8 +16,9 @@
 // in both within the ~1s SSE budget), the new-ticket composer's
 // keyboard contract (Enter creates, Escape cancels — TCK-0049), the
 // filters' URL contract (reload persistence, deep links, sort in the
-// URL — TCK-0051), and the grouping lens (headers/counts, URL, drag
-// under groups — TCK-0059).
+// URL — TCK-0051), the grouping lens (headers/counts, URL, drag
+// under groups — TCK-0059), and multi-select + bulk status (x sweep,
+// bulk bar, Esc — TCK-0058).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -638,5 +639,72 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
     await page.getByTestId("group-select").selectOption("none");
     await expect(page).toHaveURL(/\/BRD$/);
+  });
+
+  // TCK-0058: multi-select + bulk actions. Runs LAST in the serial flow
+  // (after the group-lens test): seeds BRD-0007..0009 into todo, x-sweeps
+  // the first three cards, bulk-moves them to doing, then checks the
+  // Escape contract and the help sheet. Ends state-shifted (three extra
+  // doing cards) — nothing follows it.
+  test("multi-select: x sweeps, bulk status moves all selected, Esc clears (TCK-0058)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    cli(["task", "new", "Bulk one", "--status", "todo"]); // BRD-0007
+    cli(["task", "new", "Bulk two", "--status", "todo"]); // BRD-0008
+    cli(["task", "new", "Bulk three", "--status", "todo"]); // BRD-0009
+    // SSE settle: the freshly seeded cards ride the tasks refetch.
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toBeVisible({
+      timeout: 4000,
+    });
+
+    // Todo at this point (priority sort): BRD-0002 (urgent) first, then
+    // the none-priority cards by num (BRD-0006, 0007, 0008, 0009). j
+    // rests on the first card; each x adds it to the bulk set and
+    // advances the cursor.
+    await page.keyboard.press("j");
+    await expect(page.locator('[data-id="BRD-0002"].selected')).toBeVisible();
+    await page.keyboard.press("x");
+    await page.keyboard.press("x");
+    await page.keyboard.press("x");
+    const bar = page.getByTestId("bulk-bar");
+    await expect(bar).toBeVisible(); // above one pick
+    await expect(page.getByTestId("bulk-count")).toHaveText("3 selected");
+    await expect(page.locator('[data-id="BRD-0002"].picked')).toBeVisible();
+    await expect(page.locator('[data-id="BRD-0006"].picked')).toBeVisible();
+    await expect(page.locator('[data-id="BRD-0007"].picked')).toBeVisible();
+
+    // Bulk move: key 4 = doing — one PATCH per selected card; the poll
+    // rides the same SSE settle idiom as the two-tab test above.
+    await page.keyboard.press("4");
+    await expect(async () => {
+      for (const id of ["BRD-0002", "BRD-0006", "BRD-0007"]) {
+        if ((await page.locator(`[data-status="doing"] [data-id="${id}"]`).count()) === 0) {
+          throw new Error(`${id} not in doing yet`);
+        }
+      }
+    }).toPass({ timeout: 4000 });
+    // Success clears the selection (and the bar with it); the doing
+    // column's count chip reflects the three arrivals.
+    await expect(bar).toHaveCount(0);
+    await expect(page.locator('[data-status="doing"] h2 .count')).toHaveText("5");
+
+    // Escape hides a live bar: re-select two cards first. The cursor
+    // rested on BRD-0008 after the sweep; x adds it, x adds BRD-0009
+    // (the bar appears only above one pick, so it takes both).
+    await page.keyboard.press("x");
+    await page.keyboard.press("x");
+    await expect(page.getByTestId("bulk-bar")).toBeVisible();
+    await expect(page.getByTestId("bulk-count")).toHaveText("2 selected");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
+    await expect(page.locator(".card.picked")).toHaveCount(0);
+
+    // The help sheet documents the new keys.
+    await page.keyboard.press("?");
+    const sheet = page.getByTestId("shortcut-help");
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toContainText("bulk selection");
+    await expect(sheet).toContainText("shift j / k");
   });
 });

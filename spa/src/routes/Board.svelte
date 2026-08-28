@@ -44,8 +44,11 @@
   import { consumeNewTicketRequest } from "../lib/newTicket.svelte.ts";
   // TCK-0055: the palette's board-scope commands arrive over this channel.
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
+  // TCK-0058: the multi-selection state machine (pure lib, see there).
+  import { prune, rangeTo, toggle } from "../lib/boardSelection.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
+  import { PRIORITY_ORDER } from "../lib/priority.ts";
   import { formatRelease } from "../lib/release.ts";
 
   let { code }: { code: string } = $props();
@@ -254,27 +257,36 @@
     overrides = applied.overrides; // releases this move's override
   }
 
-  async function moveTicket(id: string, to: string): Promise<void> {
-    const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
-    if (!row || effectiveStatus(row, overrides) === to) return;
-    const from = effectiveStatus(row, overrides); // the Undo target (G4)
+  /**
+   * The silent PATCH core (TCK-0058) every board mutation shares — claim a
+   * move seq, apply the optimistic status override, send the merge-patch,
+   * merge the authoritative response (or roll back), and route a 409 to
+   * the conflict panel with a refetch. Callers add their own surface:
+   * moveTicket wraps it with the per-move toast + Undo, the bulk loop runs
+   * it silent. `patch` is the raw merge-patch body (the CLI's stdin shape;
+   * null clears optionals — Detail's patchMeta precedent).
+   */
+  type PatchResult =
+    | { kind: "applied"; ticket: Ticket; seq: number }
+    | { kind: "stale" } // superseded: a newer move owns the card
+    | { kind: "conflict" } // 409 ok:true — committed, panel surfaced
+    | { kind: "failed"; error: unknown };
+
+  async function patchTicket(id: string, patch: Record<string, unknown>): Promise<PatchResult> {
     const seq = claimMove(moveSeqs, id); // this move's guard token
-    overrides[id] = to; // optimistic: the card jumps columns immediately
-    conflict = null;
+    // Only status is a board-visual field (the card jumps columns); the
+    // other merge fields ride the authoritative response instead.
+    const to = typeof patch.status === "string" ? patch.status : null;
+    if (to !== null) overrides[id] = to; // optimistic
     try {
       // The raw merge-patch body IS the CLI patch; the server owns
-      // closed_at (SPEC §4.1) — the client sends status only.
-      const result = await taskUpdate(id, JSON.stringify({ status: to }));
+      // closed_at (SPEC §4.1).
+      const result = await taskUpdate(id, JSON.stringify(patch));
       mergeIntoQueries(result.ticket, seq);
-      // G4 (TCK-0034): every successful move is undoable for its toast
-      // lifetime — the counter-move rides the same guarded path.
-      if (isCurrentMove(moveSeqs, id, seq)) {
-        const label = `${result.ticket.id} → ${to}`;
-        toast(label, { label: "Undo", run: () => void moveTicket(id, from) });
-      }
+      return { kind: "applied", ticket: result.ticket, seq };
     } catch (error) {
-      if (!isCurrentMove(moveSeqs, id, seq)) return; // superseded: the newer move owns the rollback
-      delete overrides[id]; // revert: the card snaps back
+      if (!isCurrentMove(moveSeqs, id, seq)) return { kind: "stale" }; // superseded: the newer move owns the rollback
+      if (to !== null) delete overrides[id]; // revert: the card snaps back
       if (error instanceof ConflictError) {
         // 409 ok:true — the move COMMITTED with drift remaining: keep the
         // server's truth (refetch) and surface the byte-pinned commands.
@@ -286,10 +298,125 @@
             : (error.data.warnings ?? []).join("; "),
         };
         invalidate("/api/tasks");
-      } else {
-        toast((error as Error).message);
+        return { kind: "conflict" };
       }
+      return { kind: "failed", error };
     }
+  }
+
+  async function moveTicket(id: string, to: string): Promise<void> {
+    const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
+    if (!row || effectiveStatus(row, overrides) === to) return;
+    const from = effectiveStatus(row, overrides); // the Undo target (G4)
+    conflict = null;
+    const result = await patchTicket(id, { status: to });
+    if (result.kind === "applied") {
+      // G4 (TCK-0034): every successful move is undoable for its toast
+      // lifetime — the counter-move rides the same guarded path.
+      if (isCurrentMove(moveSeqs, id, result.seq)) {
+        const label = `${result.ticket.id} → ${to}`;
+        toast(label, { label: "Undo", run: () => void moveTicket(id, from) });
+      }
+    } else if (result.kind === "failed") {
+      toast((result.error as Error).message);
+    }
+  }
+
+  // --- bulk actions (TCK-0058) ----------------------------------------------------------
+  // The bar's four selects reduce to one loop: walk the selection in
+  // RENDER order (orderedIds — the order the cards sit in, groups
+  // included), patch each card silently through patchTicket, stop at the
+  // first rejection. Every applied card's from-value is captured so one
+  // batched Undo can replay the counter-patches in order.
+
+  interface UndoStep {
+    id: string;
+    field: "status" | "priority" | "theme" | "release";
+    from: unknown;
+  }
+
+  let bulkRunning = $state(false);
+  let bulkDone = $state(0);
+  let bulkTotal = $state(0);
+
+  async function runBulk(
+    field: UndoStep["field"],
+    value: unknown,
+    summary: (n: number) => string,
+  ): Promise<void> {
+    if (bulkRunning) return;
+    const ids = orderedIds.filter((id) => selectedIds.has(id));
+    if (ids.length === 0) return;
+    bulkRunning = true;
+    bulkDone = 0;
+    bulkTotal = ids.length;
+    conflict = null;
+    const undo: UndoStep[] = [];
+    let failure: string | null = null;
+    for (const id of ids) {
+      const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
+      const from = row
+        ? field === "status"
+          ? effectiveStatus(row, overrides)
+          : row[field]
+        : undefined;
+      if (!row || from === value) {
+        bulkDone += 1; // nothing to send: still counts against the progress line
+        continue;
+      }
+      const result = await patchTicket(id, { [field]: value });
+      if (result.kind === "applied" || result.kind === "conflict") {
+        // A 409 counts as updated: the PATCH committed; the panel rides above.
+        undo.push({ id, field, from });
+      } else if (result.kind === "failed") {
+        failure = (result.error as Error).message;
+        break; // stop on first rejection — the rest stay selected for a retry
+      }
+      bulkDone += 1;
+    }
+    bulkRunning = false;
+    if (failure !== null) {
+      // Keep the UNPROCESSED cards selected (the updated ones drop out) so
+      // the user can retry the tail without re-picking the head.
+      const patched = new Set(undo.map((step) => step.id));
+      selectedIds = prune(selectedIds, orderedIds.filter((id) => !patched.has(id)));
+      toast(`${summary(undo.length)} — stopped: ${failure}`);
+      return;
+    }
+    clearSelection();
+    toast(
+      summary(undo.length),
+      undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
+    );
+  }
+
+  /** The batched Undo: replay every captured from-value, in capture order,
+   * silently — one summary toast, no per-card noise, no nested undo. */
+  async function replayBulkUndo(steps: UndoStep[]): Promise<void> {
+    let n = 0;
+    for (const step of steps) {
+      const result = await patchTicket(step.id, { [step.field]: step.from });
+      if (result.kind === "applied" || result.kind === "conflict") n += 1;
+    }
+    toast(`reverted ${n} ticket${n === 1 ? "" : "s"}`);
+  }
+
+  function bulkStatus(to: string): void {
+    void runBulk("status", to, (n) => `moved ${n} → ${to}`);
+  }
+
+  function bulkPriority(to: string): void {
+    void runBulk("priority", to, (n) => `set priority ${to} on ${n}`);
+  }
+
+  function bulkTheme(to: string | null): void {
+    void runBulk("theme", to, (n) =>
+      to === null ? `cleared theme on ${n}` : `set theme ${to} on ${n}`);
+  }
+
+  function bulkRelease(to: number | null): void {
+    void runBulk("release", to, (n) =>
+      to === null ? `cleared release on ${n}` : `set release R${to} on ${n}`);
   }
 
   async function copyId(ticket: Ticket): Promise<void> {
@@ -448,14 +575,47 @@
   }
 
   // --- keyboard triage layer (G2, TCK-0034) --------------------------------------------
-  // One selection cursor over the visible cards: j/k walk it, 1..6 move
-  // the selected ticket through the canonical six (same guarded PATCH
-  // path as the menu/drag), Enter opens detail, Escape clears. `/` is
-  // the find shortcut even when the selection is empty. Typing targets
-  // always win — the board never steals keystrokes from the composer,
-  // menus, or filters.
+  // One selection cursor over the visible cards: j/k walk it (shift held:
+  // TCK-0058 extends the bulk set along the walk), 1..6 move the selected
+  // ticket — or the WHOLE bulk set — through the canonical six (same
+  // guarded PATCH path as the menu/drag), x toggles the cursor card in
+  // the bulk set, Enter opens detail, Escape clears the set then the
+  // cursor. `/` is the find shortcut even when the selection is empty.
+  // Typing targets always win — the board never steals keystrokes from
+  // the composer, menus, or filters.
 
   let selectedId = $state<string | null>(null);
+
+  // TCK-0058: the multi-selection SET — independent of the j/k cursor
+  // (`selectedId` above stays the single cursor and its behavior). x
+  // toggles the cursor card, shift-j/k union the walked range, modifier
+  // clicks toggle or slice, and the digits act on the whole set.
+  // `anchorId` is the fixed end of the current shift-run (keyboard or
+  // pointer): a range select = everything from the anchor to the moving
+  // end, in render order. A plain j/k ends the run (anchor re-seats on
+  // the new cursor); Escape clears the set and the anchor together.
+  let selectedIds = $state<Set<string>>(new Set());
+  let anchorId = $state<string | null>(null);
+
+  function clearSelection(): void {
+    selectedIds = new Set();
+    anchorId = null;
+  }
+
+  /** TCK-0058: modifier-click selection handed up by TicketCard — shift =
+   * range from the anchor (the shift-run semantics, pointer flavor),
+   * ctrl/⌘ = toggle. Plain clicks never land here: the card opens. */
+  function onCardSelect(ticket: Ticket, event: MouseEvent): void {
+    if (event.shiftKey) {
+      const range = rangeTo(orderedIds, anchorId ?? selectedId, ticket.id);
+      const merged = new Set(selectedIds);
+      for (const id of range) merged.add(id);
+      selectedIds = merged;
+      if (anchorId === null || !orderedIds.includes(anchorId)) anchorId = ticket.id;
+    } else {
+      selectedIds = toggle(selectedIds, ticket.id);
+    }
+  }
 
   let orderedIds = $derived.by(() => {
     // The cursor universe is what the column BODIES render: grouped
@@ -479,12 +639,20 @@
   });
 
   // A selection that filters/columns no longer render goes quiet instead
-  // of pointing at a stale card. The value also MIRRORS to the board
-  // command channel (TCK-0055) — the palette will label its
+  // of pointing at a stale card. TCK-0058: the bulk set prunes on the
+  // SAME events (filter changes AND group collapses — both re-walk
+  // orderedIds), and the shift-anchor with it, so a buried card can never
+  // resurrect into the next range. The cursor value also MIRRORS to the
+  // board command channel (TCK-0055) — the palette will label its
   // selection-targeted commands (v1.5) from there — and the mirror
   // clears on unmount so a dead board can never leave an id behind.
   $effect(() => {
     if (selectedId !== null && !orderedIds.includes(selectedId)) selectedId = null;
+    if (selectedIds.size > 0) {
+      const kept = prune(selectedIds, orderedIds);
+      if (kept.size !== selectedIds.size) selectedIds = kept;
+    }
+    if (anchorId !== null && !orderedIds.includes(anchorId)) anchorId = null;
     boardCommands.selectedId = selectedId;
     return () => {
       boardCommands.selectedId = null;
@@ -503,20 +671,35 @@
     return !!el?.closest("input, textarea, select, [contenteditable]");
   }
 
-  function moveSelection(delta: 1 | -1): void {
+  /** Move the cursor one card down/up. `extend` (TCK-0058, shift-j/k)
+   * unions everything crossed into the bulk set: the anchor pins the
+   * run's start (the cursor where shift was first held), a plain move
+   * ends any run by re-seating the anchor on the new cursor. */
+  function moveSelection(delta: 1 | -1, extend = false): void {
     if (orderedIds.length === 0) return;
     const index = selectedId === null ? -1 : orderedIds.indexOf(selectedId);
+    let next: string;
     if (index === -1) {
-      selectedId = delta === 1 ? orderedIds[0] : orderedIds[orderedIds.length - 1];
-      return;
+      next = delta === 1 ? orderedIds[0] : orderedIds[orderedIds.length - 1];
+    } else {
+      const target = index + delta;
+      next =
+        target < 0
+          ? orderedIds[0]
+          : target >= orderedIds.length
+            ? orderedIds[orderedIds.length - 1]
+            : orderedIds[target];
     }
-    const next = index + delta;
-    selectedId =
-      next < 0
-        ? orderedIds[0]
-        : next >= orderedIds.length
-          ? orderedIds[orderedIds.length - 1]
-          : orderedIds[next];
+    selectedId = next;
+    if (extend) {
+      if (anchorId === null) anchorId = index === -1 ? next : orderedIds[index];
+      const range = rangeTo(orderedIds, anchorId, next);
+      const merged = new Set(selectedIds);
+      for (const id of range) merged.add(id);
+      selectedIds = merged;
+    } else {
+      anchorId = next;
+    }
   }
 
   function onBoardKeydown(event: KeyboardEvent): void {
@@ -529,21 +712,41 @@
       find.focus();
       return;
     }
-    if (event.key === "j") {
+    if (event.key === "j" || event.key === "J") {
       event.preventDefault();
-      moveSelection(1);
-    } else if (event.key === "k") {
+      moveSelection(1, event.shiftKey);
+    } else if (event.key === "k" || event.key === "K") {
       event.preventDefault();
-      moveSelection(-1);
+      moveSelection(-1, event.shiftKey);
+    } else if (event.key === "x") {
+      // TCK-0058: toggle the cursor card in the bulk set. Adding advances
+      // the cursor (the triage muscle — x x x sweeps down the column);
+      // removing keeps it put.
+      if (selectedId === null || drag) return;
+      event.preventDefault();
+      const next = toggle(selectedIds, selectedId);
+      const added = next.size > selectedIds.size;
+      selectedIds = next;
+      if (added) moveSelection(1);
     } else if (event.key === "Enter" && selectedId !== null && !drag) {
       event.preventDefault();
       router.go(`/${projectCode}/t/${encodeURIComponent(selectedId)}`);
     } else if (/^[1-6]$/.test(event.key)) {
-      if (selectedId === null || drag) return;
-      event.preventDefault();
-      void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]);
+      if (drag) return;
+      // TCK-0058: with a bulk set active the digit moves EVERY selected
+      // card; without one it stays the single-ticket move.
+      if (selectedIds.size > 0) {
+        event.preventDefault();
+        const to = STATUS_ORDER[Number(event.key) - 1];
+        bulkStatus(to);
+      } else if (selectedId !== null) {
+        event.preventDefault();
+        void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]);
+      }
     } else if (event.key === "Escape") {
-      if (selectedId !== null) selectedId = null;
+      // TCK-0058: two-stage clear — the bulk set first, then the cursor.
+      if (selectedIds.size > 0) clearSelection();
+      else if (selectedId !== null) selectedId = null;
     }
   }
 </script>
@@ -578,11 +781,13 @@
               themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
               themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
               selected={selectedId === ticket.id}
+              picked={selectedIds.has(ticket.id)}
               onDragStart={onDragStart}
               onDragMove={onDragMove}
               onDragEnd={onDragEnd}
               onMove={(status) => void moveTicket(ticket.id, status)}
               onCopyId={(ticket) => void copyId(ticket)}
+              onCardSelect={onCardSelect}
             />
           {/snippet}
           {#if col.groups}
@@ -818,6 +1023,101 @@
       <div class="conflict" data-testid="board-conflict">
         <p class="note">move committed — sync conflicts remain:</p>
         <ConflictCommands commands={conflict.commands} reason={conflict.reason} />
+      </div>
+    {/if}
+
+    {#if selectedIds.size > 1}
+      <!-- TCK-0058: the bulk action bar — present only ABOVE one selected
+           card, fixed bottom-LEFT so the toasts (bottom-right) keep their
+           lane. Each select is a one-shot action trigger: it fires the
+           bulk runner and re-seats on its placeholder; while the loop
+           runs the controls disable and the N / M… line tracks it. -->
+      <div class="bulkbar" role="toolbar" aria-label="bulk actions" data-testid="bulk-bar">
+        <span class="bulk-count" aria-live="polite" data-testid="bulk-count">{selectedIds.size} selected</span>
+        {#if bulkRunning}
+          <span class="bulk-progress" data-testid="bulk-progress">{bulkDone} / {bulkTotal}…</span>
+        {/if}
+        <label>
+          status
+          <select
+            data-testid="bulk-status"
+            disabled={bulkRunning}
+            value=""
+            onchange={(event) => {
+              const to = event.currentTarget.value;
+              event.currentTarget.value = "";
+              if (to !== "") bulkStatus(to);
+            }}
+          >
+            <option value="" hidden>—</option>
+            {#each STATUS_ORDER as status (status)}
+              <option value={status}>{status}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          priority
+          <select
+            data-testid="bulk-priority"
+            disabled={bulkRunning}
+            value=""
+            onchange={(event) => {
+              const to = event.currentTarget.value;
+              event.currentTarget.value = "";
+              if (to !== "") bulkPriority(to);
+            }}
+          >
+            <option value="" hidden>—</option>
+            {#each PRIORITY_ORDER as level (level)}
+              <option value={level}>{level}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          theme
+          <select
+            data-testid="bulk-theme"
+            disabled={bulkRunning}
+            value=""
+            onchange={(event) => {
+              const picked = event.currentTarget.value;
+              event.currentTarget.value = "";
+              if (picked === "") return;
+              bulkTheme(picked === "__clear__" ? null : picked);
+            }}
+          >
+            <option value="" hidden>—</option>
+            <!-- the "clear" option: null is unwireable in a select, so the
+                 sentinel routes to bulkTheme(null) -->
+            <option value="__clear__">no theme</option>
+            {#each themes.data ?? [] as theme (theme.slug)}
+              <option value={theme.slug}>{theme.slug}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          release
+          <select
+            data-testid="bulk-release"
+            disabled={bulkRunning}
+            value=""
+            onchange={(event) => {
+              const picked = event.currentTarget.value;
+              event.currentTarget.value = "";
+              if (picked === "") return;
+              bulkRelease(picked === "__clear__" ? null : Number(picked));
+            }}
+          >
+            <option value="" hidden>—</option>
+            <option value="__clear__">no release</option>
+            {#each releases as release (release)}
+              <option value={String(release)}>{`R${release}`}</option>
+            {/each}
+          </select>
+        </label>
+        <button type="button" data-testid="bulk-clear" disabled={bulkRunning} onclick={clearSelection}>
+          clear
+        </button>
       </div>
     {/if}
   {/if}
@@ -1081,6 +1381,62 @@
     color: var(--tk-danger);
     font-size: var(--tk-font-size-sm);
     margin: 0 0 var(--tk-space-2);
+  }
+  /* TCK-0058: the bulk action bar — bottom-LEFT (the toasts own the
+     bottom-right), the muted surface vocabulary, under the toasts'
+     z-order so a landing toast is never hidden. */
+  .bulkbar {
+    align-items: center;
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    bottom: var(--tk-space-4);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-3);
+    left: var(--tk-space-4);
+    max-width: min(42rem, calc(100vw - 2 * var(--tk-space-4)));
+    padding: var(--tk-space-2) var(--tk-space-3);
+    position: fixed;
+    z-index: 150;
+  }
+  .bulkbar .bulk-count {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    white-space: nowrap;
+  }
+  .bulkbar .bulk-progress {
+    font-size: var(--tk-font-size-sm);
+  }
+  .bulkbar label {
+    align-items: center;
+    color: var(--tk-text-muted);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+  }
+  .bulkbar select,
+  .bulkbar button {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .bulkbar button {
+    cursor: pointer;
+  }
+  .bulkbar button:hover:not(:disabled) {
+    border-color: var(--tk-accent);
+  }
+  .bulkbar select:disabled,
+  .bulkbar button:disabled {
+    color: var(--tk-text-muted);
+    cursor: default;
+    opacity: 0.6;
   }
   .toasts {
     bottom: var(--tk-space-4);

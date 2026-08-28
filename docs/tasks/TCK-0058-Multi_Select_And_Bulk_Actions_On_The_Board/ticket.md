@@ -1,14 +1,14 @@
 ---
 id: TCK-0058
 title: Multi-select and bulk actions on the board
-status: backlog
+status: done
 theme: web-ui
 release:
 priority: high
 created: 2026-08-28T09:14:37Z
-modified: 2026-08-28T09:14:38Z
-closed:
-revision: 646be023cd288594
+modified: 2026-08-28T16:59:56Z
+closed: 2026-08-28T16:59:56Z
+revision: ab9774de427a803c
 blocks: []
 related: []
 ---

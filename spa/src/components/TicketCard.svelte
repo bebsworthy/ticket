@@ -29,11 +29,13 @@
     themeName = null,
     themeColor = null,
     selected = false,
+    picked = false,
     onDragStart,
     onDragMove,
     onDragEnd,
     onMove,
     onCopyId,
+    onCardSelect,
   }: {
     ticket: Ticket;
     /** The board's project code — the badge query is project-scoped
@@ -46,6 +48,9 @@
     themeColor?: string | null;
     /** The keyboard cursor (j/k) rests here — a pure visual ring. */
     selected?: boolean;
+    /** TCK-0058: membership in the board's bulk-selection set — a tinted
+     * fill distinct from the cursor's ring (both can stack on one card). */
+    picked?: boolean;
     /** Pointer DnD (Board-owned): threshold-crossing start, then moves. */
     onDragStart: (ticket: Ticket, element: HTMLElement, grab: DragGrab) => void;
     onDragMove: (x: number, y: number) => void;
@@ -54,6 +59,10 @@
     onMove: (status: string) => void;
     /** Menu "Copy ID" — Board owns the clipboard + toast. */
     onCopyId: (ticket: Ticket) => void;
+    /** TCK-0058: modifier-click selection — when present, shift/ctrl/⌘
+     * clicks select (Board owns the set semantics) and NEVER open the
+     * card; plain clicks still fall through to open. */
+    onCardSelect?: (ticket: Ticket, event: MouseEvent) => void;
   } = $props();
 
   // The badge key captures the id and project ONCE (cards are keyed by
@@ -150,6 +159,12 @@
       return;
     }
     if ((event.target as Element).closest("[data-menu-root]")) return;
+    // TCK-0058: modifier-clicks select (Board owns the set semantics);
+    // they must never open the card. Plain clicks stay the open path.
+    if (onCardSelect && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+      onCardSelect(ticket, event);
+      return;
+    }
     open();
   }
 
@@ -172,6 +187,7 @@
 <div
   class="card"
   class:selected
+  class:picked
   data-testid="ticket-card"
   data-id={ticket.id}
   use:cardInteractions
@@ -248,6 +264,12 @@
   .card.selected {
     border-color: var(--tk-accent);
     box-shadow: inset 0 0 0 1px var(--tk-accent);
+  }
+  /* TCK-0058: bulk-set membership — a tinted fill, NOT the cursor's ring,
+     so a picked card under the cursor shows both marks at once. */
+  .card.picked {
+    background: color-mix(in srgb, var(--tk-accent) 8%, var(--tk-surface));
+    border-color: color-mix(in srgb, var(--tk-accent) 45%, var(--tk-border));
   }
   .open {
     background: none;

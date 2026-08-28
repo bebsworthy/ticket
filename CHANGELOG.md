@@ -5,6 +5,38 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0058 — the board multi-selects, and bulk actions ride one bar.**
+  The board's only selection was the single j/k cursor (audit F12;
+  SYNTHESIS J7): triage past a screenful meant repeating j + digit per
+  card, and moving a handful of tickets meant walking each one. `x` now
+  toggles the cursor card into a bulk selection set (adding advances the
+  cursor — x x x sweeps a column), shift-j/k extend the set across the
+  walk (an anchor pins the run's start; a plain j/k ends the run),
+  shift-click selects a range and ctrl/⌘-click toggles from the pointer
+  (modifier clicks never open the card; plain clicks still do), and
+  Escape clears the set before the cursor. The set prunes through the
+  cursor-prune effect, so filter changes AND group collapses (TCK-0059)
+  drop buried members and the anchor alike. With members picked, the
+  digits 1..6 apply a status to EVERY selected card, and a fixed
+  bottom-left bulk bar (above one pick only, `role="toolbar"`, count
+  aria-live) exposes one-shot selects for status, priority, theme
+  (clearable), and release (clearable) plus a clear button — all plain
+  per-card merge-patch PATCHes through a new silent `patchTicket` core
+  that `moveTicket` now wraps (same seq guard, optimistic override,
+  authoritative merge, 409 conflict panel). The bulk loop walks the
+  selection in render order (groups included), stops at the first
+  rejection keeping the unprocessed tail selected, counts a 409 as
+  updated, and finishes with one summary toast ("moved 12 → doing")
+  whose single batched Undo replays the captured from-values in order;
+  while running the bar shows "N / M…" with controls disabled. Card
+  members wear a `.picked` tint distinct from the cursor's `.selected`
+  ring; the help sheet documents the new keys. No new endpoint, no
+  delete. vitest: the pure selection state machine (toggle/range/prune),
+  PATCH ordering, stop-on-first-error with the tail kept, batched Undo
+  replay, summary toasts, 409-doesn't-stop, x/shift/Escape/digit
+  interactions, filter and group-collapse pruning, modifier clicks;
+  e2e: x-sweep bulk move to doing with count updates, the Escape
+  contract, and the help-sheet rows.
 - **TCK-0055 — the ⌘K palette acts, not just navigates.** The palette's
   five hardcoded nav rows were the whole story; the SPA never called
   /api/search beyond titles, and every board view change meant walking

@@ -706,3 +706,185 @@ describe("board grouping + card age (TCK-0059)", () => {
     }
   });
 });
+
+// --- board multi-select (TCK-0058) -----------------------------------------------------
+// The bulk layer over the same fixture: x toggles the cursor card (adding
+// advances, removing stays), shift-j/k union the walked range, Escape
+// clears the set before the cursor, the digits act on the whole set, the
+// set prunes when a filter or a group collapse hides a member, and
+// modifier clicks select where plain clicks open. The PATCH-ordering,
+// stop-on-error, Undo-replay, and toast-text pins live in bulk.test.ts.
+
+describe("board multi-select (TCK-0058)", () => {
+  // jsdom has no scrollIntoView; the cursor's scroll effect fires per move.
+  const scrollIntoView = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = () => {};
+  });
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  /** A board keystroke from body (like a real keypress reaching window). */
+  function press(keyName: string, shift = false): void {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: keyName, shiftKey: shift, bubbles: true }),
+    );
+    flushSync();
+  }
+
+  function pickedIds(target: HTMLElement): (string | null)[] {
+    return [...target.querySelectorAll(".card.picked")].map((card) => card.getAttribute("data-id"));
+  }
+
+  it("x toggles the cursor card: picked mark advances down the column; removing keeps the cursor", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    press("j");
+    expect(target.querySelector('[data-id="TCK-0001"]')?.classList.contains("selected")).toBe(true);
+
+    press("x"); // add TCK-0001, cursor advances
+    expect(pickedIds(target)).toEqual(["TCK-0001"]);
+    expect(target.querySelector('[data-id="TCK-0001"]')?.classList.contains("selected")).toBe(false);
+    expect(target.querySelector('[data-id="TCK-0002"]')?.classList.contains("selected")).toBe(true);
+    expect(target.querySelector('[data-testid="bulk-bar"]')).toBeNull(); // one pick: no bar
+
+    press("x"); // add TCK-0002
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002"]);
+    expect(target.querySelector('[data-testid="bulk-count"]')?.textContent).toBe("2 selected");
+
+    press("x"); // add TCK-0003; the cursor clamps at the walk's end
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    expect(target.querySelector('[data-id="TCK-0003"]')?.classList.contains("selected")).toBe(true);
+
+    press("x"); // REMOVE keeps the cursor put
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002"]);
+    expect(target.querySelector('[data-id="TCK-0003"]')?.classList.contains("selected")).toBe(true);
+    // The two marks stay distinguishable on the same card.
+    const both = target.querySelector('[data-id="TCK-0002"]');
+    expect(both?.classList.contains("picked")).toBe(true);
+    expect(both?.classList.contains("selected")).toBe(false);
+  });
+
+  it("shift-j/k union the walked range; a plain j ends the run without clearing", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    press("j");
+    press("J", true); // shift-j: cursor 0001 -> 0002, range joins
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002"]);
+    press("J", true); // -> 0003
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    press("K", true); // back up to 0002: the set only ever grows in the run
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    expect(target.querySelector('[data-id="TCK-0002"]')?.classList.contains("selected")).toBe(true);
+    press("j"); // plain: ends the run (anchor re-seats), clears nothing
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    expect(target.querySelector('[data-id="TCK-0003"]')?.classList.contains("selected")).toBe(true);
+  });
+
+  it("Escape clears the bulk set first, then the cursor", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    press("j");
+    press("x");
+    press("x");
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002"]);
+    press("Escape");
+    expect(pickedIds(target)).toEqual([]); // set first…
+    expect(target.querySelector('[data-testid="bulk-bar"]')).toBeNull();
+    expect(target.querySelector('[data-id="TCK-0003"]')?.classList.contains("selected")).toBe(true); // …cursor stays
+    press("Escape");
+    expect(target.querySelector(".card.selected")).toBeNull();
+  });
+
+  it("digits with a multi-selection fire one PATCH per selected card; with none, the single move", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    press("j"); // cursor TCK-0001
+    press("x");
+    press("x"); // picked {TCK-0001, TCK-0002}, cursor resting on TCK-0003
+    press("4"); // bulk: both cards to doing, in render order
+    await settled(() => (columnOf(target, "TCK-0002") === "doing" ? "moved" : null));
+    await until(() => {
+      expect(patches).toEqual([
+        { id: "TCK-0001", body: JSON.stringify({ status: "doing" }) },
+        { id: "TCK-0002", body: JSON.stringify({ status: "doing" }) },
+      ]);
+    });
+
+    // Success cleared the set (and the bar with it — the loop is done),
+    // so the same key family is the single-ticket move again: the cursor
+    // card (TCK-0003). It already sits in doing, so key 3 (todo) is the
+    // move that proves the single path fired exactly one PATCH.
+    await until(() => {
+      expect(target.querySelector('[data-testid="bulk-bar"]')).toBeNull();
+    });
+    press("3");
+    await settled(() => (columnOf(target, "TCK-0003") === "todo" ? "moved" : null));
+    await until(() => {
+      expect(patches.slice(2)).toEqual([
+        { id: "TCK-0003", body: JSON.stringify({ status: "todo" }) },
+      ]);
+    });
+  });
+
+  it("the set prunes when a filter hides a picked card", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    press("j");
+    press("x");
+    press("x"); // picked {TCK-0001, TCK-0002}
+    const input = target.querySelector('[data-testid="filter-text"]') as HTMLInputElement;
+    input.value = "sm"; // hides Foundation (TCK-0001), keeps Smurf village
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => {
+      expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull();
+      expect(pickedIds(target)).toEqual(["TCK-0002"]); // pruned to the live render
+    });
+    expect(target.querySelector('[data-testid="bulk-bar"]')).toBeNull(); // one pick: no bar
+  });
+
+  it("the set prunes when a picked card's group collapses (TCK-0059 interplay)", async () => {
+    navigate("/TCK?group=theme");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    press("j"); // the grouped walk starts at web-ui's TCK-0002
+    press("x"); // pick 0002, cursor -> 0001
+    press("x"); // pick 0001, cursor wraps -> 0002
+    expect(pickedIds(target)).toEqual(["TCK-0002", "TCK-0001"]);
+
+    (
+      target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="group-head"]') as HTMLElement
+    ).click();
+    await until(() => {
+      expect(target.querySelector('[data-status="todo"] [data-group="web-ui"] [data-testid="ticket-card"]')).toBeNull();
+      expect(pickedIds(target)).toEqual(["TCK-0001"]); // the buried member fell out
+    });
+  });
+
+  it("modifier clicks select (shift range, ctrl toggle) and never open; plain click still opens", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const click = (id: string, init: MouseEventInit): void => {
+      target
+        .querySelector(`[data-id="${id}"]`)
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+      flushSync();
+    };
+
+    click("TCK-0003", { shiftKey: true }); // no anchor yet: the run seeds on this card
+    expect(pickedIds(target)).toEqual(["TCK-0003"]);
+    click("TCK-0001", { shiftKey: true }); // extends back over the walk (DOM order below)
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    click("TCK-0002", { ctrlKey: true }); // toggle OUT
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
+    expect(target.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
+
+    // Plain click: the open path (detail route), the set untouched.
+    click("TCK-0003", {});
+    expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
+    expect(location.pathname).toBe("/TCK/t/TCK-0003");
+  });
+});

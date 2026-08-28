@@ -1,14 +1,14 @@
 ---
 id: TCK-0067
 title: MCP server over the existing cores
-status: backlog
+status: idea
 theme: agent-integration
 release:
 priority: medium
 created: 2026-08-28T09:14:54Z
-modified: 2026-08-28T09:14:55Z
+modified: 2026-08-28T16:59:25Z
 closed:
-revision: 9e66e5201c934ebc
+revision: b12c90d56de9f777
 blocks: []
 related: []
 ---

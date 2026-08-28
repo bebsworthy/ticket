@@ -6,9 +6,12 @@
 
   const board = [
     ["j / k", "move the card cursor down / up"],
-    ["1 … 6", "move selected ticket: idea backlog todo doing done canceled"],
+    ["x", "toggle the cursor card in the bulk selection"],
+    ["shift j / k", "extend the bulk selection while walking the cursor"],
+    ["⌘/ctrl-click", "toggle a card in the bulk selection; shift-click selects a range"],
+    ["1 … 6", "move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled"],
     ["↵", "open the selected ticket"],
-    ["esc", "clear the selection"],
+    ["esc", "clear the bulk selection, then the cursor"],
     ["/", "jump to the find field"],
     ["+ New", "create a ticket from anywhere"],
   ];
