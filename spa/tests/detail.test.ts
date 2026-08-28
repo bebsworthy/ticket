@@ -14,7 +14,7 @@ import { help } from "../src/lib/help.svelte.ts";
 import { palette } from "../src/lib/palette.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import type { Ticket } from "../src/api/types.ts";
+import type { CommentView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the mocked world -----------------------------------------------------------------
@@ -46,6 +46,11 @@ function baseTicket(overrides: Partial<Ticket> = {}): Ticket {
 let ticket = baseTicket();
 let descContent = "# Original\n\nbody\n";
 let specContent = "# Spec\n\nbody\n";
+// TCK-0052: the fresh-ticket empty-state tests need a genuinely bare
+// ticket — zero open questions, no comments — so the show fixture's
+// counts ride module vars (reset per test like the content fixtures).
+let openQuestions = 2;
+let comments: CommentView[] = [];
 const puts: Array<{ path: string; body: string }> = [];
 const patches: Array<{ path: string; body: string }> = [];
 let putMode: "ok" | "invalid" = "ok";
@@ -60,11 +65,11 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       ok({
         ticket,
         links: { blocks: [], blocked_by: [], related: [] },
-        open_comments: 0,
-        open_questions: 2,
+        open_comments: comments.length,
+        open_questions: openQuestions,
         open_question_ids: [],
         open_comment_ids: [],
-        comments: [],
+        comments,
         deleted: false,
       }),
     );
@@ -174,6 +179,8 @@ beforeEach(() => {
   ticket = baseTicket();
   descContent = "# Original\n\nbody\n";
   specContent = "# Spec\n\nbody\n";
+  openQuestions = 2;
+  comments = [];
   puts.length = 0;
   patches.length = 0;
   putMode = "ok";
@@ -453,5 +460,97 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
     expect(location.pathname).toBe("/EDT");
     expect(confirmState.count).toBe(1);
     navigate("/EDT/t/EDT-0001");
+  });
+});
+
+describe("fresh-ticket empty states (TCK-0052)", () => {
+  // A brand-new ticket's detail page taught nothing: an empty bordered
+  // box ("0 lines"), "0 open comments 0 open questions" chips, and a
+  // Questions (0) tab. Now the empty pane INVITES (edit here or the CLI
+  // twin), zero-count chips don't render (the Board zero-column
+  // precedent — not display:none), and the tab softens to a bare label
+  // (deep links `?tab=questions` still have an activatable target).
+  const openComment: CommentView = {
+    id: "c-000001",
+    date: "2026-08-24T19:00:00Z",
+    target: "desc",
+    target_revision: "77bd0231e0f5aa42",
+    from: "L1-C1",
+    to: "L1-C10",
+    src_text: "# Original",
+    text: "words about the original",
+    status: "open",
+    drifted: false,
+  };
+
+  async function readView(): Promise<HTMLElement> {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-read"]')) throw new Error("read view not loaded");
+    });
+    return target;
+  }
+
+  it("a fresh ticket shows the invitation, no lines chip, no zero chips, softened tab", async () => {
+    descContent = "";
+    specContent = "";
+    openQuestions = 0;
+    const target = await readView();
+    const empty = target.querySelector('[data-testid="editor-empty"]');
+    expect(empty).toBeTruthy();
+    expect(empty?.textContent).toContain("no description yet — what does done look like?");
+    expect(empty?.textContent).toContain("ticket task EDT-0001 desc set");
+    expect(target.querySelector('[data-testid="editor-empty-edit"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();
+    expect(target.querySelector('[data-testid="open-comments-count"]')).toBeNull();
+    expect(target.querySelector('[data-testid="open-questions-count"]')).toBeNull();
+    expect(target.querySelector('[data-testid="tab-questions"]')?.textContent?.trim()).toBe("Questions");
+  });
+
+  it("the invitation's Edit opens the editor and a save round-trips out of it", async () => {
+    descContent = "";
+    const target = await readView();
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-empty-edit"]')!.click();
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("editor did not open");
+    });
+    typeInto('[data-testid="editor-source"]', "# Born from the invitation\n");
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]')!.click();
+    await waitFor(() => {
+      if (puts.length !== 1) throw new Error("no PUT yet");
+    });
+    expect(puts[0]!.body).toBe(JSON.stringify({ content: "# Born from the invitation\n" }));
+    // D4: the clean save lands back on the read view — invitation gone,
+    // the lines chip back for the now-real document.
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-read"]')) throw new Error("not back to read");
+    });
+    expect(target.querySelector('[data-testid="editor-empty"]')).toBeNull();
+    expect(target.querySelector('[data-testid="editor-lines"]')?.textContent).toBe("1 lines");
+  });
+
+  it("a non-empty ticket keeps the read doc, the lines chip, and the non-zero chips", async () => {
+    comments = [openComment];
+    const target = await readView();
+    expect(target.querySelector('[data-testid="editor-empty"]')).toBeNull();
+    expect(target.querySelector('[data-testid="editor-lines"]')?.textContent).toBe("3 lines");
+    expect(target.querySelector('[data-testid="open-comments-count"]')?.textContent?.trim()).toBe(
+      "1 open comment",
+    );
+    expect(target.querySelector('[data-testid="open-questions-count"]')?.textContent?.trim()).toBe(
+      "2 open questions",
+    );
+    expect(target.querySelector('[data-testid="tab-questions"]')?.textContent?.trim()).toBe("Questions (2)");
+  });
+
+  it("whitespace-only content counts as empty (the invitation stays)", async () => {
+    // Canonical bytes only — the server never holds "  \n\n"; the pane's
+    // dirty check compares canonical(draft) against these raw bytes.
+    descContent = "  \n";
+    const target = await readView();
+    expect(target.querySelector('[data-testid="editor-empty"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();
   });
 });

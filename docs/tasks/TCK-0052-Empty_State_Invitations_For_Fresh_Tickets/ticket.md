@@ -1,14 +1,14 @@
 ---
 id: TCK-0052
 title: Empty-state invitations for fresh tickets
-status: todo
+status: done
 theme: web-ui
 release:
 priority: urgent
 created: 2026-08-28T09:14:20Z
-modified: 2026-08-28T09:14:21Z
-closed:
-revision: b03feab73e4784b5
+modified: 2026-08-28T12:13:50Z
+closed: 2026-08-28T12:13:50Z
+revision: 42b92fe8b1f94426
 blocks: []
 related: []
 ---

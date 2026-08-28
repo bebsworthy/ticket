@@ -491,6 +491,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
         return body.data.rows.map((row: { id: string }) => row.id);
       })
       .toEqual(["BRD-0006"]);
+    // TCK-0052 ride-along: the composer-born ticket is title-only — the
+    // exact fresh-ticket shape — so its detail shows the invitation, and
+    // the zero-count chips stay home (direct URL: deterministic, no
+    // card-click ambiguity).
+    await page.goto(`${base}/BRD/t/BRD-0006`);
+    await expect(page.getByTestId("editor-empty")).toBeVisible();
+    await expect(page.getByTestId("open-comments-count")).toHaveCount(0);
+    await expect(page.getByTestId("open-questions-count")).toHaveCount(0);
   });
 
   test("composer Escape cancels: the composer closes and nothing is created (TCK-0049)", async ({

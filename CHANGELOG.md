@@ -5,6 +5,23 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0052 — empty-state invitations for fresh tickets.** A brand-new
+  ticket's detail page was three dead ends at once (audit F5): an empty
+  bordered box reading "0 lines", a facts line counting zeros ("0 open
+  comments 0 open questions"), and a Questions (0) tab. The empty pane now
+  invites — "no description yet — what does done look like?" with an Edit
+  button and the CLI twin carrying the real id (`ticket task <ID> desc set`;
+  the spec pane swaps both the noun and the subcommand) — the Board/Questions
+  empty-state idiom, taught where the work lands. Zero-count meta chips don't
+  render at all (the Board zero-column precedent — never display:none), and
+  the Questions tab softens to a bare label, the ` (N)` suffix riding only
+  when there are open questions (deep links still land on the activatable
+  tab). Whitespace-only canonical content counts as empty, and restored
+  crash-guard drafts are unaffected (a dirty pane forces the editor open
+  before an invitation could hide it). vitest: four detail empty-state tests;
+  e2e: the comment lifecycle asserts chip absence at zero, a fresh EDT-0003
+  detail test round-trips out of the invitation, and the board composer test
+  checks the title-only ticket's invitation.
 - **TCK-0041 follow-up — the embeddings leg compiles and runs again.** The
   `priority` field (TCK-0041) never reached the embeddings-gated tests
   (`similar.rs`, `embed.rs`, `embed/similar.rs` fixtures) because those

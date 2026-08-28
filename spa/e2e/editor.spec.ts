@@ -391,4 +391,36 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.getByTestId("editor-done").click();
     await expect(page.getByTestId("editor-read")).toBeVisible();
   });
+
+  // TCK-0052: a bare `task new` ticket (empty desc) used to read as an
+  // empty bordered box ("0 lines") with "0 open …" chips and a Questions
+  // (0) tab. Now the pane invites — edit here or the CLI twin with the
+  // real id — the zero-count chips don't render, and the tab softens.
+  // Runs LAST in the serial flow: it is the only test that writes
+  // EDT-0003's desc, so nothing above can observe the fixture change.
+  test("fresh ticket: the empty pane invites, zero chips stay home, the tab softens (TCK-0052)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/EDT/t/EDT-0003`);
+    const empty = page.getByTestId("editor-empty");
+    await expect(empty).toBeVisible();
+    await expect(empty).toContainText("no description yet — what does done look like?");
+    await expect(empty).toContainText("ticket task EDT-0003 desc set");
+    await expect(page.getByTestId("editor-lines")).toHaveCount(0);
+    await expect(page.getByTestId("open-comments-count")).toHaveCount(0);
+    await expect(page.getByTestId("open-questions-count")).toHaveCount(0);
+    await expect(page.getByTestId("tab-questions")).toHaveText("Questions");
+
+    // The invitation's Edit opens the session; a save round-trips out of
+    // it — the invitation gives way to the real (one-line) document.
+    await page.getByTestId("editor-empty-edit").click();
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    await source.fill("born from the invitation\n");
+    await page.getByTestId("editor-save").click();
+    await expect(page.getByTestId("editor-read")).toBeVisible();
+    await expect(page.getByTestId("editor-empty")).toHaveCount(0);
+    await expect(page.getByTestId("editor-lines")).toHaveText("1 lines");
+    expect((await descGet("EDT-0003")).content).toBe("born from the invitation\n");
+  });
 });

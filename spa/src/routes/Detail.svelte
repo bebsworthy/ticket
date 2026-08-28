@@ -361,6 +361,11 @@
 
   // The header facts line (TCK-0034): computed once, phrased inline.
   const openComments = $derived(show.data ? openCommentCount(show.data.comments) : 0);
+  // TCK-0052: the empty pane's invitation — trim() so whitespace-only
+  // counts as empty, and the lines chip hides with it (a "1 lines" chip
+  // under the invitation is the same noise the fix removes).
+  const paneEmpty = $derived(activePane !== null && activePane.canonical.trim() === "");
+  const emptyNoun = $derived(activePane?.tab === "spec" ? "spec" : "description");
 
   async function patchMeta(field: MetaField, value: MetaValue): Promise<void> {
     if (!ticket) return;
@@ -612,25 +617,31 @@
           <h1 data-testid="detail-title">{ticket.title}</h1>
           <p class="facts">
             <!-- D3 (TCK-0035): the facts are BUTTONS now — each jumps to
-                 its surface instead of being inert prose. -->
-            <button
-              type="button"
-              class="fact"
-              data-testid="open-comments-count"
-              title="show the description with its comments"
-              onclick={() => switchTab("desc")}
-            >
-              {openComments} open comment{openComments === 1 ? "" : "s"}
-            </button>
-            <button
-              type="button"
-              class="fact"
-              data-testid="open-questions-count"
-              title="answer in the Questions tab"
-              onclick={() => switchTab("questions")}
-            >
-              {show.data.open_questions} open question{show.data.open_questions === 1 ? "" : "s"}
-            </button>
+                 its surface instead of being inert prose. TCK-0052: a
+                 zero-count chip is noise on a fresh ticket — not rendered
+                 (the Board zero-column precedent), never display:none. -->
+            {#if openComments > 0}
+              <button
+                type="button"
+                class="fact"
+                data-testid="open-comments-count"
+                title="show the description with its comments"
+                onclick={() => switchTab("desc")}
+              >
+                {openComments} open comment{openComments === 1 ? "" : "s"}
+              </button>
+            {/if}
+            {#if show.data.open_questions > 0}
+              <button
+                type="button"
+                class="fact"
+                data-testid="open-questions-count"
+                title="answer in the Questions tab"
+                onclick={() => switchTab("questions")}
+              >
+                {show.data.open_questions} open question{show.data.open_questions === 1 ? "" : "s"}
+              </button>
+            {/if}
           </p>
         </header>
 
@@ -657,7 +668,7 @@
             class:active={tab === "questions"}
             onclick={() => switchTab("questions")}
           >
-            Questions ({show.data.open_questions})
+            {show.data.open_questions > 0 ? `Questions (${show.data.open_questions})` : "Questions"}
           </button>
         </div>
 
@@ -674,24 +685,46 @@
           {#if !editing}
             <!-- read view (D4): the canonical document, full width -->
             <div class="docview" data-testid="editor-read">
-              <CommentableDoc
-                id={ticketId}
-                target={activePane.tab}
-                content={activePane.canonical}
-                comments={show.data.comments}
-                tombstones={removedComments}
-                showRemoved={showRemoved}
-                locked={false}
-                onToast={toast}
-                onRemoved={noteRemoved}
-              />
+              {#if paneEmpty}
+                <!-- TCK-0052: a fresh ticket's empty pane invites instead of
+                     an empty bordered box (the Board/Questions empty-state
+                     idiom) — edit right here, or learn the CLI twin with
+                     the real id. Whitespace-only counts as empty; a restored
+                     draft forces the editor open before this can hide it. -->
+                <div class="doc-empty" data-testid="editor-empty">
+                  <p class="headline">no {emptyNoun} yet — what does done look like?</p>
+                  <button
+                    type="button"
+                    class="primary"
+                    data-testid="editor-empty-edit"
+                    onclick={() => (editing = true)}
+                  >
+                    Edit
+                  </button>
+                  <p class="dim">from the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                </div>
+              {:else}
+                <CommentableDoc
+                  id={ticketId}
+                  target={activePane.tab}
+                  content={activePane.canonical}
+                  comments={show.data.comments}
+                  tombstones={removedComments}
+                  showRemoved={showRemoved}
+                  locked={false}
+                  onToast={toast}
+                  onRemoved={noteRemoved}
+                />
+              {/if}
             </div>
 
             <footer class="bar">
               <button type="button" class="accent" data-testid="editor-edit" onclick={() => (editing = true)}>
                 Edit
               </button>
-              <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+              {#if !paneEmpty}
+                <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+              {/if}
               <label class="toggle">
                 <input
                   type="checkbox"
@@ -1301,6 +1334,48 @@
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     padding: var(--tk-space-4);
+  }
+  /* TCK-0052: the empty pane's invitation — the Board empty-state idiom
+     (dashed, muted, centered) fitted inside the read docview. */
+  .doc-empty {
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-5);
+    text-align: center;
+  }
+  .doc-empty .headline {
+    color: var(--tk-text);
+    font-size: var(--tk-font-size);
+    margin: 0;
+  }
+  .doc-empty .dim {
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  .doc-empty code {
+    font-family: var(--tk-font-mono);
+    overflow-wrap: anywhere;
+  }
+  .doc-empty button {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    justify-content: center;
+    margin: 0 auto;
+    padding: var(--tk-space-1) var(--tk-space-3);
+  }
+  .doc-empty button.primary {
+    background: var(--tk-accent);
+    border-color: var(--tk-accent);
+    color: var(--tk-on-accent);
   }
   .unsaved {
     color: var(--tk-status-doing);

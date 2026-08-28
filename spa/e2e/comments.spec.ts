@@ -338,13 +338,12 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(mark).toBeVisible();
     await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment");
 
-    // Close: dimmed mark, struck marker, count 0.
+    // Close: dimmed mark, struck marker; the zero chip is GONE (TCK-0052:
+    // not rendered, never display:none).
     await mark.first().click();
     await expect(page.getByTestId("comment-thread")).toBeVisible();
     await page.getByTestId("thread-close").click();
-    await expect(page.getByTestId("open-comments-count")).toHaveText("0 open comments", {
-      timeout: 5000,
-    });
+    await expect(page.getByTestId("open-comments-count")).toHaveCount(0, { timeout: 5000 });
     await expect(page.getByTestId("thread-status")).toHaveText("closed");
     await expect(mark.first()).toHaveAttribute("data-status", "closed");
     await expect(mark.first()).toHaveClass(/closed/);
@@ -365,7 +364,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     // Remove (soft): hidden until the toggle.
     await page.getByTestId("thread-remove").click();
     await expect(mark).toHaveCount(0, { timeout: 5000 });
-    await expect(page.getByTestId("open-comments-count")).toHaveText("0 open comments");
+    await expect(page.getByTestId("open-comments-count")).toHaveCount(0); // TCK-0052
     await page.getByTestId("show-removed").check();
     await expect(mark.first()).toBeVisible();
     await expect(mark.first()).toHaveClass(/removed/);
