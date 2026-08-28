@@ -2,9 +2,6 @@
 
 # Questions · TCK-0056
 
-## q-000004 · open
+## Resolved
 
-Ready definition: should the board's 'ready' filter also exclude tickets with open questions (aligning with TCK-0062's `ticket ready` via one shared store helper), or is v1 blockers-only? Full trade-off in the ticket spec.
-
-- [ ] Adopt the questions clause now — one shared helper, both surfaces agree (recommended)
-- [ ] Blockers-only in v1; align with TCK-0062 later
+- q-000004

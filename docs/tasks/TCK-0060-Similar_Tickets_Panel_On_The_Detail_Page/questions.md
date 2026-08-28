@@ -2,9 +2,6 @@
 
 # Questions · TCK-0060
 
-## q-000005 · open
+## Resolved
 
-Similar-panel engine: handler-level FTS fallback with data.engine (recommended, M) or SPA-only fallback (S, keeps contracts frozen)? The recommended shape rewrites the byte-pinned 501 test at tests/similar_cli.rs:124 — a deliberate contract change needing sign-off. Full trade-off in the ticket spec.
-
-- [ ] Handler-level FTS fallback — panel works everywhere, rewrites the pinned 501 (recommended)
-- [ ] SPA-only fallback — 501 stays frozen, two score scales in the UI
+- q-000005
