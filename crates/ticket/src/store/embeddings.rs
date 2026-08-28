@@ -335,7 +335,7 @@ impl Store {
 /// Decode an f32-LE vector BLOB into floats (query-time helper for
 /// TCK-0030; kept next to the writer so encode/decode cannot drift).
 pub fn decode_vec(blob: &[u8]) -> Result<Vec<f32>, TicketError> {
-    if blob.len() % 4 != 0 {
+    if !blob.len().is_multiple_of(4) {
         return Err(TicketError::new(
             ErrorKind::Storage,
             format!(

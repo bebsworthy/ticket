@@ -5,6 +5,29 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0041 follow-up — the embeddings leg compiles and runs again.** The
+  `priority` field (TCK-0041) never reached the embeddings-gated tests
+  (`similar.rs`, `embed.rs`, `embed/similar.rs` fixtures) because those
+  files don't compile in the default suite; `cargo test --features
+  embeddings` has been red since. Fixtures now build with
+  `Priority::None_`, and the only clippy offense on that leg
+  (`manual_is_multiple_of` in `decode_vec`, a newer lint) is applied.
+- **TCK-0048 — esc (detail) actually goes back to the board.** The `?`
+  sheet advertised "esc (detail) — back to the board", but Detail's only
+  window-level handler was ⌘S and Escape merely blurred the editor
+  textarea (audit F1) — keyboard users had to reach for the pointer or
+  browser back. The Escape leg now rides the existing `onWindowKeydown`:
+  clean Esc routes `router.go("/<code>")` (the nav buttons' path, so the
+  dirty leave guard — confirm to leave, draft kept — applies unchanged),
+  Esc in the source textarea still blurs first with the second Esc
+  navigating, and Esc defers when a save is in flight, when the palette or
+  help sheet is open (they close themselves), when focus sits in a typing
+  target, or when a detail-local floating surface (relations picker,
+  comment thread, comment composer) is open — v1 keeps those surfaces' own
+  Esc ownership, and the whole feature stays inside the one function so
+  TCK-0069 (Bits UI) can rewrap it wholesale. vitest: five new detail
+  tests (clean/dirty-dismiss/dirty-accept/overlay-deferral/blur-then-nav);
+  e2e: two editor tests (the dirty-guarded route home; picker deferral).
 - **TCK-0050 — priority chip tooltip + test coverage.** The board's
   token-colored priority word chip itself shipped with TCK-0041 — audit F3's
   "the card face carries no priority signal" was stale on that point — so the
