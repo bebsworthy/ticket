@@ -858,6 +858,7 @@
                   <div
                     class="suggest"
                     role="radiogroup"
+                    tabindex="-1"
                     aria-label="suggestions"
                     onkeydown={(event) => suggestionKeys(view, event)}
                   >
