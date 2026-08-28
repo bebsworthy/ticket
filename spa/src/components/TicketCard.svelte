@@ -187,11 +187,14 @@
       {/if}
       <!-- TCK-0041: a set priority rides the head as a word chip in its
            token color; `none` renders nothing (most tickets are
-           unprioritized — the marker must be earned). -->
+           unprioritized — the marker must be earned). TCK-0050: the native
+           `title` names the level on hover (house tooltip style — the
+           visible word is the accessible name). -->
       {#if ticket.priority && ticket.priority !== "none"}
         <span
           class="priority"
           data-testid="priority-chip"
+          title="priority: {ticket.priority}"
           style={`--pc:${priorityColor(ticket.priority)}`}
         >{ticket.priority}</span>
       {/if}

@@ -345,6 +345,10 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
     // The chip surface: a set priority wears its word; none renders nothing.
     await expect(page.locator('[data-id="BRD-0003"] [data-testid="priority-chip"]')).toHaveText("low");
+    await expect(page.locator('[data-id="BRD-0003"] [data-testid="priority-chip"]')).toHaveAttribute(
+      "title",
+      "priority: low",
+    );
     await expect(page.locator('[data-id="BRD-0001"] [data-testid="priority-chip"]')).toHaveCount(0);
 
     // Flip to created: server num order returns.
@@ -374,6 +378,10 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // …and the board renders the word on the card.
     await page.goto(`${base}/BRD`);
     await expect(page.locator('[data-id="BRD-0002"] [data-testid="priority-chip"]')).toHaveText("high");
+    await expect(page.locator('[data-id="BRD-0002"] [data-testid="priority-chip"]')).toHaveAttribute(
+      "title",
+      "priority: high",
+    );
     // Restore the fixture word (state-neutral for anything after).
     await page.goto(`${base}/BRD/t/BRD-0002`);
     await page.getByTestId("meta-priority").selectOption("urgent");

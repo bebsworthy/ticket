@@ -78,6 +78,9 @@ const listCalls: string[] = [];
 // Force the list responses into a truncated window ({total, shown} rows
 // kept) — the >50/group shape the truncation hints render for.
 let listWindow: { total: number; shown: number } | null = null;
+// Swap the served rows for a per-test fixture (the priority-chip test
+// mounts a board with one urgent card).
+let listOverride: Ticket[] | null = null;
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://spa.local");
@@ -97,7 +100,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     listCalls.push(url.search);
     const group = url.searchParams.getAll("status")[0];
     const q = url.searchParams.get("q");
-    const source = [...OPEN, ...CLOSED].filter(
+    const source = (listOverride ?? [...OPEN, ...CLOSED]).filter(
       (ticket) =>
         (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
     );
@@ -220,6 +223,7 @@ beforeEach(() => {
   patches.length = 0;
   listCalls.length = 0;
   listWindow = null;
+  listOverride = null;
   localStorage.clear();
   history.replaceState(null, "", "/TCK");
   resetQueries();
@@ -245,6 +249,21 @@ describe("Board (jsdom)", () => {
     expect(blocked?.textContent).toContain("blocked");
     expect(target.querySelector('[data-id="TCK-0002"] [data-testid="open-questions-badge"]')).toBeNull();
     expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
+  });
+
+  it("priority chip (TCK-0050): a set priority wears a titled word chip", async () => {
+    listOverride = [{ ...row("TCK-0001", "todo", "Urgent foundation", null, 3), priority: "urgent" }];
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const chip = target.querySelector('[data-id="TCK-0001"] [data-testid="priority-chip"]');
+    expect(chip?.textContent).toBe("urgent");
+    expect(chip?.getAttribute("title")).toBe("priority: urgent");
+  });
+
+  it("priority chip (TCK-0050): `none` renders nothing", async () => {
+    const target = mountBoard(); // the fixture pins every row to priority "none"
+    await cardIn(target, "TCK-0001");
+    expect(target.querySelectorAll('[data-testid="priority-chip"]')).toHaveLength(0);
   });
 
   it("closed group: collapsed by default, toggle persists in localStorage across remounts", async () => {

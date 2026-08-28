@@ -1,14 +1,14 @@
 ---
 id: TCK-0050
 title: Show priority on board cards
-status: todo
+status: done
 theme: web-ui
 release:
 priority: urgent
 created: 2026-08-28T09:14:20Z
-modified: 2026-08-28T09:14:21Z
-closed:
-revision: 877b74ab1405b767
+modified: 2026-08-28T11:09:33Z
+closed: 2026-08-28T11:09:33Z
+revision: 1b027154effaf602
 blocks: []
 related: []
 ---

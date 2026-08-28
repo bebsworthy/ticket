@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0050 — priority chip tooltip + test coverage.** The board's
+  token-colored priority word chip itself shipped with TCK-0041 — audit F3's
+  "the card face carries no priority signal" was stale on that point — so the
+  residual scope was discoverability and coverage, not a new marker: the chip
+  now carries the house native `title` tooltip naming the level
+  (`priority: urgent`, same pattern as the question/blocked badges and
+  ThemeChip; the visible word stays the accessible name), vitest gains its
+  first priority-chip coverage (a set priority renders the titled chip,
+  `none` renders nothing), and the two TCK-0041 board e2e chip assertions
+  extend with the tooltip. No styling or markup changes beyond the attribute.
 - **TCK-0049 — the new-ticket composer submits on Enter.** The placeholder
   promised "Enter to create", but submission rode only on implicit form
   submission via the `type=submit` button — a path real keyboard flows (and
