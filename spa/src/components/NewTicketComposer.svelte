@@ -197,7 +197,7 @@
   button.primary:not(:disabled) {
     background: var(--tk-accent);
     border-color: var(--tk-accent);
-    color: #fff;
+    color: var(--tk-on-accent);
   }
   button.primary:not(:disabled):hover {
     filter: brightness(1.08);

@@ -836,7 +836,7 @@
   .empty-state button.primary {
     background: var(--tk-accent);
     border-color: var(--tk-accent);
-    color: #fff;
+    color: var(--tk-on-accent);
   }
   .truncated {
     color: var(--tk-text-muted);

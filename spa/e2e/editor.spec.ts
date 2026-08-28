@@ -317,4 +317,37 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.getByTestId("nav-board").click();
     await expect(page.getByTestId("board")).toBeVisible();
   });
+
+  // TCK-0043: dark-mode readability is a base-layer contract. Form
+  // controls don't inherit `color` by UA default, so a rule that only
+  // sets a background reads as black-on-dark; the fix makes the edit
+  // footer read with the page's theme colors. Computed-style proof in a
+  // real browser (the vitest side pins the tokens.css text instead).
+  test("dark mode: edit footer reads with the theme, not the UA black (TCK-0043)", async ({ page }) => {
+    // Theme choice persists in localStorage — set dark BEFORE the app boots.
+    await page.addInitScript(() => localStorage.setItem("ticket.spa.theme", "dark"));
+    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.getByTestId("editor-edit").click();
+    await expect(page.getByTestId("editor-source")).toBeVisible();
+
+    // The footer sets --tk-text-muted; the buttons must inherit it
+    // (#97a1ac), never fall back to the fixed UA black.
+    for (const testId of ["editor-revert", "editor-save", "editor-done"]) {
+      const color = await page.getByTestId(testId).evaluate((el) => getComputedStyle(el).color);
+      expect(color, testId).toBe("rgb(151, 161, 172)");
+    }
+
+    // color-scheme rides the html element (UA internals follow the theme)…
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe("dark");
+    // …and the accent buttons invert their foreground in dark mode
+    // (--tk-on-accent #12161c on the lightened accent, not white).
+    const onAccent = await page.getByRole("button", { name: "+ New" }).evaluate(
+      (el) => getComputedStyle(el).color,
+    );
+    expect(onAccent).toBe("rgb(18, 22, 28)");
+
+    // Leave the clean session (no dialog: nothing is dirty).
+    await page.getByTestId("editor-done").click();
+    await expect(page.getByTestId("editor-read")).toBeVisible();
+  });
 });

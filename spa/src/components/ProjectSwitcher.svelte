@@ -49,6 +49,9 @@
     gap: var(--tk-space-2);
   }
   select {
+    /* TCK-0043: no background meant a light UA-default island in dark
+       mode; the text color itself comes from the base-layer inherit. */
+    background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     font: inherit;

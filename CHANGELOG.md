@@ -5,6 +5,26 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0043 — dark-mode control readability.** Form controls don't
+  inherit the page `color` (UA default is a fixed black), so every
+  component rule that set a background without a `color:` read as
+  dark-on-dark in dark mode — the edit footer (Revert/Save/Done, the
+  report), card ⋮ menu items, board filters, the command-palette input,
+  the Questions composer, the relations picker, and more; light mode was
+  unaffected, which is why it slipped through. Fixed at the token layer
+  per the "components never branch on theme" contract: a base rule
+  (`button, input, select, textarea { color: inherit }`) closes the whole
+  class for both themes (scoped rules keep winning by specificity — the
+  same pattern `.toast button`/`.cycle button` already used per-site),
+  `color-scheme: light`/`dark` makes UA-drawn internals (native select
+  dropdowns, scrollbars) follow the theme, and a new `--tk-on-accent`
+  pair (#fff light / inverted #12161c dark) replaces the hardcoded
+  `color: #fff` on accent buttons, which read ~2.9:1 (below AA) on the
+  darkened dark-theme accent. ProjectSwitcher's select also gains a
+  surface background (it had neither color nor background — a light UA
+  island in dark mode). 4 new vitest tokens-contract tests + 1 e2e
+  (computed styles in dark mode); the ⋮ menu clipping inside cards is
+  TCK-0045 and stays out of scope.
 - **TCK-0040 — mirror EOF whitespace.** An empty description made
   `ticket.md` end on the `# Description` heading's separator blank line,
   so staging a fresh mirror tripped `git diff --check` ("new blank line

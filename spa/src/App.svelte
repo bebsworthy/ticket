@@ -192,7 +192,7 @@
     background: var(--tk-accent);
     border: 1px solid var(--tk-accent);
     border-radius: var(--tk-radius);
-    color: #fff;
+    color: var(--tk-on-accent);
     cursor: pointer;
     font: inherit;
     font-size: var(--tk-font-size-sm);

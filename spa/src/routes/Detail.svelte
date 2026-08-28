@@ -1206,7 +1206,7 @@
   .bar .accent:not(:disabled) {
     background: var(--tk-accent);
     border-color: var(--tk-accent);
-    color: #fff;
+    color: var(--tk-on-accent);
   }
   .docview {
     border: 1px solid var(--tk-border);
