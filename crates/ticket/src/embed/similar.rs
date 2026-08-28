@@ -212,6 +212,10 @@ pub fn similar_with(
     let shown = scored.len();
 
     let data = json!({
+        // TCK-0060: the engine tag the API's similar panel keys its row
+        // rendering on (cosine score bar vs the FTS fallback's scoreless
+        // snippets — the scales must never mix in one UI).
+        "engine": "embeddings",
         "rows": scored
             .iter()
             .map(|candidate| {
@@ -222,6 +226,10 @@ pub fn similar_with(
                     "theme": candidate.theme,
                     "release": candidate.release,
                     "stale": candidate.stale,
+                    // The CLI's Shares cell (TCK-0060): theme/release
+                    // equality markers as one string, so the panel never
+                    // needs a per-row taskShow.
+                    "shares": shares_cell(&target, candidate),
                 })
             })
             .collect::<Vec<_>>(),

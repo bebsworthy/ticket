@@ -184,6 +184,42 @@ export interface TaskChainData {
   chain: string[];
 }
 
+// --- similar ---------------------------------------------------------------------------
+
+/** A `GET /api/tasks/{id}/similar` row under the embeddings engine
+ * (TCK-0060): cosine-ranked, with the CLI's `Shares` cell as one string
+ * (`"theme: <slug>, release <n>"`, `"-"` when neither is shared). */
+export interface SimilarEmbeddingsRow {
+  id: string;
+  score: number;
+  title: string;
+  theme: string | null;
+  release: number | null;
+  stale: boolean;
+  shares: string;
+}
+
+/** The same row under the FTS fallback (every default build): a
+ * title-word match, deliberately scoreless — the snippet replaces the
+ * cosine so the two scales never render together. */
+export interface SimilarFtsRow {
+  id: string;
+  title: string;
+  snippet: string;
+}
+
+/** `GET /api/tasks/{id}/similar` data (TCK-0060). `stale`/`warnings` ride
+ * only embeddings answers whose index drifted (the 409 needs-attention
+ * shape carries the same payload with `warnings`). */
+export interface SimilarData {
+  engine: "fts" | "embeddings";
+  rows: Array<SimilarEmbeddingsRow | SimilarFtsRow>;
+  shown: number;
+  total: number;
+  stale?: number;
+  warnings?: string[];
+}
+
 // --- search --------------------------------------------------------------------------
 
 /** `GET /api/search` row. */

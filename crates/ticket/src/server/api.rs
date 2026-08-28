@@ -54,7 +54,9 @@ use crate::project::commands as project_commands;
 use crate::project::registry::Registry;
 use crate::project::resolution::ResolvedProject;
 use crate::render::{LIST_DEFAULT_LIMIT, MD_FMT_VERSION};
-use crate::search::{SearchScope, SEARCH_DEFAULT_LIMIT};
+use crate::search::{
+    similar_fts_with, SearchScope, SEARCH_DEFAULT_LIMIT, SIMILAR_FTS_DEFAULT_LIMIT,
+};
 use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch, TicketSort};
 use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
@@ -1375,53 +1377,85 @@ async fn task_chain(
     .await
 }
 
-// --- similar (TCK-0030) ---------------------------------------------------------------
+// --- similar (TCK-0030 core, TCK-0060 fallback + panel feed) --------------------------
 
-/// `GET /api/tasks/{id}/similar?limit=` — the `ticket similar` core
-/// (same [`similar_with`] the CLI dispatch calls, on `spawn_blocking` —
-/// parity by construction): brute-force cosine over the indexed chunk
-/// vectors, per-ticket max, `data = {rows, stale, shown, total}`.
-/// Feature-gated: a DEFAULT-build server answers 501 with the envelope
-/// carrying the build-feature hint (TCK-0019's planned-but-unbuilt
-/// precedent). A stale index surfaces as 409 `ok:true` with the warning
-/// line in `data.warnings` (the exit-2 → 409 mapping). No UI
-/// consumption mandated in M4 — the route exists for the future board
-/// "related by meaning" popover. `limit` follows the CLI: absent → 10,
-/// `0` → unlimited.
+/// `GET /api/tasks/{id}/similar?limit=` — the similar panel's feed: the
+/// `ticket similar` embeddings core on `spawn_blocking` where available
+/// (`data.engine: "embeddings"`, cosine-ranked rows with the CLI's Shares
+/// cell), with a handler-level fallback to [`similar_fts_with`]
+/// (`data.engine: "fts"`, scoreless title-snippet rows) whenever that core
+/// answers the no-index / no-model / no-chunks `Invalid` class. A NotFound
+/// (unknown/deleted id) NEVER falls back — an unknown ticket is unknown
+/// regardless of any index — and the stale-index 409 `ok:true` shape is
+/// the embeddings answer unchanged. DEFAULT builds (no embeddings
+/// feature) serve the FTS core directly: the byte-pinned 501 of
+/// TCK-0029/0030 is gone (human-approved contract change, q-000005).
+/// `limit` follows the CLI: absent → the engine's default (10 cosine /
+/// 5 fts), `0` → unlimited.
 async fn task_similar(
     State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     request: Request,
 ) -> Response {
-    #[cfg(feature = "embeddings")]
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["limit"]) {
+        return error_response(err);
+    }
+    let limit = match parsed
+        .one("limit")
+        .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
     {
-        let parsed = match parse_query(request.uri()) {
-            Ok(query) => query,
-            Err(err) => return error_response(err),
-        };
-        if let Err(err) = parsed.known(&["limit"]) {
-            return error_response(err);
+        Ok(limit) => limit,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        similar_api_with(resolved, &id, limit)
+    })
+    .await
+}
+
+/// The engine choice behind [`task_similar`]: try the embeddings core; on
+/// the fallback `Invalid` class answer with the FTS core instead. That
+/// class is exactly the three guards the embeddings core raises as
+/// `Invalid` (empty index / missing model / target never built) — every
+/// other error kind (NotFound, Storage/Io) carries its own mapping and
+/// propagates untouched.
+#[cfg(feature = "embeddings")]
+fn similar_api_with(
+    resolved: &ResolvedProject,
+    id: &str,
+    limit: Option<usize>,
+) -> Result<Output, TicketError> {
+    let spec = crate::embed::model::production_model();
+    let root = crate::embed::model::models_root()?;
+    match crate::embed::similar::similar_with(
+        resolved,
+        &spec,
+        &root,
+        id,
+        limit.unwrap_or(crate::embed::similar::SIMILAR_DEFAULT_LIMIT),
+    ) {
+        Ok(out) => Ok(out),
+        Err(err) if err.kind == ErrorKind::Invalid => {
+            similar_fts_with(resolved, id, limit.unwrap_or(SIMILAR_FTS_DEFAULT_LIMIT))
         }
-        let limit = match parsed
-            .one("limit")
-            .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
-        {
-            Ok(limit) => limit.unwrap_or(crate::embed::similar::SIMILAR_DEFAULT_LIMIT),
-            Err(err) => return error_response(err),
-        };
-        respond_with(&state, &headers, move |resolved| {
-            let spec = crate::embed::model::production_model();
-            let root = crate::embed::model::models_root()?;
-            crate::embed::similar::similar_with(resolved, &spec, &root, &id, limit)
-        })
-        .await
+        Err(err) => Err(err),
     }
-    #[cfg(not(feature = "embeddings"))]
-    {
-        let _ = (state, headers, id, request);
-        error_response(TicketError::embeddings_feature_missing())
-    }
+}
+
+/// [`similar_api_with`] for a default build: the FTS engine is the only
+/// engine (same response shape, `data.engine: "fts"`).
+#[cfg(not(feature = "embeddings"))]
+fn similar_api_with(
+    resolved: &ResolvedProject,
+    id: &str,
+    limit: Option<usize>,
+) -> Result<Output, TicketError> {
+    similar_fts_with(resolved, id, limit.unwrap_or(SIMILAR_FTS_DEFAULT_LIMIT))
 }
 
 // --- themes -------------------------------------------------------------------------

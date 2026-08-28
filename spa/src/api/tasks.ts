@@ -5,6 +5,7 @@ import { request, withQuery } from "./envelope.ts";
 import type {
   ContentData,
   ContentSetData,
+  SimilarData,
   TaskChainData,
   TaskListData,
   TaskShowData,
@@ -44,6 +45,14 @@ export function taskShow(id: string): Promise<TaskShowData> {
  * first, terminal root last; `chain` is empty when unblocked. */
 export function taskChain(id: string): Promise<TaskChainData> {
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/chain`);
+}
+
+/** The similar-tickets rows for the detail sidebar (TCK-0060): engine-
+ * tagged — cosine rows (`engine: "embeddings"`) on embeddings builds,
+ * scoreless title-snippet rows (`engine: "fts"`) on the fallback every
+ * default build serves. */
+export function taskSimilar(id: string): Promise<SimilarData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}/similar`);
 }
 
 /** The raw merge-patch body IS the CLI patch (JSON string, stdin shape). */

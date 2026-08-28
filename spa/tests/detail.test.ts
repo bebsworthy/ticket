@@ -132,6 +132,18 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     // TCK-0028: the sidebar chain line's fixture (two transitive blockers).
     return Promise.resolve(ok({ id: ID, chain: ["EDT-0002", "EDT-0003", "EDT-0001"] }));
   }
+  if (path === `/api/tasks/${ID}/similar`) {
+    // TCK-0060: the sidebar panel's fixture (an FTS-fallback payload —
+    // the default build's engine). The panel tests live in similar.test.ts.
+    return Promise.resolve(
+      ok({
+        engine: "fts",
+        rows: [{ id: "EDT-0002", title: "Round trip sibling", snippet: "title: «Round» trip" }],
+        shown: 1,
+        total: 1,
+      }),
+    );
+  }
   return Promise.resolve(ok({ unexpected: path, method }));
 }
 
@@ -389,6 +401,30 @@ describe("the detail editor route", () => {
     // (baseTicket has no theme; the prop simply passes null here.)
     const panel = target.querySelector('[data-testid="relations-panel"]');
     expect(panel).toBeTruthy();
+  });
+
+  it("the sidebar hosts the similar panel between links and the sync disclosure (TCK-0060)", async () => {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="similar-panel"]')) throw new Error("no similar panel");
+    });
+    const panel = target.querySelector('[data-testid="similar-panel"]')!;
+    expect(panel.querySelector("h2")?.textContent).toBe("similar");
+    const row = panel.querySelector('[data-testid="similar-row"]');
+    expect(row?.getAttribute("data-id")).toBe("EDT-0002");
+    expect(row?.getAttribute("data-engine")).toBe("fts");
+    // The sidebar ORDER: links, then similar, then the sync disclosure.
+    const sidebar = target.querySelector('[data-testid="detail-sidebar"]')!;
+    const relations = sidebar.querySelector('[data-testid="relations-panel"]')!;
+    const sync = sidebar.querySelector('[data-testid="sync-details"]')!;
+    expect(
+      relations.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "similar follows the relations panel",
+    ).toBeTruthy();
+    expect(
+      panel.compareDocumentPosition(sync) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the sync disclosure follows similar",
+    ).toBeTruthy();
   });
 });
 

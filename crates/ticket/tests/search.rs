@@ -3,7 +3,9 @@
 //! column-filter composition, the output shapes (header, one-row-per-ticket
 //! table, `_None._`, plural), the fixed limit, the JSON payload, and the
 //! error mapping. Store-level index behavior lives in fts_store.rs;
-//! binary-level (exit codes, envelopes) in search_cli.rs.
+//! binary-level (exit codes, envelopes) in search_cli.rs. The tail of the
+//! file tests [`ticket::search::similar_fts_with`] (TCK-0060) — the
+//! similar-API's title-match FTS core over the same store surface.
 
 mod common;
 
@@ -11,7 +13,10 @@ use common::Fixture;
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
 use ticket::project::resolution::ResolvedProject;
-use ticket::search::{search_with, SearchScope, SEARCH_DEFAULT_LIMIT, SEARCH_TERM_CAP};
+use ticket::search::{
+    search_with, similar_fts_with, SearchScope, SEARCH_DEFAULT_LIMIT, SEARCH_TERM_CAP,
+    SIMILAR_FTS_DEFAULT_LIMIT,
+};
 use ticket::store::{ContentTarget, NewTicket};
 
 /// Create a fixture ticket through the LIVE store path (indexed). The
@@ -417,4 +422,167 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
     resolved.store.restore_ticket("TCK-0008").expect("restore");
     let restored = search_with(&resolved, "replacement", SearchScope::All).expect("restored");
     assert!(restored.markdown.contains("1 match"));
+}
+
+// --- similar_fts_with (TCK-0060): the similar-API's FTS fallback core ----
+
+#[test]
+fn similar_fts_ranks_title_shares_and_excludes_self() {
+    let fixture = Fixture::new();
+    let resolved = fixture.resolved();
+    add_ticket(&resolved, "Rust workspace and CLI scaffold extended");
+
+    let out = similar_fts_with(&resolved, "TCK-0001", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect("similar fts query");
+    assert_eq!(out.data["engine"], "fts", "the engine tag drives the panel");
+    let rows = out.data["rows"].as_array().expect("rows");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["TCK-0008"],
+        "only the title-overlap sibling; the target never matches itself, and no \
+         other fixture title carries TCK-0001's full vocabulary"
+    );
+    assert_eq!(rows[0]["title"], "Rust workspace and CLI scaffold extended");
+    let snippet = rows[0]["snippet"].as_str().expect("snippet");
+    assert!(snippet.contains("«"), "snippet marks the match: {snippet}");
+    // FTS row shape: exactly {id, title, snippet} — deliberately scoreless.
+    let mut keys: Vec<&str> = rows[0]
+        .as_object()
+        .expect("row object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["id", "snippet", "title"]);
+    assert_eq!(out.data["shown"], 1);
+    assert_eq!(out.data["total"], 1);
+
+    // The markdown twin (no CLI surface — the API's Output pair).
+    assert!(
+        out.markdown.starts_with(
+            "similar to TCK-0001 (Rust workspace and CLI scaffold) · top 1 of 1 · title match"
+        ),
+        "header: {}",
+        out.markdown
+    );
+    assert!(
+        out.markdown
+            .contains("| 1 | TCK-0008 | Rust workspace and CLI scaffold extended |"),
+        "table row: {}",
+        out.markdown
+    );
+}
+
+#[test]
+fn similar_fts_empty_overlap_is_a_payload_not_an_error() {
+    let fixture = Fixture::new();
+    let resolved = fixture.resolved();
+    // TCK-0005's vocabulary (links/between/tickets) appears in no other
+    // fixture title (TCK-0007 is a tombstone with no index rows at all).
+    let out = similar_fts_with(&resolved, "TCK-0005", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect("empty result is Ok");
+    assert_eq!(out.data["engine"], "fts");
+    assert_eq!(out.data["rows"].as_array().expect("rows").len(), 0);
+    assert_eq!(out.data["shown"], 0);
+    assert_eq!(out.data["total"], 0);
+    assert_eq!(
+        out.markdown,
+        "similar to TCK-0005 (Links between tickets) · top 0 of 0 · title match\n\n_None._"
+    );
+}
+
+#[test]
+fn similar_fts_never_lets_a_title_break_the_match() {
+    // Punctuation-rich, hyphenated, and non-ASCII titles: the quoting
+    // keeps the query valid, non-tokenized runs (em dash) are dropped, and
+    // a punctuation-only title yields zero rows — never a MATCH syntax
+    // error bubbling out as Invalid.
+    let fixture = Fixture::new();
+    let resolved = fixture.resolved();
+    add_ticket(&resolved, "«Zorglub: (v2) — PRJ-0042!»");
+    add_ticket(&resolved, "Fix the Zorglub (v2) — PRJ-0042!");
+    add_ticket(&resolved, "— «» ！");
+
+    let out = similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect("punctuation-rich query stays valid");
+    let ids: Vec<&str> = out.data["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["TCK-0009"],
+        "the token-sharing sibling matches across the punctuation noise"
+    );
+    let out = similar_fts_with(&resolved, "TCK-0010", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect("punctuation-only title is Ok");
+    assert_eq!(out.data["rows"].as_array().expect("rows").len(), 0);
+    assert_eq!(out.data["total"], 0);
+}
+
+#[test]
+fn similar_fts_limit_windows_like_the_list_convention() {
+    let fixture = Fixture::new();
+    let resolved = fixture.resolved();
+    // TCK-0008 is the target ("Scaffold probe"); seven siblings share BOTH
+    // of its tokens (the numbered tails differ, the shared head is what
+    // the AND of the target's title terms requires).
+    add_ticket(&resolved, "Scaffold probe");
+    for name in ["one", "two", "three", "four", "five", "six", "seven"] {
+        add_ticket(&resolved, &format!("Scaffold probe {name}"));
+    }
+    let out =
+        similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT).expect("default window");
+    assert_eq!(out.data["total"], 7, "every sibling shares the vocabulary");
+    assert_eq!(
+        out.data["shown"], SIMILAR_FTS_DEFAULT_LIMIT,
+        "the default window caps the panel"
+    );
+    let out = similar_fts_with(&resolved, "TCK-0008", 2).expect("cut window");
+    assert_eq!(out.data["shown"], 2);
+    assert_eq!(out.data["total"], 7, "total stays the candidate count");
+    let out = similar_fts_with(&resolved, "TCK-0008", 0).expect("0 = unlimited");
+    assert_eq!(out.data["shown"], 7);
+}
+
+#[test]
+fn similar_fts_unknown_and_deleted_targets_are_not_found() {
+    let fixture = Fixture::new();
+    let resolved = fixture.resolved();
+    add_ticket(&resolved, "Scaffold probe sibling");
+    add_ticket(&resolved, "Scaffold probe second sibling");
+
+    let err =
+        similar_fts_with(&resolved, "TCK-9999", SIMILAR_FTS_DEFAULT_LIMIT).expect_err("unknown id");
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert_eq!(
+        err.message,
+        "ticket TCK-9999 not found in project TCK — check the id, or run `ticket list`",
+        "the shared task::require_live envelope, byte-identical with the CLI twin"
+    );
+
+    // A deleted target answers NotFound too; a deleted candidate drops out
+    // (soft-deleted tickets have no index rows, structurally).
+    resolved
+        .store
+        .soft_delete_ticket("TCK-0009")
+        .expect("delete candidate");
+    let err = similar_fts_with(&resolved, "TCK-0009", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect_err("deleted target");
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    let out = similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT)
+        .expect("query against a world with a deleted candidate");
+    let ids: Vec<&str> = out.data["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    assert!(!ids.contains(&"TCK-0009"), "deleted absent: {ids:?}");
 }

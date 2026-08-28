@@ -4,6 +4,9 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import type { Component } from "svelte";
+// `settled` below is the first shared helper to need the vitest runtime —
+// imported explicitly (the config runs with `globals: false`).
+import { vi } from "vitest";
 
 /** A JSON `Response` with the given status (envelope body is the caller's). */
 export function jsonResponse(body: unknown, status = 200): Response {

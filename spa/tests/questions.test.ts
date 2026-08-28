@@ -237,6 +237,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     return Promise.resolve(ok({ target: "spec", hash: "s1", content: "# s\n" }));
   }
   if (path === "/api/themes") return Promise.resolve(ok([]));
+  if (path === `/api/tasks/${ID}/similar`) {
+    // TCK-0060: the sidebar panel's fetch (not under test here).
+    return Promise.resolve(ok({ engine: "fts", rows: [], shown: 0, total: 0 }));
+  }
   if (path === `/api/tasks/${ID}/questions` && method === "GET") {
     const status = (url.searchParams.get("status") ?? "open") as keyof typeof world;
     const rows = world[status] ?? [];

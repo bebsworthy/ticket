@@ -77,7 +77,8 @@ Invariants that constrain every change:
    Io | NotImplemented).
 10. **Embeddings are optional**: the default build gains zero dependencies;
     feature-off hides `index`/`similar` and answers invocation with a
-    build-feature hint (exit 1; HTTP twin answers 501).
+    build-feature hint (exit 1); the similar API route has no feature gate —
+    it degrades to FTS-ranked results (`data.engine: "fts"`, TCK-0060).
 
 ## 1. Concepts and data model
 
@@ -222,8 +223,9 @@ in git repos (plain rename otherwise); the ID is the stable identity.
   `MD_FMT_VERSION` move in the same diff.
 - **Feature gates**: `index`/`similar` hidden from help when built without
   `embeddings`; invoking anything in their namespace prints the
-  build-feature hint (exit 1); the server twin answers 501 with the same
-  hint.
+  build-feature hint (exit 1). `GET /api/tasks/{id}/similar` is served in
+  every build: embeddings builds answer cosine-ranked, default builds
+  (and no-index cases) answer FTS-ranked (`data.engine` says which).
 - **Perf budgets** (10k-ticket fixture, ±3× CI ceilings; truth in
   `crates/ticket/tests/perf.rs`): `show` 50 ms · `list` 100 ms ·
   `search` 150 ms · clean-`sync` 2 s. Regressions are filed, not tuned

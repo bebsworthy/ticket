@@ -53,8 +53,9 @@ use serde_json::{json, Value};
 use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
+use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
-use crate::render;
+use crate::render::{self, cell, inline_title};
 use crate::store::{
     FtsHit, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
 };
@@ -62,6 +63,12 @@ use crate::store::{
 /// Rows `ticket search` prints per run — fixed (the frozen CLI tree has no
 /// `--limit`; see the module docs).
 pub const SEARCH_DEFAULT_LIMIT: usize = 10;
+
+/// Rows the similar-API's FTS fallback (TCK-0060) shows per run when
+/// `?limit=` is absent — the panel cap; the design's "FTS noise on
+/// generic titles" risk answers here. `0` means unlimited (the `list
+/// --limit` convention).
+pub const SIMILAR_FTS_DEFAULT_LIMIT: usize = 5;
 
 /// Query-complexity cap: the most FTS5 terms one query may evaluate (terms
 /// after translation; operators and column prefixes don't count). FTS5's
@@ -278,6 +285,147 @@ pub fn search_with_limited(
 /// `_`, `-`, and every non-ASCII rune (FTS5 barewords are the same shape).
 fn is_bareword(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii()
+}
+
+// --- similar-tickets FTS core (TCK-0060) -----------------------------------------
+
+/// One similar-ticket candidate row (the markdown cell and the JSON object
+/// are both rendered from this).
+struct SimilarFtsRow {
+    id: String,
+    title: String,
+    snippet: String,
+}
+
+/// The similar-tickets FTS core (TCK-0060): rank OTHER live tickets whose
+/// TITLE shares the target's title words — the ordinary store
+/// `search_fts` query built from the target's own title (see
+/// [`title_query`]), scoped to
+/// title rows, ranked by the store's title-boosted bm25, self excluded
+/// structurally (the target can never match its own indexed title under the
+/// exclusion). This is the API twin's default-build answer
+/// (`GET /api/tasks/{id}/similar` → `data.engine: "fts"`) and the
+/// embeddings handler's fallback for the no-index / no-model / no-chunks
+/// Invalid class. Rows are `{id, title, snippet}` — deliberately SCORELESS:
+/// bm25 magnitudes are not cosine similarities and the two engines' scales
+/// must never mix in one UI.
+pub fn similar_fts_with(
+    resolved: &ResolvedProject,
+    id: &str,
+    limit: usize,
+) -> Result<Output, TicketError> {
+    // The shared NotFound envelope BEFORE anything else (parity with the
+    // embeddings twin: an unknown or deleted id is unknown regardless of
+    // any index) — and the reason a 404 can never fall back or mask.
+    let target = crate::task::require_live(resolved, id)?;
+    let query = title_query(&target.title);
+    // Hits arrive best-first (score, ticket tiebreakers); a ticket owns
+    // exactly one title row, but the dedupe keeps the grouping honest even
+    // if that ever changes. The target is pre-seeded as seen: the self
+    // exclusion.
+    let mut candidates: Vec<SimilarFtsRow> = Vec::new();
+    if !query.is_empty() {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        seen.insert(target.id.clone());
+        for hit in resolved
+            .store
+            .search_fts(&query, SearchScope::Title.sources())?
+        {
+            if seen.insert(hit.ticket_id.clone()) {
+                let title = resolved
+                    .store
+                    .get_ticket(&hit.ticket_id)?
+                    .map(|ticket| ticket.title)
+                    .unwrap_or_default();
+                candidates.push(SimilarFtsRow {
+                    id: hit.ticket_id,
+                    title,
+                    snippet: hit.snippet,
+                });
+            }
+        }
+    }
+    let total = candidates.len();
+    let window = if limit == 0 { total } else { limit };
+    let rows: Vec<SimilarFtsRow> = candidates.into_iter().take(window).collect();
+    let shown = rows.len();
+
+    let data = json!({
+        "engine": "fts",
+        "rows": rows.iter().map(|row| json!({
+            "id": row.id,
+            "title": row.title,
+            "snippet": row.snippet,
+        })).collect::<Vec<_>>(),
+        "shown": shown,
+        "total": total,
+    });
+    Ok(Output::new(
+        similar_fts_markdown(&target, &rows, total),
+        data,
+    ))
+}
+
+/// The target title as an FTS5 MATCH query: every bareword run (the
+/// [`is_bareword`] alphabet — so `PRJ-0042` and `kebab-case` stay single
+/// tokens, exactly like [`normalize_query`]'s hyphen rule) becomes a
+/// quoted phrase, the terms ANDing as FTS5's bareword default. Punctuation
+/// splits runs, and a run can never contain `"` (not a bareword rune), so
+/// the quoting is injection-safe by construction. Runs without a single
+/// alphanumeric rune (an em dash, guillemets — barewords by the scanner's
+/// alphabet, but no tokens under the FTS5 tokenizer) are DROPPED: they
+/// would phrase-match nothing at best and raise a MATCH syntax error at
+/// worst (an empty phrase). A title with no usable runes at all yields an
+/// EMPTY query → zero rows, never an error. Deterministic and pure.
+fn title_query(title: &str) -> String {
+    let mut terms: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in title.chars() {
+        if is_bareword(ch) {
+            current.push(ch);
+        } else if !current.is_empty() {
+            terms.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    terms
+        .iter()
+        .filter(|term| term.chars().any(|ch| ch.is_alphanumeric()))
+        .map(|term| format!("\"{term}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The markdown body: header `similar to <ID> (<title>) · top N of M ·
+/// title match`, then the `# | ID | Title | Snippet` table (house
+/// `_None._` when nothing matched). No score column — see
+/// [`similar_fts_with`].
+fn similar_fts_markdown(target: &Ticket, rows: &[SimilarFtsRow], total: usize) -> String {
+    let mut out = format!(
+        "similar to {} ({}) · top {} of {} · title match",
+        target.id,
+        inline_title(&target.title),
+        rows.len(),
+        total
+    );
+    if rows.is_empty() {
+        out.push_str("\n\n_None._");
+        return out;
+    }
+    out.push_str("\n\n| # | ID | Title | Snippet |");
+    out.push_str("\n|---|---|---|---|");
+    for (place, row) in rows.iter().enumerate() {
+        out.push_str(&format!(
+            "\n| {} | {} | {} | {} |",
+            place + 1,
+            row.id,
+            cell(&inline_title(&row.title)),
+            cell(&row.snippet),
+        ));
+    }
+    out
 }
 
 /// The `fts.source` a domain column-filter name selects, if `name` is one

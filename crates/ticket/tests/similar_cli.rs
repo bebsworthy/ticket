@@ -7,14 +7,20 @@
 //! — including its own binary-level checks — so this whole file compiles
 //! away under the feature.
 //!
+//! TCK-0060 (contract change, human-approved via q-000005): the API twin
+//! is no longer a byte-pinned 501 — the route falls back to the
+//! title-match FTS core (`data.engine: "fts"`) in EVERY build, so the
+//! detail page's similar panel works without embeddings. The CLI surface
+//! is unchanged (the command stays embeddings-gated).
+//!
 //! Hermeticity: the three pointer invocations run WITHOUT env injection
 //! and are safe BY CONSTRUCTION — the feature-off dispatch returns
 //! `embeddings_feature_missing()` before any `resolve()` (the TCK-0029
-//! index pattern, code-read + neutral-cwd proven). The API-twin test
-//! spawns a DEFAULT-build server inside tempdirs with an injected
-//! registry and SPA dir (tests/common/api.rs) — nothing resolves the
-//! repo dogfood or the real model cache, and the 501 handler answers
-//! before touching the models root.
+//! index pattern, code-read + neutral-cwd proven). The API-twin tests
+//! spawn a DEFAULT-build server inside tempdirs with an injected
+//! registry and SPA dir (tests/common/api.rs) and seed their tickets
+//! through the SAME registry with the CLI binary — nothing resolves the
+//! repo dogfood or the real model cache.
 
 #![cfg(not(feature = "embeddings"))]
 
@@ -24,9 +30,10 @@ use assert_cmd::Command;
 use clap::Parser;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::contains;
+use serde_json::Value;
 use ticket::cli::{Cli, Commands};
 
-use common::api::{api_server, request};
+use common::api::{api_server, request, run_cli};
 
 fn ticket() -> Command {
     Command::cargo_bin("ticket").expect("cargo builds the ticket binary")
@@ -121,36 +128,97 @@ fn similar_feature_missing_json_envelope_is_exact() {
 }
 
 #[test]
-fn api_similar_route_on_default_build_answers_501_with_the_hint() {
-    // The API twin exists in EVERY build (a 404 would hide it); a
-    // DEFAULT-build server answers 501 with the envelope carrying the
-    // build-feature hint (TCK-0019's planned-but-unbuilt precedent).
+fn api_similar_route_on_default_build_falls_back_to_fts() {
+    // TCK-0060 contract change (q-000005): the route exists in EVERY
+    // build and answers 200 with the FTS engine's rows — the byte-pinned
+    // 501 of TCK-0029/0030 is gone. Seed the served project through the
+    // SAME registry with the CLI binary (tempdirs; the server reads the
+    // committed SQLite bytes on its next query).
     let server = api_server("SIM");
+    for title in [
+        "Import drops hand edits",
+        "Import drops hand edits quietly",
+        "Unrelated cookbook recipe",
+    ] {
+        let out = run_cli(
+            &server.registry_file,
+            &server.root,
+            ["task", "new", title],
+            None,
+        );
+        assert!(
+            out.status.success(),
+            "task new failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     let reply = request(server.port, "GET", "/api/tasks/SIM-0001/similar", &[], None);
-    assert_eq!(reply.status, 501, "body: {}", reply.body_str());
+    assert_eq!(reply.status, 200, "body: {}", reply.body_str());
     assert_eq!(reply.header("content-type"), "application/json");
     let body = reply.json();
-    assert_eq!(body["ok"], serde_json::json!(false));
-    assert_eq!(body["error"]["code"], serde_json::json!("not-implemented"));
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(body["data"]["engine"], serde_json::json!("fts"));
+    let rows = body["data"]["rows"].as_array().expect("rows");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["SIM-0002"],
+        "the title-overlap sibling only — the target NEVER matches itself"
+    );
+    assert_eq!(
+        rows[0]["title"],
+        serde_json::json!("Import drops hand edits quietly")
+    );
+    let snippet = rows[0]["snippet"].as_str().expect("snippet");
+    assert!(snippet.contains("«"), "snippet marks the match: {snippet}");
+    // FTS row shape: exactly {id, title, snippet} — no cosine, never.
+    let mut keys: Vec<&str> = rows[0]
+        .as_object()
+        .expect("row object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["id", "snippet", "title"]);
+    assert_eq!(body["data"]["shown"], serde_json::json!(1));
+    assert_eq!(body["data"]["total"], serde_json::json!(1));
     assert!(
-        body["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("built without the embeddings feature"),
-        "hint in the message: {}",
-        body["error"]["message"]
+        body["data"].get("warnings").is_none(),
+        "the FTS engine never warns: {}",
+        reply.body_str()
     );
+
+    // A title nobody shares → 200 with ZERO rows (an empty result is a
+    // payload, never an error, and never a fallback classified as one).
+    let reply = request(server.port, "GET", "/api/tasks/SIM-0003/similar", &[], None);
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
+    assert_eq!(body["data"]["engine"], serde_json::json!("fts"));
+    assert_eq!(body["data"]["rows"].as_array().expect("rows").len(), 0);
+    assert_eq!(body["data"]["shown"], serde_json::json!(0));
+
+    // Unknown id → the shared 404 envelope; a 404 NEVER falls back.
+    let reply = request(server.port, "GET", "/api/tasks/SIM-9999/similar", &[], None);
+    assert_eq!(reply.status, 404);
     assert_eq!(
-        body["error"]["details"]["feature"],
-        serde_json::json!("embeddings")
+        reply.json()["error"]["code"],
+        serde_json::json!("not-found")
     );
-    assert_eq!(
-        body["error"]["details"]["docs"],
-        serde_json::json!("docs/adr/0002-embedding-model.md")
+
+    // Strict query: unknown parameters are 422.
+    let reply = request(
+        server.port,
+        "GET",
+        "/api/tasks/SIM-0001/similar?bogus=1",
+        &[],
+        None,
     );
-    // A stale-index answer could never be confused with it: 501, never
-    // 200/409 (the route is inert without the feature).
-    assert_ne!(reply.header("cache-control"), "");
+    assert_eq!(reply.status, 422);
+    assert_eq!(reply.json()["error"]["code"], serde_json::json!("invalid"));
 
     // Wrong method on the known path → the house 405 (the route is
     // registered in the router, not a 404 wildcard).
@@ -162,4 +230,68 @@ fn api_similar_route_on_default_build_answers_501_with_the_hint() {
         None,
     );
     assert_eq!(reply.status, 405);
+}
+
+#[test]
+fn api_similar_fts_default_limit_is_five() {
+    // The panel cap (the design's FTS-noise answer): six title-sharing
+    // candidates → the default window shows 5 of 6; `?limit=` cuts or
+    // opens it (`0` = unlimited, the list convention).
+    let server = api_server("LIM");
+    let titles: Vec<String> = std::iter::once("Echo probe".to_string())
+        .chain(
+            ["one", "two", "three", "four", "five", "six"].map(|word| format!("Echo probe {word}")),
+        )
+        .collect();
+    for title in &titles {
+        let out = run_cli(
+            &server.registry_file,
+            &server.root,
+            ["task", "new", title.as_str()],
+            None,
+        );
+        assert!(
+            out.status.success(),
+            "task new failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let fetch = |suffix: &str| {
+        let reply = request(
+            server.port,
+            "GET",
+            &format!("/api/tasks/LIM-0001/similar{suffix}"),
+            &[],
+            None,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        let body = reply.json();
+        assert_eq!(body["data"]["engine"], Value::from("fts"));
+        body["data"].clone()
+    };
+
+    let data = fetch("");
+    assert_eq!(
+        data["total"],
+        serde_json::json!(6),
+        "every Echo-probe sibling scores"
+    );
+    assert_eq!(
+        data["shown"],
+        serde_json::json!(5),
+        "the default window is SIMILAR_FTS_DEFAULT_LIMIT"
+    );
+    assert_eq!(data["rows"].as_array().expect("rows").len(), 5);
+
+    assert_eq!(fetch("?limit=2")["shown"], serde_json::json!(2));
+    assert_eq!(fetch("?limit=0")["shown"], serde_json::json!(6));
+    let reply = request(
+        server.port,
+        "GET",
+        "/api/tasks/LIM-0001/similar?limit=x",
+        &[],
+        None,
+    );
+    assert_eq!(reply.status, 422, "non-numeric limit stays invalid");
 }

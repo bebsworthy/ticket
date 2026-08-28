@@ -5,6 +5,31 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0060 — a similar-tickets panel on the detail page.** Related work
+  was undiscoverable before creating a duplicate: nothing on the detail
+  page pointed at it, and the `/api/tasks/{id}/similar` route answered 501
+  in every default build (the deliberate TCK-0029 contract). The route now
+  serves the panel in EVERY build: embeddings builds answer the cosine
+  core (`data.engine: "embeddings"` — rows gain the CLI's `Shares` cell so
+  the panel never issues per-row `task show` calls), and the no-index /
+  no-model / no-chunks error class falls back to a new
+  `search::similar_fts_with` core (`data.engine: "fts"`) that ranks other
+  live tickets by title-word overlap with the target's own title
+  (title-boosted bm25, self excluded, 5-row default window, `?limit=`
+  honored, deliberately scoreless — bm25 magnitudes never render beside
+  cosines). 404 (unknown/deleted id) never falls back; the stale-index 409
+  `ok:true` shape is unchanged, and the panel renders its rows with a
+  `⚠ ticket index build` hint instead of hiding. The SPA grows
+  `SimilarPanel` in the detail sidebar (between links and the sync
+  disclosure) on the shared query cache under
+  `/api/tasks/<id>/similar` — every existing invalidation sweep refreshes
+  it for free — with rows as `id · title` plus a score bar (embeddings) or
+  the title snippet (FTS), palette-style click navigation, the TCK-0052
+  invitation on empty, and no panel at all on errors. Contract change
+  human-approved via q-000005: the byte-pinned 501 test is rewritten
+  (default builds answer 200 + `engine:"fts"`); the CLI `similar` command
+  stays embeddings-gated and hidden from default help, unchanged. SPEC §7
+  line rides in the same diff (0.4.2).
 - **TCK-0058 — the board multi-selects, and bulk actions ride one bar.**
   The board's only selection was the single j/k cursor (audit F12;
   SYNTHESIS J7): triage past a screenful meant repeating j + digit per

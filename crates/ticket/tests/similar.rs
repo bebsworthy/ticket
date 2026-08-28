@@ -345,7 +345,9 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
         "the target never scores against itself"
     );
 
-    // Row shape: exactly {id, score, title, theme, release, stale}.
+    // Row shape: exactly {id, score, title, theme, release, stale, shares}
+    // (TCK-0060 added `shares` — the CLI's Shares cell — so the panel
+    // never needs a per-row taskShow).
     for row in rows {
         let mut keys: Vec<&str> = row
             .as_object()
@@ -356,9 +358,20 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["id", "release", "score", "stale", "theme", "title"]
+            vec!["id", "release", "score", "shares", "stale", "theme", "title"]
         );
     }
+    // TCK-0060: the engine tag the API panel keys its rendering on.
+    assert_eq!(out.data["engine"], Value::from("embeddings"));
+    // The Shares cell rides each row (the CLI's markdown markers, JSON'd).
+    assert_eq!(rows[0]["shares"], Value::from("theme: core, release 1"));
+    assert_eq!(rows[1]["shares"], Value::from("theme: core, release 1"));
+    assert_eq!(rows[2]["shares"], Value::from("-"), "mid shares nothing");
+    assert_eq!(
+        rows[3]["shares"],
+        Value::from("release 1"),
+        "far shares only the release"
+    );
     assert_eq!(rows[0]["theme"], Value::from("core"));
     assert_eq!(rows[0]["release"], Value::from(1));
     assert_eq!(rows[0]["stale"], Value::from(false));
@@ -1165,10 +1178,45 @@ fn api_twin_answers_200_on_a_fresh_index() {
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
     assert_eq!(body["data"]["shown"], Value::from(4));
+    assert_eq!(
+        body["data"]["engine"],
+        Value::from("embeddings"),
+        "TCK-0060: the populated-index answer is tagged embeddings: {raw}"
+    );
+    assert_eq!(
+        body["data"]["rows"][0]["shares"],
+        Value::from("theme: core, release 1"),
+        "the Shares cell rides the wire rows"
+    );
     assert!(
         body["data"].get("warnings").is_none(),
         "no warnings key when fresh: {raw}"
     );
+}
+
+// --- TCK-0060: the handler-level FTS fallback ----------------------------------------
+
+#[test]
+fn api_similar_falls_back_to_fts_for_a_never_built_target() {
+    // The fallback class (empty index / missing model / no chunks) fires
+    // even in a build that HAS embeddings: SIM-0006 is live but was never
+    // embedded, so the cosine core answers Invalid and the handler serves
+    // the FTS core instead — 200 + engine "fts", never a 422.
+    let world = seeded_world();
+    let server = spawn_serve(&world);
+    let (status, body, raw) = http_get(server.port, "/api/tasks/SIM-0006/similar");
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(body["ok"], Value::from(true));
+    assert_eq!(body["data"]["engine"], Value::from("fts"));
+    // "Unbuilt ticket" shares no full vocabulary with the other titles —
+    // an honest zero-row payload (the panel's invitation), not an error.
+    assert_eq!(body["data"]["rows"].as_array().expect("rows").len(), 0);
+    assert_eq!(body["data"]["shown"], Value::from(0));
+
+    // The never-fallback edge over the same server: unknown id → 404.
+    let (status, body, _) = http_get(server.port, "/api/tasks/SIM-9999/similar");
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], Value::from("not-found"));
 }
 
 // --- TCK-0031 F1 hardening: corrupt non-finite blobs never win --------------------

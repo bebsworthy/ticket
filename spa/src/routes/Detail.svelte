@@ -53,6 +53,7 @@
   } from "../lib/editor.svelte.ts";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
+  import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import { firstThread, openCommentCount, visibleComments } from "../lib/commentDoc.ts";
   import type { CommentView } from "../api/types.ts";
@@ -1110,6 +1111,14 @@
           chain={chain.data?.chain ?? []}
           onChanged={refreshLinks}
         />
+
+        <!-- TCK-0060: the similar-tickets panel — fetched on mount through
+             the query cache (keyed /api/tasks/<id>/similar, so the existing
+             invalidation sweeps refresh it), gated on a non-empty title
+             (the FTS fallback's query IS the title). -->
+        {#if ticket.title.trim().length > 0}
+          <SimilarPanel code={projectCode} id={ticketId} title={ticket.title} />
+        {/if}
 
         <details class="syncbox" data-testid="sync-details">
           <summary data-testid="sync-summary">
