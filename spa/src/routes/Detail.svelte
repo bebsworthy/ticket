@@ -374,11 +374,14 @@
 
   // Per-question UI state: answered cards collapse to their header until
   // expanded, answer drafts (prefilled when an answer exists), guard
-  // errors surfaced inline, and an in-flight lock.
+  // errors surfaced inline, an in-flight lock, and the SELECTED
+  // suggestion (TCK-0042: approving is select-then-submit — a bare click
+  // on a suggestion must never commit the decision the agent consumes).
   let expanded = $state<Record<string, boolean>>({});
   let drafts = $state<Record<string, string>>({});
   let errors = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
+  let selections = $state<Record<string, number>>({});
 
   function toggleExpand(qid: string): void {
     expanded[qid] = !expanded[qid];
@@ -412,6 +415,7 @@
     errors[view.id] = "";
     try {
       await questionApprove(ticketId, view.id, suggestion);
+      delete selections[view.id]; // the ✓ state supersedes the selection
       expanded[view.id] = true; // the ✓ state stays visible across the regroup
       refreshQuestions();
     } catch (error) {
@@ -419,6 +423,36 @@
     } finally {
       busy[view.id] = false;
     }
+  }
+
+  /** The select-then-submit commit (TCK-0042): one button, disabled until
+   * a suggestion is selected — picking is reversible, submitting is not. */
+  function approveSelection(view: QuestionView): void {
+    const index = selections[view.id];
+    if (index === undefined) return;
+    void approveSuggestion(view, index + 1);
+  }
+
+  /** Radio semantics for the suggestion list: arrows move the selection
+   * (and the focus, like native radios) among the still-approvable rows. */
+  function suggestionKeys(view: QuestionView, event: KeyboardEvent): void {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const options = view.suggestions
+      .map((suggestion, index) => (isApprovable(view, index) ? index : -1))
+      .filter((index) => index >= 0);
+    if (options.length === 0) return;
+    event.preventDefault();
+    const current = options.indexOf(selections[view.id] ?? -1);
+    let next: number;
+    if (current === -1) {
+      next = event.key === "ArrowDown" ? options[0]! : options[options.length - 1]!;
+    } else {
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      next = options[(current + delta + options.length) % options.length]!;
+    }
+    selections = { ...selections, [view.id]: next };
+    const group = event.currentTarget as HTMLElement;
+    group.querySelector<HTMLButtonElement>(`[data-idx="${next}"]`)?.focus({ preventScroll: true });
   }
 
   async function submitAnswer(view: QuestionView): Promise<void> {
@@ -755,32 +789,59 @@
                 <p class="qtext" data-testid="question-text">{view.question}</p>
 
                 {#if view.suggestions.length > 0}
-                  {#each view.suggestions as suggestion, index (index)}
-                    <div
-                      class="suggestion"
-                      class:approved={suggestion.approved}
-                      data-testid="question-suggestion"
-                      data-qid={view.id}
-                      data-idx={index}
-                    >
-                      <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
-                      <span class="stext">{suggestion.text}</span>
-                      {#if suggestion.approved}
-                        <span class="tag" data-testid="suggestion-approved">approved</span>
-                      {:else if isApprovable(view, index)}
-                        <button
-                          type="button"
-                          data-testid="question-approve"
-                          data-qid={view.id}
-                          data-suggestion={index + 1}
-                          disabled={busy[view.id] === true}
-                          onclick={() => void approveSuggestion(view, index + 1)}
-                        >
-                          Approve
-                        </button>
-                      {/if}
+                  <!-- TCK-0042: select..submit — rows are radios, one
+                       disabled-until-selected Approve commits. -->
+                  <div
+                    class="suggest"
+                    role="radiogroup"
+                    aria-label="suggestions"
+                    onkeydown={(event) => suggestionKeys(view, event)}
+                  >
+                    {#each view.suggestions as suggestion, index (index)}
+                      <div
+                        class="suggestion"
+                        class:approved={suggestion.approved}
+                        data-testid="question-suggestion"
+                        data-qid={view.id}
+                        data-idx={index}
+                      >
+                        {#if suggestion.approved}
+                          <span class="mark" aria-hidden="true">✓</span>
+                          <span class="stext">{suggestion.text}</span>
+                          <span class="tag" data-testid="suggestion-approved">approved</span>
+                        {:else if isApprovable(view, index)}
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={selections[view.id] === index}
+                            class="pick"
+                            class:sel={selections[view.id] === index}
+                            data-testid="question-suggestion-pick"
+                            data-qid={view.id}
+                            data-idx={index}
+                            disabled={busy[view.id] === true}
+                            onclick={() => (selections = { ...selections, [view.id]: index })}
+                          >
+                            <span class="mark" aria-hidden="true">{selections[view.id] === index ? "◉" : "○"}</span>
+                            <span class="stext">{suggestion.text}</span>
+                          </button>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                  {#if view.suggestions.some((_s, index) => isApprovable(view, index))}
+                    <div class="pickbar">
+                      <button
+                        type="button"
+                        data-testid="question-approve"
+                        data-qid={view.id}
+                        disabled={busy[view.id] === true || selections[view.id] === undefined}
+                        onclick={() => approveSelection(view)}
+                      >
+                        Approve
+                      </button>
                     </div>
-                  {/each}
+                  {/if}
                 {/if}
 
                 <div class="composer">
@@ -1296,6 +1357,11 @@
   .qtext {
     margin: 0;
   }
+  .suggest {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+  }
   .suggestion {
     align-items: center;
     display: flex;
@@ -1324,6 +1390,7 @@
     font-size: var(--tk-font-size-sm);
   }
   .suggestion button,
+  .pickbar button,
   .composer button,
   .resolve button {
     background: none;
@@ -1336,15 +1403,44 @@
     padding: 2px var(--tk-space-2);
   }
   .suggestion button:hover:not(:disabled),
+  .pickbar button:hover:not(:disabled),
   .composer button:hover:not(:disabled),
   .resolve button:hover:not(:disabled) {
     border-color: var(--tk-accent);
   }
   .suggestion button:disabled,
+  .pickbar button:disabled,
   .composer button:disabled,
   .resolve button:disabled {
     cursor: default;
     opacity: 0.55;
+  }
+  /* TCK-0042: the selectable row beats the generic button pill (0-2-0 vs
+     0-1-1) — it IS the list row, so it reads as a radio, not a button. */
+  .suggestion .pick {
+    align-items: center;
+    background: none;
+    border: none;
+    border-radius: var(--tk-radius);
+    cursor: pointer;
+    display: flex;
+    flex: 1;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    padding: 0;
+    text-align: left;
+  }
+  .suggestion .pick:hover:not(:disabled),
+  .suggestion .pick.sel {
+    background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
+  }
+  .suggestion .pick:focus-visible {
+    outline: 1px solid var(--tk-accent);
+  }
+  .pickbar {
+    display: flex;
+    gap: var(--tk-space-2);
   }
   .composer {
     display: flex;

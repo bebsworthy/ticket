@@ -345,7 +345,11 @@ describe("the Detail Questions tab", () => {
     const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
     expect(open?.getAttribute("data-status")).toBe("open");
     expect(open?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded
-    expect(open?.querySelectorAll('[data-testid="question-approve"]')).toHaveLength(2);
+    // TCK-0042: two selectable rows, ONE submit — disabled until picked.
+    expect(open?.querySelectorAll('[data-testid="question-suggestion-pick"]')).toHaveLength(2);
+    const submit = open?.querySelector<HTMLButtonElement>('[data-testid="question-approve"]');
+    expect(submit).toBeTruthy();
+    expect(submit?.disabled).toBe(true);
 
     const answered = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000002"]',
@@ -368,12 +372,22 @@ describe("the Detail Questions tab", () => {
     expect([...chips].map((chip) => chip.textContent)).toEqual(["q-000003"]);
   });
 
-  it("approve POSTs the 1-based suggestion and refetches into answered", async () => {
+  it("approve is select..submit: a bare pick never commits (TCK-0042)", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
       if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
     });
-    (target.querySelector('[data-testid="question-approve"][data-suggestion="2"]') as HTMLButtonElement).click();
+    // Picking is reversible — nothing POSTs, the submit just unlocks.
+    (target.querySelector('[data-testid="question-suggestion-pick"][data-idx="1"]') as HTMLButtonElement).click();
+    flushSync();
+    expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(0);
+    const submit = target.querySelector('[data-testid="question-approve"]') as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(
+      target.querySelector('[data-testid="question-suggestion-pick"][data-idx="1"]')?.getAttribute("aria-checked"),
+    ).toBe("true");
+
+    submit.click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/approve")).length !== 1) throw new Error("no POST");
     });
@@ -401,6 +415,8 @@ describe("the Detail Questions tab", () => {
     await waitFor(() => {
       if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
     });
+    (target.querySelector('[data-testid="question-suggestion-pick"]') as HTMLButtonElement).click();
+    flushSync(); // unlock the submit before clicking it
     (target.querySelector('[data-testid="question-approve"]') as HTMLButtonElement).click();
     await waitFor(() => {
       const error = target.querySelector('[data-testid="question-error"]');
@@ -418,17 +434,25 @@ describe("the Detail Questions tab", () => {
     });
     // First approve moves it to answered; the card stays expanded (the
     // local-mutation rule), so the second, DIFFERENT row is right there.
-    (target.querySelector('[data-testid="question-approve"][data-suggestion="1"]') as HTMLButtonElement).click();
+    const pick = (idx: string): HTMLButtonElement =>
+      target.querySelector(`[data-testid="question-suggestion-pick"][data-idx="${idx}"]`)!;
+    const approve = (qid: string): HTMLButtonElement =>
+      target.querySelector(`[data-testid="question-approve"][data-qid="${qid}"]`)!;
+    pick("0").click();
+    flushSync(); // unlock the submit before clicking it
+    approve("q-000001").click();
     await waitFor(() => {
       const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
       if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
     });
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-approve"][data-qid="q-000001"][data-suggestion="2"]')) {
-        throw new Error("second approve missing");
+      if (!target.querySelector('[data-testid="question-suggestion-pick"][data-qid="q-000001"][data-idx="1"]')) {
+        throw new Error("second pick missing");
       }
     });
-    (target.querySelector('[data-testid="question-approve"][data-qid="q-000001"][data-suggestion="2"]') as HTMLButtonElement).click();
+    pick("1").click();
+    flushSync(); // unlock the submit before clicking it
+    approve("q-000001").click();
     await waitFor(() => {
       const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
       const marks = card?.querySelectorAll('[data-testid="suggestion-approved"]');
@@ -598,6 +622,70 @@ describe("the inbox route", () => {
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
     expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+  });
+
+  it("approve is select..submit in the inbox too: a bare pick never commits (TCK-0042)", async () => {
+    const localPosts: Array<{ path: string; body: string }> = [];
+    const row = {
+      ...view({
+        id: "q-000009",
+        status: "open",
+        question: "pick one",
+        suggestions: [
+          { text: "first option", approved: false },
+          { text: "second option", approved: false },
+        ],
+      }),
+      ticket: "TCK-0009",
+      ticket_title: "Interactive",
+      ticket_deleted: false,
+    };
+    let answered = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://spa.local");
+        if (init?.method === "POST") {
+          localPosts.push({ path: url.pathname, body: String(init.body) });
+          answered = true;
+          return ok({
+            ...row,
+            status: "answered",
+            suggestions: row.suggestions.map((s, i) => (i === 0 ? { ...s, approved: true } : s)),
+          });
+        }
+        return ok({ rows: answered ? [] : [row], total: 1, shown: 1 });
+      }),
+    );
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
+    });
+    const rowEl = harness.target.querySelector('[data-testid="inbox-row"]')!;
+    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
+    await waitFor(() => {
+      if (!rowEl.querySelector('[data-testid="inbox-suggestion"]')) throw new Error("not expanded");
+    });
+
+    // The submit is disabled until a selection exists…
+    const submit = rowEl.querySelector<HTMLButtonElement>('[data-testid="inbox-approve"]')!;
+    expect(submit.disabled).toBe(true);
+    // …and picking alone must NOT commit (the ticket's mis-click case).
+    (rowEl.querySelector('[data-testid="inbox-suggestion"][data-idx="0"]') as HTMLButtonElement).click();
+    flushSync();
+    expect(localPosts).toHaveLength(0);
+    expect(submit.disabled).toBe(false);
+
+    submit.click();
+    await waitFor(() => {
+      if (localPosts.length !== 1) throw new Error("no POST");
+    });
+    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
+    // The refetch lands the answered world: the open view empties.
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-empty"]')) throw new Error("not emptied");
+    });
   });
 
   it("empty project renders the loop-teaching empty state verbatim", async () => {

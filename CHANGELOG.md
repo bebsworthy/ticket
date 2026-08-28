@@ -20,6 +20,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
   any scroll (capture listener) so it never floats over the wrong card.
   1 e2e regression with both legs (fully-visible/no-jump/scroll-close at
   1280×720 + flip-above at 1280×400).
+- **TCK-0042 — approving a suggestion is select…submit.** Both answering
+  surfaces (the Questions inbox and Detail's Questions tab) committed an
+  approve on a single click — the only question action without a guard
+  (Answer is typed + button, overwrite and Resolve carry confirms), and
+  the one whose mis-click silently steers the agent. Suggestion rows are
+  now radios (`role="radiogroup"`/`aria-checked`, arrows move the
+  selection), one Approve button per question disabled until a selection;
+  picking is reversible and commits nothing. The submit keeps the
+  `question-approve`/`inbox-approve` testids; multi-approve on answered
+  questions and the re-approve guard behave as before. vitest: both
+  surfaces' flows updated + a bare-pick-never-POSTs regression each; e2e:
+  THE LOOP and guard tests moved to select+submit + a new inbox mis-click
+  test (pick alone leaves the question open server-side).
 - **TCK-0046 — toolchain floor is current stable.** The 1.85 MSRV floor
   is retired: `rust-version` now tracks the dev toolchain (1.95) — no
   back-compat promise below it, and dependency pins no longer respect

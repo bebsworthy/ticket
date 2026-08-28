@@ -1,14 +1,14 @@
 ---
 id: TCK-0042
 title: Improve question answering UI
-status: todo
+status: done
 theme: web-ui
 release:
 priority: none
 created: 2026-08-27T19:03:41Z
-modified: 2026-08-27T20:42:03Z
-closed:
-revision: 338d61aa8a8eb660
+modified: 2026-08-28T08:52:26Z
+closed: 2026-08-28T08:52:26Z
+revision: 6541b26ebc1aed41
 blocks: []
 related: []
 ---

@@ -188,8 +188,10 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(card).toHaveAttribute("data-focused", "true"); // the deep-link pulse
     await expect(card).toHaveClass(/focus-pulse/);
 
-    // 4. Approve a suggestion in the web — the question flips to answered.
-    await card.getByTestId("question-approve").first().click();
+    // 4. Approve a suggestion in the web — select..submit (TCK-0042), the
+    //    question flips to answered.
+    await card.getByTestId("question-suggestion-pick").first().click();
+    await card.getByTestId("question-approve").click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 2", { timeout: 15_000 });
 
@@ -231,7 +233,13 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const open = page.locator('[data-testid="question-card"][data-qid="q-000001"]');
     await expect(open).toHaveAttribute("data-status", "open");
     await expect(open.getByTestId("question-text")).toBeVisible(); // expanded
-    await expect(open.getByTestId("question-approve")).toHaveCount(2);
+    // TCK-0042: two selectable rows, ONE submit — disabled until picked.
+    expect(await open.getByTestId("question-suggestion-pick").count()).toBe(2);
+    await expect(open.getByTestId("question-approve")).toBeDisabled();
+    // Picking alone never commits (the ticket's mis-click case).
+    await open.getByTestId("question-suggestion-pick").first().click();
+    await page.waitForTimeout(300);
+    await expect(open).toHaveAttribute("data-status", "open");
 
     const answered = page.locator('[data-testid="question-card"][data-qid="q-000002"]');
     await expect(answered).toHaveAttribute("data-status", "answered");
@@ -289,17 +297,20 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
 
     await page.goto(`${base}/QST/t/QST-0002?tab=questions`);
     const card = page.locator('[data-testid="question-card"][data-qid="q-000004"]');
-    await expect(card.getByTestId("question-approve")).toHaveCount(2);
+    expect(await card.getByTestId("question-suggestion-pick").count()).toBe(2);
 
-    // Same suggestion: the real server refuses; the guard surfaces.
-    await card.locator('[data-testid="question-approve"][data-suggestion="1"]').click();
+    // Same suggestion (select..submit, TCK-0042): the real server refuses;
+    // the guard surfaces.
+    await card.locator('[data-testid="question-suggestion-pick"][data-idx="0"]').click();
+    await card.getByTestId("question-approve").click();
     await expect(card.getByTestId("question-error")).toContainText("already approved", {
       timeout: 8000,
     });
     await expect(card.getByTestId("question-error")).toContainText("multi-select is legal");
 
     // A DIFFERENT suggestion is legal — it goes through the real route.
-    await card.locator('[data-testid="question-approve"][data-suggestion="2"]').click();
+    await card.locator('[data-testid="question-suggestion-pick"][data-idx="1"]').click();
+    await card.getByTestId("question-approve").click();
     await expect(card.getByTestId("question-error")).toHaveCount(0, { timeout: 8000 });
     const answered = cli(["task", "QST-0002", "question", "list", "--status", "answered"]);
     expect(answered).toContain("q-000004");
@@ -377,12 +388,14 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       const card2 = page2.locator('[data-testid="question-card"][data-qid="q-000002"]');
       await card2.getByTestId("question-expand").click();
       await expect(card2.getByTestId("question-text")).toBeVisible();
-      await expect(card2.getByTestId("question-approve")).toHaveCount(1);
+      expect(await card2.getByTestId("question-suggestion-pick").count()).toBe(1);
 
-      // q-000002 has suggestion 2 un-approved; approve it in tab 1…
+      // q-000002 has suggestion 2 un-approved; approve it in tab 1
+      // (select..submit, TCK-0042)…
       const card = page.locator('[data-testid="question-card"][data-qid="q-000002"]');
       await card.getByTestId("question-expand").click();
-      await card.locator('[data-testid="question-approve"][data-suggestion="2"]').click();
+      await card.locator('[data-testid="question-suggestion-pick"][data-idx="1"]').click();
+      await card.getByTestId("question-approve").click();
 
       // …and tab 2 sees TWO approved rows without any reload.
       await expect(card2.getByTestId("suggestion-approved")).toHaveCount(2, { timeout: 8000 });
@@ -456,5 +469,46 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(chip).toHaveText("deleted");
     // Exactly one chip in the whole inbox — every other host is live.
     await expect(page.getByTestId("inbox-deleted-chip")).toHaveCount(1);
+  });
+
+  test("inbox approve is select..submit: a mis-click never commits (TCK-0042)", async ({ page }) => {
+    // The ticket's own surface: the inbox approved suggestions on a single
+    // click. Now a pick selects (reversible) and ONE Approve commits.
+    cli(["task", "QST-0003", "question", "add"], {
+      input: '{"question":"Inbox mis-click safety?","suggestions":[{"text":"safe a"},{"text":"safe b"}]}',
+    });
+    await page.goto(`${base}/QST/q`);
+    const row = page.locator('[data-testid="inbox-row"]').filter({ hasText: "Inbox mis-click safety" });
+    await expect(row).toBeVisible();
+    await row.locator("button.expand").click();
+    await expect(row.getByTestId("inbox-suggestion")).toHaveCount(2);
+
+    // The submit is disabled until a selection exists…
+    const approve = row.getByTestId("inbox-approve");
+    await expect(approve).toBeDisabled();
+    // …and picking alone must NOT commit — the question stays open even
+    // after a settle, server-side.
+    await row.locator('[data-testid="inbox-suggestion"][data-idx="1"]').click();
+    await expect(row.locator('[data-testid="inbox-suggestion"][data-idx="1"]')).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(approve).toBeEnabled();
+    await page.waitForTimeout(400);
+    const stillOpen = cli(["task", "QST-0003", "question", "list", "--status", "open"]);
+    expect(stillOpen).toContain("Inbox mis-click safety");
+
+    // Submit commits the SELECTED suggestion (the second one).
+    await approve.click();
+    // The row leaves the OPEN view on the refetch — it lives one tab away.
+    await expect(row).toHaveCount(0, { timeout: 15_000 });
+    await page.getByTestId("inbox-view-answered").click();
+    const answeredRow = page
+      .locator('[data-testid="inbox-row"]')
+      .filter({ hasText: "Inbox mis-click safety" });
+    await expect(answeredRow).toHaveAttribute("data-status", "answered");
+    const answered = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
+    expect(answered).toContain("Inbox mis-click safety");
+    expect(answered).toContain("2 (1 approved)");
   });
 });
