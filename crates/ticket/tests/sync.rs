@@ -73,7 +73,15 @@ impl Sandbox {
 }
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None, ticket::model::Priority::None_).expect("task new");
+    let out = new_with(
+        resolved,
+        title,
+        TicketStatus::Todo,
+        None,
+        None,
+        ticket::model::Priority::None_,
+    )
+    .expect("task new");
     out.data["id"].as_str().expect("id").to_string()
 }
 

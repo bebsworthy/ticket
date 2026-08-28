@@ -157,7 +157,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute_batch(
             "DROP TABLE fts; ALTER TABLE tickets DROP COLUMN priority; PRAGMA user_version=1;",
         )
-            .expect("regress to v1");
+        .expect("regress to v1");
     }
 
     // Reopen: migration step 2 recreates the table and backfills.

@@ -117,8 +117,15 @@ fn assert_mirror_clean(sb: &Sandbox, id: &str) {
 fn empty_description_ends_at_the_heading() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "No body", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new");
+    new_with(
+        &mut resolved,
+        "No body",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new");
     let id = "TCK-0001";
 
     // The fix's exact byte shape: the file ends at the heading plus the
@@ -144,8 +151,15 @@ fn empty_description_ends_at_the_heading() {
 fn populated_documents_terminate_once() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "With body", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new");
+    new_with(
+        &mut resolved,
+        "With body",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new");
     let id = "TCK-0001";
     resolved
         .store
@@ -171,8 +185,15 @@ fn questions_view_terminates_once() {
     // Ticket A: an open and an answered question and nothing after — the
     // last content is an answered block, the exact spot where a doubled
     // terminator would surface.
-    new_with(&mut resolved, "Questions A", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new A");
+    new_with(
+        &mut resolved,
+        "Questions A",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new A");
     resolved
         .store
         .add_questions(
@@ -199,8 +220,15 @@ fn questions_view_terminates_once() {
     assert_mirror_clean(&sb, "TCK-0001");
 
     // Ticket B: all three states — the resolved list is the last section.
-    new_with(&mut resolved, "Questions B", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new B");
+    new_with(
+        &mut resolved,
+        "Questions B",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new B");
     resolved
         .store
         .add_questions(
@@ -220,7 +248,9 @@ fn questions_view_terminates_once() {
         .resolve_question("TCK-0002", "q-000003")
         .expect("resolve");
     regenerate_ticket(&resolved, "TCK-0002").expect("regenerate B");
-    assert!(sb.read("TCK-0002", "questions.md").ends_with(b"- q-000003\n"));
+    assert!(sb
+        .read("TCK-0002", "questions.md")
+        .ends_with(b"- q-000003\n"));
     assert_mirror_clean(&sb, "TCK-0002");
 }
 
@@ -228,8 +258,15 @@ fn questions_view_terminates_once() {
 fn legacy_trailing_blank_imports_and_converges() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Legacy form", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new");
+    new_with(
+        &mut resolved,
+        "Legacy form",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new");
     let id = "TCK-0001";
 
     // Rewrite ticket.md in the pre-fix shape (the trailing blank line at

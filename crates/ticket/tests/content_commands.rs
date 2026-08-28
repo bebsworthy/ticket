@@ -66,7 +66,15 @@ impl Sandbox {
     fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, title, TicketStatus::Todo, None, None, ticket::model::Priority::None_).unwrap();
+        new_with(
+            &mut resolved,
+            title,
+            TicketStatus::Todo,
+            None,
+            None,
+            ticket::model::Priority::None_,
+        )
+        .unwrap();
         (sb, resolved)
     }
 }

@@ -18,7 +18,9 @@ use ticket::error::TicketError;
 use ticket::render::MD_FMT_VERSION;
 use ticket::skill::InstallOptions;
 use ticket::store::ContentTarget;
-use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, parse_sort_arg, ContentOp, LinkAction, ListQuery};
+use ticket::task::{
+    cmd_content, cmd_link, cmd_links, cmd_list, parse_sort_arg, ContentOp, LinkAction, ListQuery,
+};
 
 fn main() -> ExitCode {
     cli::init_tracing();

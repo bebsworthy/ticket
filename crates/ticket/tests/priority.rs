@@ -80,16 +80,51 @@ impl Sandbox {
 fn seeded() -> Sandbox {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Urgent thing", TicketStatus::Todo, None, None, Priority::Urgent)
-        .expect("new 1");
-    new_with(&mut resolved, "Plain thing", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new 2");
-    new_with(&mut resolved, "High thing", TicketStatus::Todo, None, None, Priority::High)
-        .expect("new 3");
-    new_with(&mut resolved, "Another plain", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new 4");
-    new_with(&mut resolved, "Low thing", TicketStatus::Todo, None, None, Priority::Low)
-        .expect("new 5");
+    new_with(
+        &mut resolved,
+        "Urgent thing",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::Urgent,
+    )
+    .expect("new 1");
+    new_with(
+        &mut resolved,
+        "Plain thing",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new 2");
+    new_with(
+        &mut resolved,
+        "High thing",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::High,
+    )
+    .expect("new 3");
+    new_with(
+        &mut resolved,
+        "Another plain",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new 4");
+    new_with(
+        &mut resolved,
+        "Low thing",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::Low,
+    )
+    .expect("new 5");
     sb
 }
 
@@ -107,14 +142,28 @@ fn list_ids(out: &ticket::envelope::Output) -> Vec<String> {
 fn create_carries_priority_and_defaults_to_none() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    let out = new_with(&mut resolved, "U", TicketStatus::Todo, None, None, Priority::Urgent)
-        .expect("new");
+    let out = new_with(
+        &mut resolved,
+        "U",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::Urgent,
+    )
+    .expect("new");
     assert!(out.markdown.starts_with("TCK-0001"), "{}", out.markdown);
     let urgent = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
     assert_eq!(urgent.priority, "urgent");
 
-    let plain = new_with(&mut resolved, "P", TicketStatus::Todo, None, None, Priority::None_)
-        .expect("new 2");
+    let plain = new_with(
+        &mut resolved,
+        "P",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .expect("new 2");
     assert!(
         !plain.markdown.contains("priority:"),
         "none renders nothing in show output: {}",
@@ -126,13 +175,21 @@ fn create_carries_priority_and_defaults_to_none() {
 fn schema_check_rejects_unknown_words_written_directly() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "T", TicketStatus::Todo, None, None, Priority::None_).unwrap();
+    new_with(
+        &mut resolved,
+        "T",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .unwrap();
     // The CHECK is the last-resort backstop behind the validated write
     // paths: raw SQL with a foreign word must not stick.
-    let err = resolved
-        .store
-        .conn()
-        .execute("UPDATE tickets SET priority = 'asap' WHERE id = 'TCK-0001'", ());
+    let err = resolved.store.conn().execute(
+        "UPDATE tickets SET priority = 'asap' WHERE id = 'TCK-0001'",
+        (),
+    );
     assert!(err.is_err(), "CHECK constraint must reject 'asap'");
 }
 
@@ -145,7 +202,10 @@ fn priority_change_moves_revision_not_doc_hashes_and_reports_changed() {
     let after = resolved.store.get_ticket("TCK-0002").unwrap().unwrap();
 
     assert_eq!(after.priority, "high");
-    assert_ne!(after.revision, before.revision, "priority is hashed metadata");
+    assert_ne!(
+        after.revision, before.revision,
+        "priority is hashed metadata"
+    );
     assert_eq!(after.desc_hash, before.desc_hash);
     assert_eq!(after.spec_hash, before.spec_hash);
     assert!(
@@ -165,14 +225,21 @@ fn priority_change_moves_revision_not_doc_hashes_and_reports_changed() {
 fn parse_patch_validates_the_priority_word_like_status() {
     let err = parse_patch(r#"{"priority":"asap"}"#).expect_err("invalid word");
     assert!(err.message.contains("invalid priority"), "{}", err.message);
-    assert!(err.message.contains("urgent|high|medium|low|none"), "{}", err.message);
+    assert!(
+        err.message.contains("urgent|high|medium|low|none"),
+        "{}",
+        err.message
+    );
 
     let patch = parse_patch(r#"{"priority":"urgent"}"#).expect("valid");
     assert_eq!(patch.priority, Some(Priority::Urgent));
     // Absent key keeps; there is no null form — `none` is the clear.
     let patch = parse_patch(r#"{"title":"x"}"#).expect("absent");
     assert_eq!(patch.priority, None);
-    assert!(parse_patch(r#"{"priority":null}"#).is_err(), "null is not the clear");
+    assert!(
+        parse_patch(r#"{"priority":null}"#).is_err(),
+        "null is not the clear"
+    );
 }
 
 // --- list --------------------------------------------------------------------------
@@ -236,7 +303,15 @@ fn list_filters_by_priority_word_and_rejects_unknown_ones() {
 fn v3_database_migrates_in_place_and_rows_default_to_none() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Old row", TicketStatus::Todo, None, None, Priority::High).unwrap();
+    new_with(
+        &mut resolved,
+        "Old row",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::High,
+    )
+    .unwrap();
     drop(resolved);
 
     // Regress to v3: drop the column, rewind the version marker.
@@ -244,9 +319,7 @@ fn v3_database_migrates_in_place_and_rows_default_to_none() {
         let store = Store::open(&sb.project_path).unwrap();
         store
             .conn()
-            .execute_batch(
-                "ALTER TABLE tickets DROP COLUMN priority; PRAGMA user_version=3;",
-            )
+            .execute_batch("ALTER TABLE tickets DROP COLUMN priority; PRAGMA user_version=3;")
             .expect("regress to v3");
     }
 
@@ -281,7 +354,15 @@ fn mirror_renders_the_priority_word_and_round_trips() {
 fn pre_priority_mirror_file_imports_as_none_without_conflict() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Ancient", TicketStatus::Todo, None, None, Priority::None_).unwrap();
+    new_with(
+        &mut resolved,
+        "Ancient",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .unwrap();
     regenerate_ticket(&resolved, "TCK-0001").expect("regen");
 
     // Hand-write the pre-TCK-0041 shape: same file minus the priority line.
@@ -309,12 +390,24 @@ fn pre_priority_mirror_file_imports_as_none_without_conflict() {
 fn hand_edited_priority_auto_imports_into_the_database() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Hand edited", TicketStatus::Todo, None, None, Priority::None_).unwrap();
+    new_with(
+        &mut resolved,
+        "Hand edited",
+        TicketStatus::Todo,
+        None,
+        None,
+        Priority::None_,
+    )
+    .unwrap();
     regenerate_ticket(&resolved, "TCK-0001").expect("regen");
 
     let path = sb.ticket_md("TCK-0001");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("priority: none\n", "priority: urgent\n")).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("priority: none\n", "priority: urgent\n"),
+    )
+    .unwrap();
 
     // Any mutation's pre-op import pass applies the hand edit first; the
     // same-level command is then a no-op, so the import is the only change.
@@ -355,7 +448,10 @@ fn revision_meta_stream_includes_priority() {
     let mut urgent = base.clone();
     urgent.priority = "urgent".to_string();
     let urgent_rev = revision_of(&urgent);
-    assert_ne!(none_rev, urgent_rev, "priority participates in the revision");
+    assert_ne!(
+        none_rev, urgent_rev,
+        "priority participates in the revision"
+    );
 
     // The doc-hash inputs are untouched by a priority flip (anchors safe).
     assert_eq!(base.desc_hash, urgent.desc_hash);

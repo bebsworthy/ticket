@@ -552,7 +552,8 @@ impl Store {
     /// default deleted-visibility excludes tombstones — the surface
     /// TCK-0009's `list [--all]` consumes.
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
-        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, priority, created_at, \
+        const TICKET_COLUMNS: &str =
+            "id, num, title, status, theme, release, priority, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
@@ -583,7 +584,8 @@ impl Store {
         &self,
         filter: &TicketFilter,
     ) -> Result<Vec<ListedTicket>, TicketError> {
-        const TICKET_COLUMNS: &str = "id, num, title, status, theme, release, priority, created_at, \
+        const TICKET_COLUMNS: &str =
+            "id, num, title, status, theme, release, priority, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);

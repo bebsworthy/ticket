@@ -1191,9 +1191,7 @@ pub fn parse_sort_arg(raw: Option<&str>) -> Result<TicketSort, TicketError> {
         Some("priority") => Ok(TicketSort::Priority),
         Some(other) => Err(TicketError::new(
             ErrorKind::Invalid,
-            format!(
-                "invalid sort {other:?}: must be one of created|priority"
-            ),
+            format!("invalid sort {other:?}: must be one of created|priority"),
         )),
     }
 }
@@ -1323,7 +1321,8 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         // PATCH, and mirror import speak identically. Unlike theme/release
         // there is no null form — `none` IS the clear.
         let priority = expect_string(value, "priority")?;
-        patch.priority = Some(Priority::parse(&priority).ok_or_else(|| invalid_priority(&priority))?);
+        patch.priority =
+            Some(Priority::parse(&priority).ok_or_else(|| invalid_priority(&priority))?);
     }
     Ok(patch)
 }

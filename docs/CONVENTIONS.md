@@ -73,6 +73,10 @@ here (through the journal + reviewer curation), never in someone's memory.**
 - Toolchain: rustup stable = 1.95.0 (clippy + rustfmt installed); the floor
   IS the dev stable (`rust-version` in Cargo.toml, TCK-0046) — no back-compat
   promise below it; move it up with the toolchain when convenient.
+- rustfmt output is per-toolchain-generation (TCK-0047): after a toolchain
+  update `cargo fmt --check` may flag dozens of untouched files — that is
+  the new rustfmt's call-breaking style, not drift in the code; run
+  `cargo fmt` and commit the reflow as its own pure chore.
 - clap 4: global flags need `global = true` on the root; `task <ID> …` needs
   `external_subcommand` capture + two-stage re-parse (post-ID flags are
   swallowed otherwise); do NOT set `args_conflicts_with_subcommands`; keep
