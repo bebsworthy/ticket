@@ -22,6 +22,10 @@ module map, key flows, frozen contracts, test layout. Behavioral spec:
 - **The repo root is the live dogfood project**: `.ticket/` and `docs/tasks/`
   hold real data. Treat them as read-only in tests and probes; run anything
   that executes the binary in a hermetic temp world.
+- **KITE is a fake project for testing**: when probing the web UI or server
+  interactively (e.g. `ticket serve` on :7878), use KITE (`/KITE` in the SPA,
+  `--project KITE` on the CLI) — never exercise mutations against the
+  repo-root dogfood project.
 - Hermetic wrapper — exports **before the first binary invocation** (cwd
   walk-up otherwise resolves the dogfood project): `HOME=<tmp>/home`,
   `TICKET_REGISTRY=<tmp>/registry`, `TICKET_EMBED_MODELS_DIR=<tmp>/models`,
