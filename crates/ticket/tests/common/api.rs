@@ -375,9 +375,16 @@ pub fn dump_db(project_root: &Path) -> String {
             .collect();
         let mut rows = statement.query([]).expect("query");
         while let Ok(Some(row)) = rows.next() {
-            let mut cells = Vec::with_capacity(columns.len());
-            for (index, column) in columns.iter().enumerate() {
-                let value: Value = match row.get_ref(index) {
+            // Raw cells first: the hash exemption below needs the row's
+            // `path` COLUMN (mirror_state keys its rows by it), and the
+            // `hash` CELL is the bare digest — keying on the cell made the
+            // original arm dead code, left the rendered hashes compared
+            // raw, and flaked parity when the twins straddled a wall-clock
+            // second (different ticket.md bytes, different hash).
+            let raw: Vec<Value> = columns
+                .iter()
+                .enumerate()
+                .map(|(index, _)| match row.get_ref(index) {
                     Ok(rusqlite::types::ValueRef::Null) => Value::Null,
                     Ok(rusqlite::types::ValueRef::Integer(i)) => Value::from(i),
                     Ok(rusqlite::types::ValueRef::Real(f)) => json_number(f),
@@ -388,19 +395,28 @@ pub fn dump_db(project_root: &Path) -> String {
                         Value::String(format!("<blob:{}>", b.len()))
                     }
                     Err(err) => panic!("cell read: {err}"),
-                };
-                let normalized = match (table.as_str(), column.as_str(), &value) {
+                })
+                .collect();
+            let hash_exempt = table == "mirror_state"
+                && columns
+                    .iter()
+                    .position(|column| column == "path")
+                    .and_then(|index| raw.get(index))
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| {
+                        path.ends_with("/ticket.md") || path.ends_with("/questions.md")
+                    });
+            let mut cells = Vec::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let normalized = match (table.as_str(), column.as_str(), &raw[index]) {
                     // Revisions embed the (normalized-away) timestamps.
                     ("tickets", "revision", _) | ("mirror_state", "ticket_revision", _) => {
                         Value::String("<REV>".into())
                     }
                     // Rendered-file hashes: ticket.md/questions.md carry
-                    // dates; spec.md is pure content, keep its hash.
-                    ("mirror_state", "hash", Value::String(path))
-                        if path.ends_with("/ticket.md") || path.ends_with("/questions.md") =>
-                    {
-                        Value::String("<HASH>".into())
-                    }
+                    // dates; spec.md is pure content, keep its hash raw.
+                    // Keyed on the row's `path` column — see above.
+                    ("mirror_state", "hash", _) if hash_exempt => Value::String("<HASH>".into()),
                     (_, _, Value::String(text)) => Value::String(normalize_timestamps(text)),
                     (_, _, other) => other.clone(),
                 };
@@ -490,7 +506,7 @@ pub fn assert_error_envelopes_equal(cli_envelope: &str, api_body: &str, what: &s
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_timestamps;
+    use super::{cli_project, dump_db, normalize_timestamps};
 
     /// The normalizer's whole job (and the bug that made it dead code
     /// until TCK-0023: the trailing `Z` must END the timestamp, not fail
@@ -517,5 +533,54 @@ mod tests {
             "2026-08-25T21:48Z"
         );
         assert_eq!(normalize_timestamps("v1.2.3"), "v1.2.3");
+    }
+
+    /// The mirror_state hash exemption must key off the row's `path`
+    /// COLUMN (ticket.md/questions.md → `<HASH>`; spec.md stays raw).
+    /// Keying on the `hash` CELL was dead code — the cell is a sha256
+    /// digest, never a path — so the rendered hashes were compared raw
+    /// and flaked parity on a wall-clock second straddle.
+    #[test]
+    fn mirror_hash_exemption_keys_off_the_path_column() {
+        // Hermetic twin project via the existing sandbox helper: `init`
+        // gives us the real mirror_state schema; the planted rows are
+        // then fully deterministic.
+        let project = cli_project("TCK");
+        let hash = "ab".repeat(32); // sha256-shaped: no timestamp shape to normalize
+        let conn = rusqlite::Connection::open(project.root.join(".ticket/ticket.db"))
+            .expect("open twin db");
+        for name in ["ticket.md", "questions.md", "spec.md"] {
+            conn.execute(
+                "INSERT OR REPLACE INTO mirror_state \
+                 (path, hash, generated_at, ticket_revision) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    format!("docs/tasks/TCK-0001-example/{name}"),
+                    hash,
+                    "2026-08-25T21:48:17Z",
+                    "0123456789abcdef"
+                ],
+            )
+            .expect("plant mirror_state row");
+        }
+        drop(conn);
+        let dump = dump_db(&project.root);
+        for name in ["ticket.md", "questions.md", "spec.md"] {
+            let needle = format!(r#"path="docs/tasks/TCK-0001-example/{name}""#);
+            let line = dump
+                .lines()
+                .find(|line| line.contains(&needle))
+                .unwrap_or_else(|| panic!("no {name} row in the dump:\n{dump}"));
+            if name == "spec.md" {
+                assert!(
+                    line.contains(&format!(r#"hash="{hash}""#)),
+                    "spec.md hash must stay raw: {line}"
+                );
+            } else {
+                assert!(
+                    line.contains(r#"hash="<HASH>""#),
+                    "{name} hash must blank: {line}"
+                );
+            }
+        }
     }
 }
