@@ -323,8 +323,15 @@
     });
   }
 
+  /** Right-clamp for the floating action / panel anchor (TCK-0078 F12):
+   * the panel is ~22rem wide, but on a phone the viewport IS the bound —
+   * reserve min(22rem + gutters, viewport − gutters) so narrow screens
+   * clamp to a near-full-width panel instead of a negative range.
+   * Desktop (wide viewports) computes exactly the old 360px reserve. */
   function clampX(x: number): number {
-    return Math.max(8, Math.min(x, (typeof window !== "undefined" ? window.innerWidth : 1000) - 360));
+    if (typeof window === "undefined") return x;
+    const reserved = Math.min(360, window.innerWidth - 16);
+    return Math.max(8, Math.min(x, window.innerWidth - reserved));
   }
 
   // The floating surfaces are position: fixed — the pane scrolls under
@@ -704,9 +711,13 @@
     gap: var(--tk-space-2);
     /* Fixed panels must fit the viewport (F3): a panel taller than the
        viewport scrolls internally instead of pushing its Save/actions
-       below the fold where no scroll can reach them. */
+       below the fold where no scroll can reach them. dvh (TCK-0078 F6):
+       mobile toolbars make vh lie. */
     max-height: calc(100vh - 16px);
-    max-width: 22rem;
+    max-height: calc(100dvh - 16px);
+    /* TCK-0078 (F12): on a phone the viewport is the width bound — the
+       panel may use nearly all of it instead of overflowing. */
+    max-width: min(22rem, calc(100vw - 16px));
     overflow-y: auto;
     padding: var(--tk-space-3);
     /* TCK-0069: the panel must stay IN FLOW inside bits' floating

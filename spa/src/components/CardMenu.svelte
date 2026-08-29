@@ -260,4 +260,12 @@
     cursor: default;
     opacity: 0.6;
   }
+  /* TCK-0078 (F7): coarse-pointer tap floor for the menu rows. */
+  @media (pointer: coarse) {
+    .wrap :global(.menu [data-menu-item]) {
+      align-items: center;
+      display: flex;
+      min-height: 2.25rem;
+    }
+  }
 </style>

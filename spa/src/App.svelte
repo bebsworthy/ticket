@@ -122,6 +122,28 @@
         </button>
         </nav>
         <ThemeToggle />
+        <!-- TCK-0078 (q-000016): ⌘K and `?` are keyboard-only openers, so on
+             touch devices both surfaces were unreachable. Coarse-pointer
+             devices get visible entries; desktop (fine pointer) keeps the
+             keyboard-first chrome (the buttons are display:none there). -->
+        <button
+          type="button"
+          class="link coarse"
+          data-testid="nav-palette"
+          aria-label="command palette"
+          onclick={togglePalette}
+        >
+          jump
+        </button>
+        <button
+          type="button"
+          class="link coarse"
+          data-testid="nav-help"
+          aria-label="keyboard shortcuts"
+          onclick={() => (help.open = true)}
+        >
+          ?
+        </button>
       </div>
     {/if}
   </header>
@@ -177,7 +199,38 @@
     display: flex;
     gap: var(--tk-space-4);
     justify-content: space-between;
-    padding: var(--tk-space-2) var(--tk-space-4);
+    /* TCK-0078 (F13): with viewport-fit=cover the shell hugs the notch —
+       the header carries the top inset; env() is 0 everywhere it doesn't
+       apply. */
+    padding: calc(var(--tk-space-2) + env(safe-area-inset-top, 0px))
+      calc(var(--tk-space-4) + env(safe-area-inset-right, 0px)) var(--tk-space-2)
+      calc(var(--tk-space-4) + env(safe-area-inset-left, 0px));
+  }
+  /* TCK-0078 (F2): under a phone-width viewport the header wraps — the
+      switcher takes the first row, the action/nav row sits below, so nav
+      and the theme toggle are never clipped off-screen. */
+  @media (max-width: 48rem) {
+    .top {
+      flex-wrap: wrap;
+      row-gap: var(--tk-space-2);
+    }
+    .top :global(.switcher) {
+      flex: 1 1 100%;
+    }
+    .right {
+      flex: 1 1 auto;
+      flex-wrap: wrap;
+    }
+  }
+  /* TCK-0078 (q-000016): the palette/help entries render on coarse
+     pointers only — desktop's chrome is unchanged. */
+  .coarse {
+    display: none;
+  }
+  @media (pointer: coarse) {
+    .coarse {
+      display: inline-block;
+    }
   }
   .nav {
     display: flex;

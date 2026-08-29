@@ -10,7 +10,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 
 const port = Number(process.env.TICKET_E2E_PORT ?? 7879);
 const here = dirname(fileURLToPath(import.meta.url)); // ESM: no __dirname
@@ -35,6 +35,23 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
   },
+  // TCK-0078: two projects. The desktop leg is the historical suite with
+  // unchanged defaults; the mobile leg runs ONLY mobile.spec.ts under
+  // iPhone-class emulation (touch, 390×844, coarse pointer — the emulation
+  // is what turns the coarse-pointer CSS gates on). The mobile spec spawns
+  // its own hermetic fixture server (the board.spec pattern), so neither
+  // project ever sees a spec written for the other.
+  projects: [
+    { name: "desktop", testIgnore: /mobile\.spec\.ts/ },
+    {
+      name: "mobile",
+      testMatch: /mobile\.spec\.ts/,
+      // Chromium with the iPhone descriptor: the device's default browser
+      // is webkit (not installed locally or in CI) — the engine doesn't
+      // matter for these assertions, the touch/coarse emulation does.
+      use: { ...devices["iPhone 13"], browserName: "chromium" },
+    },
+  ],
   webServer: {
     command: `"${bin}" serve --port ${port} --no-open`,
     url: `http://127.0.0.1:${port}/api/health`,

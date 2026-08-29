@@ -84,6 +84,16 @@ export interface DragGrab {
   width: number;
 }
 
+/**
+ * TCK-0078 (q-000015): the drag is a mouse affordance. Touch/pen pointers
+ * must never arm it — a finger gesture over a card is a scroll (the card no
+ * longer claims gestures via touch-action), and the kebab menu is the touch
+ * move path. Mouse DnD behavior is unchanged.
+ */
+export function isDragPointer(pointerType: string): boolean {
+  return pointerType === "mouse";
+}
+
 function sortTickets(rows: Ticket[], mode: SortMode): Ticket[] {
   if (mode === "priority") {
     return [...rows].sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.num - b.num);

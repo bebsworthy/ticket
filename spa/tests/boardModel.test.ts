@@ -14,6 +14,7 @@ import {
   claimMove,
   effectiveStatus,
   isCurrentMove,
+  isDragPointer,
   mergeServerTicket,
 } from "../src/lib/boardModel.ts";
 
@@ -319,5 +320,20 @@ describe("grouping lens (TCK-0059)", () => {
     // The trailing parameter defaults to "none": the pre-TCK-0059 call
     // shape produces the exact same model.
     expect(buildBoard(rows, [], {}, "")).toEqual(model);
+  });
+});
+
+// TCK-0078 (q-000015): the drag is a mouse affordance. Touch/pen pointers
+// must never arm it (a finger gesture over a card is a scroll; the kebab
+// menu is the touch move path), and an absent pointerType (synthetic
+// events, older constructors) stays on the safe side of that line too —
+// no drag.
+describe("isDragPointer: only mouse pointers arm the card drag (TCK-0078)", () => {
+  it("mouse arms; touch, pen, and unknown pointer types do not", () => {
+    expect(isDragPointer("mouse")).toBe(true);
+    expect(isDragPointer("touch")).toBe(false);
+    expect(isDragPointer("pen")).toBe(false);
+    expect(isDragPointer("")).toBe(false);
+    expect(isDragPointer(undefined as unknown as string)).toBe(false);
   });
 });

@@ -1157,16 +1157,54 @@
   .board {
     /* B2 (TCK-0035): the open workspace fills the viewport under the
        shell chrome (~7rem: top bar, h1, filters) so drags and scans do
-       not dead-end in empty page. */
+       not dead-end in empty page. dvh (TCK-0078 F6): mobile toolbars
+       make vh lie — the dynamic viewport height is the honest one where
+       supported. Under a phone-width viewport the fixed height is
+       dropped entirely (the wrapping filter block breaks the 7rem
+       arithmetic) and the page scrolls naturally. */
     display: flex;
     flex-direction: column;
     height: calc(100vh - 7rem);
+    height: calc(100dvh - 7rem);
+  }
+  @media (max-width: 48rem) {
+    .board {
+      height: auto;
+    }
+    .workspace {
+      min-height: 0;
+    }
   }
   .workspace {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-height: 16rem;
+    /* TCK-0078 (F5, q-000014): the lanes stay swipeable — a right-edge
+       fade (over the cut-off next lane) says so. Painted OVER the grid
+       (pointer-events none) instead of masking the scroll container, so
+       a narrow desktop window's mouse-DnD ghost is never masked. */
+    position: relative;
+  }
+  @media (pointer: coarse) {
+    .workspace::after {
+      background: linear-gradient(to left, var(--tk-bg), transparent);
+      content: "";
+      pointer-events: none;
+      position: absolute;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: 1.25rem;
+    }
+    /* Gentle lane snapping: a swipe settles a lane into view instead of
+       parking between columns. */
+    .columns {
+      scroll-snap-type: x proximity;
+    }
+    .columns .column {
+      scroll-snap-align: start;
+    }
   }
   .filters {
     align-items: end;
@@ -1390,12 +1428,12 @@
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
-    bottom: var(--tk-space-4);
+    bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
     display: flex;
     flex-wrap: wrap;
     gap: var(--tk-space-3);
-    left: var(--tk-space-4);
+    left: calc(var(--tk-space-4) + env(safe-area-inset-left, 0px));
     max-width: min(42rem, calc(100vw - 2 * var(--tk-space-4)));
     padding: var(--tk-space-2) var(--tk-space-3);
     position: fixed;
@@ -1439,12 +1477,12 @@
     opacity: 0.6;
   }
   .toasts {
-    bottom: var(--tk-space-4);
+    bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
     position: fixed;
-    right: var(--tk-space-4);
+    right: calc(var(--tk-space-4) + env(safe-area-inset-right, 0px));
     z-index: 200;
   }
   .toast {
@@ -1456,7 +1494,7 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-3);
     margin: 0;
-    max-width: 28rem;
+    max-width: min(28rem, calc(100vw - 2 * var(--tk-space-4)));
     padding: var(--tk-space-2) var(--tk-space-3);
   }
   .toast button {

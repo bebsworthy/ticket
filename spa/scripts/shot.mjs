@@ -20,20 +20,25 @@ const targets =
 
 const sizes = [
   { name: "1440", width: 1440, height: 900 },
+  // TCK-0078: the mobile review size (mirrors the e2e mobile project's
+  // viewport; touch emulation stays a Playwright-test concern).
+  { name: "390", width: 390, height: 844 },
 ];
 
 mkdirSync(outdir, { recursive: true });
 const browser = await chromium.launch();
 for (const target of targets) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(target, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(600);
-  const name =
-    join(new URL(target).pathname, new URL(target).search)
-      .replace(/[^a-zA-Z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "root";
-  await page.screenshot({ path: join(outdir, `${sizes[0].name}-${name || "board"}.png`) });
-  console.log(`shot ${target} -> ${outdir}/${sizes[0].name}-${name}.png`);
-  await page.close();
+  for (const size of sizes) {
+    const page = await browser.newPage({ viewport: { width: size.width, height: size.height } });
+    await page.goto(target, { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(600);
+    const name =
+      join(new URL(target).pathname, new URL(target).search)
+        .replace(/[^a-zA-Z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "root";
+    await page.screenshot({ path: join(outdir, `${size.name}-${name || "board"}.png`) });
+    console.log(`shot ${target}@${size.name} -> ${outdir}/${size.name}-${name}.png`);
+    await page.close();
+  }
 }
 await browser.close();

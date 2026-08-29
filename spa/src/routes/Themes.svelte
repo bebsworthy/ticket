@@ -266,7 +266,10 @@
   {:else if themes.loading && !themes.data}
     <p data-testid="themes-loading">loading…</p>
   {:else}
-    <table data-testid="themes-table">
+    <!-- TCK-0078 (F11): overflow guard — long slugs/names scroll the
+         wrapper instead of blowing the page out on narrow screens. -->
+    <div class="tablescroll">
+      <table data-testid="themes-table">
       <thead>
         <tr>
           <th>color</th>
@@ -299,6 +302,7 @@
         {/if}
       </tbody>
     </table>
+    </div>
   {/if}
 
   <form class="create" data-testid="theme-create" onsubmit={(event) => { event.preventDefault(); void submitCreate(); }}>
@@ -541,6 +545,9 @@
   h1 {
     font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-4);
+  }
+  .tablescroll {
+    overflow-x: auto;
   }
   table {
     background: var(--tk-surface);

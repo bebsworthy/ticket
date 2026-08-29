@@ -1339,6 +1339,12 @@
     .grid {
       grid-template-columns: minmax(0, 1fr);
     }
+    /* TCK-0078 (F8): the stacked layout puts metadata FIRST — theme/
+       release/priority and links are reachable within a screenful
+       instead of below the whole document. Desktop order is unchanged. */
+    .side {
+      order: -1;
+    }
   }
   .head {
     border-bottom: 1px solid var(--tk-border);
@@ -1555,6 +1561,23 @@
   @media (max-width: 45rem) {
     .split {
       grid-template-columns: minmax(0, 1fr);
+    }
+    /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar —
+       Save visible without scrolling — and a shorter source floor so the
+       preview is reachable sooner. Full-bleed via the shell's 16px
+       padding; the bottom inset keeps the bar off the home indicator. */
+    .source {
+      min-height: 16rem;
+    }
+    .bar {
+      background: var(--tk-bg);
+      border-top: 1px solid var(--tk-border);
+      bottom: 0;
+      margin: var(--tk-space-2) calc(-1 * var(--tk-space-4)) 0;
+      padding: var(--tk-space-2) var(--tk-space-4)
+        calc(var(--tk-space-2) + env(safe-area-inset-bottom, 0px));
+      position: sticky;
+      z-index: 20;
     }
   }
   .source {
@@ -1957,12 +1980,12 @@
     margin: 0;
   }
   .toasts {
-    bottom: var(--tk-space-4);
+    bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
     position: fixed;
-    right: var(--tk-space-4);
+    right: calc(var(--tk-space-4) + env(safe-area-inset-right, 0px));
     z-index: 200;
   }
   .toast {
@@ -1972,7 +1995,7 @@
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-sm);
     margin: 0;
-    max-width: 34rem;
+    max-width: min(34rem, calc(100vw - 2 * var(--tk-space-4)));
     overflow-wrap: anywhere;
     padding: var(--tk-space-2) var(--tk-space-3);
   }

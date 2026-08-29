@@ -373,6 +373,18 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
   }
+  /* TCK-0078 (F10): at phone width the nowrap title elides to a word —
+     let it wrap onto its own full-width line below the id/link/status. */
+  @media (max-width: 48rem) {
+    .line {
+      flex-wrap: wrap;
+    }
+    .line .title {
+      flex-basis: 100%;
+      order: 9;
+      white-space: normal;
+    }
+  }
   .expand {
     background: none;
     border: none;

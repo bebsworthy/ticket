@@ -254,7 +254,11 @@
     display: flex;
     inset: 0;
     justify-content: center;
-    padding-top: 12vh;
+    /* TCK-0078 (F13): the overlay is the fixed layer — it carries the
+       safe-area insets (max() keeps the 12vh drop on inset-free screens). */
+    padding: max(12vh, env(safe-area-inset-top, 0px))
+      max(var(--tk-space-4), env(safe-area-inset-right, 0px)) var(--tk-space-4)
+      max(var(--tk-space-4), env(safe-area-inset-left, 0px));
     position: fixed;
     z-index: 400;
   }
@@ -282,7 +286,10 @@
     flex-direction: column;
     list-style: none;
     margin: 0;
+    /* dvh (TCK-0078 F6): the virtual keyboard shrinks the honest
+       viewport — the list follows instead of overflowing under it. */
     max-height: 46vh;
+    max-height: 46dvh;
     overflow-y: auto;
     padding: var(--tk-space-1);
   }

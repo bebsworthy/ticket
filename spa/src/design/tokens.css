@@ -100,6 +100,21 @@ body {
   outline-offset: 1px;
 }
 
+/* TCK-0078 (F7): coarse-pointer tap-target floor. Touch devices get a
+   ~36px interactive minimum (between the WCAG 2.5.8 24px floor and the
+   44pt HIG ideal) without touching desktop density. Scoped visual
+   exceptions (bare inline text-buttons) keep their own scoped rules;
+   this is the default, not the exception. */
+@media (pointer: coarse) {
+  button,
+  select,
+  input[type="text"],
+  input[type="search"],
+  textarea {
+    min-height: 2.25rem;
+  }
+}
+
 /* P4: calm by default — every decorative transition/animation collapses
    when the OS asks for reduced motion. */
 @media (prefers-reduced-motion: reduce) {

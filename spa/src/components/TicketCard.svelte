@@ -15,7 +15,7 @@
   import { taskShow } from "../api/tasks.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import type { TaskShowData, Ticket } from "../api/types.ts";
-  import type { DragGrab } from "../lib/boardModel.ts";
+  import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { ageOf } from "../lib/questions.ts";
   import { priorityColor } from "../lib/priority.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -104,6 +104,11 @@
   // click, not a drag.
 
   function onPointerDown(event: PointerEvent): void {
+    // TCK-0078 (q-000015): DnD is a mouse affordance — touch/pen pointers
+    // never arm the drag listeners, so a finger scroll or lane swipe over a
+    // card is handed straight to the browser (the ghost can never fight a
+    // scroll gesture). The kebab menu is the touch move path.
+    if (!isDragPointer(event.pointerType)) return;
     if (event.button !== 0) return;
     if ((event.target as Element).closest("[data-no-drag]")) return;
     if (!root) return;
@@ -254,7 +259,8 @@
        Board's unscoped .drag-ghost class, so the ghost's fixed positioning
        is applied INLINE by Board — never rely on the class cascade here. */
     position: relative;
-    touch-action: none; /* pointer DnD owns touch gestures on cards */
+    /* TCK-0078: touch gestures scroll the board — cards no longer claim
+       them (DnD arms only for mouse pointers; see onPointerDown). */
     user-select: none;
     width: 100%;
   }

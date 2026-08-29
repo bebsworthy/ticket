@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0078 — mobile-friendly web UI (touch, viewport, responsive pass).**
+  The board is touch-navigable again: cards no longer claim touch
+  gestures (`touch-action` released; the drag arms only for mouse
+  pointers — the kebab Move-to… is the sanctioned touch move path),
+  lanes scroll-snap with a right-edge fade on coarse pointers, and the
+  board drops its fixed `100vh` workspace under a phone-width viewport.
+  The shell wraps at 360px so nav and the theme toggle never clip; the
+  command palette and `?` help gain header buttons on coarse-pointer
+  devices only (q-000016 — desktop chrome unchanged); tap targets get a
+  ~36px coarse-pointer floor; `dvh` and safe-area insets replace lying
+  `vh` and bare-edge math on the fixed layers; the stacked detail page
+  leads with metadata and pins the editor's action bar in view; the
+  questions inbox wraps its row title; the themes table gains an
+  overflow guard. Verified by a new Playwright mobile project (iPhone
+  emulation against a hermetic fixture) added to the existing desktop
+  suite. SPA-only by ruling q-000013 — real-device serve access is
+  TCK-0079.
+
 - **TCK-0077 — rename a ticket from the web UI.** The detail page's
   title gains a pencil button (and click-the-title): a single-line
   editor with the composer's keyboard contract — Enter saves, Escape
