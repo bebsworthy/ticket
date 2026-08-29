@@ -1,14 +1,14 @@
 ---
 id: TCK-0073
 title: 'Flaky board e2e — group lens (TCK-0059) loses BRD-0006 after the CLI move-back tail'
-status: todo
+status: done
 theme:
 release:
 priority: high
 created: 2026-08-28T22:06:45Z
-modified: 2026-08-28T22:06:58Z
-closed:
-revision: d4747f1f2f8f6593
+modified: 2026-08-29T08:39:05Z
+closed: 2026-08-29T08:39:05Z
+revision: 42d94ac5c324b70b
 blocks: []
 related: []
 ---
