@@ -370,9 +370,13 @@ and the link tables** — external CLI writes to themes and links surface
 as id-less `theme`/`link` events within one watcher tick (~250 ms), so a
 connected view (e.g. the theme manager) converges without reload. The
 fingerprints are aggregates: they cannot name the changed slug or the
-other endpoint (clients refetch), and a change netting to an identical
-aggregate inside one tick stays for the paused-only fallback poll. Server
-data is always correct on fetch.
+other endpoint (clients refetch). A cross-process commit the sweep cannot
+attribute at all (TCK-0073: a status round trip completed inside one tick
+— e.g. a board drag followed by a CLI move back — returns the ticket to
+its byte-identical baselined revision, netting to zero nameable delta)
+announces a `gap` frame (same shape as the replay/lag gaps, with a
+`reason`), whose client remedy is refetch-everything-visible. Server data
+is always correct on fetch.
 
 ---
 
@@ -423,6 +427,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.4.5 (2026-08-29, TCK-0073):** §7: the SSE watcher now announces an unattributed `gap` frame when a `data_version` bump's reconcile finds no nameable delta — previously a cross-process status round trip completing inside one watcher window (board drag + CLI move back; the ticket revision is a content hash, so returning to the baselined status nets to zero diff) was silently absorbed and connected boards stayed stale until the next write. The gap rides the existing `{"type":"gap","reason":…}` shape; clients already refetch on `gap`. No schema, CLI-tree, or SPA changes.
 - **0.4.4 (2026-08-29, TCK-0074):** §5.4 (new) + §7: the embedding chunker glues each ATX heading to its section's first body paragraph and drops heading-only sections (bare template headings no longer plant byte-identical chunks across tickets and saturate `similar` at cosine 1.0); `embeddings_state.model_sha` now stores a pipeline identity — sha256 over the model sha and the chunk-rules version — so existing indexes re-embed on the next plain `index build` (run it once per project after upgrading); `ticket similar` and the similar API drop candidates scoring below the 0.35 floor before ranking (`total` counts post-floor candidates; the FTS fallback is unchanged). Values-only contract addition: no schema migration, no CLI-tree change.
 - **0.4.3 (2026-08-28, TCK-0064):** §6 tree + §7: the agent briefing. `ticket task <ID> brief` compiles meta, description, spec, questions (open + answered blocks verbatim, resolved collapsed to an id line), links, and open comments into one paste-ready markdown prompt closed by a fixed report-back footer — a NEW frozen markdown surface pinned by brief-full.md / brief-minimal.md (MD_FMT_VERSION stays `1`: additive). §7: `GET /api/tasks/{id}/brief` reuses the same core (`data = {id, revision, brief}`); the SPA detail page grows a Copy brief button.
 - **0.4.2 (2026-08-28, TCK-0060):** §7: similar-tickets panel added. `GET /api/tasks/{id}/similar` no longer answers 501 on default builds — the route serves the embeddings cosine core where available (`data.engine: "embeddings"`, rows gain the CLI's `Shares` cell) and falls back to the title-match FTS core (`data.engine: "fts"`, scoreless `{id, title, snippet}` rows) whenever the index/model/chunks are missing; 404 (unknown id) never falls back and the stale-index 409 shape is unchanged. Human-approved contract change (q-000005): the TCK-0029/0030 byte-pinned 501 is superseded.

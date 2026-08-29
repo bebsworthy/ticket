@@ -44,6 +44,18 @@
 //!   the loop cadence legitimately lands two moves in one window, and
 //!   the consumed loser never surfaces — no self-heal, since the feed
 //!   stays "connected").
+//! - **Unattributable commits** (TCK-0073): the ticket diff keys on the
+//!   revision, a CONTENT hash — a cross-process status round trip that
+//!   completes inside one watcher window (board drag todo→backlog, CLI
+//!   move back before the next tick) returns the row to its byte-level
+//!   baselined revision and nets to ZERO nameable delta, even though
+//!   `data_version` proved a commit. The watcher cannot reconstruct
+//!   intermediate revisions (no history), so such a bump announces
+//!   [`Change::unattributed_external_change`] — a `gap` frame with the
+//!   stream-level gap shape — whose client remedy is refetch-everything.
+//!   The same tail covers every other future "the diff cannot name it"
+//!   commit (mirror-only writes, net-zero fingerprint aggregates) instead
+//!   of leaving them to the paused-only fallback poll.
 //! - **Dedupe:** the server's own writes bump the watcher's data_version
 //!   too, so reconciliation cross-checks each candidate against the
 //!   replay ring before synthesizing — an in-process event suppresses
@@ -96,15 +108,17 @@
 //! cannot name the slug and the link aggregate cannot name the other
 //! endpoint (clients refetch `/api/themes` / the ticket family); a
 //! change that nets to an identical aggregate inside one 250 ms window
-//! (add+remove of the same edge, a hash-collision-zero theme edit) stays
-//! silent until the fallback poll or the next real change; and an EDIT
-//! of a comment inserted and edited inside ONE window remains invisible
-//! (the insert text is unknowable from the aggregate), while a
-//! question's full lifecycle in-window announces every stage. External
-//! restores and purges ARE detected (the ticket diff sees the row's
-//! tombstone flip and the row's disappearance), and external
-//! comment/question mutations ARE detected (the per-ticket child
-//! fingerprints — see [`HubInner::comment_prints`]).
+//! (add+remove of the same edge, a hash-collision-zero theme edit) no
+//! longer stays silent — since TCK-0073 the delta-less bump announces
+//! the unattributed `gap` (see [`Change::unattributed_external_change`])
+//! — and an EDIT of a comment inserted and edited inside ONE window
+//! remains invisible as a distinct event (the insert text is unknowable
+//! from the aggregate; the created event's refetch still converges the
+//! view), while a question's full lifecycle in-window announces every
+//! stage. External restores and purges ARE detected (the ticket diff
+//! sees the row's tombstone flip and the row's disappearance), and
+//! external comment/question mutations ARE detected (the per-ticket
+//! child fingerprints — see [`HubInner::comment_prints`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -145,6 +159,13 @@ const WATCH_TICK: Duration = Duration::from_millis(250);
 /// past the actual window and noise against the 250 ms cadence.
 const EMIT_GRACE: Duration = Duration::from_millis(25);
 
+/// The `reason` line on the watcher's unattributed-change gap frame
+/// (TCK-0073): a `data_version` bump whose reconcile found no nameable
+/// delta — canonically a cross-process status round trip landing back on
+/// the baselined revision inside one watcher window.
+const UNATTRIBUTED_GAP_REASON: &str =
+    "external commit with no attributable ticket, child, theme, or link delta";
+
 /// Default heartbeat cadence (spec: 15 s). `$TICKET_SSE_HEARTBEAT_MS`
 /// overrides it — the integration-test hook (the house
 /// `$TICKET_SERVE_SLOW_MS` pattern: child-process env, parallel-safe).
@@ -171,6 +192,13 @@ pub(crate) enum ChangeType {
     Theme,
     Link,
     Sync,
+    /// The watcher observed a commit it could not attribute to any
+    /// ticket/child/theme/link delta (TCK-0073: a cross-process status
+    /// round trip landing back on the baselined revision inside one
+    /// watcher window nets to zero revision delta — e.g. a board drag
+    /// followed by a CLI move back within ~250 ms). Rendered like the
+    /// stream-level `gap` frames: the client refetches everything.
+    Gap,
 }
 
 impl ChangeType {
@@ -183,6 +211,7 @@ impl ChangeType {
             ChangeType::Theme => "theme",
             ChangeType::Link => "link",
             ChangeType::Sync => "sync",
+            ChangeType::Gap => "gap",
         }
     }
 }
@@ -312,6 +341,25 @@ impl Change {
         }
     }
 
+    /// The watcher's "a commit landed that I cannot attribute" event
+    /// (TCK-0073): the `data_version` bump proved a cross-process write,
+    /// but the full diff found nothing nameable — the canonical case is
+    /// a status round trip (board drag todo→backlog, CLI move back)
+    /// completing inside one watcher window, which returns the row to
+    /// its byte-identical baselined revision. The payload rides the
+    /// stream-level gap shape (`{"type":"gap","reason":…}`) — the
+    /// client's remedy is the same: refetch everything visible.
+    fn unattributed_external_change() -> Self {
+        Change {
+            ty: ChangeType::Gap,
+            kind: UNATTRIBUTED_GAP_REASON,
+            id: String::new(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
     /// A per-ticket synthetic the child-fingerprint sweep derives: the
     /// aggregates cannot name the changed row, so the event names the
     /// ticket and the client refetches its comment list.
@@ -344,6 +392,13 @@ impl Change {
     fn payload(&self) -> String {
         let mut map = Map::new();
         map.insert("type".into(), json!(self.ty.as_str()));
+        if self.ty == ChangeType::Gap {
+            // The gap wire shape matches the stream-level gap frames
+            // (`{"type":"gap","reason":…}` — see `gap_frame`): no
+            // kind/id/rev fields, one honest cause line.
+            map.insert("reason".into(), json!(self.kind));
+            return Value::Object(map).to_string();
+        }
         map.insert("kind".into(), json!(self.kind));
         if !self.id.is_empty() {
             map.insert("id".into(), json!(self.id));
@@ -688,7 +743,14 @@ impl EventHub {
         }
         inner.data_version = version;
         drop(inner);
-        self.reconcile();
+        // A bump the diff cannot attribute is still a real commit the
+        // clients must see (TCK-0073): announce the refetch-everything
+        // gap instead of silently absorbing the write. The forced
+        // reconnect sweep (`reconcile_now`) deliberately does NOT do
+        // this — finding nothing missed is the normal reconnect case.
+        if !self.reconcile() {
+            self.emit(Change::unattributed_external_change());
+        }
     }
 
     /// A forced reconcile (the `Last-Event-ID` reconnect sweep).
@@ -703,8 +765,11 @@ impl EventHub {
     /// `*_with` core commits its store write (bumping `data_version`)
     /// a moment BEFORE its emit call lands the in-process twin in the
     /// ring, and a reconcile landing inside that window must not
-    /// announce the twin twice.
-    fn reconcile(&self) {
+    /// announce the twin twice. Returns whether the scan found any
+    /// nameable delta at all — `false` means the observed write(s)
+    /// carried nothing the diff can see (all candidates empty), which
+    /// the caller may surface as an unattributed gap.
+    fn reconcile(&self) -> bool {
         let candidates = {
             let mut inner = self
                 .inner
@@ -713,7 +778,7 @@ impl EventHub {
             self.scan_locked(&mut inner)
         };
         if candidates.is_empty() {
-            return;
+            return false;
         }
         std::thread::sleep(EMIT_GRACE);
         let mut inner = self
@@ -739,6 +804,7 @@ impl EventHub {
             .back()
             .map(|event| event.seq)
             .unwrap_or(inner.synthetic_seq);
+        true
     }
 
     /// Phase 1: diff the ticket world ([`HubInner::known_tickets`] —
@@ -1881,7 +1947,7 @@ mod tests {
     use super::*;
     use crate::comments::Anchor;
     use crate::model::{Priority, TicketStatus};
-    use crate::store::{ContentTarget, NewQuestion, NewTicket, Store};
+    use crate::store::{ContentTarget, NewQuestion, NewTicket, Store, TicketPatch};
 
     /// Payloads carry identity, present fields only.
     #[test]
@@ -2256,6 +2322,104 @@ mod tests {
             "the synthetic twin must be suppressed by the in-process event"
         );
         assert_eq!(events[0].change.id, late.id);
+    }
+
+    /// TCK-0073 regression: a cross-process status round trip completed
+    /// inside one watcher window — the board e2e's drag + CLI move-back
+    /// tail — returns the row to its byte-identical baselined revision,
+    /// so the ticket diff finds ZERO nameable delta even though
+    /// `data_version` proved a commit. The poll tick must surface the
+    /// unattributed `gap` (client remedy: refetch everything) instead of
+    /// silently absorbing the write; the forced reconnect sweep stays
+    /// gap-free, and the feed keeps announcing named deltas after.
+    #[test]
+    fn same_window_round_trip_announces_the_unattributed_gap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                    priority: Priority::None_,
+                },
+            )
+            .expect("ticket");
+        // The hub boot baselines the ticket at todo; the revision is a
+        // CONTENT hash, so moving back to todo reproduces it byte for
+        // byte — exactly the blind spot.
+        let hub = EventHub::new(dir.path()).expect("hub");
+
+        // The in-process half: the board's drag PATCH commits and emits
+        // its own event (the emit-hook shape).
+        let (_, dragged) = store
+            .update_ticket(
+                &ticket.id,
+                &TicketPatch {
+                    status: Some(TicketStatus::Backlog),
+                    ..TicketPatch::default()
+                },
+            )
+            .expect("drag");
+        hub.emit(Change::task("updated", &dragged));
+
+        // The external half lands in the SAME watcher window (no tick in
+        // between — the e2e's drag tail runs ~10 ms after the drag): the
+        // CLI moves the card back. The row hashes back to the todo
+        // baseline, so the ONE poll that consumes both bumps diffs
+        // against the pre-drag world and finds no nameable delta — it
+        // must announce the unattributed gap, not silently absorb the
+        // write.
+        store
+            .update_ticket(
+                &ticket.id,
+                &TicketPatch {
+                    status: Some(TicketStatus::Todo),
+                    ..TicketPatch::default()
+                },
+            )
+            .expect("move back");
+        let before = hub.latest_seq();
+        hub.poll_external_changes();
+        let events = hub.ring_after(before);
+        assert_eq!(
+            events.len(),
+            1,
+            "the net-zero round trip must reach the clients, not vanish"
+        );
+        assert_eq!(events[0].change.ty, ChangeType::Gap);
+        let payload: Value = serde_json::from_str(&events[0].change.payload()).expect("payload");
+        assert_eq!(payload["type"], "gap");
+        assert!(payload["reason"].is_string());
+
+        // The feed stays healthy: a normal external move after the gap
+        // announces exactly one task event, as always.
+        let before = hub.latest_seq();
+        store
+            .update_ticket(
+                &ticket.id,
+                &TicketPatch {
+                    status: Some(TicketStatus::Doing),
+                    ..TicketPatch::default()
+                },
+            )
+            .expect("move on");
+        hub.poll_external_changes();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.ty, ChangeType::Task);
+        assert_eq!(events[0].change.kind, "updated");
+
+        // And the forced reconnect sweep never manufactures a gap.
+        let before = hub.latest_seq();
+        hub.reconcile_now();
+        assert!(
+            hub.ring_after(before).is_empty(),
+            "a reconnect sweep stays silent"
+        );
     }
 
     /// The insert-sweep/baseline invariant (TCK-0025's Run 2 finding):

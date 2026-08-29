@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0073 — the board no longer misses a CLI move that rides on the
+  heels of a drag.** The SSE watcher detects cross-process writes by
+  diffing `id → revision`, and the revision is a content hash — so a
+  status round trip completed inside one 250 ms watcher window (a board
+  drag todo→backlog, then a CLI `task <ID> move` back before the next
+  tick) returned the row to its byte-identical baselined revision: the
+  reconcile ran, saw "no change", and never announced. Connected boards
+  kept showing the card in the dragged-to column until the next
+  unrelated write — the exact shape of the TCK-0059 board e2e's flaky
+  move-back tail. The watcher now treats a `data_version` bump with no
+  nameable delta (ticket, child, theme, or link) as an unattributed
+  commit and announces the existing `gap` frame (with a `reason`), whose
+  client remedy — refetch everything visible — was already wired. No
+  schema, CLI-tree, or SPA changes; SPEC §7 wording + changelog updated.
+
 - **TCK-0074 — `similar` de-saturated: template-heading chunks flushed from
   the index, weak scores floored.** `ticket similar` (and the detail panel)
   tied nearly everything at cosine 1.0 because the chunker emitted template
