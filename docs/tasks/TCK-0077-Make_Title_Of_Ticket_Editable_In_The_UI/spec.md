@@ -12,26 +12,31 @@ read-only and renaming requires the CLI.
   a non-blank single line (no CR/LF); a no-op patch writes nothing; a
   real write bumps `modified_at` + revision and regenerates the mirror —
   identical semantics to the CLI (SPEC §4/§5).
-- The detail page already patches metadata (the priority select rides
-  `taskUpdate`) and the desc/spec editors carry the TCK-0025
-  external-change etiquette (dirty / stale marks). A title edit rides
-  the same patch path: the SSE `task` event refetches the board lists
-  and every card re-renders the new title live.
+- The detail page already patches metadata via `patchMeta` (the status
+  select and sidebar theme/release ride it) and the desc/spec editors
+  carry the TCK-0025 external-change etiquette (dirty / stale marks). A
+  title edit rides the same path: the SSE `task` event refetches the
+  board lists and every card re-renders the new title live.
 
-## Design (recommended: rename on the detail page)
+## Rulings (questions answered 2026-08-29)
 
-1. The detail h1 becomes an edit affordance: click the title (or a
-   small pencil button beside it) swaps the heading for a single-line
-   input (`data-testid="title-edit"`, prefilled). Enter saves, Escape
-   cancels, blur saves — the composer's keyboard contract (TCK-0049
-   precedent).
-2. Save = `taskUpdate(id, {"title": …})` through the existing meta
-   patch path: success toasts `renamed <ID>`; a validation error
-   (empty / multi-line) toasts the server's message and keeps the
-   editor open.
-3. Board cards are NOT inline-editable — selection, DnD and the
-   keyboard triage layer own that surface; they re-render the new title
-   via the SSE refetch. CLI/agent flows unchanged.
+- q-000011: **detail page only** — board cards re-render via SSE; no
+  inline card editing (selection/DnD/keyboard own that surface).
+- q-000012: **click the title to edit, with a small pencil button as
+  the visible affordance.**
+
+## Design
+
+1. The detail h1 gains a small pencil button beside it
+   (`data-testid="title-edit"`) and clicking the title text also opens
+   the editor: the heading swaps for a single-line input (prefilled,
+   `data-testid="title-input"`). Enter saves, Escape cancels, blur
+   saves — the composer's keyboard contract (TCK-0049 precedent).
+2. Save = `patchMeta("title", value)` through the existing meta patch
+   path: success toasts `renamed <ID>`; a validation error (empty /
+   multi-line) toasts the server's message and keeps the editor open.
+3. Board cards re-render the new title via the SSE refetch. CLI/agent
+   flows unchanged.
 4. No Rust changes: the PATCH, validation, mirror, and SSE are already
    wired.
 
@@ -46,17 +51,11 @@ read-only and renaming requires the CLI.
 
 ## Risks (defaults)
 
-Interaction conflicts around the h1 (the ticket id line and Copy brief
-live nearby) — keep the hit target tight and keyboard-reachable.
+Interaction conflicts around the h1 (the id line and header controls
+live nearby) — keep the pencil's hit target tight and the whole
+affordance keyboard-reachable.
 
 ## Sizing
 
 S — one edit affordance + toasts; SPA-only; 1 commit; one SPEC §7
 sentence.
-
-## Open questions
-
-Q1 (filed): detail-page only (recommended), or also inline rename on
-board cards?
-Q2 (filed): interaction — click the title to edit (recommended), an
-explicit pencil button, or a kebab-style Rename entry?

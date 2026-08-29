@@ -2,17 +2,7 @@
 
 # Questions · TCK-0077
 
-## q-000011 · open
+## Resolved
 
-Where should the title be editable?
-
-- [ ] Detail page only (recommended) — board cards re-render via SSE
-- [ ] Also inline on board cards (conflicts with selection/DnD/keyboard layer)
-
-## q-000012 · open
-
-How should the edit affordance look on the detail page?
-
-- [ ] Click the title to edit, with a small pencil button as the visible affordance (recommended)
-- [ ] Pencil button only — the title itself stays plain text
-- [ ] A Rename entry in the detail actions row
+- q-000011
+- q-000012

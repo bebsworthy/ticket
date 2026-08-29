@@ -2,22 +2,8 @@
 
 # Questions · TCK-0076
 
-## q-000009 · open
-
-What bytes should "Copy id + title" put on the clipboard?
-
-- [ ] BRD-0002 — Smurf herder (id, em dash, title — recommended)
-- [ ] BRD-0002 Smurf herder (space-separated)
-- [ ] Just the title — the existing Copy ID already covers the id
-
-## q-000010 · open
-
-Which surfaces should carry the new copy actions?
-
-- [ ] Card kebab menu + detail sidebar buttons beside Copy brief (recommended)
-- [ ] Detail page only — the kebab menu stays as is
-- [ ] Also a command-palette entry (the TCK-0055 channel)
-
 ## Resolved
 
 - q-000008
+- q-000009
+- q-000010
