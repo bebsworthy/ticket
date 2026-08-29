@@ -235,6 +235,58 @@
     }
   }
 
+  // --- the title edit (TCK-0077) -------------------------------------------------------
+
+  let editingTitle = $state(false);
+  let titleDraft = $state("");
+  let renamingTitle = $state(false);
+  let titleInputEl: HTMLInputElement | null = null;
+
+  function openTitleEdit(): void {
+    if (!ticket) return;
+    titleDraft = ticket.title;
+    editingTitle = true;
+  }
+
+  $effect(() => {
+    // The composer's contract: the editor IS intent — it mounts focused
+    // with the current title preselected.
+    if (editingTitle) {
+      titleInputEl?.focus();
+      titleInputEl?.select();
+    }
+  });
+
+  /** The rename save (Enter / blur): the wire path, validation, mirror,
+   * and SSE are the server's; this view registers its own revision so
+   * the open panes never banner their own echo. A validation failure
+   * toasts and keeps the editor open; a 409 committed, so it closes. */
+  async function saveTitle(): Promise<void> {
+    if (!ticket || !editingTitle || renamingTitle) return;
+    if (titleDraft === ticket.title) {
+      editingTitle = false; // nothing changed — close quietly
+      return;
+    }
+    renamingTitle = true;
+    try {
+      const result = await taskUpdate(ticketId, JSON.stringify({ title: titleDraft }));
+      knownRevs.add(result.ticket.revision);
+      if (show.data) show.data = { ...show.data, ticket: result.ticket };
+      editingTitle = false;
+      toast(`renamed ${ticketId}`);
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        invalidate(`/api/tasks/${ticketId}`);
+        toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
+        editingTitle = false;
+      } else {
+        toast((error as Error).message);
+      }
+    } finally {
+      renamingTitle = false;
+    }
+  }
+
   // --- the save flow ------------------------------------------------------------------
 
   let saving = $state(false);
@@ -682,7 +734,48 @@
               </select>
             </span>
           </p>
-          <h1 data-testid="detail-title">{ticket.title}</h1>
+          {#if editingTitle}
+            <!-- TCK-0077: the rename editor — Enter saves, Escape
+                 cancels, blur saves (the composer's keyboard contract;
+                 the window Esc ladder yields to typing targets). -->
+            <input
+              bind:this={titleInputEl}
+              bind:value={titleDraft}
+              class="title-input"
+              data-testid="title-input"
+              aria-label="ticket title"
+              onkeydown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void saveTitle();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  editingTitle = false;
+                }
+              }}
+              onblur={() => void saveTitle()}
+            />
+          {:else}
+            <div class="title-line">
+              <h1 data-testid="detail-title">
+                <button
+                  type="button"
+                  class="title-btn"
+                  title="click to rename"
+                  onclick={() => openTitleEdit()}
+                >{ticket.title}</button>
+              </h1>
+              <!-- TCK-0077: the visible affordance (q-000012 ruling). -->
+              <button
+                type="button"
+                class="title-pencil"
+                data-testid="title-edit"
+                aria-label={`rename ${ticketId}`}
+                title="rename"
+                onclick={() => openTitleEdit()}
+              >✎</button>
+            </div>
+          {/if}
           <p class="facts">
             <!-- D3 (TCK-0035): the facts are BUTTONS now — each jumps to
                  its surface instead of being inert prose. TCK-0052: a
@@ -1305,6 +1398,55 @@
   h1 {
     font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-2);
+  }
+  /* TCK-0077: the rename affordances — the title itself is a button
+     (same skin-back as .id), the pencil rides beside it, and the editor
+     input holds the h1's scale so the swap doesn't jump. */
+  .title-line {
+    align-items: baseline;
+    display: flex;
+    gap: var(--tk-space-2);
+    margin: 0 0 var(--tk-space-2);
+  }
+  .title-line h1 {
+    margin: 0;
+  }
+  .title-btn {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+    text-align: left;
+  }
+  .title-btn:hover,
+  .title-btn:focus-visible {
+    color: var(--tk-accent);
+  }
+  .title-pencil {
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font-size: var(--tk-font-size-sm);
+    padding: 0;
+  }
+  .title-pencil:hover,
+  .title-pencil:focus-visible {
+    color: var(--tk-text);
+  }
+  .title-input {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    font: inherit;
+    font-size: var(--tk-font-size-lg);
+    margin: 0 0 var(--tk-space-2);
+    max-width: 42rem;
+    padding: var(--tk-space-1) var(--tk-space-2);
+    width: 100%;
   }
   .facts {
     color: var(--tk-text-muted);

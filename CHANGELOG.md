@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0077 — rename a ticket from the web UI.** The detail page's
+  title gains a pencil button (and click-the-title): a single-line
+  editor with the composer's keyboard contract — Enter saves, Escape
+  cancels, blur saves — PATCHing `title` through the shared merge-patch
+  path, so validation, the revision bump, the mirror regen, and the
+  SSE-driven board-card refresh are all the existing CLI semantics. No
+  inline editing on board cards (selection/DnD/keyboard own that
+  surface); the ruling (q-000011/12) scoped it to the detail page.
+  SPA-only; SPEC §7 + changelog updated.
+
 - **TCK-0076 — copy a ticket's identity for an agent prompt in one
   click.** The detail page's ticket id (inert text since the D1 header
   landed) is now a click-to-copy control: the clipboard gets the

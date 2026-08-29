@@ -366,6 +366,107 @@ describe("the detail editor route", () => {
     });
   });
 
+  it("rename (TCK-0077): pencil opens a focused editor, Enter PATCHes the title, toast + heading follow", async () => {
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="title-edit"]')) throw new Error("no pencil yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="title-edit"]')!.click();
+    flushSync();
+    const input = document.querySelector<HTMLInputElement>('[data-testid="title-input"]');
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input); // the editor IS intent
+    expect(input!.value).toBe("Round trip target"); // prefilled
+    typeInto('[data-testid="title-input"]', "Renamed round trip target");
+    input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => {
+      flushSync();
+      const patchesNow = patches.filter((row) => row.body === '{"title":"Renamed round trip target"}');
+      if (patchesNow.length === 0) throw new Error("title PATCH missing");
+    });
+    expect(patches).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Renamed round trip target"}' });
+    await waitFor(() => {
+      flushSync();
+      if (document.querySelector('[data-testid="title-input"]')) throw new Error("editor still open");
+      const heading = target.querySelector('[data-testid="detail-title"]');
+      if (!heading) throw new Error("heading missing");
+      if (!heading.textContent?.includes("Renamed round trip target")) {
+        throw new Error("heading not renamed");
+      }
+    });
+    const toasts = [...target.querySelectorAll('[data-testid="editor-toast"]')].map((row) => row.textContent);
+    expect(toasts).toContain("renamed EDT-0001");
+  });
+
+  it("rename (TCK-0077): Escape cancels with zero writes; blur saves", async () => {
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="title-edit"]')) throw new Error("no pencil yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="title-edit"]')!.click();
+    flushSync();
+    typeInto('[data-testid="title-input"]', "Escape draft");
+    document
+      .querySelector<HTMLInputElement>('[data-testid="title-input"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[data-testid="title-input"]')).toBeNull();
+    expect(target.querySelector('[data-testid="detail-title"]')?.textContent).toBe("Round trip target");
+    expect(patches.length).toBe(0);
+
+    // Blur saves: open, type, blur — no Enter needed.
+    target.querySelector<HTMLButtonElement>('[data-testid="title-edit"]')!.click();
+    flushSync();
+    typeInto('[data-testid="title-input"]', "Blur renamed");
+    document.querySelector<HTMLInputElement>('[data-testid="title-input"]')!.blur();
+    await waitFor(() => {
+      flushSync();
+      if (document.querySelector('[data-testid="title-input"]')) throw new Error("editor still open");
+      const heading = target.querySelector('[data-testid="detail-title"]');
+      if (!heading || !heading.textContent?.includes("Blur renamed")) {
+        throw new Error("heading not renamed yet");
+      }
+    });
+    expect(patches).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Blur renamed"}' });
+  });
+
+  it("rename (TCK-0077): an invalid title toasts and keeps the editor open (never lose keystrokes)", async () => {
+    patchMode = "invalid";
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="title-edit"]')) throw new Error("no pencil yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="title-edit"]')!.click();
+    flushSync();
+    typeInto('[data-testid="title-input"]', "");
+    document
+      .querySelector<HTMLInputElement>('[data-testid="title-input"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => {
+      flushSync();
+      if (!document.querySelector('[data-testid="editor-toast"]')) throw new Error("no error toast");
+    });
+    // The editor stays for input — the composer's contract.
+    expect(document.querySelector('[data-testid="title-input"]')).not.toBeNull();
+    // And the retry succeeds once the server cooperates again.
+    patchMode = "ok";
+    typeInto('[data-testid="title-input"]', "Recovered title");
+    document
+      .querySelector<HTMLInputElement>('[data-testid="title-input"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => {
+      flushSync();
+      if (document.querySelector('[data-testid="title-input"]')) throw new Error("editor still open");
+    });
+    expect(target.querySelector('[data-testid="detail-title"]')?.textContent).toBe("Recovered title");
+  });
+
   it("a failed save keeps the draft (never lose keystrokes)", async () => {
     putMode = "invalid";
     const target = mountDetail(new ProjectFeed());

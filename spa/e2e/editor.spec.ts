@@ -337,7 +337,10 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     await source.fill("unsaved on purpose\n");
-    await page.getByTestId("detail-title").click(); // focus off the textarea — Esc there only blurs (element handler)
+    // Focus off the textarea (TCK-0077 made the title a rename button,
+    // so it is no longer an inert blur target) — Esc with focus outside
+    // a typing target is what routes home.
+    await source.blur();
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("detail")).toBeVisible();
@@ -448,5 +451,59 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-toast").last()).toContainText(
       "EDT-0004 — Link target",
     );
+  });
+
+  // TCK-0077: the detail title is editable — pencil (or clicking the
+  // title) opens the composer-contract editor (focused, prefilled;
+  // Enter saves, Escape cancels, blur saves). Runs LAST: it renames
+  // EDT-0004, which nothing after it depends on.
+  test("rename from the detail page: PATCH lands, board card follows, Escape never writes (TCK-0077)", async ({
+    page,
+    request,
+  }) => {
+    const title = () =>
+      request
+        .get(`${base}/api/tasks/EDT-0004`)
+        .then((response) => response.json() as Promise<{ data: { ticket: { title: string } } }>)
+        .then((body) => body.data.ticket.title);
+    expect(await title()).toBe("Link target");
+
+    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await expect(page.getByTestId("detail-title")).toContainText("Link target");
+
+    // Pencil → focused, prefilled editor; Enter saves.
+    await page.getByTestId("title-edit").click();
+    const input = page.getByTestId("title-input");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Link target");
+    await input.fill("Renamed link target");
+    await input.press("Enter");
+    await expect(input).toHaveCount(0);
+    await expect(page.getByTestId("detail-title")).toContainText("Renamed link target");
+    await expect(page.getByTestId("editor-toast").first()).toHaveText("renamed EDT-0004");
+    expect(await title()).toBe("Renamed link target"); // server truth
+
+    // The board card carries the new title (fresh fetch of the refetched
+    // list — the SSE leg is the unit suite's ProjectFeed contract).
+    await page.goto(`${base}/EDT`);
+    await expect(page.locator('[data-id="EDT-0004"]')).toContainText("Renamed link target");
+
+    // Escape cancels with zero writes.
+    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.getByTestId("title-edit").click();
+    await input.fill("Ghost rename");
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
+    await expect(page.getByTestId("detail-title")).toContainText("Renamed link target");
+    expect(await title()).toBe("Renamed link target"); // unchanged
+
+    // Empty title: the server's validation toasts and the editor stays.
+    await page.getByTestId("title-edit").click();
+    await input.fill("");
+    await input.press("Enter");
+    await expect(input).toBeVisible(); // stays for input
+    await expect(page.getByTestId("editor-toast").first()).toBeVisible();
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
   });
 });
