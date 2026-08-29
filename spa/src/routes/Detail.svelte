@@ -220,6 +220,21 @@
     }
   }
 
+  /** TCK-0076: the id line's click — the clipboard gets the one-line
+   * `<ID> — <title>` agent-prompt header (the q-000009 payload), never
+   * the whole brief. Clipboard failure falls back to a toast carrying
+   * the same bytes (Board's copyId contract). */
+  async function copyIdLine(): Promise<void> {
+    if (!ticket) return;
+    const text = `${ticketId} — ${ticket.title}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`copied ${text}`);
+    } catch {
+      toast(text);
+    }
+  }
+
   // --- the save flow ------------------------------------------------------------------
 
   let saving = $state(false);
@@ -637,7 +652,16 @@
       <div class="main">
         <header class="head">
           <p class="ident">
-            <span class="id">{ticketId}</span>
+            <!-- TCK-0076: the id IS the copy affordance (the q-000010
+                 ruling) — one click puts the `<ID> — <title>` agent
+                 prompt header on the clipboard (q-000009's payload). -->
+            <button
+              type="button"
+              class="id"
+              data-testid="copy-id"
+              title={`copy ${ticketId} — ${ticket.title}`}
+              onclick={() => void copyIdLine()}
+            >{ticketId}</button>
             <!-- D1 (TCK-0033): THE status control (the sidebar dupe is
                  gone). Color = the ticket's own status token, so the six
                  semantic colors finally appear outside column order. -->
@@ -1237,7 +1261,21 @@
     margin: 0 0 var(--tk-space-2);
   }
   .id {
+    /* TCK-0076: a real button styled back into the id text's skin —
+       mono, muted, tight hit target, accent on hover/focus. (The font
+       shorthand first: it would otherwise reset the mono family.) */
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
     font-family: var(--tk-font-mono);
+    padding: 0;
+    text-align: left;
+  }
+  .id:hover,
+  .id:focus-visible {
+    color: var(--tk-accent);
   }
   /* D1 (TCK-0033): the header status control, tinted by the ticket's own
      status token (--st set inline from lib/statusColor). */

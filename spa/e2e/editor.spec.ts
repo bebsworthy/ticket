@@ -423,4 +423,30 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-lines")).toHaveText("1 lines");
     expect((await descGet("EDT-0003")).content).toBe("born from the invitation\n");
   });
+
+  // TCK-0076: the detail id line IS the copy affordance — one click (or
+  // Enter, it is a real button) puts the `<ID> — <title>` agent-prompt
+  // header on the clipboard; the toast names the bytes either way (the
+  // headless clipboard is often permission-denied, so the assertion is
+  // the payload's presence in the toast — success ("copied …") and the
+  // fallback carry the same bytes; the exact success text is the unit
+  // test's job).
+  test("clicking the id line copies `<ID> — <title>` and says so (TCK-0076)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/EDT/t/EDT-0004`);
+    const copyId = page.getByTestId("copy-id");
+    await expect(copyId).toBeVisible();
+    await expect(copyId).toHaveText("EDT-0004");
+    await copyId.click();
+    await expect(page.getByTestId("editor-toast").first()).toContainText(
+      "EDT-0004 — Link target",
+    );
+    // Keyboard parity: the affordance is a real button (focus + Enter).
+    await copyId.focus();
+    await copyId.press("Enter");
+    await expect(page.getByTestId("editor-toast").last()).toContainText(
+      "EDT-0004 — Link target",
+    );
+  });
 });

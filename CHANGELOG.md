@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0076 — copy a ticket's identity for an agent prompt in one
+  click.** The detail page's ticket id (inert text since the D1 header
+  landed) is now a click-to-copy control: the clipboard gets the
+  one-line `<ID> — <title>` agent-prompt header, and a denied clipboard
+  falls back to a toast carrying the same bytes (Board's copyId
+  contract). Copy brief stays the whole-briefing option — the ruling
+  (q-000009/10) deliberately kept the surface to the id line. SPA-only;
+  no wire change; SPEC §7 + changelog updated.
+
 - **TCK-0073 — the board no longer misses a CLI move that rides on the
   heels of a drag.** The SSE watcher detects cross-process writes by
   diffing `id → revision`, and the revision is a content hash — so a

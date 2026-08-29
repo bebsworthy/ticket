@@ -323,6 +323,49 @@ describe("the detail editor route", () => {
     });
   });
 
+  it("the id line is the copy affordance (TCK-0076): `<ID> — <title>` hits the clipboard, success or fallback", async () => {
+    const feed = new ProjectFeed();
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="copy-id"]')) throw new Error("no copy-id yet");
+    });
+    const writes: string[] = [];
+    let rejectWrites = false;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          if (rejectWrites) return Promise.reject(new DOMException("denied", "NotAllowedError"));
+          writes.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    const button = target.querySelector<HTMLButtonElement>('[data-testid="copy-id"]')!;
+    expect(button.tagName).toBe("BUTTON"); // keyboard-reachable by contract
+    button.click();
+    await waitFor(() => {
+      flushSync();
+      if (writes.length === 0) throw new Error("clipboard not written");
+    });
+    expect(writes[0]).toBe("EDT-0001 — Round trip target");
+    await waitFor(() => {
+      const toast = target.querySelector('[data-testid="editor-toast"]');
+      if (!toast) throw new Error("no toast");
+      expect(toast.textContent).toBe("copied EDT-0001 — Round trip target");
+    });
+
+    // Clipboard unavailable: the toast carries the same bytes by eye.
+    rejectWrites = true;
+    button.click();
+    await waitFor(() => {
+      const toasts = [...target.querySelectorAll('[data-testid="editor-toast"]')];
+      if (toasts.length < 2) throw new Error("fallback toast missing");
+      expect(toasts[1]!.textContent).toBe("EDT-0001 — Round trip target");
+    });
+  });
+
   it("a failed save keeps the draft (never lose keystrokes)", async () => {
     putMode = "invalid";
     const target = mountDetail(new ProjectFeed());
