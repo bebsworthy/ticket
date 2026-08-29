@@ -403,9 +403,10 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
     // 127.0.0.1:1 fails hard).
     assert_eq!(build.data["build"]["downloaded"], serde_json::json!(false));
     assert_eq!(build.data["build"]["tickets"], serde_json::json!(2));
-    // Title always a chunk; desc split heading-then-paragraph:
-    // "Login fails on Safari." / "## Steps" / "1. open the page\n2. click login".
-    assert_eq!(build.data["build"]["chunks"], serde_json::json!(5));
+    // Title always a chunk; desc per TCK-0074: "Login fails on Safari."
+    // (heading-less section) then the `## Steps` heading glued to its
+    // first body paragraph.
+    assert_eq!(build.data["build"]["chunks"], serde_json::json!(4));
     assert_eq!(build.data["build"]["dims"], serde_json::json!(32)); // measured, not hardcoded
     assert!(build.data["build"]["elapsed_ms"]
         .as_u64()
@@ -589,8 +590,8 @@ fn model_pin_bump_marks_every_stored_vector_stale() {
         )
         .expect("ticket");
     index_build_with(&resolved, &spec, models.path(), false, false).expect("build");
-    // Simulate a pin bump: the recorded model sha no longer matches the
-    // spec's identity (direct SQL is the established test seam for
+    // Simulate a pin bump: the recorded pipeline identity no longer
+    // matches the spec's (direct SQL is the established test seam for
     // out-of-band DB states).
     store
         .conn()
@@ -602,7 +603,67 @@ fn model_pin_bump_marks_every_stored_vector_stale() {
     let rebuild = index_build_with(&resolved, &spec, models.path(), false, false).expect("rebuild");
     assert_eq!(rebuild.data["build"]["tickets"], serde_json::json!(1));
     let rows = store.embedding_state_rows().expect("state");
-    assert_eq!(rows[0].model_sha, spec.identity_sha());
+    assert_eq!(rows[0].model_sha, spec.pipeline_identity());
+}
+
+#[test]
+fn pipeline_identity_is_stored_and_old_scheme_rows_reembed() {
+    // TCK-0074: `embeddings_state.model_sha` carries the PIPELINE
+    // identity (model sha + chunk rules), not the bare model pin. An
+    // index built by the OLD scheme (bare model identity stored) must
+    // re-embed on the next plain `index build` — that is how every
+    // pre-upgrade index heals without --force.
+    let models = tempfile::tempdir().expect("models tempdir");
+    seed_models_root(models.path());
+    let spec = fixture_spec(DEAD_URL_BASE.to_string());
+    let sb = sandbox("PLI");
+    let resolved = sb.resolved();
+    let store = &resolved.store;
+    store
+        .create_ticket(
+            "PLI",
+            NewTicket {
+                title: "Pipeline identity canary".to_string(),
+                status: ticket::model::TicketStatus::Todo,
+                theme: None,
+                release: None,
+                priority: ticket::model::Priority::None_,
+            },
+        )
+        .expect("ticket");
+    let build = index_build_with(&resolved, &spec, models.path(), false, false).expect("build");
+    assert_eq!(build.data["build"]["tickets"], serde_json::json!(1));
+
+    // The stored identity IS the pipeline identity, distinct from the
+    // bare model identity.
+    let rows = store.embedding_state_rows().expect("state");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model_sha, spec.pipeline_identity());
+    assert_ne!(rows[0].model_sha, spec.identity_sha());
+
+    // A current-scheme row does NOT re-embed: the incremental rerun
+    // skips everything.
+    let rerun = index_build_with(&resolved, &spec, models.path(), false, false).expect("rerun");
+    assert_eq!(rerun.data["build"]["tickets"], serde_json::json!(0));
+    assert_eq!(rerun.data["build"]["up_to_date"], serde_json::json!(1));
+
+    // Rewrite the stored sha to the OLD scheme's value (the bare ONNX
+    // sha, as every pre-TCK-0074 build stored): the row is stale under
+    // the pipeline identity and re-embeds on the next plain build.
+    store
+        .conn()
+        .execute(
+            "UPDATE embeddings_state SET model_sha = ?1",
+            [spec.identity_sha()],
+        )
+        .expect("rewrite to the old scheme");
+    let status = index_status_with(&resolved, &spec, models.path()).expect("status stale");
+    assert_eq!(status.data["tickets"]["stale"], serde_json::json!(1));
+    assert_eq!(status.data["tickets"]["embedded"], serde_json::json!(0));
+    let rebuild = index_build_with(&resolved, &spec, models.path(), false, false).expect("heal");
+    assert_eq!(rebuild.data["build"]["tickets"], serde_json::json!(1));
+    let rows = store.embedding_state_rows().expect("state after heal");
+    assert_eq!(rows[0].model_sha, spec.pipeline_identity());
 }
 
 // --- downloads: refusal, re-fetch, offline proof --------------------------------

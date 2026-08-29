@@ -14,6 +14,18 @@
 //! leans on the embedding-time property. An informational test pins
 //! that stored vectors are unit-norm anyway.
 //!
+//! ## The score floor (TCK-0074)
+//!
+//! Candidates whose best chunk-pair cosine falls below
+//! [`SIMILAR_SCORE_FLOOR`] are dropped BEFORE ranking: real single-domain
+//! neighbors cluster ~0.4–0.6 and unrelated pairs sit well below 0.3, so
+//! weak rows only crowd the top-k. `total` counts post-floor candidates;
+//! the stale-drift accounting stays PRE-floor (the index's drift is
+//! reportable regardless of what survives the floor). The floor is
+//! server-side and lives in this one shared core, so the CLI and the API
+//! twin (`similar_api_with` calls this function) honor it identically;
+//! the scoreless FTS fallback never sees it.
+//!
 //! ## Live-filter knife-edge
 //!
 //! Chunks are removed only at BUILD time and deletes never trigger
@@ -57,6 +69,14 @@ use crate::task;
 /// Rows `ticket similar` prints per run (the `--limit` default; `0`
 /// means unlimited, the `list --limit` convention).
 pub const SIMILAR_DEFAULT_LIMIT: usize = 10;
+
+/// The score floor (TCK-0074): candidates whose best chunk-pair cosine
+/// is below this are dropped before ranking. Single-domain embedding
+/// scores cluster ~0.4–0.6 for real neighbors and well below 0.3 for
+/// unrelated pairs; the value is calibrated on the re-indexed TCK corpus
+/// (real neighbors 0.50–0.58) and is ONE constant for CLI + API twin —
+/// revisit per corpus if a panel over-filters.
+pub const SIMILAR_SCORE_FLOOR: f32 = 0.35;
 
 /// The score bar's width in block characters.
 const BAR_WIDTH: usize = 10;
@@ -203,6 +223,12 @@ pub fn similar_with(
         }
         index = end;
     }
+
+    // The floor drops weak candidates before ranking (TCK-0074);
+    // `total` counts only post-floor candidates. Stale accounting above
+    // stayed pre-floor on purpose: the index's drift is reportable
+    // regardless of what survives the floor.
+    scored.retain(|candidate| candidate.score >= SIMILAR_SCORE_FLOOR);
 
     // Rank: score descending, id ascending (deterministic on ties).
     scored.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));

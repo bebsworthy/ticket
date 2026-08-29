@@ -17,11 +17,11 @@
 //! files, never SSE events. The index is a pure derived cache.
 //!
 //! Layout: chunk rows live in `embeddings` keyed `(ticket, source,
-//! chunk_idx)`; the per-ticket bookkeeping (`embedded_revision`, model
-//! sha, dims) lives in `embeddings_state`. Both reference `tickets(id)`
-//! `ON DELETE CASCADE`, so a hard purge drops the vectors with the row;
-//! SOFT deletes do not cascade and `index build` removes them in its
-//! incremental pass (deleted tickets are not live).
+//! chunk_idx)`; the per-ticket bookkeeping (`embedded_revision`, the
+//! pipeline identity, dims) lives in `embeddings_state`. Both reference
+//! `tickets(id)` `ON DELETE CASCADE`, so a hard purge drops the vectors
+//! with the row; SOFT deletes do not cascade and `index build` removes
+//! them in its incremental pass (deleted tickets are not live).
 
 use rusqlite::{params, Connection};
 
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
 CREATE TABLE IF NOT EXISTS embeddings_state (
   ticket TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
   embedded_revision TEXT NOT NULL, -- tickets.revision at embed time
-  model_sha TEXT NOT NULL,         -- pinned ONNX sha256; a pin bump re-embeds
+  model_sha TEXT NOT NULL,         -- pipeline identity (model sha + chunk rules, TCK-0074); a pin or rule change re-embeds
   dims INTEGER NOT NULL,           -- measured from the model, never hardcoded
   embedded_at TEXT NOT NULL
 );
@@ -66,6 +66,8 @@ pub struct NewEmbeddingChunk<'a> {
 }
 
 /// One `embeddings_state` row (the per-ticket embed bookkeeping).
+/// `model_sha` carries the PIPELINE identity — sha256 over the model
+/// sha and the chunk-rules version (TCK-0074) — not the bare model pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbedStateRow {
     pub ticket: String,
@@ -184,12 +186,14 @@ impl Store {
     /// inserted in ONE transaction (a crash mid-build leaves the previous
     /// ticket state intact; the build resumes on the next run because
     /// `embedded_revision` only moves on success). Returns the number of
-    /// chunk rows written.
+    /// chunk rows written. `pipeline_identity` is the staleness key
+    /// stored in `embeddings_state.model_sha`
+    /// ([`crate::embed::model::ModelSpec::pipeline_identity`]).
     pub fn replace_ticket_embeddings(
         &self,
         ticket: &str,
         embedded_revision: &str,
-        model_sha: &str,
+        pipeline_identity: &str,
         dims: usize,
         chunks: &[NewEmbeddingChunk<'_>],
     ) -> Result<usize, TicketError> {
@@ -221,7 +225,7 @@ impl Store {
                 params![
                     ticket,
                     embedded_revision,
-                    model_sha,
+                    pipeline_identity,
                     dims as i64,
                     crate::clock::now_utc()
                 ],

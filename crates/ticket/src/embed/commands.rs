@@ -15,8 +15,10 @@
 //! - it has no `embeddings_state` row (new), or
 //! - its stored `embedded_revision` differs from the ticket's current
 //!   `revision` (mutated), or
-//! - the stored `model_sha` differs from the pinned ONNX sha (a model
-//!   pin bump marks every vector stale), or
+//! - the stored `model_sha` differs from the pipeline identity —
+//!   sha256 over the pinned ONNX sha and the chunk-rules version
+//!   (`ModelSpec::pipeline_identity`) — so a model pin bump OR a
+//!   chunking-rule change (TCK-0074) marks every vector stale, or
 //! - `--force` was passed.
 //!
 //! Unchanged tickets are skipped; a re-embedded ticket's chunks are
@@ -66,11 +68,12 @@ struct StoredChunk {
 }
 
 /// The staleness computation shared by both commands: for the live
-/// tickets, which ones are up-to-date under the current model identity.
-/// Returns `(live_count, up_to_date_ids, stale_ids)`.
+/// tickets, which ones are up-to-date under the current pipeline
+/// identity (model + chunk rules). Returns
+/// `(live_count, up_to_date_ids, stale_ids)`.
 fn staleness(
     resolved: &ResolvedProject,
-    identity: &str,
+    pipeline_identity: &str,
 ) -> Result<(usize, Vec<String>, Vec<String>), TicketError> {
     let live = resolved.store.list_tickets(&TicketFilter::default())?;
     let state: HashMap<String, (String, String)> = resolved
@@ -84,7 +87,7 @@ fn staleness(
     for ticket in &live {
         match state.get(&ticket.id) {
             Some((embedded_revision, model_sha))
-                if *embedded_revision == ticket.revision && model_sha == identity =>
+                if *embedded_revision == ticket.revision && model_sha == pipeline_identity =>
             {
                 up_to_date.push(ticket.id.clone());
             }
@@ -115,7 +118,7 @@ pub fn index_status_with(
 ) -> Result<Output, TicketError> {
     let present = model_present(spec, root);
     let counts = resolved.store.embedding_chunk_counts()?;
-    let (live, up_to_date, stale) = staleness(resolved, spec.identity_sha())?;
+    let (live, up_to_date, stale) = staleness(resolved, &spec.pipeline_identity())?;
     let orphans = resolved.store.orphaned_embedding_tickets()?;
     let dims = resolved
         .store
@@ -191,7 +194,11 @@ pub fn index_build_with(
     // verification; a mismatch aborts BEFORE anything is written to the
     // database.
     let model_dir = ensure_model(spec, root, tty)?;
+    // The model sha stays what the build output names (the download's
+    // provenance); the PIPELINE identity is what staleness compares and
+    // what gets stored per ticket (TCK-0074).
     let identity = spec.identity_sha().to_string();
+    let pipeline = spec.pipeline_identity();
     let mut embedder = Embedder::load(&model_dir, &spec.onnx_path)?;
     let dims = embedder.dims;
     resolved.store.ensure_embeddings_tables()?;
@@ -217,7 +224,7 @@ pub fn index_build_with(
                 || state
                     .get(&ticket.id)
                     .is_some_and(|(embedded_revision, model_sha)| {
-                        *embedded_revision != ticket.revision || *model_sha != identity
+                        *embedded_revision != ticket.revision || *model_sha != pipeline
                     })
         })
         .collect();
@@ -260,7 +267,7 @@ pub fn index_build_with(
         resolved.store.replace_ticket_embeddings(
             &ticket.id,
             &ticket.revision,
-            &identity,
+            &pipeline,
             dims,
             &rows,
         )?;

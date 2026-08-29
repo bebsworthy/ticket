@@ -5,15 +5,23 @@
 //! it):
 //! - the **title is always its own chunk** (source `title`, chunk_idx 0);
 //! - description and spec split on **markdown headings first** (an ATX
-//!   heading line starts a new section; the heading line itself stays in
-//!   the section — it is content), then each section on **blank-line
-//!   paragraphs**;
-//! - a paragraph over [`CHUNK_MAX_CHARS`] **chars** (not bytes — the cap
+//!   heading line starts a new section); a section that STARTS with a
+//!   heading glues the heading to its first body paragraph — `heading`,
+//!   blank line, first paragraph — as the section's first chunk, and a
+//!   heading-only section produces NO chunk. A bare template heading
+//!   must never chunk alone: identical headings across tickets embed
+//!   identically and tie every template-sharer at cosine 1.0 (the
+//!   TCK-0074 saturation bug);
+//! - sections without a leading heading split on **blank-line
+//!   paragraphs**; chunks are trimmed, empty ones drop;
+//! - a chunk over [`CHUNK_MAX_CHARS`] **chars** (not bytes — the cap
 //!   is a human readability bound) is split at **sentence boundaries**
 //!   (`.`, `!`, `?` followed by whitespace or end-of-text) with greedy
 //!   packing, hard-split at a char boundary only when a single sentence
-//!   itself exceeds the cap;
-//! - empty documents produce no chunks; chunks are trimmed.
+//!   itself exceeds the cap; a glued heading rides the first piece;
+//! - empty documents produce no chunks;
+//! - [`CHUNK_RULES_VERSION`] versions these rules: it folds into the
+//!   stored pipeline identity, so any rule change re-embeds the index.
 //!
 //! Comments/questions are NOT embedded in TCK-0029 (title/desc/spec only
 //! — the spec's chunk-source enum).
@@ -25,6 +33,14 @@ use crate::store::{SOURCE_DESC, SOURCE_SPEC, SOURCE_TITLE};
 /// 1500). The fixture/production models truncate at 256 tokens anyway;
 /// the cap keeps chunk text honest for display and future models.
 pub const CHUNK_MAX_CHARS: usize = 1500;
+
+/// Version of the chunking rules above. The TCK-0029 rules are
+/// implicitly `1`; `2` is the TCK-0074 heading-glue rules. It folds
+/// into the pipeline identity
+/// ([`crate::embed::model::ModelSpec::pipeline_identity`]) stored per
+/// ticket, so bumping it — mandatory on ANY change to these rules —
+/// re-embeds every stored vector on the next `index build`.
+pub const CHUNK_RULES_VERSION: u32 = 2;
 
 /// One chunk destined for a row: its source tag, per-source index, and
 /// text.
@@ -64,15 +80,56 @@ pub fn chunks_for_ticket(ticket: &Ticket) -> Vec<Chunk> {
 pub fn chunk_document(doc: &str) -> Vec<String> {
     let mut chunks = Vec::new();
     for section in split_sections(doc) {
-        for paragraph in split_paragraphs(&section) {
-            if paragraph.chars().count() <= CHUNK_MAX_CHARS {
-                chunks.push(paragraph);
-            } else {
-                chunks.extend(split_oversized(&paragraph));
+        let (heading, body) = split_leading_heading(&section);
+        let paragraphs = split_paragraphs(body);
+        match (heading, paragraphs.as_slice()) {
+            // Heading-led section with body: the first chunk glues the
+            // heading to the FIRST body paragraph; later paragraphs stay
+            // their own chunks.
+            (Some(heading), [first, rest @ ..]) => {
+                push_capped(&mut chunks, format!("{heading}\n\n{first}"));
+                for paragraph in rest {
+                    push_capped(&mut chunks, paragraph.clone());
+                }
+            }
+            // Heading-only section: no chunk (a bare heading must never
+            // embed alone).
+            (Some(_), []) => {}
+            // Heading-less section: every paragraph is a chunk, as ever.
+            (None, paragraphs) => {
+                for paragraph in paragraphs {
+                    push_capped(&mut chunks, paragraph.clone());
+                }
             }
         }
     }
     chunks
+}
+
+/// Push one chunk text, routing over-cap texts through
+/// [`split_oversized`] (a glued heading rides the first piece — sentence
+/// scanning never moves text from in front of the first sentence).
+fn push_capped(chunks: &mut Vec<String>, text: String) {
+    if text.chars().count() <= CHUNK_MAX_CHARS {
+        chunks.push(text);
+    } else {
+        chunks.extend(split_oversized(&text));
+    }
+}
+
+/// Split off a leading ATX heading: `(Some(heading_line), remainder)` —
+/// the remainder still carries the original line structure — or
+/// `(None, section)` for a heading-less section.
+fn split_leading_heading(section: &str) -> (Option<&str>, &str) {
+    let (first_line, rest) = match section.split_once('\n') {
+        Some((head, rest)) => (head, rest),
+        None => (section, ""),
+    };
+    if is_heading_line(first_line) {
+        (Some(first_line), rest)
+    } else {
+        (None, section)
+    }
 }
 
 /// Is this line an ATX heading (`#{1..6}` then whitespace or EOL; up to
@@ -249,10 +306,77 @@ mod tests {
             chunks,
             vec![
                 "Intro text.",
-                "## Design\nBody under design.",
-                "# Other\nMore body.",
+                "## Design\n\nBody under design.",
+                "# Other\n\nMore body.",
             ]
         );
+    }
+
+    #[test]
+    fn heading_glues_to_first_paragraph_later_ones_stay_separate() {
+        let doc = "## Goal\n\nFirst body paragraph.\n\nSecond body paragraph.\n";
+        assert_eq!(
+            chunk_document(doc),
+            vec!["## Goal\n\nFirst body paragraph.", "Second body paragraph."]
+        );
+    }
+
+    #[test]
+    fn heading_glues_even_without_a_blank_line_after_it() {
+        // The glue normalizes the separator: heading, blank line, body —
+        // regardless of how tightly the body hugged the heading.
+        let doc = "## Steps\n1. open the page\n2. click login\n";
+        assert_eq!(
+            chunk_document(doc),
+            vec!["## Steps\n\n1. open the page\n2. click login"]
+        );
+    }
+
+    #[test]
+    fn heading_only_sections_produce_no_chunk() {
+        // The template-heading poison: `## Goal` / `## Tests` sections
+        // with nothing under them must never reach the index.
+        let doc = "## Goal\n\n## Tests\n\nBody under tests.\n";
+        assert_eq!(chunk_document(doc), vec!["## Tests\n\nBody under tests."]);
+        assert!(chunk_document("## Lone heading\n").is_empty());
+        assert!(chunk_document("## A\n\n## B\n\n# C\n").is_empty());
+    }
+
+    #[test]
+    fn sections_without_a_leading_heading_are_unchanged() {
+        assert_eq!(
+            chunk_document("First paragraph.\n\nSecond paragraph.\n"),
+            vec!["First paragraph.", "Second paragraph."]
+        );
+        // A heading that is not the FIRST line does not glue: the
+        // heading-less section keeps every paragraph separate, and the
+        // later heading still starts its own glued section.
+        let doc = "Intro one.\n\nIntro two.\n\n## Tail\n\nTail body.\n";
+        assert_eq!(
+            chunk_document(doc),
+            vec!["Intro one.", "Intro two.", "## Tail\n\nTail body."]
+        );
+    }
+
+    #[test]
+    fn oversized_glued_chunk_splits_with_the_heading_in_the_first_piece() {
+        let sentence = "This is one sentence of modest length. ".repeat(60);
+        let paragraph = sentence.trim_end();
+        assert!(paragraph.chars().count() > CHUNK_MAX_CHARS);
+        let doc = format!("## Long section\n\n{paragraph}\n");
+        let chunks = chunk_document(&doc);
+        assert!(chunks.len() > 1, "must split: {} chunks", chunks.len());
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= CHUNK_MAX_CHARS);
+        }
+        assert!(
+            chunks[0].starts_with("## Long section\n\n"),
+            "the heading rides the first piece: {}",
+            chunks[0]
+        );
+        // Lossless reassembly (the glue separator included).
+        let rejoined = chunks.join(" ");
+        assert!(rejoined.contains(&paragraph[..100]));
     }
 
     #[test]
@@ -320,6 +444,13 @@ mod tests {
             "Para two. ".repeat(120)
         );
         assert_eq!(chunk_document(&doc), chunk_document(&doc));
+    }
+
+    #[test]
+    fn chunk_rules_version_pin_bumps_are_deliberate() {
+        // A bump re-embeds every stored vector (pipeline identity) — it
+        // must never move accidentally.
+        assert_eq!(CHUNK_RULES_VERSION, 2);
     }
 
     #[test]

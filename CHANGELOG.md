@@ -5,6 +5,25 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0074 — `similar` de-saturated: template-heading chunks flushed from
+  the index, weak scores floored.** `ticket similar` (and the detail panel)
+  tied nearly everything at cosine 1.0 because the chunker emitted template
+  headings (`## Goal`, `## Tests`, `## Scope`, `## Acceptance` …) as
+  standalone chunks — byte-identical text across dozens of tickets means
+  byte-identical vectors and mutual cosine 1.0, so max-over-chunk-pairs
+  scoring ranked by ticket NUMBER, not meaning. Three fixes, one upgrade
+  step: (1) the chunker now glues each ATX heading to its section's first
+  body paragraph and drops heading-only sections — bare headings never embed
+  alone again; (2) index staleness now keys on a pipeline identity (model
+  sha + chunk-rules version), so existing indexes re-embed themselves on the
+  next plain build — **run `ticket index build` once per project after
+  upgrading** (no `--force` needed; no schema change); (3) candidates
+  scoring below a 0.35 cosine floor are dropped before ranking (CLI + API,
+  one shared constant; `total` counts post-floor rows; the scoreless FTS
+  fallback is unchanged). Floor calibrated on the TCK corpus (real neighbors
+  0.50–0.58, unrelated pairs well below 0.3); it is one constant — revisit
+  if another project's panel over-filters.
+
 - **TCK-0069 — Bits UI adopted as the SPA primitive layer.** The
   interaction primitives (modals, menus, popovers) were hand-rolled and
   their weakest surfaces had no focus management at all. `bits-ui`

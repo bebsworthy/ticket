@@ -309,12 +309,13 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
     let world = seeded_world();
     let out = world.similar("SIM-0001", SIMILAR_DEFAULT_LIMIT);
 
-    // Header + ranking: NEAR (1.0) > MID (0.6) > FAR (0.0); the target
-    // never appears (self-exclusion is structural — the candidate query
-    // excludes its rows); UNBUILT has no chunks and is not a candidate.
+    // Header + ranking: NEAR (1.0) > MID (0.6); the target never appears
+    // (self-exclusion is structural — the candidate query excludes its
+    // rows); UNBUILT has no chunks and is not a candidate. FAR (0.0) is
+    // dropped by the score floor (see the dedicated floor test below).
     assert!(
         out.markdown
-            .starts_with("similar to SIM-0001 (Target ticket) · top 4 of 4"),
+            .starts_with("similar to SIM-0001 (Target ticket) · top 3 of 3"),
         "header: {}",
         out.markdown.lines().next().unwrap_or_default()
     );
@@ -323,7 +324,7 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
         .iter()
         .map(|row| row["id"].as_str().expect("id"))
         .collect();
-    assert_eq!(ids, vec!["SIM-0002", "SIM-0005", "SIM-0003", "SIM-0004"]);
+    assert_eq!(ids, vec!["SIM-0002", "SIM-0005", "SIM-0003"]);
     close_to(rows[0]["score"].as_f64().expect("score"), 1.0, "near score");
     close_to(
         rows[1]["score"].as_f64().expect("score"),
@@ -335,14 +336,13 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
         0.6,
         "mid max-over-chunks",
     );
-    close_to(
-        rows[3]["score"].as_f64().expect("score"),
-        0.0,
-        "far orthogonal",
-    );
     assert!(
         !out.markdown.contains("SIM-0001 |") && !ids.contains(&"SIM-0001"),
         "the target never scores against itself"
+    );
+    assert!(
+        !ids.contains(&"SIM-0004"),
+        "the orthogonal (0.0) candidate is below the score floor"
     );
 
     // Row shape: exactly {id, score, title, theme, release, stale, shares}
@@ -367,11 +367,6 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
     assert_eq!(rows[0]["shares"], Value::from("theme: core, release 1"));
     assert_eq!(rows[1]["shares"], Value::from("theme: core, release 1"));
     assert_eq!(rows[2]["shares"], Value::from("-"), "mid shares nothing");
-    assert_eq!(
-        rows[3]["shares"],
-        Value::from("release 1"),
-        "far shares only the release"
-    );
     assert_eq!(rows[0]["theme"], Value::from("core"));
     assert_eq!(rows[0]["release"], Value::from(1));
     assert_eq!(rows[0]["stale"], Value::from(false));
@@ -380,8 +375,8 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
     // Container: {rows, stale, shown, total} — the TCK-0009 list
     // precedent (logged container deviation).
     assert_eq!(out.data["stale"], Value::from(0));
-    assert_eq!(out.data["shown"], Value::from(4));
-    assert_eq!(out.data["total"], Value::from(4));
+    assert_eq!(out.data["shown"], Value::from(3));
+    assert_eq!(out.data["total"], Value::from(3));
     assert!(out.warnings.is_empty(), "fresh index never warns");
 
     // Markdown table: the frozen shape, score bar, shares markers.
@@ -402,12 +397,6 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
         "row 3 (0.6 bar, no shares): {}",
         out.markdown
     );
-    assert!(
-        out.markdown
-            .contains("| 4 | ░░░░░░░░░░ 0.00 | SIM-0004 | Far ticket | release 1 |"),
-        "row 4 (empty bar, release-only marker): {}",
-        out.markdown
-    );
 
     // --limit: the window cuts, shown/total stay honest.
     let out = world.similar("SIM-0001", 1);
@@ -415,17 +404,127 @@ fn seeded_vectors_rank_limit_and_self_exclusion() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], Value::from("SIM-0002"));
     assert_eq!(out.data["shown"], Value::from(1));
-    assert_eq!(out.data["total"], Value::from(4));
+    assert_eq!(out.data["total"], Value::from(3));
     assert!(
         out.markdown
-            .starts_with("similar to SIM-0001 (Target ticket) · top 1 of 4"),
+            .starts_with("similar to SIM-0001 (Target ticket) · top 1 of 3"),
         "header honors the window: {}",
         out.markdown
     );
 
     // --limit 0 = unlimited (the list convention).
     let out = world.similar("SIM-0001", 0);
+    assert_eq!(out.data["shown"], Value::from(3));
+}
+
+#[test]
+fn score_floor_drops_weak_candidates_and_composes_with_limit() {
+    // TCK-0074: candidates below SIMILAR_SCORE_FLOOR drop BEFORE ranking;
+    // `total` counts only post-floor candidates; the limit window cuts
+    // the post-floor set. The seeded world's candidates: NEAR/DOOMED 1.0,
+    // MID 0.6 (all kept), FAR 0.0 (dropped). Two more seeds bracket the
+    // floor: cosine ~0.4 (kept) and ~0.3 (dropped) against the target
+    // [0.6, 0.8, 0] — unit vectors with the score carried on the y axis
+    // (0.8 × y), far enough from 0.35 that f32 noise cannot flip either.
+    let world = seeded_world();
+    let store = &world.resolved.store;
+    let seed = |id: &str, vector: [f32; 3]| {
+        let revision = store
+            .get_ticket(id)
+            .expect("ticket")
+            .expect("present")
+            .revision;
+        world_seed(&world, id, &revision, &[vector]);
+    };
+    store
+        .create_ticket(
+            "SIM",
+            NewTicket {
+                title: "Weak but real".to_string(),
+                status: TicketStatus::Todo,
+                theme: None,
+                release: None,
+                priority: Priority::None_,
+            },
+        )
+        .expect("weak ticket");
+    store
+        .create_ticket(
+            "SIM",
+            NewTicket {
+                title: "Below the floor".to_string(),
+                status: TicketStatus::Todo,
+                theme: None,
+                release: None,
+                priority: Priority::None_,
+            },
+        )
+        .expect("subfloor ticket");
+    seed("SIM-0007", [0.0, 0.5, 0.75_f32.sqrt()]);
+    seed("SIM-0008", [0.0, 0.375, 0.859_375_f32.sqrt()]);
+
+    let out = world.similar("SIM-0001", 0);
+    let rows = out.data["rows"].as_array().expect("rows");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    // Kept: 1.0, 1.0, 0.6, ~0.4. Dropped: ~0.3 and 0.0 — and `total` is
+    // the post-floor count, never the pre-floor candidate count.
+    assert_eq!(ids, vec!["SIM-0002", "SIM-0005", "SIM-0003", "SIM-0007"]);
+    close_to(
+        rows[3]["score"].as_f64().expect("weak score"),
+        0.4,
+        "weak-but-real stays",
+    );
+    assert_eq!(out.data["total"], Value::from(4));
     assert_eq!(out.data["shown"], Value::from(4));
+    assert!(
+        !ids.contains(&"SIM-0008") && !ids.contains(&"SIM-0004"),
+        "sub-floor candidates are gone: {ids:?}"
+    );
+
+    // The limit composes with the floor: the window cuts the POST-floor
+    // set, and total stays the post-floor count.
+    let out = world.similar("SIM-0001", 2);
+    assert_eq!(out.data["rows"].as_array().expect("rows").len(), 2);
+    assert_eq!(out.data["shown"], Value::from(2));
+    assert_eq!(out.data["total"], Value::from(4));
+    assert!(
+        out.markdown
+            .starts_with("similar to SIM-0001 (Target ticket) · top 2 of 4"),
+        "header: {}",
+        out.markdown.lines().next().unwrap_or_default()
+    );
+}
+
+/// Seed one vector set into the world's store (the `seeded_world` closure
+/// made reusable for the floor test's extra tickets).
+fn world_seed(world: &SimilarWorld, id: &str, revision: &str, vectors: &[[f32; 3]]) {
+    let chunks: Vec<(String, Vec<u8>)> = vectors
+        .iter()
+        .enumerate()
+        .map(|(index, vector)| {
+            let text = format!("seeded chunk {index}");
+            (file_hash(text.as_bytes()), encode_vec(vector))
+        })
+        .collect();
+    let rows: Vec<NewEmbeddingChunk<'_>> = chunks
+        .iter()
+        .enumerate()
+        .map(|(index, (hash, vector))| NewEmbeddingChunk {
+            source: "title",
+            chunk_idx: index as i64,
+            text: "seeded chunk",
+            text_hash: hash,
+            vec: vector,
+        })
+        .collect();
+    world
+        .resolved
+        .store
+        .replace_ticket_embeddings(id, revision, world.spec.identity_sha(), 3, &rows)
+        .expect("seed vectors");
 }
 
 #[test]
@@ -457,8 +556,9 @@ fn seeded_vectors_live_filter_drops_deleted_without_rebuild() {
         .iter()
         .map(|row| row["id"].as_str().expect("id"))
         .collect();
-    assert_eq!(ids, vec!["SIM-0002", "SIM-0003", "SIM-0004"]);
-    assert_eq!(out.data["total"], Value::from(3));
+    // FAR (0.0) stays below the score floor, so only NEAR and MID show.
+    assert_eq!(ids, vec!["SIM-0002", "SIM-0003"]);
+    assert_eq!(out.data["total"], Value::from(2));
 
     // A deleted TARGET answers with the shared NotFound envelope
     // (byte-identical wording with `task <ID>`'s not-found error).
@@ -533,8 +633,8 @@ fn stale_accounting_warns_exactly_when_revisions_diverge() {
         "the warning line is verbatim"
     );
     // Results are still returned (warning, never refusal): ok output,
-    // all four rows present.
-    assert_eq!(out.data["shown"], Value::from(4));
+    // all post-floor rows present (FAR 0.0 is below the floor).
+    assert_eq!(out.data["shown"], Value::from(3));
 
     // Mutate the TARGET too (no re-embed): N grows by the target — the
     // target is not in the rows but IS in the accounting.
@@ -786,14 +886,21 @@ fn hundred_ticket_query_is_instant_on_the_fixture_scale() {
     let started = std::time::Instant::now();
     let out = similar_with(&resolved, &spec, models.path(), "CEN-0001", 10).expect("similar");
     let elapsed = started.elapsed();
-    assert_eq!(out.data["total"], Value::from(99));
-    assert_eq!(out.data["shown"], Value::from(10));
+    // The score floor may drop fixture-model candidates (random-weight
+    // vectors score anywhere); the query must still fill the window from
+    // the post-floor set and never show more than exists.
+    let total = out.data["total"].as_u64().expect("total") as usize;
+    assert!(total <= 99, "total {total} exceeds the candidate count");
+    assert_eq!(
+        out.data["shown"].as_u64().expect("shown") as usize,
+        total.min(10)
+    );
     assert!(
         elapsed.as_millis() < 1000,
         "query took {elapsed:?} — brute force must be instant at this scale"
     );
     eprintln!(
-        "similar query, 99 scored tickets (fixture 32-dim): {:.2} ms",
+        "similar query, {total} post-floor candidates of 99 (fixture 32-dim): {:.2} ms",
         elapsed.as_secs_f32() * 1000.0
     );
 }
@@ -913,8 +1020,10 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // BIN-0003's orthogonal vector scores 0.0 — below the score floor —
+    // so only the identical BIN-0002 ranks.
     assert!(
-        stdout.starts_with("similar to BIN-0001 (Binary target) · top 2 of 2"),
+        stdout.starts_with("similar to BIN-0001 (Binary target) · top 1 of 1"),
         "markdown header: {stdout}"
     );
     assert!(
@@ -933,7 +1042,7 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
     let body: Value = serde_json::from_slice(&out.stdout).expect("json envelope");
     assert_eq!(body["ok"], Value::from(true));
     assert_eq!(body["data"]["shown"], Value::from(1));
-    assert_eq!(body["data"]["total"], Value::from(2));
+    assert_eq!(body["data"]["total"], Value::from(1));
     assert_eq!(body["data"]["rows"][0]["id"], Value::from("BIN-0002"));
 
     // Stale at the binary level: mutate without re-embed → warning on
@@ -1119,7 +1228,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
         body["data"]["rows"], core.data["rows"],
         "same rows as the core"
     );
-    assert_eq!(body["data"]["total"], Value::from(4));
+    assert_eq!(body["data"]["total"], Value::from(3));
     assert_eq!(body["data"]["stale"], Value::from(1));
     assert_eq!(
         body["data"]["warnings"],
@@ -1160,7 +1269,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
         !ids.contains(&"SIM-0005"),
         "deleted absent over HTTP: {raw}"
     );
-    assert_eq!(body["data"]["total"], Value::from(3));
+    assert_eq!(body["data"]["total"], Value::from(2));
 
     // Unknown id → the shared 404 envelope.
     let (status, body, _) = http_get(server.port, "/api/tasks/SIM-9999/similar");
@@ -1177,7 +1286,7 @@ fn api_twin_answers_200_on_a_fresh_index() {
     let (status, body, raw) = http_get(server.port, "/api/tasks/SIM-0001/similar");
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
-    assert_eq!(body["data"]["shown"], Value::from(4));
+    assert_eq!(body["data"]["shown"], Value::from(3));
     assert_eq!(
         body["data"]["engine"],
         Value::from("embeddings"),
@@ -1224,7 +1333,9 @@ fn api_similar_falls_back_to_fts_for_a_never_built_target() {
 /// A corrupt f32 BLOB (NaN / Inf components — the TCK-0030 F1 class)
 /// scores 0.0 exactly like a zero-norm vector: never NaN, never ranked
 /// above a real match (`total_cmp` puts NaN FIRST, so the unhardened
-/// cosine made one corrupt row win the whole table).
+/// cosine made one corrupt row win the whole table). Since TCK-0074 the
+/// 0.0 score also sits below the score floor, so the corrupt ticket
+/// drops out of the ranking entirely — the stronger guarantee.
 #[test]
 fn corrupt_nan_and_inf_blobs_score_zero_and_never_rank_first() {
     let world = seeded_world();
@@ -1275,11 +1386,14 @@ fn corrupt_nan_and_inf_blobs_score_zero_and_never_rank_first() {
 
     let out = world.similar("SIM-0001", 0);
     let rows = out.data["rows"].as_array().expect("rows");
-    let corrupt = rows
+    let ids: Vec<&str> = rows
         .iter()
-        .find(|row| row["id"] == "SIM-0007")
-        .expect("corrupt row still scored (0.0, not dropped)");
-    close_to(corrupt["score"].as_f64().unwrap(), 0.0, "NaN/Inf score");
+        .map(|row| row["id"].as_str().expect("id"))
+        .collect();
+    assert!(
+        !ids.contains(&"SIM-0007"),
+        "the corrupt ticket's 0.0 score is below the floor — dropped, never ranked"
+    );
     assert_eq!(rows[0]["id"], json_id("SIM-0002"), "the real match wins");
     let rendered = out.data.to_string();
     assert!(!rendered.contains("NaN") && !rendered.contains("inf"));

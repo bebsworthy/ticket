@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::embed::chunk::CHUNK_RULES_VERSION;
 use crate::error::{ErrorKind, TicketError};
 
 /// One pinned model file: repo-relative path, expected sha256 (full hex),
@@ -82,6 +83,21 @@ impl ModelSpec {
             .find(|file| file.path == self.onnx_path)
             .map(|file| file.sha256.as_str())
             .unwrap_or_default()
+    }
+
+    /// The PIPELINE identity stored per ticket in
+    /// `embeddings_state.model_sha` (TCK-0074): sha256 over the model
+    /// identity hex, a newline, and the decimal [`CHUNK_RULES_VERSION`] —
+    /// so a chunking-rule change re-embeds every stored vector exactly
+    /// like a model pin bump does. The composition is fixed and
+    /// unit-pinned; never use this for download verification (that stays
+    /// [`ModelSpec::identity_sha`]).
+    pub fn pipeline_identity(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.identity_sha().as_bytes());
+        hasher.update(b"\n");
+        hasher.update(CHUNK_RULES_VERSION.to_string().as_bytes());
+        hex(&hasher.finalize())
     }
 
     /// The cache directory for this spec under `root`.
@@ -411,5 +427,27 @@ mod tests {
             spec.cache_dir_name(),
             format!("{}-{}", spec.name, spec.revision)
         );
+    }
+
+    #[test]
+    fn pipeline_identity_differs_from_model_identity_and_tracks_the_rules_version() {
+        let spec = production_model();
+        let pipeline = spec.pipeline_identity();
+        // Distinct from the bare model identity — the property that makes
+        // every pre-TCK-0074 index row stale on its next build.
+        assert_ne!(pipeline, spec.identity_sha());
+        assert_eq!(pipeline.len(), 64);
+        // The composition is pinned byte-exact: sha256(identity-hex + "\n" +
+        // version-decimal). Re-pin this digest ONLY as part of a deliberate
+        // composition change or CHUNK_RULES_VERSION bump (a bump re-embeds
+        // every stored vector).
+        assert_eq!(
+            pipeline,
+            "4244d6bfc0b168e04fbd8860eb5d54371214ed72327db2af0f055de439c1d519"
+        );
+        // The model identity is an input: a different pin hashes differently.
+        let mut other = spec.clone();
+        other.files[0].sha256 = "0".repeat(64);
+        assert_ne!(other.pipeline_identity(), pipeline);
     }
 }

@@ -184,12 +184,19 @@ sha256-verified per file — ADR-0002) self-manages into
 `~/.cache/ticket/models/<name>-<rev>/` (`TICKET_EMBED_MODELS_DIR`
 overrides), downloaded on first `index build` — the only sanctioned
 runtime network use. The `embeddings` table is created lazily, not by
-migration. Chunks: title always alone; desc/spec split on headings, then
-paragraphs, 1500-char cap. `index build` is incremental by
-`embedded_revision`; deletes cascade. `similar <ID>` embeds the target
-(**batch size 1, always** — padding changes vectors), brute-force cosines
-every other ticket's chunks, ranks by per-ticket max, warns when
-revisions are stale. Non-finite vector components score as 0.
+migration. Chunks: title always alone; desc/spec split on ATX headings,
+with each heading glued to its section's first body paragraph
+(heading-only sections produce no chunk — TCK-0074), then paragraphs,
+1500-char cap. `index build` is incremental by
+`(embedded_revision, pipeline identity)` — the pipeline identity is
+sha256 over the model sha and `CHUNK_RULES_VERSION`, so a chunk-rule
+change re-embeds every vector on the next plain build; deletes cascade.
+`similar <ID>` embeds the target (**batch size 1, always** — padding
+changes vectors), brute-force cosines every other ticket's chunks, ranks
+by per-ticket max, drops candidates below the `SIMILAR_SCORE_FLOOR`
+(0.35 — one shared constant for the CLI and the API twin) before
+ranking, warns when revisions are stale. Non-finite vector components
+score as 0.
 
 ## 4. Storage
 
