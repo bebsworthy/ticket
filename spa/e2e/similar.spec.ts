@@ -7,6 +7,11 @@
 // mock-don't-mutate pattern as the smoke spec's 409), so the click lands
 // on a genuinely rendered detail page.
 
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type APIResponse } from "@playwright/test";
 
 interface TaskRow {
@@ -88,41 +93,92 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     await expect(page.getByTestId("detail-title")).toHaveText(sibling.title);
     expect(page.url()).toContain(`/t/${encodeURIComponent(sibling.id)}`);
   });
+});
 
-  test("`+ related` on an unlinked row closes the loop (TCK-0084)", async ({ page, request }) => {
-    const rows = await taskRows(request);
-    expect(rows.length).toBeGreaterThanOrEqual(2);
-    const [host, stranger] = [rows[0]!, rows[1]!];
-    const code = host.id.split("-")[0] ?? "TCK";
-    await page.route(`**/api/tasks/${host.id}/similar`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          ok: true,
-          data: {
-            engine: "fts",
-            rows: [{ id: stranger.id, title: stranger.title, snippet: "title: «match»" }],
-            shown: 1,
-            total: 1,
-          },
-        }),
-      }),
-    );
+// The `+ related` affordance (TCK-0084) MUTATES — so it can never run
+// against the read-only dogfood server the rest of this file reads (the
+// first draft did exactly that and linked two real dogfood tickets; the
+// fixture below is the same spawned-server shape as mobile.spec). Port
+// 7894: unique among the fixture ports (7886-7893, 7895).
+const linkPort = Number(process.env.TICKET_E2E_SIMILAR_LINK_PORT ?? 7894);
+const linkBase = `http://127.0.0.1:${linkPort}`;
+const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
+const repoRoot = resolve(here, "..", "..");
+const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
+const bin = join(repoRoot, "target", "debug", "ticket");
 
-    await page.goto(`/${code}/t/${encodeURIComponent(host.id)}`);
-    const panelRow = page.getByTestId("similar-row");
-    await expect(panelRow).toHaveCount(1);
-    // One click links the stranger as related through the REAL server…
+test.describe("the + related affordance (spawned server, hermetic temp project)", () => {
+  let home = "";
+  let project = "";
+  let server: ChildProcess;
+
+  function cli(args: string[]): string {
+    return execFileSync(bin, args, {
+      cwd: project,
+      env: { ...process.env, HOME: home },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  }
+
+  test.beforeAll(async () => {
+    if (!existsSync(bin)) throw new Error("the + related e2e needs `cargo build` first");
+    home = mkdtempSync(join(tmpdir(), "ticket-similar-link-e2e-home-"));
+    project = join(home, "proj");
+    mkdirSync(project, { recursive: true });
+    cli(["init", "REL", "--path", project]);
+    // Identical titles: the FTS fallback's similar is an ALL-title-words
+    // conjunction, so the second ticket is the first's one true sibling.
+    cli(["task", "new", "Sibling title words shared for the FTS match"]); // REL-0001
+    cli(["task", "new", "Sibling title words shared for the FTS match"]); // REL-0002
+
+    server = spawn(bin, ["serve", "--port", String(linkPort), "--no-open"], {
+      cwd: project,
+      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    server.stdout?.on("data", () => undefined);
+    server.stderr?.on("data", () => undefined);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        const response = await fetch(`${linkBase}/api/health`);
+        if (response.ok) break;
+      } catch {
+        // not up yet
+      }
+      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
+      await new Promise((resolve_) => setTimeout(resolve_, 200));
+    }
+  });
+
+  test.afterAll(async () => {
+    server?.kill("SIGTERM");
+    await new Promise((resolve_) => {
+      const timer = setTimeout(resolve_, 2000);
+      server?.once("exit", () => {
+        clearTimeout(timer);
+        resolve_(null);
+      });
+    });
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  test("one click links the suggestion and flips the row to its marked state", async ({ page }) => {
+    await page.goto(`${linkBase}/REL/t/REL-0001`);
+    const row = page.getByTestId("similar-row");
+    await expect(row).toHaveCount(1);
+    await expect(row).toHaveAttribute("data-id", "REL-0002");
+    // One click links the sibling as related through the REAL server…
     await page.getByTestId("similar-link").click();
     // …the chip lands in the relations panel…
     await expect(
       page
         .getByTestId("relations-related")
-        .locator(`[data-testid="relations-chip"][data-id="${stranger.id}"]`),
+        .locator('[data-testid="relations-chip"][data-id="REL-0002"]'),
     ).toHaveCount(1);
     // …and the refetch flips the row into its marked state (offer gone).
-    await expect(panelRow).toHaveAttribute("data-linked", "related");
+    await expect(row).toHaveAttribute("data-linked", "related");
     await expect(page.getByTestId("similar-link")).toHaveCount(0);
   });
 });

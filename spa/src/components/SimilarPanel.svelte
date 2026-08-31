@@ -314,6 +314,9 @@
   }
   .rowwrap .row {
     flex: 1 1 auto;
+    /* min-width: 0 — the automatic minimum would otherwise size the row
+       to its full nowrap title and push `+ related` out of the sidebar. */
+    min-width: 0;
     width: auto;
   }
   .addbtn {
