@@ -5,6 +5,33 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0080 — per-status board ordering; priority and version-sort
+  features removed (q-000017…q-000021).** Ordering becomes a property of
+  the COLUMN, not the ticket: each open status carries its own order
+  (`card_rank`, a fixed-width lexicographic key the SPA drags against —
+  schema v5, backfilled from `num` so existing boards keep their order),
+  moving a ticket appends it to the target column's bottom, a positioned
+  drop takes a midpoint between cards, and closed columns carry no rank
+  at all (they order by `closed_at` desc). The board's drop position is
+  now meaningful — drag between cards to place one; the kebab/touch move
+  still appends; the CLI gets no rank surface (board-only, q-000020).
+  Ordering is mirrored in a new project-level `docs/tasks/_board.md`
+  (hand-editable, imported when the DB order has not moved; regenerates
+  otherwise — a pure projection, so it can never fail a concurrent
+  mutation), which means restoring a project from markdown alone
+  restores column order. Rank writes bump `modified_at` but never the
+  revision (no mirror churn, no re-embeds); the SSE watcher announces
+  rank-only drags through a new board-order `gap` frame. REMOVED: the
+  `priority` field end to end (CLI `task <ID> priority`, `--priority`,
+  `list --sort priority`, the API field + `?priority=`, the mirror
+  frontmatter line, the board sort toggle, the card chip, the composer/
+  detail selects — set values are discarded; the schema column is
+  orphaned at `none` because append-only rules forbid destructive DDL)
+  and the board's release grouping lens (theme stays). The board's
+  `created|priority` sort toggle is gone with the thing it sorted.
+  MD_FMT_VERSION → 2 (render segment removed, revisions re-pinned).
+
+
 - **TCK-0078 — mobile-friendly web UI (touch, viewport, responsive pass).**
   The board is touch-navigable again: cards no longer claim touch
   gestures (`touch-action` released; the drag arms only for mouse

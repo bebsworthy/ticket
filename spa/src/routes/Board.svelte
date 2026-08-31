@@ -32,7 +32,7 @@
     type DragGrab,
     type GroupMode,
     type MoveSeqs,
-    type SortMode,
+    type OrderOverrides,
     type StatusOverrides,
   } from "../lib/boardModel.ts";
   import TicketCard from "../components/TicketCard.svelte";
@@ -48,8 +48,6 @@
   import { prune, rangeTo, toggle } from "../lib/boardSelection.ts";
   import { router } from "../lib/router.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
-  import { PRIORITY_ORDER } from "../lib/priority.ts";
-  import { formatRelease } from "../lib/release.ts";
 
   let { code }: { code: string } = $props();
 
@@ -60,23 +58,9 @@
 
   // --- filters (URL-synced) ---------------------------------------------------------
 
-  // Column ordering (TCK-0041) is per-project state that TCK-0051 also made
-  // shareable via the URL. Seed order: URL > localStorage > "priority" —
-  // parse collapses an absent/bogus `sort` to the default, which re-opens
-  // the localStorage chain (only a canonical `sort=created` short-circuits
-  // it); the writes keep riding the select's localStorage persistence.
-  const sortKey = `ticket.spa.board.${projectCode}.sort`;
-
-  function readSort(): SortMode {
-    try {
-      return localStorage.getItem(sortKey) === "created" ? "created" : "priority";
-    } catch {
-      return "priority";
-    }
-  }
-
+  // Column order (TCK-0080) is the tickets' own `card_rank` — server
+  // state, not a view preference; there is nothing left to seed.
   const filters = $state(parseBoardFilters(location.search));
-  if (filters.sort === "priority") filters.sort = readSort();
 
   function syncUrl(): void {
     const search = boardFiltersSearch(filters);
@@ -96,10 +80,8 @@
     filters.theme = null;
     filters.release = null;
     filters.q = "";
-    // Sort stays: it is a view preference with its own control, not a
-    // filter — "clear filters" must not reset it (URL included, so a
-    // shared `?sort=created` link keeps sorting through a clear). The
-    // group lens (TCK-0059) gets the same courtesy.
+    // The group lens (TCK-0059) gets the courtesy of surviving "clear
+    // filters" — it is a view preference, not a filter.
     syncUrl();
   }
 
@@ -180,6 +162,9 @@
   // --- optimistic moves ----------------------------------------------------------------
 
   let overrides = $state<StatusOverrides>({});
+  // TCK-0080: pending same-column reorders (id → the id to sit before,
+  // null = the tail) — cleared when the PATCH's authoritative rank lands.
+  let orderOverrides = $state<OrderOverrides>({});
   // Per-card move sequences — the out-of-order PATCH guard: every dispatch
   // claims one, and a response only touches state while it is still the
   // card's newest move (a reordered stale response is dropped).
@@ -191,18 +176,18 @@
   // picks its wire fields explicitly. Toggling the lens re-partitions the
   // already-fetched rows; it must never rebuild a fetch.
 
-  // Collapse state: ONE in-memory map keyed by group key (theme slug,
-  // String(release), or "" for the ungrouped tail), so collapsing a group
-  // collapses it in EVERY column at once. Deliberately not localStorage —
-  // the lens itself is a per-session, URL-only view, so its collapse
-  // state dies with the page too.
+  // Collapse state: ONE in-memory map keyed by group key (theme slug
+  // or "" for the ungrouped tail), so collapsing a group collapses it in
+  // EVERY column at once. Deliberately not localStorage — the lens itself
+  // is a per-session, URL-only view, so its collapse state dies with the
+  // page too.
   let collapsedGroups = $state<Record<string, boolean>>({});
 
   function toggleGroup(key: string): void {
     collapsedGroups[key] = !collapsedGroups[key];
   }
 
-  let model = $derived(buildBoard(openRows, closedRows, overrides, filters.q, sortMode, filters.group));
+  let model = $derived(buildBoard(openRows, closedRows, overrides, orderOverrides, filters.q, filters.group));
   let boardEmpty = $derived(
     model.open.every((column) => column.tickets.length === 0) &&
       model.other === null &&
@@ -238,6 +223,7 @@
     if (!(open?.data && closed?.data)) {
       if (isCurrentMove(moveSeqs, ticket.id, seq)) {
         delete overrides[ticket.id];
+        delete orderOverrides[ticket.id];
         invalidate("/api/tasks");
       }
       return;
@@ -246,15 +232,16 @@
       open.data.rows,
       closed.data.rows,
       overrides,
+      orderOverrides,
       moveSeqs,
       seq,
       ticket,
-      sortMode,
     );
     if (!applied) return; // stale: a newer move owns the card — drop it
     open.data = { ...open.data, rows: applied.open };
     closed.data = { ...closed.data, rows: applied.closed };
     overrides = applied.overrides; // releases this move's override
+    orderOverrides = applied.order; // and its pending reorder
   }
 
   /**
@@ -272,21 +259,27 @@
     | { kind: "conflict" } // 409 ok:true — committed, panel surfaced
     | { kind: "failed"; error: unknown };
 
-  async function patchTicket(id: string, patch: Record<string, unknown>): Promise<PatchResult> {
+  async function patchTicket(
+    id: string,
+    patch: Record<string, unknown>,
+    orderBefore?: string | null,
+  ): Promise<PatchResult> {
     const seq = claimMove(moveSeqs, id); // this move's guard token
     // Only status is a board-visual field (the card jumps columns); the
     // other merge fields ride the authoritative response instead.
     const to = typeof patch.status === "string" ? patch.status : null;
     if (to !== null) overrides[id] = to; // optimistic
+    if (patch.position !== undefined) orderOverrides[id] = orderBefore ?? null;
     try {
       // The raw merge-patch body IS the CLI patch; the server owns
-      // closed_at (SPEC §4.1).
+      // closed_at (SPEC §4.1) and the card_rank (TCK-0080).
       const result = await taskUpdate(id, JSON.stringify(patch));
       mergeIntoQueries(result.ticket, seq);
       return { kind: "applied", ticket: result.ticket, seq };
     } catch (error) {
       if (!isCurrentMove(moveSeqs, id, seq)) return { kind: "stale" }; // superseded: the newer move owns the rollback
       if (to !== null) delete overrides[id]; // revert: the card snaps back
+      if (patch.position !== undefined) delete orderOverrides[id];
       if (error instanceof ConflictError) {
         // 409 ok:true — the move COMMITTED with drift remaining: keep the
         // server's truth (refetch) and surface the byte-pinned commands.
@@ -304,12 +297,20 @@
     }
   }
 
-  async function moveTicket(id: string, to: string): Promise<void> {
+  /**
+   * The guarded status move: `to` the column, optionally `before` a card
+   * (TCK-0080's positioned drop — omitted/undefined appends, the
+   * q-000017 default). The same-column `before`-only reorder goes through
+   * reorderTicket below.
+   */
+  async function moveTicket(id: string, to: string, before?: string): Promise<void> {
     const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
     if (!row || effectiveStatus(row, overrides) === to) return;
     const from = effectiveStatus(row, overrides); // the Undo target (G4)
     conflict = null;
-    const result = await patchTicket(id, { status: to });
+    const patch: Record<string, unknown> =
+      before === undefined ? { status: to } : { status: to, position: { before } };
+    const result = await patchTicket(id, patch, before ?? null);
     if (result.kind === "applied") {
       // G4 (TCK-0034): every successful move is undoable for its toast
       // lifetime — the counter-move rides the same guarded path.
@@ -322,6 +323,17 @@
     }
   }
 
+  /** The same-column drag: take a position without changing status. */
+  async function reorderTicket(id: string, before: string | null): Promise<void> {
+    const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
+    if (!row) return;
+    conflict = null;
+    const patch: Record<string, unknown> =
+      before === null ? { position: "bottom" } : { position: { before } };
+    const result = await patchTicket(id, patch, before);
+    if (result.kind === "failed") toast((result.error as Error).message);
+  }
+
   // --- bulk actions (TCK-0058) ----------------------------------------------------------
   // The bar's four selects reduce to one loop: walk the selection in
   // RENDER order (orderedIds — the order the cards sit in, groups
@@ -331,7 +343,7 @@
 
   interface UndoStep {
     id: string;
-    field: "status" | "priority" | "theme" | "release";
+    field: "status" | "theme" | "release";
     from: unknown;
   }
 
@@ -405,10 +417,6 @@
     void runBulk("status", to, (n) => `moved ${n} → ${to}`);
   }
 
-  function bulkPriority(to: string): void {
-    void runBulk("priority", to, (n) => `set priority ${to} on ${n}`);
-  }
-
   function bulkTheme(to: string | null): void {
     void runBulk("theme", to, (n) =>
       to === null ? `cleared theme on ${n}` : `set theme ${to} on ${n}`);
@@ -425,25 +433,6 @@
       toast(`copied ${ticket.id}`);
     } catch {
       toast(ticket.id); // clipboard unavailable — show the id to copy by eye
-    }
-  }
-
-  // --- column ordering (TCK-0041): created ↔ priority, default priority ----------------
-
-  // The sort STATE lives on `filters` (so syncUrl serializes it — TCK-0051)
-  // with the localStorage seed above; this derived is the read-side view
-  // the board model and the select consume.
-  let sortMode = $derived(filters.sort);
-
-  // The sort select's onchange body, extracted verbatim (TCK-0055): the
-  // palette's "sort" commands apply through the same named function, so
-  // the select and the channel can never drift.
-  function setSort(mode: SortMode): void {
-    setFilter("sort", mode); // rides the filters→URL sync
-    try {
-      localStorage.setItem(sortKey, mode);
-    } catch {
-      // storage unavailable — the choice still applies in-memory
     }
   }
 
@@ -480,10 +469,10 @@
 
   // The palette's board commands (TCK-0055) drain through the SAME
   // functions the pointer controls call below — setFilter / clearFilters
-  // / setSort / toggleClosed — so URL sync, localStorage, and fetch keys
-  // behave identically whichever path fired. Reading the queue tracks it
-  // (the newTicket pattern above): the drain empties it and the effect
-  // settles on the next pass.
+  // / toggleClosed — so URL sync and fetch keys behave identically
+  // whichever path fired. Reading the queue tracks it (the newTicket
+  // pattern above): the drain empties it and the effect settles on the
+  // next pass.
   $effect(() => {
     for (const cmd of drainBoardCommands()) {
       switch (cmd.kind) {
@@ -493,9 +482,6 @@
           break;
         case "clear-filters":
           clearFilters();
-          break;
-        case "set-sort":
-          setSort(cmd.sort);
           break;
         case "toggle-closed":
           toggleClosed();
@@ -516,14 +502,23 @@
   // --- pointer DnD ---------------------------------------------------------------------
   // The ghost IS the card element (position:fixed — applied INLINE in
   // onDragStart, see there — pointer-events:none), so elementFromPoint
-  // during a drag hit-tests the COLUMN underneath.
+  // during a drag hit-tests the COLUMN and the CARDS underneath.
   // Drop targets: column sections (header + body) of the six canonical
-  // columns — the collapsed Closed group is not one (expand it first).
+  // columns — the collapsed Closed group is not one (expand it first) —
+  // plus, since TCK-0080, the cards themselves: the pointer's position
+  // within a hovered card's midpoint picks the insertion point (before
+  // that card, or before the NEXT one below the midpoint), and a drop on
+  // bare column space appends to the end. The drop patches `status`
+  // (cross-column), `position` (same-column reorder), or both.
 
   interface DragState {
     id: string;
     from: string;
+    /** The hovered column's status (data-drop), or null. */
     over: string | null;
+    /** The insertion point: sit before this card (null = the column
+     * tail). Recomputed on every pointer move. */
+    before: string | null;
     el: HTMLElement;
     grab: DragGrab;
   }
@@ -535,7 +530,7 @@
   }
 
   function onDragStart(ticket: Ticket, element: HTMLElement, grab: DragGrab): void {
-    drag = { id: ticket.id, from: ticket.status, over: null, el: element, grab };
+    drag = { id: ticket.id, from: ticket.status, over: null, before: null, el: element, grab };
     element.classList.add("drag-ghost");
     // position/width go INLINE, not in the .drag-ghost class: TicketCard's
     // scoped `.card.svelte-x { position: relative; width: 100% }` (0-2-0)
@@ -555,11 +550,42 @@
     drag.el.style.top = `${y - drag.grab.offY}px`;
   }
 
+  /** The insertion point within the hovered card: above its vertical
+   * midpoint → before it; below → before its NEXT sibling (null when it
+   * is the column's last card — the tail). */
   function onDragMove(x: number, y: number): void {
     if (!drag) return;
     positionGhost(x, y);
     const hit = document.elementFromPoint(x, y)?.closest("[data-drop]") ?? null;
     drag.over = hit?.getAttribute("data-drop") ?? null;
+    // The card under the pointer decides the slot: above its midpoint we
+    // sit before it, below it we sit before the next card (the tail when
+    // there is none).
+    drag.before = null;
+    if (!drag.over) return;
+    let node = document.elementFromPoint(x, y)?.closest('[data-testid="ticket-card"]') ?? null;
+    while (node) {
+      const id = node.getAttribute("data-id") ?? "";
+      if (id !== drag.id) {
+        const rect = node.getBoundingClientRect();
+        drag.before = y <= rect.top + rect.height / 2 ? id : nextCardId(node, drag.id);
+        return;
+      }
+      // The dragged card's own slot (pointer-events:none makes this rare)
+      // — walk outward to its siblings.
+      node = node.parentElement?.closest('[data-testid="ticket-card"]') ?? null;
+    }
+  }
+
+  /** The id of the first card AFTER `skipId` following `node` in its
+   * column (the drop sits before it); null = the tail. */
+  function nextCardId(node: Element, skipId: string): string | null {
+    let cursor: Element | null = node;
+    while ((cursor = cursor.nextElementSibling)) {
+      const id = cursor.getAttribute("data-id");
+      if (id && id !== skipId) return id;
+    }
+    return null;
   }
 
   function onDragEnd(cancelled: boolean): void {
@@ -569,8 +595,15 @@
     current.el.classList.remove("drag-ghost");
     current.el.style.cssText = "";
     drag = null;
-    if (!cancelled && current.over && current.over !== current.from) {
-      void moveTicket(current.id, current.over);
+    if (cancelled || !current.over) return;
+    if (current.over === current.from) {
+      // Same column: a reorder (the rank write is idempotent — sending an
+      // unchanged position is a harmless no-op write the server skips).
+      void reorderTicket(current.id, current.before);
+    } else if (current.before === null) {
+      void moveTicket(current.id, current.over); // append (q-000017)
+    } else {
+      void moveTicket(current.id, current.over, current.before);
     }
   }
 
@@ -805,9 +838,7 @@
                   onclick={() => toggleGroup(group.key)}
                 >
                   {#if group.key === ""}
-                    <span class="gname">{filters.group === "release" ? "no release" : "no theme"}</span>
-                  {:else if filters.group === "release"}
-                    <span class="gname">{formatRelease(Number(group.key))}</span>
+                    <span class="gname">no theme</span>
                   {:else}
                     <span
                       class="hdot"
@@ -892,27 +923,11 @@
           {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
         </span>
       </label>
-      <!-- TCK-0041: column ordering — priority leads (the default), creation
-           order one select away. Persisted per project (localStorage) and in
-           the URL as `?sort=created` — absent means the default (TCK-0051). -->
-      <label>
-        sort
-        <select
-          data-testid="sort-select"
-          value={sortMode}
-          onchange={(event) => {
-            const next: SortMode = event.currentTarget.value === "created" ? "created" : "priority";
-            setSort(next);
-          }}
-        >
-          <option value="priority">priority</option>
-          <option value="created">created</option>
-        </select>
-      </label>
-      <!-- TCK-0059: the in-column grouping lens — none/theme/release.
-           A view lens like sort: setFilter rides the URL sync, the model
-           consumes it, the fetches never do. Per-session (no
-           localStorage): absence IS the default. -->
+      <!-- TCK-0059: the in-column grouping lens — none/theme (the release
+           option went with the version-sort features, TCK-0080). A view
+           lens: setFilter rides the URL sync, the model consumes it, the
+           fetches never do. Per-session (no localStorage): absence IS
+           the default. -->
       <label>
         group
         <select
@@ -922,7 +937,6 @@
         >
           <option value="none">no grouping</option>
           <option value="theme">by theme</option>
-          <option value="release">by release</option>
         </select>
       </label>
       {#if hasActiveFilters}
@@ -1052,24 +1066,6 @@
             <option value="" hidden>—</option>
             {#each STATUS_ORDER as status (status)}
               <option value={status}>{status}</option>
-            {/each}
-          </select>
-        </label>
-        <label>
-          priority
-          <select
-            data-testid="bulk-priority"
-            disabled={bulkRunning}
-            value=""
-            onchange={(event) => {
-              const to = event.currentTarget.value;
-              event.currentTarget.value = "";
-              if (to !== "") bulkPriority(to);
-            }}
-          >
-            <option value="" hidden>—</option>
-            {#each PRIORITY_ORDER as level (level)}
-              <option value={level}>{level}</option>
             {/each}
           </select>
         </label>

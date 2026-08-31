@@ -6,8 +6,8 @@
 // nothing mutates tickets.
 //
 // Covers: ⌘K and ctrl+k open, "clear filters" applied to a seeded
-// ?theme= URL (param stripped, select reset), "sort created" (?sort=
-// created), "Keyboard shortcuts" → the help sheet, and the full-text
+// ?theme= URL (param stripped, select reset), "Keyboard shortcuts" →
+// the help sheet, and the full-text
 // jump fallback: a word seeded ONLY in a ticket body (CLI `desc set`)
 // jumps to the ticket, labelled "body match".
 
@@ -121,15 +121,6 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await expect(page).toHaveURL(/\/PAL$/);
     await expect(page.getByTestId("filter-theme")).toHaveValue("");
     await expect(page.locator('[data-id="PAL-0002"]')).toBeVisible();
-  });
-
-  test("sort created: the palette command lands ?sort=created", async ({ page }) => {
-    await page.goto(`${base}/PAL`);
-    await openPalette(page);
-    await page.getByTestId("palette-input").fill("sort created");
-    await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\?sort=created$/);
-    await expect(page.getByTestId("sort-select")).toHaveValue("created");
   });
 
   test("Keyboard shortcuts: the palette opens the help sheet", async ({ page }) => {

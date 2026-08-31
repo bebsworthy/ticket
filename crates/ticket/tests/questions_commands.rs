@@ -70,15 +70,7 @@ impl Sandbox {
     fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(
-            &mut resolved,
-            title,
-            TicketStatus::Todo,
-            None,
-            None,
-            ticket::model::Priority::None_,
-        )
-        .unwrap();
+        new_with(&mut resolved, title, TicketStatus::Todo, None, None).unwrap();
         (sb, resolved)
     }
 }
@@ -603,15 +595,7 @@ fn resolve_question(resolved: &mut ResolvedProject, qid: &str) -> Output {
 #[test]
 fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Host one");
-    new_with(
-        &mut resolved,
-        "Host two",
-        TicketStatus::Todo,
-        None,
-        None,
-        ticket::model::Priority::None_,
-    )
-    .unwrap();
+    new_with(&mut resolved, "Host two", TicketStatus::Todo, None, None).unwrap();
     add_with(
         &mut resolved,
         "TCK-0001",

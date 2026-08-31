@@ -29,7 +29,6 @@ fn new_ticket(title: &str) -> NewTicket {
         status: TicketStatus::Todo,
         theme: None,
         release: None,
-        priority: ticket::model::Priority::None_,
     }
 }
 
@@ -98,9 +97,9 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 // --- schema / migration ------------------------------------------------------
 
 #[test]
-fn fresh_database_is_schema_v4_with_an_empty_fts_table() {
+fn fresh_database_is_schema_v5_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -155,14 +154,16 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
     {
         let conn = Connection::open(tmp.path().join(".ticket").join("ticket.db")).expect("raw");
         conn.execute_batch(
-            "DROP TABLE fts; ALTER TABLE tickets DROP COLUMN priority; PRAGMA user_version=1;",
+            "DROP TABLE fts; DROP INDEX idx_tickets_card_rank; ALTER TABLE tickets DROP \
+             COLUMN priority; ALTER TABLE tickets DROP COLUMN card_rank; \
+             PRAGMA user_version=1;",
         )
         .expect("regress to v1");
     }
 
     // Reopen: migration step 2 recreates the table and backfills.
     let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
     for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
         assert_eq!(
             ids(&store, query),
@@ -181,7 +182,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
     let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"
@@ -288,6 +289,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
         .update_ticket(
             "TCK-0001",
             &TicketPatch {
+                position: None,
                 title: Some("Retitled with zorglub".to_string()),
                 ..TicketPatch::default()
             },

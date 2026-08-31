@@ -10,7 +10,7 @@ use tempfile::{tempdir, TempDir};
 
 use ticket::comments::Anchor;
 use ticket::error::ErrorKind;
-use ticket::model::{Priority, TicketStatus};
+use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
@@ -70,7 +70,6 @@ fn minimal_ticket(sb: &Sandbox) {
         TicketStatus::Todo,
         None,
         None,
-        Priority::None_,
     )
     .unwrap();
 }
@@ -177,7 +176,6 @@ fn links_render_inline_and_empty_kinds_are_omitted() {
         TicketStatus::Todo,
         None,
         None,
-        Priority::None_,
     )
     .unwrap();
     resolved

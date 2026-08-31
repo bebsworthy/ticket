@@ -89,7 +89,7 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 | `status` | enum | `idea` \| `backlog` \| `todo` \| `doing` \| `done` \| `canceled`. Transitions are free-form. |
 | `theme` | ref \| null | Slug into the theme registry. |
 | `release` | integer \| null | Target application release. Formerly `version` in the concept. |
-| `priority` | enum | `urgent` \| `high` \| `medium` \| `low` \| `none` (default). Importance axis, orthogonal to `status` (progress). Orthogonal to ordering too: `num` stays creation order; priority is a sort key, not a rank field (TCK-0041). |
+| `card_rank` | string \| null | Per-column board order key (TCK-0080): a fixed-width lexicographic key meaningful ONLY within the ticket's current Open status — string order IS the column order. Open columns order by it (ties `num`); Closed columns never get one (they order by `closed_at` desc, q-000019). Never mirrored, never revision-covered: ordering is workflow state, not content. Database-only surface; the mirror projects it as `<task_dir>/_board.md` (§5.2). The `priority` field (TCK-0041) was removed with all its surfaces (changelog 0.5); its schema column is orphaned at `none` — append-only rules forbid dropping it.
 | `created_at` | datetime | ISO-8601 UTC. Set once. |
 | `modified_at` | datetime | Updated on every write. |
 | `closed_at` | datetime \| null | Auto-set on entering a Closed status; cleared on reopen. |
@@ -104,9 +104,13 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 
 `revision` = hash(`desc_hash`, `spec_hash`, metadata fields) — the metadata
 stream covers every mirror-importable field: title, status, theme, release,
-**priority** (inserted between release and closed_at by TCK-0041, changelog
-0.4 — an importable field must be revision-covered or a concurrent DB-side
-change of it could be silently clobbered by an auto-import), closed_at, id.
+closed_at, id. The `priority` slot TCK-0041 inserted went away again with
+the field (changelog 0.5). `card_rank` is deliberately NOT hashed: ordering
+is workflow state, and hashing it would churn every revision (and through
+`embedded_revision` re-embed vectors) on each board drag — the SSE watcher
+announces rank-only deltas through a board-order fingerprint instead (§7).
+Rank writes still bump `modified_at` (strictly monotonic), never the
+revision.
 
 ### 4.2 Comment
 
@@ -195,9 +199,27 @@ created_at = "2026-08-24T16:30:00Z"
     ticket.md       # metadata (frontmatter) + description     — hand-editable, imported
     spec.md         # spec                                       — hand-editable, imported
     questions.md    # generated Q&A view, not imported
+  _board.md         # per-column card order (TCK-0080)          — hand-editable, imported
 ```
 
 - Comments are **never** written to the mirror (DB/JSON only).
+- `_board.md` (TCK-0080) projects the per-column card order: one
+  `## <status>` section per Open status (always all four, canonical
+  order), `- <ID>` bullets in column order; Closed statuses never appear
+  (no rank). The database is authoritative; the file is a pure
+  projection of it, so its drift policy differs from per-ticket files
+  (the "pure-projection policy"): bytes matching a recorded hash — or
+  the current canonical render — are clean; a parseable hand edit
+  imports when the database order has not moved since generation (it
+  renumbers each listed column and bumps `modified_at`, never the
+  revision) and otherwise regenerates (last-write-wins: a shared file
+  must never fail a concurrent mutation); only unparseable bytes
+  conflict. A ticket listed under a section that is not its column
+  rejects the import (→ conflict) — the file projects order, not
+  membership. Deleting the file is healed by regeneration. The
+  fingerprint rides `mirror_state.ticket_revision`. `--keep-file` /
+  `--keep-db` name it by its exact path (no ticket id). Restoring a
+  project from markdown alone restores the column order.
 - Directory name = `<ID>-<title_slug>`; **the directory is renamed when the title changes** — via `git mv` when the project is a git repo, plain rename otherwise. The ID remains the stable identity for all references and links.
 - `ticket.md` layout:
 
@@ -208,7 +230,6 @@ title: Implement the smurf in the zorglub
 status: doing
 theme: user-experience
 release: 2
-priority: high
 created: 2026-08-24T10:00:00Z
 modified: 2026-08-24T12:30:00Z
 closed:
@@ -284,12 +305,11 @@ ticket serve [--port N] [--no-open]
 
 ticket project list|show|register|unregister
 
-ticket task new <title> [--status S] [--theme T] [--release N] [--priority LEVEL] [--json]   # prints new ID
+ticket task new <title> [--status S] [--theme T] [--release N] [--json]   # prints new ID
 ticket task <ID>                                              # show (desc+meta+links+comments)
-ticket task <ID> update              # merge JSON patch from stdin → fields incl. status
+ticket task <ID> update              # merge JSON patch from stdin → {title,status,theme,release,position} (TCK-0080: position = "top" | "bottom" | {"after"|"before": "<ID>"}; board-only in v1 — q-000020)
 ticket task <ID> edit                # $EDITOR on description (humans)
-ticket task <ID> move <status>       # convenience for update {"status": …}
-ticket task <ID> priority <level>    # convenience for update {"priority": …} (TCK-0041)
+ticket task <ID> move <status>       # convenience for update {"status": …} — appends to the target column (TCK-0080)
 ticket task <ID> delete [--purge]    # soft delete; --purge behind typed confirmation
 
 ticket task <ID> desc [get]          # raw description markdown
@@ -313,7 +333,7 @@ ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
 ticket task <ID> links
 ticket task <ID> brief                # paste-ready agent briefing (TCK-0064)
 
-ticket list [--status …] [--theme …] [--release N] [--priority LEVEL] [--sort created|priority] [--open|--closed] [--limit N]
+ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N]
 ticket search <query> [--scope title|desc|spec|comments|questions|all]   # FTS
 ticket similar <ID>                      # M4, embedding similarity
 
@@ -355,7 +375,7 @@ open questions: 2 (q-000045, q-000049) · open comments: 1
 `ticket serve`: Rust (axum) serving the embedded SPA and a JSON API over the same SQLite DB. Binds `127.0.0.1` only (default port 7878, `--port` to change); no auth in v1. Live updates via SSE with auto-refresh fallback.
 
 - **Project switcher** (from registry).
-- **Kanban** — drag-and-drop between the six statuses, grouped Open/Closed; cards show ID + title + theme + open-question badge. No WIP limits.
+- **Kanban** — drag-and-drop between the six statuses AND within a column (TCK-0080: drop position is meaningful — append on a column drop, midpoint between cards otherwise; ordering is the ticket's per-status `card_rank`, closed columns by `closed_at` desc), grouped Open/Closed; cards show ID + title + theme + open-question badge. No WIP limits. The grouping lens is theme-only (the release lens went with the version-sort features). The PATCH accepts `position` alongside `status`; a same-column reorder patches `position` alone. The SSE watcher announces a rank-only drag through a dedicated board-order `gap` frame (reason: "external commit moved the board order").
 - **Ticket editor** — description & spec markdown editing with live preview.
 - **Anchored comments** — select text on the *rendered* markdown to comment; the selection maps back to a source span + `src_text` and is stored as a Comment (§4.2). **Mechanism is provisional: an R&D spike at the start of M3 must evaluate leveraging an existing markdown editor with comment/anchor support** (e.g. Tiptap, Milkdown, BlockNote, Vditor / ProseMirror-family) before custom-building. Spike deliverable: a short ADR in `docs/`.
 - **Q&A panel** — read questions, approve suggestions, write free answers (§4.3 lifecycle).
@@ -428,6 +448,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.5 (2026-08-30, TCK-0080):** Per-status board ordering replaces the intrinsic-sort features; the `priority` field is REMOVED (human decisions q-000017…q-000021). §4.1: `priority` row replaced by `card_rank` (schema v5 — `ADD COLUMN card_rank TEXT` + a partial index; the orphaned `priority` column stays at its `none` default, append-only rules forbid destructive DDL). The revision stream drops the priority slot — every stored revision self-heals on its next write (TCK-0005 pattern); `card_rank` is deliberately not hashed (a drag must not churn revisions → embeddings). Ordering semantics: open columns order by `card_rank` (`num` breaks ties), a move into a column appends to its bottom (q-000017), a positioned drop takes a midpoint between neighbors (fixed-width decimal keys, spacing 65536; a whole-column re-space on exhaustion), closed columns carry no rank and order by `closed_at` desc (q-000019), reopen appends. §5.2: frontmatter loses `priority:` (pre-0.5 files import with the line tolerated and dropped, never a conflict) and gains the project-level `_board.md` ordering file (generate + import + regenerate under the pure-projection drift policy; unparseable bytes conflict; membership mismatches reject the import; hand edits import when the DB order has not moved since generation and renumber the listed columns). §6 tree shrinks: `task <ID> priority`, `--priority` on `new`/`list`, and `--sort created|priority` are gone (`MD_FMT_VERSION` → 2 with re-pinned goldens; the show meta line loses the `· priority:` segment; `changed:` loses the priority entry). §7: PATCH accepts `position` (`"top" | "bottom" | {"after"|"before": "<ID>"}`, board-only in v1 per q-000020); `?priority=` and the priority JSON field are gone; the grouping lens is theme-only (the release lens is removed, q-000021); the SSE watcher gains a board-order fingerprint and announces rank-only drags as a dedicated `gap` frame.
 
 - **0.4.7 (2026-08-29, TCK-0077):** §7: the detail page's title is editable — pencil button or click-the-title opens a single-line editor (Enter saves, Escape cancels, blur saves) that PATCHes `title` through the shared merge-patch path; validation, revision bump, mirror regen, and the SSE-driven board refresh are the existing CLI semantics. Additive UI surface — no wire, schema, or CLI-tree change.
 - **0.4.6 (2026-08-29, TCK-0076):** §7: the detail page's ticket id became a click-to-copy control putting the one-line `<ID> — <title>` agent-prompt header on the clipboard (clipboard-denied falls back to a toast with the same bytes); Copy brief unchanged. Additive UI surface — no wire, schema, or CLI-tree change.

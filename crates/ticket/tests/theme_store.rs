@@ -40,7 +40,6 @@ fn create_ticket(store: &Store, title: &str, theme: Option<&str>) -> ticket::mod
                 status: TicketStatus::Todo,
                 theme: theme.map(str::to_string),
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap()
@@ -461,6 +460,7 @@ fn rename_leaves_referencing_ticket_rows_byte_identical() {
         .update_ticket(
             &ticket.id,
             &TicketPatch {
+                position: None,
                 title: Some("Themed ticket v2".to_string()),
                 ..TicketPatch::default()
             },

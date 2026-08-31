@@ -32,7 +32,6 @@ fn add_ticket(resolved: &ResolvedProject, title: &str) {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("create");
@@ -401,6 +400,7 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
         .update_ticket(
             "TCK-0008",
             &ticket::store::TicketPatch {
+                position: None,
                 title: Some("Retitled completely".to_string()),
                 ..Default::default()
             },

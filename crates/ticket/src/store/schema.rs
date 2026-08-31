@@ -157,7 +157,41 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   CHECK (priority IN ('urgent','high','medium','low','none'));",
             post_fn: None,
         },
+        Migration {
+            // TCK-0080: the per-column board order — `tickets.card_rank`, a
+            // nullable lexicographic rank key meaningful within one open
+            // status (the board column). NULL = unordered (closed statuses
+            // never get one; ordering falls back to `num`/`closed_at`).
+            // Closed statuses and the `done`/`canceled` columns stay
+            // rank-free by decision (q-000019: closed sorts by `closed_at`
+            // desc). The `priority` column is NOT dropped — append-only
+            // rules forbid destructive DDL — it is orphaned: no surface
+            // reads or writes it, so rows keep its 'none' default forever.
+            // The backfill seeds every open-status row from `num` (spacing
+            // 65536, zero-padded to width 12), so existing boards keep
+            // their relative creation order and leave midpoints free.
+            version: 5,
+            sql: "ALTER TABLE tickets ADD COLUMN card_rank TEXT; \
+                  CREATE INDEX IF NOT EXISTS idx_tickets_card_rank \
+                  ON tickets(status, card_rank) WHERE deleted_at IS NULL;",
+            post_fn: Some(backfill_v5),
+        },
     ]
+}
+
+/// The v5 rank backfill (TCK-0080): every non-deleted row in an open status
+/// gets `card_rank = zero-padded (num + 1) * 65536`, so lexicographic order
+/// equals the historical creation order within each column and leaves
+/// 65536 insert slots between adjacent tickets. Pure SQL — no rank-key
+/// math needed for an evenly spaced seeding.
+fn backfill_v5(conn: &Connection) -> Result<(), TicketError> {
+    conn.execute(
+        "UPDATE tickets SET card_rank = printf('%012d', (num + 1) * 65536) \
+         WHERE deleted_at IS NULL \
+         AND status IN ('idea','backlog','todo','doing')",
+        (),
+    )?;
+    Ok(())
 }
 
 /// Apply every migration whose version is above the database's

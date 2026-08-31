@@ -179,6 +179,12 @@ pub fn resolve_lines(path: &str) -> [String; 2] {
 /// imported, Q-034) are hard errors pointing at `--keep-db`. Parse or
 /// validation failures propagate before anything is applied.
 pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportNote, TicketError> {
+    // The project-level board-order file resolves here (TCK-0080):
+    // force-import the hand edit — the human explicitly said the file side
+    // wins — then land the canonical bytes.
+    if path == mirror::board::board_rel_path(resolved)? {
+        return mirror::board::force_import(resolved);
+    }
     let name = basename(path);
     let invalid_path = || {
         TicketError::new(
@@ -223,6 +229,26 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
 /// file's canonical render. A deleted-with-recorded-hash conflict resolves
 /// here by regenerating (nothing to archive).
 pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNote, TicketError> {
+    // The project-level board-order file resolves here (TCK-0080): archive
+    // the hand edit, then regenerate from the current database order.
+    if path == mirror::board::board_rel_path(resolved)? {
+        let archived = if resolved.root.join(path).is_file() {
+            let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read the mirror file {path}: {err}"),
+                )
+            })?;
+            Some(archive_hand_edit(resolved, "project", path, &bytes)?)
+        } else {
+            None
+        };
+        let written = mirror::board::regenerate_forced(resolved)?;
+        return Ok(KeptDbNote {
+            path: written,
+            archived_to: archived,
+        });
+    }
     let name = basename(path);
     let invalid_path = || {
         TicketError::new(
@@ -306,6 +332,36 @@ fn archive_hand_edit(
 /// bytes to diff). Rendering failures degrade to a note, never an error —
 /// the picker must still offer the choice.
 pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> String {
+    // The board file's database side is its canonical render (TCK-0080).
+    let board_path = mirror::board::board_rel_path(resolved).unwrap_or_default();
+    if record.path == board_path {
+        return match resolved.store.board_sections() {
+            Ok(sections) => {
+                let database_side = mirror::render_board_md(&sections);
+                match std::fs::read(resolved.root.join(&record.path)) {
+                    Ok(bytes) => {
+                        let file_side = String::from_utf8_lossy(&bytes);
+                        let diff = similar::TextDiff::from_lines(
+                            file_side.as_ref(),
+                            database_side.as_ref(),
+                        );
+                        format!(
+                            "{}",
+                            diff.unified_diff()
+                                .context_radius(3)
+                                .header("file (hand edit)", "regenerate (database)")
+                        )
+                    }
+                    Err(_) => {
+                        "(file deleted on disk — the database side regenerates it; --keep-file \
+                         has nothing to import)"
+                            .to_string()
+                    }
+                }
+            }
+            Err(_) => format!("(cannot render the database side of {})", record.path),
+        };
+    }
     let Some(id) = conflict_ticket_id(&record.path) else {
         return format!("(cannot render a diff for {})", record.path);
     };

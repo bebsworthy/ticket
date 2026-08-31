@@ -3,23 +3,19 @@
 // commands. Any surface (today: the ⌘K palette's board-scope commands)
 // enqueues; the mounted Board drains in an $effect and applies each one
 // through the SAME functions its own controls call — setFilter /
-// clearFilters / setSort / toggleClosed — so URL sync, localStorage, and
+// clearFilters / toggleClosed — so URL sync, localStorage, and
 // fetch behavior can never drift from the pointer path. Plain component
 // state cannot carry the handoff (the `{#key route}` remount), hence a
 // runes module.
 //
-// v1 ships filter/sort/clear/toggle-closed only. The shape already
-// documents the v1.5 selection actors (move-selected, set-priority-
-// selected, copy-selected-id): `selectedId` is a one-way MIRROR of the
+// v1 ships filter/clear/toggle-closed only. The shape already
+// documents the v1.5 selection actors (move-selected, copy-selected-id): `selectedId` is a one-way MIRROR of the
 // board's j/k cursor that the palette will label those commands from —
 // the board writes it, nobody consumes it yet.
-
-import type { SortMode } from "./boardModel.ts";
 
 export type BoardCommand =
   | { kind: "set-filter"; theme?: string | null; release?: number | null }
   | { kind: "clear-filters" }
-  | { kind: "set-sort"; sort: SortMode }
   | { kind: "toggle-closed" };
 
 export const boardCommands = $state<{ pending: BoardCommand[]; selectedId: string | null }>({

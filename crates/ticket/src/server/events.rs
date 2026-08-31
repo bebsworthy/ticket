@@ -166,6 +166,13 @@ const EMIT_GRACE: Duration = Duration::from_millis(25);
 const UNATTRIBUTED_GAP_REASON: &str =
     "external commit with no attributable ticket, child, theme, or link delta";
 
+/// The `reason` line on the board-order gap frame (TCK-0080): the
+/// whole-board order fingerprint moved — canonically a rank-only drag (a
+/// same-column reorder or an external `_board.md` import), which never
+/// moves a ticket revision. The client remedy is the stream-gap one:
+/// refetch everything visible (the board re-sorts).
+const BOARD_ORDER_GAP_REASON: &str = "external commit moved the board order";
+
 /// Default heartbeat cadence (spec: 15 s). `$TICKET_SSE_HEARTBEAT_MS`
 /// overrides it — the integration-test hook (the house
 /// `$TICKET_SERVE_SLOW_MS` pattern: child-process env, parallel-safe).
@@ -536,6 +543,11 @@ struct HubInner {
     /// against the ring's in-process twins.
     theme_print: ThemePrint,
     link_prints: HashMap<String, LinkPrint>,
+    /// The whole-board order fingerprint (TCK-0080): a rank-only drag
+    /// (same-column reorder, board-file import) moves no ticket revision,
+    /// so the ticket diff cannot see it — this aggregate is what lets the
+    /// reconcile announce a board-order gap to connected boards.
+    board_print: BoardPrint,
     /// The ring-seq vintage of the reconcile maps above: a ring twin at
     /// or below it belongs to a delta an earlier scan already consumed,
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
@@ -590,6 +602,7 @@ impl EventHub {
         merge_approved_counts(&conn, &mut question_prints, 0, watermark_question_rowid);
         let theme_print = scan_theme_print(&conn);
         let link_prints = scan_link_prints(&conn);
+        let board_print = scan_board_print(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -606,6 +619,7 @@ impl EventHub {
                 question_prints,
                 theme_print,
                 link_prints,
+                board_print,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
@@ -1032,6 +1046,34 @@ impl EventHub {
         }
         inner.link_prints = links;
 
+        // 6. Board order (TCK-0080): the order-sensitive whole-board
+        //    fingerprint — a rank-only drag (same-column reorder, or an
+        //    external `_board.md` import) moves no ticket revision, so the
+        //    diff above cannot see it. Announced as the stream-level gap
+        //    frame with a dedicated reason (id-less by nature — the
+        //    aggregate names an ordering, not a row), and ONLY when the
+        //    scan found nothing else: a move whose revision changed (or
+        //    any other nameable delta) already makes clients refetch the
+        //    lists, and the board order rides along — a second, redundant
+        //    gap would be noise. In-process drags behave the same: their
+        //    revision is untouched, so the gap is their announcement.
+        let board = scan_board_print(&inner.conn);
+        let board_moved = board.mass != inner.board_print.mass;
+        if board_moved && candidates.is_empty() {
+            candidates.push(Candidate {
+                change: Change {
+                    ty: ChangeType::Gap,
+                    kind: BOARD_ORDER_GAP_REASON,
+                    id: String::new(),
+                    ticket: None,
+                    rev: None,
+                    summary: None,
+                },
+                since: floor,
+            });
+        }
+        inner.board_print = board;
+
         // The maps now describe this scan's world (the lock was held
         // throughout, so the ring could not move under the read).
         inner.reconciled_seq = inner
@@ -1313,6 +1355,57 @@ fn scan_theme_print(conn: &Connection) -> ThemePrint {
             description.as_deref(),
             color.as_deref(),
         ));
+    }
+    print
+}
+
+/// The whole-board order fingerprint (TCK-0080): one order-SENSITIVE i64
+/// mass over the open columns' `(position, id, card_rank)` triples. The
+/// scan walks the canonical column order (SPEC §4.1 status order, then
+/// `card_rank, num`), so each triple's hash mixes its 0-based position —
+/// the same set of cards in a different order produces a different mass,
+/// which a plain order-independent sum could never see.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct BoardPrint {
+    mass: i64,
+}
+
+/// FNV-1a 64 over one card's `(position, id, rank)` triple (the same
+/// cheap mixer the theme mass uses). Not a hash contract — an
+/// injective-enough aggregate input.
+fn board_pair_hash(position: usize, id: &str, rank: Option<&str>) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let fields: [Option<&str>; 3] = [Some(&position.to_string()), Some(id), rank.or(Some("-"))];
+    for field in fields {
+        for byte in field.unwrap_or("").as_bytes().iter().copied().chain([0x1f]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash as i64
+}
+
+/// The whole-registry [`BoardPrint`] (one small ordered scan of a
+/// personal-scale table, run only on a `data_version` bump).
+fn scan_board_print(conn: &Connection) -> BoardPrint {
+    let mut print = BoardPrint::default();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, card_rank FROM tickets WHERE deleted_at IS NULL \
+         AND status IN ('idea','backlog','todo','doing') \
+         ORDER BY CASE status WHEN 'idea' THEN 0 WHEN 'backlog' THEN 1 WHEN 'todo' THEN 2 \
+         ELSE 3 END, card_rank, num",
+    ) else {
+        return print;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    }) else {
+        return print;
+    };
+    for (position, (id, rank)) in rows.flatten().enumerate() {
+        print.mass = print
+            .mass
+            .wrapping_add(board_pair_hash(position, &id, rank.as_deref()));
     }
     print
 }
@@ -1946,7 +2039,7 @@ fn gap_frame(reason: GapReason) -> SseEvent {
 mod tests {
     use super::*;
     use crate::comments::Anchor;
-    use crate::model::{Priority, TicketStatus};
+    use crate::model::TicketStatus;
     use crate::store::{ContentTarget, NewQuestion, NewTicket, Store, TicketPatch};
 
     /// Payloads carry identity, present fields only.
@@ -1961,7 +2054,6 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2184,7 +2276,6 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2344,7 +2435,6 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2447,7 +2537,6 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -2621,7 +2710,6 @@ mod tests {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");

@@ -2,9 +2,8 @@
 // spec "DnD & moves") — pure, unit-tested functions; Board.svelte only
 // wires them to queries and DOM.
 //
-// Optimistic move contract: a pending move is an OVERRIDE (ticket id →
-// target status) layered over the fetched rows. Columns derive from the
-// overridden rows, so:
+// Optimistic move contract: a pending move is an OVERRIDE layered over
+// the fetched rows. Columns derive from the overridden rows, so:
 //
 //   - success  → the PATCH's authoritative Ticket (closed_at set/cleared
 //     SERVER-side, SPEC §4.1 — the client never computes it) replaces the
@@ -19,13 +18,16 @@
 // card's NEWEST dispatched move (applyMoveResponse) — a superseded
 // response is dropped instead of flickering the card back.
 //
-// Drop position inside a column is irrelevant: every list is sorted by the
-// board's sort mode — `num` (server order) or urgency (TCK-0041:
-// priority rank, then `num`) — re-sorted after local merges.
+// Column order (TCK-0080): each open column sorts by the ticket's
+// `card_rank` (the per-status lexicographic rank the server assigns —
+// append on move, midpoint on a positioned drop), ties by `num`. Closed
+// columns carry no rank by decision (q-000019): they sort by `closed_at`
+// descending, most recently closed first. A same-column drag additionally
+// carries an ORDER OVERRIDE (id → the id to sit before, or null for the
+// column tail) until the PATCH's authoritative rank replaces it.
 
 import type { Ticket } from "../api/types.ts";
 import { STATUS_ORDER, isKnownStatus } from "./statusColor.ts";
-import { priorityRank } from "./priority.ts";
 import { clientTextMatch } from "./boardFilters.ts";
 
 export interface Column {
@@ -43,7 +45,7 @@ export interface Column {
 }
 
 /** One named section inside a grouped column. `key` is the theme slug,
- * `String(release)`, or "" for the ungrouped tail ("no theme"/"no release"). */
+ * or "" for the ungrouped tail ("no theme"). */
 export interface TicketGroup {
   key: string;
   tickets: Ticket[];
@@ -60,17 +62,18 @@ export interface BoardModel {
   closedCount: number;
 }
 
+/** TCK-0024: a pending move's status override — ticket id → status. */
 export type StatusOverrides = Record<string, string>;
 
-/** Column ordering (TCK-0041): creation order, or urgency (priority rank
- * ascending — urgent first, none last — ties by `num`). Mirrors the SQL
- * CASE behind `ticket list --sort priority`. */
-export type SortMode = "created" | "priority";
+/** TCK-0080: a pending same-column reorder — ticket id → the id it should
+ * sit before (null = the column tail). Cleared as soon as the PATCH's
+ * authoritative `card_rank` merges (or on rollback). */
+export type OrderOverrides = Record<string, string | null>;
 
-/** TCK-0059: the grouping lens over each column's cards — the status
- * columns themselves never change (Linear's in-column sections, not a
- * swimlane matrix). View-only: never a fetch param (see boardFilters). */
-export type GroupMode = "none" | "theme" | "release";
+/** Column grouping lens (TCK-0059): the only lens left since TCK-0080 —
+ * the release option went with the version-sort features. View-only:
+ * never a fetch param (see boardFilters). */
+export type GroupMode = "none" | "theme";
 
 /** What a card hands the board when its press crosses the drag threshold. */
 export interface DragGrab {
@@ -94,22 +97,38 @@ export function isDragPointer(pointerType: string): boolean {
   return pointerType === "mouse";
 }
 
-function sortTickets(rows: Ticket[], mode: SortMode): Ticket[] {
-  if (mode === "priority") {
-    return [...rows].sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.num - b.num);
-  }
-  return [...rows].sort((a, b) => a.num - b.num);
+/** Open-column order: `card_rank` ascending (lexicographic — the rank
+ * keys are fixed-width, so string order IS the column order), ties by
+ * `num`. A null rank (shouldn't exist on open cards; hand-edited data)
+ * sorts last, still by `num`. */
+function compareOpen(a: Ticket, b: Ticket): number {
+  const ar = a.card_rank ?? "\uffff";
+  const br = b.card_rank ?? "\uffff";
+  return ar < br ? -1 : ar > br ? 1 : a.num - b.num;
 }
 
-/** Group ordering (TCK-0059): theme = alphabetical by slug, release =
- * descending numeric; the ungrouped tail ("") is ALWAYS last in both. */
-function orderGroupKeys(keys: string[], group: "theme" | "release"): string[] {
+/** Closed-column order (q-000019): no rank — `closed_at` descending, the
+ * most recently closed first; ties newest-creation first. */
+function compareClosed(a: Ticket, b: Ticket): number {
+  const ac = a.closed_at ?? "";
+  const bc = b.closed_at ?? "";
+  return ac < bc ? 1 : ac > bc ? -1 : b.num - a.num;
+}
+
+function isClosedStatus(status: string): boolean {
+  return status === "done" || status === "canceled";
+}
+
+function sortTickets(rows: Ticket[], status: string): Ticket[] {
+  const compare = isClosedStatus(status) ? compareClosed : compareOpen;
+  return [...rows].sort(compare);
+}
+
+/** Group ordering (TCK-0059): theme = alphabetical by slug; the ungrouped
+ * tail ("") is ALWAYS last. */
+function orderGroupKeys(keys: string[]): string[] {
   const named = keys.filter((key) => key !== "");
-  if (group === "theme") {
-    named.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  } else {
-    named.sort((a, b) => Number(b) - Number(a));
-  }
+  named.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (keys.includes("")) named.push("");
   return named;
 }
@@ -117,11 +136,10 @@ function orderGroupKeys(keys: string[], group: "theme" | "release"): string[] {
 /** Stable partition of an already-sorted list into non-empty groups —
  * within a group the input order survives untouched. Empty groups never
  * materialize (the zero-noise rule the column body inherits). */
-function partitionGroups(tickets: Ticket[], group: "theme" | "release"): TicketGroup[] {
+function partitionGroups(tickets: Ticket[]): TicketGroup[] {
   const buckets = new Map<string, Ticket[]>();
   for (const ticket of tickets) {
-    const key =
-      group === "theme" ? (ticket.theme ?? "") : ticket.release === null ? "" : String(ticket.release);
+    const key = ticket.theme ?? "";
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = [];
@@ -129,7 +147,7 @@ function partitionGroups(tickets: Ticket[], group: "theme" | "release"): TicketG
     }
     bucket.push(ticket);
   }
-  return orderGroupKeys([...buckets.keys()], group).map((key) => ({
+  return orderGroupKeys([...buckets.keys()]).map((key) => ({
     key,
     tickets: buckets.get(key) as Ticket[],
   }));
@@ -143,15 +161,38 @@ export const CLOSED_STATUSES: string[] = STATUS_ORDER.filter(
   (status) => status === "done" || status === "canceled",
 );
 
+/** Splice the pending same-column reorders into a sorted list: each
+ * override id lifts out of its current slot and re-inserts before its
+ * `before` id (null = the tail). Insertions process in map order; a
+ * `before` id that is not present degrades to the tail. */
+function applyOrderOverrides(
+  sorted: Ticket[],
+  status: string,
+  order: OrderOverrides,
+  statusOf: (ticket: Ticket) => string,
+): Ticket[] {
+  const list = [...sorted];
+  for (const [id, before] of Object.entries(order)) {
+    const lifted = list.find((ticket) => ticket.id === id);
+    if (!lifted) continue; // not in this column (filtered away)
+    if (statusOf(lifted) !== status) continue;
+    list.splice(list.indexOf(lifted), 1);
+    const at =
+      before === null ? list.length : list.findIndex((ticket) => ticket.id === before);
+    list.splice(at === -1 ? list.length : at, 0, lifted);
+  }
+  return list;
+}
+
 /** Group `rows` into the board's columns under overrides + text filter.
  * `group` (TCK-0059) is the trailing view lens: "none" keeps `groups`
  * null and the output byte-identical to the pre-grouping model. */
 export function buildBoard(
   openRows: Ticket[],
   closedRows: Ticket[],
-  overrides: StatusOverrides,
-  q: string,
-  sort: SortMode = "created",
+  overrides: StatusOverrides = {},
+  order: OrderOverrides = {},
+  q = "",
   group: GroupMode = "none",
 ): BoardModel {
   const buckets = new Map<string, Ticket[]>();
@@ -163,20 +204,21 @@ export function buildBoard(
     }
     return found;
   };
+  const statusOf = (ticket: Ticket): string => overrides[ticket.id] ?? ticket.status;
   const place = (ticket: Ticket): void => {
-    const effective = overrides[ticket.id] ?? ticket.status;
+    const effective = statusOf(ticket);
     if (!clientTextMatch(ticket.title, q)) return;
     bucket(isKnownStatus(effective) ? effective : "other").push({ ...ticket, status: effective });
   };
   for (const ticket of openRows) place(ticket);
   for (const ticket of closedRows) place(ticket);
-  // The column constructor: sort first, then partition the SORTED list —
-  // group order reshuffles the flat list (ungrouped tail last), within a
-  // group the sort's order survives.
+  // The column constructor: sort first, then the pending reorders, then
+  // partition the ordered list — group order reshuffles the flat list
+  // (ungrouped tail last), within a group the order survives.
   const column = (status: string): Column => {
-    const sorted = sortTickets(buckets.get(status) ?? [], sort);
+    const sorted = applyOrderOverrides(sortTickets(buckets.get(status) ?? [], status), status, order, statusOf);
     if (group === "none") return { status, tickets: sorted, groups: null };
-    const groups = partitionGroups(sorted, group);
+    const groups = partitionGroups(sorted);
     return { status, tickets: groups.flatMap((entry) => entry.tickets), groups };
   };
   return {
@@ -202,7 +244,6 @@ export function mergeServerTicket(
   openRows: Ticket[],
   closedRows: Ticket[],
   ticket: Ticket,
-  sort: SortMode = "created",
 ): { open: Ticket[]; closed: Ticket[] } {
   const without = (rows: Ticket[], id: string): Ticket[] => rows.filter((row) => row.id !== id);
   const open = without(openRows, ticket.id);
@@ -211,8 +252,8 @@ export function mergeServerTicket(
   // client just routes the row to its group (SPEC §4.1 — server-side).
   const goesClosed = isKnownStatus(ticket.status) && CLOSED_STATUSES.includes(ticket.status);
   return goesClosed
-    ? { open, closed: sortTickets([...closed, ticket], sort) }
-    : { open: sortTickets([...open, ticket], sort), closed };
+    ? { open, closed: sortTickets([...closed, ticket], ticket.status) }
+    : { open: sortTickets([...open, ticket], ticket.status), closed };
 }
 
 // --- out-of-order PATCH guard --------------------------------------------------------
@@ -234,22 +275,24 @@ export function isCurrentMove(seqs: MoveSeqs, id: string, seq: number): boolean 
 
 /**
  * Success side, under arrival reordering: merge the PATCH's authoritative
- * row and release its override only while `seq` is still the card's newest
- * dispatched move — a superseded (stale) response is dropped (null) so it
- * cannot flicker the card back to an older status.
+ * row and release its overrides only while `seq` is still the card's
+ * newest dispatched move — a superseded (stale) response is dropped (null)
+ * so it cannot flicker the card back to an older status or position.
  */
 export function applyMoveResponse(
   openRows: Ticket[],
   closedRows: Ticket[],
   overrides: StatusOverrides,
+  order: OrderOverrides,
   seqs: MoveSeqs,
   seq: number,
   ticket: Ticket,
-  sort: SortMode = "created",
-): { open: Ticket[]; closed: Ticket[]; overrides: StatusOverrides } | null {
+): { open: Ticket[]; closed: Ticket[]; overrides: StatusOverrides; order: OrderOverrides } | null {
   if (!isCurrentMove(seqs, ticket.id, seq)) return null;
-  const merged = mergeServerTicket(openRows, closedRows, ticket, sort);
+  const merged = mergeServerTicket(openRows, closedRows, ticket);
   const nextOverrides = { ...overrides };
   delete nextOverrides[ticket.id];
-  return { open: merged.open, closed: merged.closed, overrides: nextOverrides };
+  const nextOrder = { ...order };
+  delete nextOrder[ticket.id];
+  return { open: merged.open, closed: merged.closed, overrides: nextOverrides, order: nextOrder };
 }

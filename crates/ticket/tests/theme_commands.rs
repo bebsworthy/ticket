@@ -188,7 +188,6 @@ fn list_renders_the_exact_seeded_table_and_json_rows() {
         TicketStatus::Todo,
         Some("cli-ux"),
         None,
-        ticket::model::Priority::None_,
     )
     .unwrap();
     let out = list_with(&resolved).unwrap();
@@ -224,7 +223,6 @@ fn rename_of_referenced_theme_updates_the_registry_not_the_ticket() {
         TicketStatus::Todo,
         Some("cli"),
         None,
-        ticket::model::Priority::None_,
     )
     .unwrap();
     let ticket_before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
@@ -280,7 +278,6 @@ fn delete_guard_error_lists_referrers_as_bullets() {
         TicketStatus::Todo,
         Some("search"),
         None,
-        ticket::model::Priority::None_,
     )
     .unwrap();
     new_with(
@@ -289,7 +286,6 @@ fn delete_guard_error_lists_referrers_as_bullets() {
         TicketStatus::Todo,
         Some("search"),
         None,
-        ticket::model::Priority::None_,
     )
     .unwrap();
     let err = delete_with(&resolved, "search").unwrap_err();

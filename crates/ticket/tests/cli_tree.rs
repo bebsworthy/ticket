@@ -116,8 +116,6 @@ fn task_new_parses_with_all_flags() {
         "ux",
         "--release",
         "2",
-        "--priority",
-        "high",
     ]);
     let Commands::Task {
         command:
@@ -126,7 +124,6 @@ fn task_new_parses_with_all_flags() {
                 status,
                 theme,
                 release,
-                priority,
             },
     } = &cli.command
     else {
@@ -136,7 +133,6 @@ fn task_new_parses_with_all_flags() {
     assert_eq!(status.as_deref(), Some("backlog"));
     assert_eq!(theme.as_deref(), Some("ux"));
     assert_eq!(*release, Some(2));
-    assert_eq!(priority.as_deref(), Some("high"));
 }
 
 #[test]
@@ -437,17 +433,11 @@ fn list_parses_with_all_flags() {
         "--open",
         "--limit",
         "10",
-        "--priority",
-        "urgent",
-        "--sort",
-        "priority",
     ]);
     let Commands::List {
         status,
         theme,
         release,
-        priority,
-        sort,
         open,
         closed,
         all,
@@ -459,8 +449,6 @@ fn list_parses_with_all_flags() {
     assert_eq!(status, &["todo", "doing"]);
     assert_eq!(theme, &["ux"]);
     assert_eq!(*release, Some(2));
-    assert_eq!(priority.as_deref(), Some("urgent"));
-    assert_eq!(sort.as_deref(), Some("priority"));
     assert!(open);
     assert!(!closed);
     assert!(!all);

@@ -20,7 +20,7 @@ function created(id: string): Ticket {
     status: "todo",
     theme: null,
     release: null,
-    priority: "none",
+    card_rank: null,
     created_at: "2026-08-28T10:00:00Z",
     modified_at: "2026-08-28T10:00:00Z",
     closed_at: null,
@@ -119,7 +119,7 @@ describe("NewTicketComposer keyboard submission (TCK-0049)", () => {
     });
     expect(posts).toHaveLength(1);
     const [post] = posts;
-    expect(post?.body).toEqual({ title: "born of Enter", status: "todo", priority: "none" });
+    expect(post?.body).toEqual({ title: "born of Enter", status: "todo" });
     expect(post?.project).toBe("CODE"); // route-derived header (TCK-0027 Run 2 F2)
   });
 

@@ -29,7 +29,6 @@ ticket task <ID>
 ticket task <ID> update
 ticket task <ID> edit
 ticket task <ID> move
-ticket task <ID> priority
 ticket task <ID> delete
 ticket task <ID> restore
 ticket task <ID> desc

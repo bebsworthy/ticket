@@ -31,7 +31,6 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
-  import { PRIORITY_ORDER } from "../lib/priority.ts";
   import {
     ageOf,
     groupQuestions,
@@ -1224,21 +1223,6 @@
             }}
           />
         </label>
-        <label>
-          priority
-          <select
-            data-testid="meta-priority"
-            value={ticket.priority}
-            onchange={(event) => void patchMeta("priority", event.currentTarget.value)}
-          >
-            {#if !PRIORITY_ORDER.includes(ticket.priority as (typeof PRIORITY_ORDER)[number])}
-              <option value={ticket.priority}>{ticket.priority}</option>
-            {/if}
-            {#each PRIORITY_ORDER as level (level)}
-              <option value={level}>{level}</option>
-            {/each}
-          </select>
-        </label>
         <dl class="dates">
           <!-- D2 (TCK-0035): humans get RELATIVE time at a glance; the
                absolute timestamps ride the tooltip. Machine internals
@@ -1340,7 +1324,7 @@
       grid-template-columns: minmax(0, 1fr);
     }
     /* TCK-0078 (F8): the stacked layout puts metadata FIRST — theme/
-       release/priority and links are reachable within a screenful
+       release and links are reachable within a screenful
        instead of below the whole document. Desktop order is unchanged. */
     .side {
       order: -1;

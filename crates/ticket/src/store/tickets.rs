@@ -36,8 +36,9 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::comments::ReanchorReport;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, recompute_hashes};
-use crate::model::{Priority, Ticket, TicketStatus};
+use crate::model::{Ticket, TicketStatus};
 
+use super::rank::{self, RankExhausted};
 use super::{map_ticket, Store};
 
 /// The result of a content write: the `(old, new)` ticket pair TCK-0006
@@ -61,8 +62,6 @@ pub struct NewTicket {
     pub theme: Option<String>,
     /// Target application release.
     pub release: Option<i64>,
-    /// Importance axis (TCK-0041).
-    pub priority: Priority,
 }
 
 /// Input for [`Store::adopt_ticket`] (TCK-0017 mirror adoption): a ticket
@@ -80,14 +79,28 @@ pub struct AdoptTicket {
     pub status: TicketStatus,
     pub theme: Option<String>,
     pub release: Option<i64>,
-    /// Importance axis (TCK-0041); the frontmatter word, `none` when the
-    /// file predates the field.
-    pub priority: Priority,
     pub created_at: String,
     pub modified_at: String,
     pub closed_at: Option<String>,
     pub description: String,
     pub spec: String,
+}
+
+/// Where a ticket lands inside its (target) board column — the PATCH
+/// `position` field (TCK-0080; the SPA's drag surface, API-only in v1:
+/// q-000020 decided the CLI gets no rank affordance). `Bottom` is the
+/// default for every plain move: entering a column appends after its
+/// current last card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardPosition {
+    /// Before the column's first card.
+    Top,
+    /// After the column's last card (the move default).
+    Bottom,
+    /// Immediately after the named ticket (must be in the same column).
+    After(String),
+    /// Immediately before the named ticket (must be in the same column).
+    Before(String),
 }
 
 /// A merge-patch over the updatable ticket fields (TCK-0004 update): each
@@ -99,8 +112,10 @@ pub struct TicketPatch {
     pub status: Option<TicketStatus>,
     pub theme: Option<Option<String>>,
     pub release: Option<Option<i64>>,
-    /// `Some(level)` sets the priority (TCK-0041); `none` clears it.
-    pub priority: Option<Priority>,
+    /// Where to place the card in its (target) column. Meaningful alone
+    /// (a same-column reorder) or alongside `status` (a positioned move);
+    /// a move without it appends to the target column.
+    pub position: Option<BoardPosition>,
 }
 
 impl TicketPatch {
@@ -157,29 +172,14 @@ pub struct TicketFilter {
     pub themes: Vec<String>,
     /// Exact release match.
     pub release: Option<i64>,
-    /// Exact priority match (the canonical word; TCK-0041).
-    pub priority: Option<String>,
     /// Only Open statuses (idea|backlog|todo|doing).
     pub open_only: bool,
     /// Only Closed statuses (done|canceled).
     pub closed_only: bool,
     /// Deleted-ticket visibility (default: exclude).
     pub deleted: DeletedFilter,
-    /// Result ordering (default: `num`).
-    pub sort: TicketSort,
     /// Maximum rows (applied in SQL).
     pub limit: Option<usize>,
-}
-
-/// `ticket list` orderings (TCK-0041): the default creation order, or
-/// urgency (`urgent` first, `none` last, ties by `num`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TicketSort {
-    /// `ORDER BY num` — the historical default.
-    #[default]
-    Num,
-    /// `ORDER BY priority-rank, num` — urgency first.
-    Priority,
 }
 
 /// What a purge removed — printed so agents can verify the cascade.
@@ -548,12 +548,14 @@ impl Store {
         })
     }
 
-    /// List tickets matching `filter`, ordered by `filter.sort`. The
-    /// default deleted-visibility excludes tombstones — the surface
-    /// TCK-0009's `list [--all]` consumes.
+    /// List tickets matching `filter`, in creation order (`num` — the only
+    /// ordering since TCK-0080 removed the priority sort; the board's
+    /// per-column order is `card_rank`, consumed by the SPA and the mirror's
+    /// board file, never by `ticket list`). The default deleted-visibility
+    /// excludes tombstones — the surface TCK-0009's `list [--all]` consumes.
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
-            "id, num, title, status, theme, release, priority, created_at, \
+            "id, num, title, status, theme, release, card_rank, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
@@ -562,7 +564,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(order_by(filter.sort));
+        sql.push_str(" ORDER BY num");
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));
@@ -585,7 +587,7 @@ impl Store {
         filter: &TicketFilter,
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
-            "id, num, title, status, theme, release, priority, created_at, \
+            "id, num, title, status, theme, release, card_rank, created_at, \
              modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
@@ -600,7 +602,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(order_by(filter.sort));
+        sql.push_str(" ORDER BY num");
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));
@@ -634,6 +636,103 @@ impl Store {
                     row.get(0)
                 })?;
         Ok(count as usize)
+    }
+
+    /// The open columns in canonical board order (TCK-0080): SPEC §4.1
+    /// status order, each column rank-ordered (`num` breaking ties and
+    /// ordering any rank-free rows) — the render input of the mirror's
+    /// board file and the fingerprint of the board's current order.
+    pub fn board_sections(&self) -> Result<Vec<(String, Vec<String>)>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT status, id FROM tickets WHERE deleted_at IS NULL \
+             AND status IN ('idea','backlog','todo','doing') \
+             ORDER BY CASE status WHEN 'idea' THEN 0 WHEN 'backlog' THEN 1 WHEN 'todo' THEN 2 \
+             ELSE 3 END, card_rank, num",
+        )?;
+        let rows = stmt
+            .query_map((), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut sections: Vec<(String, Vec<String>)> = ["idea", "backlog", "todo", "doing"]
+            .iter()
+            .map(|status| ((*status).to_string(), Vec::new()))
+            .collect();
+        for (status, id) in rows {
+            if let Some((_, ids)) = sections.iter_mut().find(|(name, _)| *name == status) {
+                ids.push(id);
+            }
+        }
+        Ok(sections)
+    }
+
+    /// Apply one hand-edited board file's column order (TCK-0080 import):
+    /// each section's listed ids renumber their column in listed order,
+    /// then any in-column tickets the file omitted keep their relative
+    /// order appended after. Returns the ids whose rank changed. The
+    /// mirror layer validates every listed id (exists, open, in this
+    /// section's status) BEFORE calling; a mismatch here is the Invalid
+    /// backstop, not an expected path. One `BEGIN IMMEDIATE` for the whole
+    /// apply — a half-imported board order cannot commit.
+    pub fn apply_board_order(
+        &self,
+        sections: &[(String, Vec<String>)],
+    ) -> Result<Vec<String>, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let mut changed = Vec::new();
+            for (status, listed) in sections {
+                let current = column_order(conn, status)?;
+                let listed_set: std::collections::HashSet<&str> =
+                    listed.iter().map(String::as_str).collect();
+                for id in listed {
+                    let in_column = current.iter().any(|(existing, _)| existing == id);
+                    if !in_column {
+                        return Err(TicketError::new(
+                            ErrorKind::Invalid,
+                            format!(
+                                "board file lists {id} under {status:?}, but it is not an open \
+                                 card of that column"
+                            ),
+                        ));
+                    }
+                }
+                // Final order: the file's listing first, then the omitted
+                // cards in their current (rank, num) order.
+                let mut order: Vec<String> = listed.clone();
+                for (id, _) in &current {
+                    if !listed_set.contains(id.as_str()) {
+                        order.push(id.clone());
+                    }
+                }
+                let keys = rank::respace(order.len());
+                let now = now_utc();
+                for (id, key) in order.iter().zip(keys) {
+                    let previous = current
+                        .iter()
+                        .find(|(existing, _)| existing == id)
+                        .and_then(|(_, rank)| rank.as_deref());
+                    if previous != Some(key.as_str()) {
+                        // Like every other write: modified_at bumps
+                        // (strictly monotonic) — deliberately not the
+                        // revision, which never covers ordering.
+                        let modified: String = conn.query_row(
+                            "SELECT modified_at FROM tickets WHERE id = ?1",
+                            params![id],
+                            |row| row.get(0),
+                        )?;
+                        conn.execute(
+                            "UPDATE tickets SET card_rank = ?1, modified_at = ?2 WHERE id = ?3",
+                            params![key, monotonic_after(&modified, &now), id],
+                        )?;
+                        changed.push(id.clone());
+                    }
+                }
+            }
+            Ok(changed)
+        })();
+        finish_tx(conn, result)
     }
 }
 
@@ -676,6 +775,10 @@ fn create_ticket_tx(
         ));
     }
     let closed_at = input.status.is_closed().then(|| now.to_string());
+    // The board seed (TCK-0080): an open-status creation appends to its
+    // column with the `num`-derived key — monotonic in `num`, so creation
+    // order IS column order and the v5 backfill agrees without
+    // coordination. Closed-status creations stay rank-free (q-000019).
     // Hashes via the single write-path helper (TCK-0005): a new ticket's
     // documents are empty (which canonicalize to ""), so desc_hash ==
     // spec_hash == the empty-string vector, and the revision comes from
@@ -687,7 +790,7 @@ fn create_ticket_tx(
         status: input.status.as_str().to_string(),
         theme: input.theme,
         release: input.release,
-        priority: input.priority.as_str().to_string(),
+        card_rank: (!input.status.is_closed()).then(|| rank::initial(num)),
         created_at: now.to_string(),
         modified_at: now.to_string(),
         closed_at: closed_at.clone(),
@@ -700,7 +803,7 @@ fn create_ticket_tx(
     };
     recompute_hashes(&mut draft);
     conn.execute(
-        "INSERT INTO tickets (id, num, title, status, theme, release, priority, created_at, \
+        "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
         params![
@@ -710,7 +813,7 @@ fn create_ticket_tx(
             draft.status,
             draft.theme,
             draft.release,
-            draft.priority,
+            draft.card_rank,
             now,
             closed_at,
             draft.desc_hash,
@@ -761,7 +864,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     }
     // Hashes via the single write-path helper (TCK-0005); documents arrive
     // already canonicalized from the parser, and recompute_hashes is
-    // idempotent over canonical input.
+    // idempotent over canonical input. The board seed mirrors
+    // [`create_ticket_tx`] (TCK-0080): open adoptions append with the
+    // `num`-derived key.
     let mut draft = Ticket {
         id: input.id.clone(),
         num: input.num,
@@ -769,7 +874,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         status: input.status.as_str().to_string(),
         theme: input.theme,
         release: input.release,
-        priority: input.priority.as_str().to_string(),
+        card_rank: (!input.status.is_closed()).then(|| rank::initial(input.num)),
         created_at: input.created_at,
         modified_at: input.modified_at,
         closed_at: input.closed_at,
@@ -782,7 +887,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     };
     recompute_hashes(&mut draft);
     conn.execute(
-        "INSERT INTO tickets (id, num, title, status, theme, release, priority, created_at, \
+        "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL)",
         params![
@@ -792,7 +897,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.status,
             draft.theme,
             draft.release,
-            draft.priority,
+            draft.card_rank,
             draft.created_at,
             draft.modified_at,
             draft.closed_at,
@@ -835,24 +940,86 @@ fn update_ticket_tx(
         None => old.theme.clone(),
     };
     let release = patch.release.unwrap_or(old.release);
-    let old_priority = Priority::parse(&old.priority);
-    let new_priority = patch.priority.or(old_priority);
-    // Same raw-fallback rule as status: a stored priority always parses
-    // (schema CHECK); re-writing an unparseable hand-edited value back
-    // unchanged is the least surprising behavior.
-    let priority = new_priority
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| old.priority.clone());
+
+    // Board-order resolution (TCK-0080). A status change into an open
+    // column moves the card (append by default — q-000017: "priority 1 in
+    // the backlog defaults to (N in todo)+1 when moved to todo"); a
+    // position with no status change reorders within the current column; a
+    // status change into a Closed column drops the rank entirely
+    // (q-000019: closed carries no order). A move that does not change the
+    // status and carries no position is the historical no-op — the card
+    // keeps its place. Position targets are validated against the TARGET
+    // column when both are given.
+    let status_changed = patch.status.is_some() && patch.status != old_status;
+    // `Some(value)` = the patch decided the rank (an explicit drop is
+    // `Some(None)`); `None` = untouched, keep `old.card_rank`.
+    let rank_resolution: Option<Option<String>> = if let Some(position) = patch.position.as_ref() {
+        // Position: meaningful only against an open column.
+        match patch.status.or(old_status) {
+            Some(column) if !column.is_closed() => {
+                if let Some(target_id) = position_target_id(position) {
+                    let target_status = require_ticket(conn, target_id)?.status;
+                    if target_status != column.as_str() {
+                        return Err(TicketError::new(
+                            ErrorKind::Invalid,
+                            format!(
+                                "position target {target_id} is in column {target_status:?}, \
+                                 not {goal:?} — a position names a card of the ticket's own \
+                                 (target) column",
+                                goal = column.as_str()
+                            ),
+                        ));
+                    }
+                }
+                Some(Some(rank_for_position(
+                    conn,
+                    column.as_str(),
+                    position,
+                    &old.id,
+                )?))
+            }
+            _ => {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    "position is meaningless for a Closed status — closed columns carry no \
+                     order (q-000019)",
+                ))
+            }
+        }
+    } else if status_changed {
+        match patch.status {
+            // A move into an open column appends to its bottom (the
+            // q-000017 default; a positioned move goes through the
+            // position arm above).
+            Some(new_status) if !new_status.is_closed() => Some(Some(rank_for_position(
+                conn,
+                new_status.as_str(),
+                &BoardPosition::Bottom,
+                &old.id,
+            )?)),
+            // Into a Closed column: the rank drops (q-000019).
+            Some(_) => Some(None),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let card_rank = match rank_resolution {
+        Some(value) => value,
+        None => old.card_rank.clone(),
+    };
 
     // Only write (and bump modified_at) when something actually differs;
-    // a repeated value inside a patch is a no-op for that column.
-    let status_changed = patch.status.is_some() && patch.status != old_status;
-    let priority_changed = patch.priority.is_some() && patch.priority != old_priority;
+    // a repeated value inside a patch is a no-op for that column. A rank
+    // change alone (a same-column drag) is a real mutation: it bumps
+    // `modified_at` and the mirror's board file, but never the revision —
+    // ordering is not revision-covered (see hashes.rs).
+    let rank_changed = card_rank != old.card_rank;
     let changed = title != old.title
         || status_changed
         || (patch.theme.is_some() && theme != old.theme)
         || (patch.release.is_some() && release != old.release)
-        || priority_changed;
+        || rank_changed;
     if !changed {
         return Ok((old.clone(), old));
     }
@@ -885,12 +1052,12 @@ fn update_ticket_tx(
     next.status = status;
     next.theme = theme;
     next.release = release;
-    next.priority = priority;
+    next.card_rank = card_rank;
     next.modified_at = modified_at;
     next.closed_at = closed_at;
     recompute_hashes(&mut next);
     conn.execute(
-        "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, priority = ?5, \
+        "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
          modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10 \
          WHERE id = ?11",
         params![
@@ -898,7 +1065,7 @@ fn update_ticket_tx(
             next.status,
             next.theme,
             next.release,
-            next.priority,
+            next.card_rank,
             next.modified_at,
             next.closed_at,
             next.desc_hash,
@@ -919,7 +1086,7 @@ fn update_ticket_tx(
 /// (Shared with the links module — TCK-0007.)
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
-        "SELECT id, num, title, status, theme, release, priority, created_at, modified_at, \
+        "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
          closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
          WHERE id = ?1",
         params![id],
@@ -1037,20 +1204,6 @@ pub fn invalid_status(status: &str) -> TicketError {
     .with_details(serde_json::json!({ "status": status, "valid": TicketStatus::NAMES }))
 }
 
-/// The shared invalid-priority error (schema CHECK wording) — also used by
-/// the CLI layer's `--priority`/`priority` parsing so the message has one
-/// source (TCK-0041).
-pub fn invalid_priority(priority: &str) -> TicketError {
-    TicketError::new(
-        ErrorKind::Invalid,
-        format!(
-            "invalid priority {priority:?}: must be one of {}",
-            Priority::NAMES
-        ),
-    )
-    .with_details(serde_json::json!({ "priority": priority, "valid": Priority::NAMES }))
-}
-
 // --- filter SQL helpers ------------------------------------------------------
 
 /// The shared WHERE-clause builder for [`Store::list_tickets`],
@@ -1069,10 +1222,6 @@ fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
     if let Some(release) = filter.release {
         values.push(SqlValue::from(release));
         clauses.push(format!("release = ?{}", values.len()));
-    }
-    if let Some(priority) = &filter.priority {
-        values.push(SqlValue::Text(priority.clone()));
-        clauses.push(format!("priority = ?{}", values.len()));
     }
     if filter.open_only {
         clauses.push("status IN ('idea','backlog','todo','doing')".to_string());
@@ -1102,17 +1251,120 @@ fn in_clause(column: &str, items: &[String], values: &mut Vec<SqlValue>) -> Stri
     format!("{column} IN ({placeholders})")
 }
 
-/// The ORDER BY tail for one sort mode (TCK-0041): a SQL CASE ranks the
-/// priority words so `urgent` sorts first and `none` last, ties by `num`.
-/// The CASE must spell the same order [`crate::model::Priority::rank`]
-/// defines — the SPA's client-side sort mirrors both.
-fn order_by(sort: TicketSort) -> &'static str {
-    match sort {
-        TicketSort::Num => " ORDER BY num",
-        TicketSort::Priority => {
-            " ORDER BY CASE priority \
-             WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 \
-             ELSE 4 END, num"
+// --- board order (TCK-0080) ------------------------------------------------------
+
+/// The id a [`BoardPosition`] names, if any.
+fn position_target_id(position: &BoardPosition) -> Option<&str> {
+    match position {
+        BoardPosition::Top | BoardPosition::Bottom => None,
+        BoardPosition::After(id) | BoardPosition::Before(id) => Some(id),
+    }
+}
+
+/// One column's card order: `(id, card_rank)` for every non-deleted ticket
+/// in `status`, rank-ordered (`num` breaking ties and ordering the
+/// rank-free rows). The shared read for position math, re-spacing, and the
+/// mirror's board file.
+pub(crate) fn column_order(
+    conn: &Connection,
+    status: &str,
+) -> Result<Vec<(String, Option<String>)>, TicketError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, card_rank FROM tickets WHERE status = ?1 AND deleted_at IS NULL \
+         ORDER BY card_rank, num",
+    )?;
+    let rows = stmt
+        .query_map(params![status], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The rank that places `self_id` at `position` within the open column
+/// `status`: a fractional key between the neighbors the position names
+/// (exactly one row written). When the gap has run out, the whole column
+/// is re-spaced once and the computation retried — the caller's
+/// transaction covers both writes.
+fn rank_for_position(
+    conn: &Connection,
+    status: &str,
+    position: &BoardPosition,
+    self_id: &str,
+) -> Result<String, TicketError> {
+    for attempt in 0..2 {
+        let rows = column_order(conn, status)?;
+        let neighbors: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .filter(|(id, _)| id != self_id)
+            .map(|(id, rank)| (id.as_str(), rank.as_deref()))
+            .collect();
+        let invalid_target = |id: &str| {
+            TicketError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "position target {id} is not a card of column {status:?} — `ticket list \
+                     --status {status}` shows the column"
+                ),
+            )
+        };
+        let attempt_rank = match position {
+            BoardPosition::Top => {
+                rank::between(None, neighbors.first().and_then(|(_, rank)| *rank))
+            }
+            BoardPosition::Bottom => {
+                rank::between(neighbors.last().and_then(|(_, rank)| *rank), None)
+            }
+            BoardPosition::After(target) => {
+                let index = neighbors
+                    .iter()
+                    .position(|(id, _)| id == target)
+                    .ok_or_else(|| invalid_target(target))?;
+                rank::between(
+                    neighbors[index].1,
+                    neighbors.get(index + 1).and_then(|(_, rank)| *rank),
+                )
+            }
+            BoardPosition::Before(target) => {
+                let index = neighbors
+                    .iter()
+                    .position(|(id, _)| id == target)
+                    .ok_or_else(|| invalid_target(target))?;
+                rank::between(
+                    if index == 0 {
+                        None
+                    } else {
+                        neighbors[index - 1].1
+                    },
+                    neighbors[index].1,
+                )
+            }
+        };
+        match attempt_rank {
+            Ok(key) => return Ok(key),
+            Err(RankExhausted) if attempt == 0 => respace_column(conn, status)?,
+            Err(RankExhausted) => {
+                return Err(TicketError::new(
+                    ErrorKind::Storage,
+                    format!("column {status:?} ran out of rank keys even after a re-space"),
+                ))
+            }
         }
     }
+    unreachable!("the loop returns or errors on every path")
+}
+
+/// Renumber one column's ranks to fresh evenly spaced keys, preserving the
+/// current order — the exhaustion recovery of [`rank_for_position`] and the
+/// wholesale renumber a board-file import applies.
+pub(crate) fn respace_column(conn: &Connection, status: &str) -> Result<(), TicketError> {
+    let rows = column_order(conn, status)?;
+    let keys = rank::respace(rows.len());
+    for ((id, _), key) in rows.iter().zip(keys) {
+        conn.execute(
+            "UPDATE tickets SET card_rank = ?1 WHERE id = ?2",
+            params![key, id],
+        )?;
+    }
+    Ok(())
 }

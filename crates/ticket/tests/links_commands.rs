@@ -69,7 +69,6 @@ impl Sandbox {
                 TicketStatus::Todo,
                 None,
                 None,
-                ticket::model::Priority::None_,
             )
             .unwrap();
         }
@@ -332,24 +331,8 @@ fn links_view_truncates_long_titles_in_markdown_only() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let long = "Drift detection between the database and the markdown mirror";
-    new_with(
-        &mut resolved,
-        "Anchor",
-        TicketStatus::Todo,
-        None,
-        None,
-        ticket::model::Priority::None_,
-    )
-    .unwrap();
-    new_with(
-        &mut resolved,
-        long,
-        TicketStatus::Todo,
-        None,
-        None,
-        ticket::model::Priority::None_,
-    )
-    .unwrap();
+    new_with(&mut resolved, "Anchor", TicketStatus::Todo, None, None).unwrap();
+    new_with(&mut resolved, long, TicketStatus::Todo, None, None).unwrap();
     link_with(
         &mut resolved,
         "TCK-0001",

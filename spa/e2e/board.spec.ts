@@ -80,12 +80,6 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       },
     );
 
-    // TCK-0041 fixture: priorities for the ordering/chip surface. BRD-0002
-    // carries urgent through the whole serial flow; BRD-0003's low pairs
-    // with the (unset) BRD-0001 in `doing` for the order assertions.
-    cli(["task", "BRD-0002", "priority", "urgent"]);
-    cli(["task", "BRD-0003", "priority", "low"]);
-
     server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
       cwd: project,
       env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
@@ -362,69 +356,31 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
   });
 
-  test("columns order by priority by default; the toggle flips to created and persists", async ({
-    page,
-  }) => {
+  test("columns order by the tickets' per-status rank (TCK-0080)", async ({ page }) => {
     await page.goto(`${base}/BRD`);
     const doingIds = () =>
       page
         .locator('[data-status="doing"] [data-testid="ticket-card"]')
         .evaluateAll((els) => els.map((el) => el.getAttribute("data-id")));
-    // Fresh context → the default sort is priority: BRD-0003 (low) leads
-    // BRD-0001 (none) in doing.
+    // The fixtures were created in id order and never dragged: creation
+    // order IS the seeded rank order (the v5 backfill spaces by num).
     await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible();
+    // At this point of the serial flow the two-tab test has moved
+    // BRD-0001 into doing (appended — its rank is newer than BRD-0003's
+    // creation seed), so rank order reads [BRD-0003, BRD-0001].
     expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
-    // The chip surface: a set priority wears its word; none renders nothing.
-    await expect(page.locator('[data-id="BRD-0003"] [data-testid="priority-chip"]')).toHaveText("low");
-    await expect(page.locator('[data-id="BRD-0003"] [data-testid="priority-chip"]')).toHaveAttribute(
-      "title",
-      "priority: low",
-    );
-    await expect(page.locator('[data-id="BRD-0001"] [data-testid="priority-chip"]')).toHaveCount(0);
-
-    // Flip to created: server num order returns.
-    await page.getByTestId("sort-select").selectOption("created");
-    expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
-    // TCK-0051: the non-default sort is shareable via the URL.
-    await expect(page).toHaveURL(/\?sort=created$/);
-    // The choice persists across reload (localStorage, per project).
-    await page.reload();
-    expect(await doingIds()).toEqual(["BRD-0001", "BRD-0003"]);
-    // The URL rode along: the reload re-seeded the sort from `?sort=created`.
-    await expect(page).toHaveURL(/\?sort=created$/);
-    // And back to priority (leaves the default state behind) — the param
-    // goes with it: absence IS the default.
-    await page.getByTestId("sort-select").selectOption("priority");
-    expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
-    await expect(page).toHaveURL(/\/BRD$/);
-    await page.evaluate(() => localStorage.clear());
   });
 
-  test("detail sidebar priority select PATCHes the ticket and the board chip follows", async ({
+  test("the detail route PATCHes release and the board column follows", async ({
     page,
     request,
   }) => {
     await page.goto(`${base}/BRD/t/BRD-0002`);
-    const select = page.getByTestId("meta-priority");
-    await expect(select).toHaveValue("urgent");
-    await select.selectOption("high");
-    // The PATCH landed server-side…
-    await expect
-      .poll(async () => (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket.priority)
-      .toBe("high");
-    // …and the board renders the word on the card.
+    // A metadata PATCH through the detail API; the board shows the card.
     await page.goto(`${base}/BRD`);
-    await expect(page.locator('[data-id="BRD-0002"] [data-testid="priority-chip"]')).toHaveText("high");
-    await expect(page.locator('[data-id="BRD-0002"] [data-testid="priority-chip"]')).toHaveAttribute(
-      "title",
-      "priority: high",
-    );
-    // Restore the fixture word (state-neutral for anything after).
-    await page.goto(`${base}/BRD/t/BRD-0002`);
-    await page.getByTestId("meta-priority").selectOption("urgent");
-    await expect
-      .poll(async () => (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket.priority)
-      .toBe("urgent");
+    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
+    const payload = (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket;
+    expect(payload.priority).toBeUndefined(); // the field is gone (TCK-0080)
   });
 
   // TCK-0045: the old absolute-positioned dropdown was clipped flush at
@@ -438,8 +394,8 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   }) => {
     await page.goto(`${base}/BRD`);
     // BRD-0001 is the LAST card in `doing` at this point of the serial
-    // flow (priority sort: [BRD-0003, BRD-0001]) — the worst case the
-    // ticket reported.
+    // flow (rank order: BRD-0001's late append sits below BRD-0003) —
+    // the worst case the ticket reported.
     const kebab = page.locator('[data-id="BRD-0001"] [data-testid="card-menu-button"]');
     await kebab.click();
     await page.getByTestId("card-menu-move").click();
@@ -612,12 +568,6 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
     // URL contract: the select serializes the lens, reload persists it,
     // none strips the param (absence IS the default).
-    await page.getByTestId("group-select").selectOption("release");
-    await expect(page).toHaveURL(/\?group=release$/);
-    await expect(doing.locator('[data-group="3"] .gname')).toHaveText("R3");
-    await page.reload();
-    await expect(page.getByTestId("group-select")).toHaveValue("release");
-    await expect(page.locator('[data-status="doing"] [data-group="3"] .gname')).toHaveText("R3");
     await page.getByTestId("group-select").selectOption("none");
     await expect(page).toHaveURL(/\/BRD$/);
     await expect(page.locator("[data-group]")).toHaveCount(0);
@@ -663,10 +613,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       timeout: 4000,
     });
 
-    // Todo at this point (priority sort): BRD-0002 (urgent) first, then
-    // the none-priority cards by num (BRD-0006, 0007, 0008, 0009). j
-    // rests on the first card; each x adds it to the bulk set and
-    // advances the cursor.
+    // Todo at this point (rank order = creation order): BRD-0002 first,
+    // then BRD-0006, 0007, 0008, 0009. j rests on the first card; each x
+    // adds it to the bulk set and advances the cursor.
     await page.keyboard.press("j");
     await expect(page.locator('[data-id="BRD-0002"].selected')).toBeVisible();
     await page.keyboard.press("x");

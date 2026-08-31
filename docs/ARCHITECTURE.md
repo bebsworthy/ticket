@@ -123,7 +123,7 @@ purpose and ticket provenance:
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
 | `model/mod.rs` | typed entities — one struct per table row |
-| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, priority) |
+| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position) |
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
@@ -212,9 +212,14 @@ score as 0.
 
 Schema history (append-only; truth in `store/schema.rs` + `consts.rs`):
 v1 base · v2 FTS5 table + backfill (TCK-0016) · v3 `idx_tickets_num`
-(TCK-0031 perf). Mirror directory names follow title changes via `git mv`
-in git repos (plain rename otherwise); the ID is the stable identity.
-`questions.md` is generated, never imported; comments are DB-only.
+(TCK-0031 perf) · v4 `priority` (TCK-0041; orphaned since v5 — its
+column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
++ partial index, the per-column board order (TCK-0080). Mirror
+directory names follow title changes via `git mv` in git repos (plain
+rename otherwise); the ID is the stable identity.
+`questions.md` is generated, never imported; comments are DB-only; the
+board order projects to the project-level `_board.md` (hand-editable,
+importable under a pure-projection drift policy — TCK-0080).
 
 ## 5. Contracts and conventions
 

@@ -157,7 +157,6 @@ impl Fixture {
                         status,
                         theme: theme.map(str::to_string),
                         release: release.map(i64::from),
-                        priority: ticket::model::Priority::None_,
                     },
                 )
                 .expect("fixture ticket");

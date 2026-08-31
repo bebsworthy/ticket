@@ -69,15 +69,7 @@ impl Sandbox {
 }
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(
-        resolved,
-        title,
-        TicketStatus::Todo,
-        None,
-        None,
-        ticket::model::Priority::None_,
-    )
-    .expect("task new");
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
     out.data["id"].as_str().expect("id").to_string()
 }
 
@@ -121,7 +113,7 @@ fn fix_timestamps(
 fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-         desc_hash, spec_hash, revision, description, spec, deleted_at, priority FROM tickets \
+         desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank FROM tickets \
          WHERE id = ?1",
         params![id],
         |row| {
@@ -132,7 +124,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 status: row.get(3)?,
                 theme: row.get(4)?,
                 release: row.get(5)?,
-                priority: row.get(15)?,
+                card_rank: row.get(15)?,
                 created_at: row.get(6)?,
                 modified_at: row.get(7)?,
                 closed_at: row.get(8)?,
@@ -330,7 +322,6 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          status: done\n\
          theme: mirror-sync\n\
          release: 2\n\
-         priority: none\n\
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T12:30:00Z\n\
          closed: 2026-08-24T12:30:00Z\n\
@@ -381,7 +372,6 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          status: todo\n\
          theme:\n\
          release:\n\
-         priority: none\n\
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T10:00:00Z\n\
          closed:\n\
@@ -889,8 +879,15 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    assert_eq!(before.len(), 3);
-    assert!(before.iter().all(|path| path.contains("Before_Rename")));
+    // 3 ticket files + the board-order file (TCK-0080).
+    assert_eq!(before.len(), 4);
+    assert_eq!(
+        before
+            .iter()
+            .filter(|path| path.contains("Before_Rename"))
+            .count(),
+        3
+    );
     patch(r#"{"title":"After rename"}"#, &mut resolved, &id);
     let after: Vec<String> = resolved
         .store
@@ -899,8 +896,14 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    assert_eq!(after.len(), 3, "no stranded rows: {after:?}");
-    assert!(after.iter().all(|path| path.contains("After_Rename")));
+    assert_eq!(after.len(), 4, "no stranded rows: {after:?}");
+    assert_eq!(
+        after
+            .iter()
+            .filter(|path| path.contains("After_Rename"))
+            .count(),
+        3
+    );
     assert_mirror_matches_db(&resolved, &id);
 }
 
@@ -918,15 +921,15 @@ fn purge_removes_the_directory_and_the_mirror_state_rows() {
     assert!(!dir.exists(), "purge removes the mirror directory");
     assert_eq!(
         resolved.store.mirror_states().unwrap().len(),
-        3,
-        "only the bystander's rows remain"
+        4, // bystander + the board-order file
+        "only the bystander + board rows remain"
     );
     assert_mirror_matches_db(&resolved, &other);
     // Purging again (row already gone) is a store-level NotFound before the
     // seam runs; the seam itself is a no-op-safe cleanup when called on a
     // clean state.
     purge_ticket(&resolved, &id).expect("purge seam tolerates nothing-to-do");
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 3);
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 4);
 }
 
 /// Verifier finding 1: purging a linked ticket must refresh the SURVIVING
@@ -1017,7 +1020,7 @@ fn purge_of_a_linked_ticket_refreshes_the_survivors_mirrors() {
             .file_name()
             .to_string_lossy()
             .starts_with(&format!("{doomed}-"))));
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 12); // 4 survivors × 3
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 13); // 4 survivors × 3 + the board file
 }
 
 // --- atomicity ---------------------------------------------------------------------------

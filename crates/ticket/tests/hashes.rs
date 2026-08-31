@@ -30,7 +30,7 @@ fn base_ticket() -> Ticket {
         status: "todo".to_string(),
         theme: Some("storage".to_string()),
         release: Some(2),
-        priority: "none".to_string(),
+        card_rank: None,
         created_at: "2026-08-24T10:00:00Z".to_string(),
         modified_at: "2026-08-24T12:30:00Z".to_string(),
         closed_at: None,
@@ -49,7 +49,6 @@ fn new_ticket(title: &str) -> NewTicket {
         status: TicketStatus::Todo,
         theme: None,
         release: None,
-        priority: ticket::model::Priority::None_,
     }
 }
 
@@ -224,6 +223,7 @@ fn revision_changes_for_each_revised_field() {
             "release changed",
             Ticket {
                 release: Some(3),
+                card_rank: None,
                 ..base.clone()
             },
         ),
@@ -231,6 +231,7 @@ fn revision_changes_for_each_revised_field() {
             "release cleared",
             Ticket {
                 release: None,
+                card_rank: None,
                 ..base.clone()
             },
         ),
@@ -300,7 +301,7 @@ fn ten_thousand_distinct_tickets_yield_distinct_revisions() {
             status: status.to_string(),
             theme: (i % 2 == 0).then(|| "storage".to_string()),
             release: Some(i / 7),
-            priority: if i % 5 == 0 { "high" } else { "none" }.to_string(),
+            card_rank: None,
             created_at: "2026-08-24T00:00:00Z".to_string(),
             modified_at: "2026-08-24T00:00:00Z".to_string(),
             closed_at: (i % 5 == 0).then(|| "2026-08-24T01:00:00Z".to_string()),
@@ -416,11 +417,11 @@ fn write_paths_persist_canonical_documents_and_recomputed_hashes() {
         .update_ticket(
             &created.id,
             &TicketPatch {
+                position: None,
                 title: Some("Renamed".to_string()),
                 status: Some(TicketStatus::Doing),
                 theme: Some(Some("cli".to_string())),
                 release: Some(Some(3)),
-                priority: Some(ticket::model::Priority::Urgent),
             },
         )
         .unwrap();

@@ -25,7 +25,7 @@ function row(id: string, status: string): Ticket {
     status,
     theme: null,
     release: null,
-    priority: "none",
+    card_rank: null,
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,
@@ -286,7 +286,7 @@ describe("bulk actions (TCK-0058)", () => {
     ]);
   });
 
-  it("the bar's priority select bulk-patches priority; bulk-clear empties the set", async () => {
+  it("bulk-clear empties the set (the priority bulk select is gone, TCK-0080)", async () => {
     const target = mountBoard();
     await pickAllFive(target);
 
@@ -301,31 +301,6 @@ describe("bulk actions (TCK-0058)", () => {
       if (target.querySelectorAll(".card.picked").length !== 0) throw new Error("clear");
     });
     expect(target.querySelector('[data-testid="bulk-bar"]')).toBeNull();
-
-    // Re-select two and drive the priority select. The cursor rested on
-    // the walk's LAST card (TCK-0005, clamped), so k walks up to 0004 and
-    // the x-advance re-clamps at 0005 after each add.
-    key(target, "k");
-    key(target, "x");
-    key(target, "x");
-    await vi.waitFor(() => {
-      flushSync();
-      if (target.querySelectorAll(".card.picked").length !== 2) throw new Error("picks");
-    });
-    const select = target.querySelector('[data-testid="bulk-priority"]') as HTMLSelectElement;
-    select.value = "high";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await vi.waitFor(() => {
-      flushSync();
-      if (patches.length !== 2) throw new Error(`patches at ${patches.length}`);
-    });
-    expect(patches.map((patch) => patch.id)).toEqual(["TCK-0004", "TCK-0005"]);
-    for (const patch of patches) {
-      expect(JSON.parse(patch.body)).toEqual({ priority: "high" });
-    }
-    await vi.waitFor(() => {
-      flushSync();
-      if (target.querySelector('[data-testid="bulk-bar"]') !== null) throw new Error("bar");
-    });
+    expect(target.querySelector('[data-testid="bulk-priority"]')).toBeNull();
   });
 });

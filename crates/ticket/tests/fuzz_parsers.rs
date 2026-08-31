@@ -131,7 +131,7 @@ fn seed_ticket(index: u64) -> Vec<u8> {
         status: "doing".to_string(),
         theme: Some("core".to_string()),
         release: Some(2),
-        priority: "high".to_string(),
+        card_rank: None,
         created_at: "2026-08-24T10:00:00Z".to_string(),
         modified_at: "2026-08-24T11:00:00Z".to_string(),
         closed_at: None,

@@ -71,15 +71,7 @@ impl Sandbox {
 }
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(
-        resolved,
-        title,
-        TicketStatus::Todo,
-        None,
-        None,
-        ticket::model::Priority::None_,
-    )
-    .expect("task new");
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
     out.data["id"].as_str().expect("id").to_string()
 }
 
@@ -718,7 +710,6 @@ fn create_with_control_char_title_is_rejected() {
             status: TicketStatus::Todo,
             theme: None,
             release: None,
-            priority: ticket::model::Priority::None_,
         };
         resolved.store.create_ticket(&resolved.shortcode, input)
     }

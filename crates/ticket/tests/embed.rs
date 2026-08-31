@@ -366,7 +366,6 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: Some(1),
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket 1");
@@ -378,7 +377,6 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket 2");
@@ -511,7 +509,6 @@ fn soft_delete_removes_chunks_and_purge_cascades() {
                     status: ticket::model::TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: ticket::model::Priority::None_,
                 },
             )
             .expect("ticket");
@@ -555,7 +552,6 @@ fn force_reembeds_everything_bit_identically() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket");
@@ -585,7 +581,6 @@ fn model_pin_bump_marks_every_stored_vector_stale() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket");
@@ -627,7 +622,6 @@ fn pipeline_identity_is_stored_and_old_scheme_rows_reembed() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket");
@@ -740,7 +734,6 @@ fn missing_model_dir_status_says_missing_and_build_refetches() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket");
@@ -796,7 +789,6 @@ fn dead_url_base_with_populated_cache_proves_zero_network() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("ticket");
@@ -829,7 +821,6 @@ fn hundred_ticket_fixture_build_completes_well_under_30s() {
                     status: ticket::model::TicketStatus::Todo,
                     theme: None,
                     release: Some(1),
-                    priority: ticket::model::Priority::None_,
                 },
             )
             .expect("ticket");
@@ -875,7 +866,6 @@ fn soft_deleted_tickets_are_never_embedded() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("alive");
@@ -887,7 +877,6 @@ fn soft_deleted_tickets_are_never_embedded() {
                 status: ticket::model::TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .expect("doomed");

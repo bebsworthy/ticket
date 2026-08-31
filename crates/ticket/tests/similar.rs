@@ -34,7 +34,7 @@ use ticket::embed::commands::index_build_with;
 use ticket::embed::model::{production_model, ModelFile, ModelSpec};
 use ticket::embed::similar::{similar_with, SIMILAR_DEFAULT_LIMIT};
 use ticket::hashes::file_hash;
-use ticket::model::{Priority, TicketStatus};
+use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
@@ -216,7 +216,6 @@ fn seeded_world() -> SimilarWorld {
         status: TicketStatus::Todo,
         theme: theme.map(str::to_string),
         release,
-        priority: Priority::None_,
     };
     store
         .create_ticket("SIM", mk("Target ticket", Some("core"), Some(1)))
@@ -444,7 +443,6 @@ fn score_floor_drops_weak_candidates_and_composes_with_limit() {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: Priority::None_,
             },
         )
         .expect("weak ticket");
@@ -456,7 +454,6 @@ fn score_floor_drops_weak_candidates_and_composes_with_limit() {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: Priority::None_,
             },
         )
         .expect("subfloor ticket");
@@ -680,7 +677,6 @@ fn error_remedies_name_index_build_exactly() {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: Priority::None_,
             },
         )
         .expect("ticket");
@@ -762,7 +758,6 @@ fn duplicate_description_scores_cosine_one_and_ranks_top() {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -822,7 +817,6 @@ fn stored_fixture_vectors_are_unit_norm_informational() {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: None,
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -868,7 +862,6 @@ fn hundred_ticket_query_is_instant_on_the_fixture_scale() {
                     status: TicketStatus::Todo,
                     theme: None,
                     release: Some(1),
-                    priority: Priority::None_,
                 },
             )
             .expect("ticket");
@@ -1348,7 +1341,6 @@ fn corrupt_nan_and_inf_blobs_score_zero_and_never_rank_first() {
                 status: TicketStatus::Todo,
                 theme: Some("core".to_string()),
                 release: Some(1),
-                priority: Priority::None_,
             },
         )
         .expect("corrupt ticket");

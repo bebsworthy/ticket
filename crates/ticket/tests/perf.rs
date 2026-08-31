@@ -129,7 +129,6 @@ fn fixture() -> &'static Fixture {
                             _ => "storage",
                         })),
                         release: Some((index % 4) as i64),
-                        priority: ticket::model::Priority::None_,
                     },
                 )
                 .expect("fixture ticket");

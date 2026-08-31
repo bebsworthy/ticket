@@ -434,7 +434,7 @@ mod tests {
             status: "todo".to_string(),
             theme: Some("mirror-sync".to_string()),
             release: Some(1),
-            priority: "none".to_string(),
+            card_rank: None,
             created_at: String::new(),
             modified_at: String::new(),
             closed_at: None,

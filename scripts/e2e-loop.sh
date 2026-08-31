@@ -197,7 +197,8 @@ STRAYS=$(find docs/tasks -type f -name '.tmp*' | LC_ALL=C sort | wc -l | tr -d '
 TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
 EXPECTED="docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
-docs/tasks/$ID-Loop_Test/ticket.md"
+docs/tasks/$ID-Loop_Test/ticket.md
+docs/tasks/_board.md"
 [ "$TREE" = "$EXPECTED" ] || die "tree mismatch:
 got:
 $TREE

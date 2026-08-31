@@ -128,20 +128,6 @@ export function buildPaletteCommands(
         scope: "board",
         run: () => requestBoardCommand({ kind: "clear-filters" }),
       },
-      {
-        id: "cmd-sort-priority",
-        label: "sort priority",
-        hint: "board",
-        scope: "board",
-        run: () => requestBoardCommand({ kind: "set-sort", sort: "priority" }),
-      },
-      {
-        id: "cmd-sort-created",
-        label: "sort created",
-        hint: "board",
-        scope: "board",
-        run: () => requestBoardCommand({ kind: "set-sort", sort: "created" }),
-      },
     );
     for (const t of themes) {
       commands.push({

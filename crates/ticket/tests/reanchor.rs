@@ -66,7 +66,6 @@ fn new_ticket(store: &Store) -> String {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap();

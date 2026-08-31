@@ -529,7 +529,12 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         .expect("revision line")
         .to_string();
     let tree_before = task_tree(&project);
-    assert_eq!(tree_before.len(), 3, "mirror generated one ticket's files");
+    // One ticket's three files + the board-order file (TCK-0080).
+    assert_eq!(
+        tree_before.len(),
+        4,
+        "mirror generated one ticket's files + the board file"
+    );
 
     run(
         &registry,

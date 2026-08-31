@@ -24,7 +24,7 @@ function row(id: string, status: string, title: string, theme: string | null, re
     status,
     theme,
     release,
-    priority: "none",
+    card_rank: null,
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : null,
@@ -143,11 +143,9 @@ describe("boardCommands channel (TCK-0055)", () => {
   it("drains queued commands in order and empties; an empty drain writes nothing", () => {
     expect(drainBoardCommands()).toEqual([]);
     requestBoardCommand({ kind: "toggle-closed" });
-    requestBoardCommand({ kind: "set-sort", sort: "created" });
     requestBoardCommand({ kind: "set-filter", theme: "web-ui" });
     expect(drainBoardCommands()).toEqual([
       { kind: "toggle-closed" },
-      { kind: "set-sort", sort: "created" },
       { kind: "set-filter", theme: "web-ui" },
     ]);
     expect(drainBoardCommands()).toEqual([]);
@@ -193,34 +191,14 @@ describe("Board drains palette commands (TCK-0055)", () => {
     });
   });
 
-  it("set-sort rides the extracted setSort: select value, URL ?sort=created, localStorage — no refetch", async () => {
-    const target = mountBoard();
-    await cardIn(target, "TCK-0001");
-    const fetches = listCalls.length; // sort is view-only: applying it must not refetch
-
-    requestBoardCommand({ kind: "set-sort", sort: "created" });
-    await until(() => {
-      expect((target.querySelector('[data-testid="sort-select"]') as HTMLSelectElement).value).toBe("created");
-      expect(location.search).toBe("?sort=created");
-      expect(localStorage.getItem("ticket.spa.board.TCK.sort")).toBe("created");
-    });
-    expect(listCalls.length).toBe(fetches);
-
-    requestBoardCommand({ kind: "set-sort", sort: "priority" });
-    await until(() => {
-      expect(location.search).toBe(""); // absence IS the default
-      expect(localStorage.getItem("ticket.spa.board.TCK.sort")).toBe("priority");
-    });
-  });
-
-  it("clear-filters strips theme/release/q from the URL but keeps a non-default sort", async () => {
-    navigate("/TCK?theme=web-ui&release=3&q=smu&sort=created");
+  it("clear-filters strips theme/release/q from the URL", async () => {
+    navigate("/TCK?theme=web-ui&release=3&q=smu");
     const target = mountBoard();
     await cardIn(target, "TCK-0002"); // the only q=smu match
 
     requestBoardCommand({ kind: "clear-filters" });
     await until(() => {
-      expect(location.search).toBe("?sort=created"); // sort is a view preference
+      expect(location.search).toBe("");
       expect((target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement).value).toBe("");
       expect(target.querySelector('[data-testid="filter-clear"]')).toBeNull(); // nothing active
     });

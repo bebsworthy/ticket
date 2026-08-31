@@ -26,20 +26,21 @@
 //! ## Format contract
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
-//! order `id, title, status, theme, release, priority, created, modified,
-//! closed, revision, blocks, related` (plus `deleted:` when tombstoned),
-//! flow-style lists (`blocks: [TCK-0031]`, exactly the example's style),
-//! `closed:` rendered bare when null, and the body `blank line ·
+//! order `id, title, status, theme, release, created, modified, closed,
+//! revision, blocks, related` (plus `deleted:` when tombstoned), flow-style
+//! lists (`blocks: [TCK-0031]`, exactly the example's style), `closed:`
+//! rendered bare when null, and the body `blank line ·
 //! # Description · blank line · canonical description bytes` — with one
 //! TCK-0040 exception: an EMPTY description ends the file at the
 //! `# Description` heading plus the single terminating newline, because the
 //! separator blank line alone would read as a blank line at EOF and fail
 //! `git diff --check` (the import path strips at most one newline after
-//! the heading, so both shapes round-trip to ""). TCK-0041
-//! inserted `priority` after `release` — always the word (`none` for
-//! unprioritized; the column is NOT NULL) — and pre-priority files simply
-//! lack the line (imports as `none`, never a conflict), so regeneration
-//! churns each file once on its next mutation. `blocked-by` is never
+//! the heading, so both shapes round-trip to ""). TCK-0041 inserted
+//! `priority` after `release`; TCK-0080 removed it again — regeneration
+//! drops the line on each file's next write, and the importer tolerates
+//! and drops the line in pre-removal files (never a conflict). The
+//! per-column board order projects to the project-level `_board.md`
+//! (see [`board`]). `blocked-by` is never
 //! written (derived on read, SPEC §4.4). `spec.md` is the stored spec
 //! bytes verbatim; `questions.md` is a generated read-only view (Q-034)
 //! that renders the real per-question sections since TCK-0015 — a
@@ -63,6 +64,7 @@
 //! conflicted file simply moves along un-overwritten and its record is
 //! reported under the final path.
 
+pub mod board;
 pub mod import;
 
 use std::collections::HashMap;
@@ -80,6 +82,7 @@ use crate::project::resolution::ResolvedProject;
 use crate::render;
 use crate::store::{QuestionFilter, QuestionView};
 
+pub use board::{board_rel_path, parse_board_md, render_board_md, BOARD_FILE, BOARD_HEADER};
 pub use import::{conflict_warning, AdoptionNote, ConflictRecord, ImportNote};
 
 /// Line 1 of every generated `questions.md` (spec-exact, Q-034).
@@ -391,10 +394,10 @@ pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) 
         Some(release) => format!("release: {release}\n"),
         None => "release:\n".to_string(),
     });
-    // TCK-0041: always the word (the column is NOT NULL — `none` is
-    // spelled, not empty); pre-priority files simply lack the line and
-    // import as `none`.
-    out.push_str(&format!("priority: {}\n", yaml_scalar(&ticket.priority)));
+    // The `priority:` line that TCK-0041 inserted here is gone (TCK-0080
+    // removed the field): regeneration drops the line on each file's next
+    // write, and the importer tolerates-and-drops it in pre-existing
+    // files — never a conflict.
     out.push_str(&format!("created: {}\n", yaml_scalar(&ticket.created_at)));
     out.push_str(&format!("modified: {}\n", yaml_scalar(&ticket.modified_at)));
     out.push_str(&optional_text("closed", &ticket.closed_at));
@@ -701,18 +704,25 @@ pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenRe
 /// command's own post-op regeneration reports — this pass has nothing to
 /// import). Returns the report for the command's notes/warnings channels.
 pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    let mut report = RegenReport::default();
     let mirror = locate_ticket(resolved, id)?;
-    let Some(rel_dir) = &mirror.rel_dir else {
-        return Ok(RegenReport::default()); // nothing on disk to import
-    };
-    let importable = ["ticket.md", "spec.md"].iter().any(|name| {
-        classify_mirror_file(resolved, &mirror, name).is_ok_and(|state| state == FileAudit::Drifted)
-            && resolved.root.join(format!("{rel_dir}/{name}")).exists()
-    });
-    if !importable {
-        return Ok(RegenReport::default());
+    if let Some(rel_dir) = &mirror.rel_dir {
+        let importable = ["ticket.md", "spec.md"].iter().any(|name| {
+            classify_mirror_file(resolved, &mirror, name)
+                .is_ok_and(|state| state == FileAudit::Drifted)
+                && resolved.root.join(format!("{rel_dir}/{name}")).exists()
+        });
+        if importable {
+            report.merge(&regenerate_ticket_impl(resolved, id, true)?);
+            // The embedded board arm of that pass has already resolved the
+            // board file — nothing left to do for it here.
+            return Ok(report);
+        }
     }
-    regenerate_ticket_impl(resolved, id, true)
+    // The board half (TCK-0080): the project-level order file drifts and
+    // imports independently of any one ticket's files.
+    report.merge(&board::board_pass(resolved)?);
+    Ok(report)
 }
 
 /// The adoption seam (TCK-0017): regenerate with the guard's import arm
@@ -933,6 +943,19 @@ fn regenerate_ticket_impl(
         }
     }
 
+    // TCK-0080: resolve board-file drift BEFORE the renders — a board
+    // import bumps `modified_at` (never the revision) on the reordered
+    // tickets, and every render below must reflect the post-import state.
+    let board_changed = board::resolve_board_drift(resolved, &mut report)?;
+    if !board_changed.is_empty() {
+        ticket = resolved
+            .store
+            .get_ticket(id)?
+            .ok_or_else(|| not_found(resolved, id))?;
+        links = resolved.store.ticket_links(id)?;
+        generated_at = now_utc();
+    }
+
     // Desired directory name; rename only when the slug changed. When the
     // target is occupied by a foreign directory (slug collision from
     // different titles), disambiguate with -2, -3, … The one occupant that
@@ -1048,6 +1071,16 @@ fn regenerate_ticket_impl(
             &generated_at,
         )?;
         report.written.push(rel_path);
+    }
+    // The board import's other touched tickets: their `modified:` line
+    // moved with the renumber, so their mirrors render here (the board
+    // file is already canonical, making these passes cheap).
+    for changed in &board_changed {
+        if changed == id {
+            continue;
+        }
+        let sub = regenerate_ticket(resolved, changed)?;
+        report.merge(&sub);
     }
     Ok(report)
 }
@@ -1242,6 +1275,10 @@ pub fn purge_ticket(resolved: &ResolvedProject, id: &str) -> Result<(), TicketEr
         })?;
     }
     resolved.store.mirror_delete_prefix(&owned_prefix)?;
+    // TCK-0080: the purged id leaves the board — refresh the order file
+    // (its clean-but-stale arm re-renders; a hand edit still guards).
+    let mut report = RegenReport::default();
+    board::resolve_board_drift(resolved, &mut report)?;
     Ok(())
 }
 
@@ -1346,8 +1383,9 @@ fn rename_dir(
 /// written, then `persist()`ed over the destination — readers observe
 /// old-or-new bytes, never a partial file (SPEC §5.2). The
 /// `mirror_state` row (full 64-hex [`file_hash`]) is upserted only after
-/// the file has landed.
-fn write_mirror_file(
+/// the file has landed. `pub(crate)`: the board-order file (TCK-0080)
+/// writes through the same path with its own name.
+pub(crate) fn write_mirror_file(
     resolved: &ResolvedProject,
     rel_dir: &str,
     name: &str,

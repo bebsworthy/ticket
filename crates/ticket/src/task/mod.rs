@@ -33,18 +33,19 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::canonicalize_document;
 use crate::mirror;
-use crate::model::{Priority, Ticket, TicketStatus};
+use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
 use crate::store::{
-    invalid_link_kind, invalid_priority, invalid_status, ContentTarget, DeletedFilter, LinkEntries,
-    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketPatch, TicketSort,
+    invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter, LinkEntries,
+    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
-/// the desc/spec commands, TCK-0006).
-const PATCH_FIELDS: [&str; 5] = ["title", "status", "theme", "release", "priority"];
+/// the desc/spec commands, TCK-0006; `position` is the board-order surface,
+/// TCK-0080).
+const PATCH_FIELDS: [&str; 5] = ["title", "status", "theme", "release", "position"];
 
 // --- new -----------------------------------------------------------------------
 
@@ -97,20 +98,17 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
         .collect()
 }
 
-/// `task new <title> [--status] [--theme] [--release] [--priority]` (env
-/// wrapper).
+/// `task new <title> [--status] [--theme] [--release]` (env wrapper).
 pub fn cmd_new(
     title: &str,
     status: Option<&str>,
     theme: Option<&str>,
     release: Option<u32>,
-    priority: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let status = parse_status_arg(status)?;
-    let priority = parse_priority_arg(priority)?;
     let mut resolved = resolve(ctx)?;
-    new_with(&mut resolved, title, status, theme, release, priority)
+    new_with(&mut resolved, title, status, theme, release)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
@@ -122,14 +120,12 @@ pub fn new_with(
     status: TicketStatus,
     theme: Option<&str>,
     release: Option<u32>,
-    priority: Priority,
 ) -> Result<Output, TicketError> {
     let input = NewTicket {
         title: title.to_string(),
         status,
         theme: theme.map(str::to_string),
         release: release.map(i64::from),
-        priority,
     };
     let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
     events::emit(resolved, events::Change::task("created", &ticket));
@@ -257,36 +253,6 @@ pub fn move_with(
 ) -> Result<Output, TicketError> {
     let patch = TicketPatch {
         status: Some(status),
-        ..TicketPatch::default()
-    };
-    let mut report = mirror::import_pass(resolved, id)?;
-    let (old, new) = resolved.store.update_ticket(id, &patch)?;
-    if old != new {
-        events::emit(resolved, events::Change::task("updated", &new));
-    }
-    report.merge(&mirror::regenerate_ticket(resolved, id)?);
-    mutation_output(resolved, &old, &new).map(|out| {
-        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]))
-    })
-}
-
-/// `task <ID> priority <level>` (env wrapper, TCK-0041) = `update
-/// {"priority": …}` — symmetric with `move`.
-pub fn cmd_priority(id: &str, level: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let priority = Priority::parse(level).ok_or_else(|| invalid_priority(level))?;
-    let mut resolved = resolve(ctx)?;
-    priority_with(&mut resolved, id, priority)
-}
-
-/// Priority with the level already parsed (same output shape as `update`).
-pub fn priority_with(
-    resolved: &mut ResolvedProject,
-    id: &str,
-    priority: Priority,
-) -> Result<Output, TicketError> {
-    let patch = TicketPatch {
-        priority: Some(priority),
         ..TicketPatch::default()
     };
     let mut report = mirror::import_pass(resolved, id)?;
@@ -989,10 +955,6 @@ pub struct ListQuery {
     pub themes: Vec<String>,
     /// `--release N` (exact match).
     pub release: Option<u32>,
-    /// `--priority LEVEL` (exact word match; TCK-0041).
-    pub priority: Option<String>,
-    /// `--sort created|priority` (default `created`; TCK-0041).
-    pub sort: TicketSort,
     /// `--open` (explicit open group — the default scope).
     pub open: bool,
     /// `--closed` (explicit closed group).
@@ -1022,19 +984,22 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
     // An explicit-but-empty status intersection (e.g. `--status todo
     // --closed`) matches nothing; the store's empty `statuses` vec means
     // "no filter", so short-circuit instead of querying.
-    // The priority word validates before any query runs (the shared
-    // error names the valid set).
-    if let Some(word) = &query.priority {
-        Priority::parse(word).ok_or_else(|| invalid_priority(word))?;
+    if matches!(&status_set, Some(set) if set.is_empty()) {
+        return Ok(Output::new(
+            render::list_table(&[], 0),
+            json!({
+                "rows": Vec::<Ticket>::new(),
+                "total": 0,
+                "shown": 0,
+                "truncated": false,
+                "limit": limit,
+            }),
+        ));
     }
-    let (rows, total) = if matches!(&status_set, Some(set) if set.is_empty()) {
-        (Vec::new(), 0usize)
-    } else {
+    let (rows, total) = {
         let mut filter = TicketFilter {
             themes: query.themes.clone(),
             release: query.release.map(i64::from),
-            priority: query.priority.clone(),
-            sort: query.sort,
             deleted: if query.all {
                 DeletedFilter::Include
             } else {
@@ -1176,23 +1141,42 @@ fn parse_status_arg(status: Option<&str>) -> Result<TicketStatus, TicketError> {
     }
 }
 
-/// Parse a `--priority` argument (fails fast, before resolution; TCK-0041).
-fn parse_priority_arg(priority: Option<&str>) -> Result<Priority, TicketError> {
-    match priority {
-        None => Ok(Priority::None_),
-        Some(raw) => Priority::parse(raw).ok_or_else(|| invalid_priority(raw)),
-    }
-}
-
-/// Parse `ticket list --sort` (TCK-0041): `created` (default) or `priority`.
-pub fn parse_sort_arg(raw: Option<&str>) -> Result<TicketSort, TicketError> {
-    match raw {
-        None | Some("created") => Ok(TicketSort::Num),
-        Some("priority") => Ok(TicketSort::Priority),
-        Some(other) => Err(TicketError::new(
+/// Parse the PATCH `position` field (TCK-0080): `"top"`, `"bottom"`, or
+/// `{"after": "<ID>"}` / `{"before": "<ID>"}`.
+pub fn parse_position(value: &Value) -> Result<BoardPosition, TicketError> {
+    let invalid = |reason: &str| {
+        TicketError::new(
             ErrorKind::Invalid,
-            format!("invalid sort {other:?}: must be one of created|priority"),
-        )),
+            format!(
+                "invalid position {value}: {reason} — expected \"top\", \"bottom\", \
+                 {{\"after\": \"<ID>\"}} or {{\"before\": \"<ID>\"}}"
+            ),
+        )
+    };
+    if let Some(word) = value.as_str() {
+        return match word {
+            "top" => Ok(BoardPosition::Top),
+            "bottom" => Ok(BoardPosition::Bottom),
+            other => Err(invalid(&format!("unknown word {other:?}"))),
+        };
+    }
+    let map = value
+        .as_object()
+        .ok_or_else(|| invalid("not a word or object"))?;
+    if map.len() != 1 {
+        return Err(invalid("the object must name exactly one key"));
+    }
+    let (key, target) = map.iter().next().unwrap();
+    let id = target
+        .as_str()
+        .ok_or_else(|| invalid("the id must be a string"))?;
+    if id.trim().is_empty() {
+        return Err(invalid("the id must be a non-empty string"));
+    }
+    match key.as_str() {
+        "after" => Ok(BoardPosition::After(id.to_string())),
+        "before" => Ok(BoardPosition::Before(id.to_string())),
+        other => Err(invalid(&format!("unknown key {other:?}"))),
     }
 }
 
@@ -1245,7 +1229,7 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         return Err(TicketError::new(
             ErrorKind::Invalid,
             "empty patch on stdin — pass a JSON object over \
-             {title,status,theme,release,priority} (null clears the optional fields); refusing \
+             {title,status,theme,release,position} (null clears the optional fields); refusing \
              to treat it as a no-op to catch piping mistakes",
         ));
     }
@@ -1260,7 +1244,7 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         None => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
-                "patch must be a JSON object over {title,status,theme,release,priority}",
+                "patch must be a JSON object over {title,status,theme,release,position}",
             ))
         }
     };
@@ -1316,13 +1300,18 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             }
         };
     }
-    if let Some(value) = map.get("priority") {
-        // TCK-0041: the word set, validated by the shared error so CLI,
-        // PATCH, and mirror import speak identically. Unlike theme/release
-        // there is no null form — `none` IS the clear.
-        let priority = expect_string(value, "priority")?;
-        patch.priority =
-            Some(Priority::parse(&priority).ok_or_else(|| invalid_priority(&priority))?);
+    if let Some(value) = map.get("position") {
+        // TCK-0080: the board-order surface — "top"/"bottom" or
+        // {"after"|"before": "<ID>"}. Like theme/release there is an
+        // explicit-only shape; there is no null form (omit the key to
+        // keep the current position).
+        if value == &Value::Null {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                "position cannot be null — omit the key to keep the current position",
+            ));
+        }
+        patch.position = Some(parse_position(value)?);
     }
     Ok(patch)
 }

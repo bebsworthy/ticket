@@ -34,7 +34,6 @@ fn ticket_with_desc(store: &Store, desc: &str) -> String {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap();
@@ -158,7 +157,6 @@ fn empty_documents_refuse_anchoring() {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap();
@@ -648,7 +646,6 @@ fn unknown_comment_or_ticket_is_not_found() {
                 status: TicketStatus::Todo,
                 theme: None,
                 release: None,
-                priority: ticket::model::Priority::None_,
             },
         )
         .unwrap();

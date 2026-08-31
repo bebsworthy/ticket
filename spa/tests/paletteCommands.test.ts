@@ -132,14 +132,12 @@ describe("palette command registry (TCK-0055)", () => {
     navigate("/TCK/themes");
     let labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
     expect(labels.join("|")).not.toContain("clear filters");
-    expect(labels.join("|")).not.toContain("sort priority");
     expect(labels.join("|")).not.toContain("theme filter:");
 
     navigate("/TCK");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
     expect(labels).toContain("clear filters");
-    expect(labels).toContain("sort priority");
-    expect(labels).toContain("sort created");
+    expect(labels).not.toContain("sort priority"); // removed with the sort feature (TCK-0080)
     expect(labels).not.toContain("copy link to this ticket");
 
     navigate("/TCK/t/TCK-0001");
@@ -201,8 +199,6 @@ describe("CommandPalette over the registry (jsdom)", () => {
     await until(() => expect(commandLabels(boardTarget)).toContain("theme filter: web-ui"));
     const labels = commandLabels(boardTarget);
     expect(labels).toContain("clear filters");
-    expect(labels).toContain("sort priority");
-    expect(labels).toContain("sort created");
     expect(labels).toEqual(
       expect.arrayContaining(["theme filter: web-ui", "theme filter: storage"]),
     );

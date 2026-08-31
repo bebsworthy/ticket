@@ -116,6 +116,10 @@ struct TicketAudit {
 #[derive(Debug, Clone, Default)]
 struct Audit {
     tickets: Vec<TicketAudit>,
+    /// The project-level board-order file (TCK-0080): `(path, verdict)`.
+    /// A Drifted board counts as a conflict (the import/preview phases
+    /// produce its record), a Missing one as repairable missing.
+    board: Option<(String, FileAudit)>,
     /// Task-dir-relative paths of directories whose id matches no ticket.
     extra: Vec<String>,
     /// Stray `.tmp*` files inside directories under the task dir (crash
@@ -130,14 +134,30 @@ struct Audit {
 
 impl Audit {
     /// (conflicted tickets, missing tickets, extra dirs, clean tickets).
+    /// The board file's verdict counts into conflicts/missing (its records
+    /// ride the same report), never into clean (that stays per-ticket).
     fn counts(&self) -> (usize, usize, usize, usize) {
-        let conflicts = self
+        let mut conflicts = self
             .tickets
             .iter()
             .filter(|t| t.state == "conflict")
             .count();
-        let missing = self.tickets.iter().filter(|t| t.state == "missing").count();
+        let mut missing = self.tickets.iter().filter(|t| t.state == "missing").count();
         let clean = self.tickets.len() - conflicts - missing;
+        if self
+            .board
+            .as_ref()
+            .is_some_and(|(_, verdict)| *verdict == FileAudit::Drifted)
+        {
+            conflicts += 1;
+        }
+        if self
+            .board
+            .as_ref()
+            .is_some_and(|(_, verdict)| *verdict == FileAudit::Missing)
+        {
+            missing += 1;
+        }
         (conflicts, missing, self.extra.len(), clean)
     }
 }
@@ -229,6 +249,12 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         }
     }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    // TCK-0080: the board file's read-only preview rides the audit — a
+    // drifted board file reports the exact record the mutating pass would.
+    if let Some(record) = mirror::board::preview_drift(resolved)? {
+        conflicts.push(record);
+        conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    }
     build_report(
         resolved,
         &audit,
@@ -286,8 +312,15 @@ pub fn sync_full(
         repaired = run_repair(resolved, &audit)?;
         audit = run_audit(resolved, all)?;
     }
-    let (mut conflicts, imports_changed) =
+    let (mut conflicts, mut imports_changed) =
         run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
+    // TCK-0080: the project-level board-order file imports/resolves even
+    // when no per-ticket file drifted (its imports regenerate the touched
+    // tickets' mirrors inside the pass).
+    let board_report = mirror::board::board_pass(resolved)?;
+    imports_changed |= !board_report.written.is_empty() || !board_report.imported.is_empty();
+    imported.extend(board_report.imported);
+    conflicts.extend(board_report.conflicts);
     // The post-import re-audit is needed only when the import phase
     // actually changed the world (imports, adoptions, regeneration
     // writes) — a clean sync keeps the audit it already paid for
@@ -422,6 +455,19 @@ fn build_report(
             });
         }
     }
+    // The board file's drift must likewise always carry a record (the
+    // board pass or the read-only preview normally produced it).
+    if let Some((path, verdict)) = &audit.board {
+        if *verdict == FileAudit::Drifted && !conflicts.iter().any(|c| &c.path == path) {
+            conflicts.push(ConflictRecord {
+                path: path.clone(),
+                file_hash: String::new(),
+                db_rev: String::new(),
+                reason: "file changed on disk with no matching import attempt in this pass"
+                    .to_string(),
+            });
+        }
+    }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
 
     // Markdown report — the TCK-0011 block shape, grown by the import,
@@ -476,6 +522,13 @@ fn build_report(
             }
         }
     }
+    // The board file's missing verdict (TCK-0080) rides the same lines.
+    if let Some((path, verdict)) = &audit.board {
+        if *verdict == FileAudit::Missing {
+            index += 1;
+            lines.push(format!("  missing:  {index}  {path}"));
+        }
+    }
     index = 0;
     for dir in &audit.extra {
         index += 1;
@@ -526,6 +579,10 @@ fn build_report(
         .collect();
     let mut data = json!({
         "tickets": tickets_json,
+        "board": audit.board.as_ref().map(|(path, verdict)| json!({
+            "path": path,
+            "state": verdict.as_str(),
+        })),
         "imports": imported.iter().map(|note| note.json()).collect::<Vec<_>>(),
         "adoptions": adopted.iter().map(|note| json!({
             "path": note.path,
@@ -742,6 +799,9 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         audit.stale += stale;
         audit.tickets.push(entry);
     }
+    // TCK-0080: the project-level board-order file audits alongside the
+    // per-ticket files.
+    audit.board = Some(mirror::board::classify_board(resolved)?);
 
     // One walk of the task dir: extra detection + stray temp files.
     // Extras are directories matching the `<ID>-slug` shape whose id
@@ -976,6 +1036,19 @@ pub fn ticket_dir_id(name: &str) -> Option<String> {
 /// touched. Returns the paths created.
 fn run_repair(resolved: &ResolvedProject, audit: &Audit) -> Result<Vec<String>, TicketError> {
     let mut created = Vec::new();
+    // TCK-0080: a missing board file (absent with no recorded hash) is
+    // repairable — writing it cannot destroy a hand edit. The drift
+    // resolver writes exactly the missing case here (a Drifted board is
+    // the import/conflict phases' territory).
+    if audit
+        .board
+        .as_ref()
+        .is_some_and(|(_, verdict)| *verdict == FileAudit::Missing)
+    {
+        let mut report = mirror::RegenReport::default();
+        mirror::board::resolve_board_drift(resolved, &mut report)?;
+        created.extend(report.written);
+    }
     let repairable: Vec<&TicketAudit> = audit
         .tickets
         .iter()

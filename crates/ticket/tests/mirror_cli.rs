@@ -218,10 +218,14 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(rows.len(), 3, "{rows:?}");
-    assert!(rows
-        .iter()
-        .all(|path| path.starts_with("docs/tasks/TCK-0001-Moved_By_Hand/")));
+    // 3 ticket files + the board-order file (TCK-0080).
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(
+        rows.iter()
+            .filter(|path| path.starts_with("docs/tasks/TCK-0001-Moved_By_Hand/"))
+            .count(),
+        3
+    );
     for path in &rows {
         let file = project.path().join(path);
         let bytes = std::fs::read(&file).unwrap();
@@ -301,5 +305,8 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
     let rows: i64 = db(&project)
         .query_row("SELECT COUNT(*) FROM mirror_state", (), |row| row.get(0))
         .unwrap();
-    assert_eq!(rows, 3, "self-healed bookkeeping");
+    assert_eq!(
+        rows, 4,
+        "self-healed bookkeeping (3 ticket files + the board file)"
+    );
 }

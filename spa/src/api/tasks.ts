@@ -33,7 +33,6 @@ export function taskCreate(body: {
   status?: string;
   theme?: string;
   release?: number;
-  priority?: string;
 }): Promise<Ticket> {
   return request("POST", "/api/tasks", body);
 }

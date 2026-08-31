@@ -24,7 +24,7 @@ function ticketRow(id: string, title: string, status = "todo"): Ticket {
     status,
     theme: null,
     release: null,
-    priority: "none",
+    card_rank: null,
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,

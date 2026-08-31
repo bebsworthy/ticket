@@ -17,7 +17,6 @@
   import type { TaskShowData, Ticket } from "../api/types.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { ageOf } from "../lib/questions.ts";
-  import { priorityColor } from "../lib/priority.ts";
   import { router } from "../lib/router.svelte.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import ThemeChip from "./ThemeChip.svelte";
@@ -207,19 +206,6 @@
       {#if ticket.theme}
         <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
       {/if}
-      <!-- TCK-0041: a set priority rides the head as a word chip in its
-           token color; `none` renders nothing (most tickets are
-           unprioritized — the marker must be earned). TCK-0050: the native
-           `title` names the level on hover (house tooltip style — the
-           visible word is the accessible name). -->
-      {#if ticket.priority && ticket.priority !== "none"}
-        <span
-          class="priority"
-          data-testid="priority-chip"
-          title="priority: {ticket.priority}"
-          style={`--pc:${priorityColor(ticket.priority)}`}
-        >{ticket.priority}</span>
-      {/if}
     </span>
     <span class="title" data-testid="card-title">{ticket.title}</span>
     <span class="badges">
@@ -305,16 +291,6 @@
   }
   .id {
     font-family: var(--tk-font-mono);
-  }
-  .priority {
-    border: 1px solid var(--pc);
-    border-radius: 999px;
-    color: var(--pc);
-    flex: none;
-    font-size: var(--tk-font-size-xs);
-    line-height: 1;
-    padding: 2px 6px;
-    text-transform: lowercase;
   }
   .title {
     -webkit-box-orient: vertical;

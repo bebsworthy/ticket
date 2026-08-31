@@ -27,8 +27,9 @@ export interface Ticket {
   status: string;
   theme: string | null;
   release: number | null;
-  /** Importance word (TCK-0041); always present — unset is `"none"`. */
-  priority: string;
+  /** Per-column board order key (TCK-0080): lexicographic within the
+   * ticket's current open status; null for closed/unordered rows. */
+  card_rank: string | null;
   created_at: string;
   modified_at: string;
   closed_at: string | null;

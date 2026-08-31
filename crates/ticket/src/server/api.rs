@@ -49,7 +49,7 @@ use serde_json::{json, Value};
 
 use crate::envelope::{self, Output};
 use crate::error::{ErrorKind, TicketError};
-use crate::model::{Priority, TicketStatus};
+use crate::model::TicketStatus;
 use crate::project::commands as project_commands;
 use crate::project::registry::Registry;
 use crate::project::resolution::ResolvedProject;
@@ -57,7 +57,7 @@ use crate::render::{LIST_DEFAULT_LIMIT, MD_FMT_VERSION};
 use crate::search::{
     similar_fts_with, SearchScope, SEARCH_DEFAULT_LIMIT, SIMILAR_FTS_DEFAULT_LIMIT,
 };
-use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch, TicketSort};
+use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch};
 use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
 use crate::{brief, comments, questions, theme};
@@ -528,7 +528,7 @@ async fn tasks_list(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = parsed.known(&["status", "theme", "release", "priority", "q", "limit"]) {
+    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "limit"]) {
         return error_response(err);
     }
     let release = match parsed
@@ -549,16 +549,10 @@ async fn tasks_list(
         Ok(needle) => needle,
         Err(err) => return error_response(err),
     };
-    let priority = match parsed.one("priority") {
-        Ok(priority) => priority,
-        Err(err) => return error_response(err),
-    };
     let query = ListQuery {
         statuses: parsed.many("status"),
         themes: parsed.many("theme"),
         release,
-        priority,
-        sort: TicketSort::Num,
         open: false,
         closed: false,
         all: false,
@@ -663,7 +657,6 @@ async fn tasks_create(
             init.status,
             init.theme.as_deref(),
             init.release,
-            init.priority,
         )
     })
     .await
@@ -676,7 +669,6 @@ struct NewTicketBody {
     status: TicketStatus,
     theme: Option<String>,
     release: Option<u32>,
-    priority: Priority,
 }
 
 /// Validate through the shared patch parser, then impose create rules.
@@ -711,7 +703,6 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
         status: patch.status.unwrap_or(TicketStatus::Todo),
         theme: patch.theme.flatten(),
         release,
-        priority: patch.priority.unwrap_or(Priority::None_),
     })
 }
 

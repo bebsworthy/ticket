@@ -18,9 +18,7 @@ use ticket::error::TicketError;
 use ticket::render::MD_FMT_VERSION;
 use ticket::skill::InstallOptions;
 use ticket::store::ContentTarget;
-use ticket::task::{
-    cmd_content, cmd_link, cmd_links, cmd_list, parse_sort_arg, ContentOp, LinkAction, ListQuery,
-};
+use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAction, ListQuery};
 
 fn main() -> ExitCode {
     cli::init_tracing();
@@ -84,8 +82,6 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             status,
             theme,
             release,
-            priority,
-            sort,
             open,
             closed,
             all,
@@ -95,8 +91,6 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 statuses: status.clone(),
                 themes: theme.clone(),
                 release: *release,
-                priority: priority.clone(),
-                sort: parse_sort_arg(sort.as_deref())?,
                 open: *open,
                 closed: *closed,
                 all: *all,
@@ -149,15 +143,7 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             status,
             theme,
             release,
-            priority,
-        } => ticket::task::cmd_new(
-            title,
-            status.as_deref(),
-            theme.as_deref(),
-            *release,
-            priority.as_deref(),
-            ctx,
-        ),
+        } => ticket::task::cmd_new(title, status.as_deref(), theme.as_deref(), *release, ctx),
         TaskCommand::Other(tokens) => {
             let target = cli::parse_task_target(tokens);
             // Merge the stage-two copies of the global flags
@@ -171,9 +157,6 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                 None => ticket::task::cmd_show(&target.id, ctx),
                 Some(TaskIdCommand::Update) => ticket::task::cmd_update(&target.id, ctx),
                 Some(TaskIdCommand::Edit) => ticket::task::cmd_edit(&target.id, ctx),
-                Some(TaskIdCommand::Priority { priority }) => {
-                    ticket::task::cmd_priority(&target.id, priority, ctx)
-                }
                 Some(TaskIdCommand::Move { status }) => {
                     ticket::task::cmd_move(&target.id, status, ctx)
                 }
