@@ -19,8 +19,24 @@ const ID = "SIM-0001";
 
 let payload: unknown = null;
 let mode: "ok" | "conflict" | "error" = "ok";
+// TCK-0084: the `+ related` affordance POSTs /links — captured here, with
+// its own failure switch (the similar GET stays healthy while the add
+// fails, which is the inline-error shape).
+let linkMode: "ok" | "error" = "ok";
+let mutations: Array<{ method: string; path: string; body: string }> = [];
 
-function apiFetch(): Promise<Response> {
+function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://spa.local");
+  const method = init?.method ?? "GET";
+  if (method === "POST" && url.pathname === `/api/tasks/${ID}/links`) {
+    mutations.push({ method, path: url.pathname, body: String(init?.body) });
+    if (linkMode === "error") {
+      return Promise.resolve(
+        envelopeError(409, "conflict", "duplicate link: SIM-0001 related SIM-0002 already exists", null),
+      );
+    }
+    return Promise.resolve(ok({ action: "added", from: ID, kind: "related", to: "SIM-0002" }));
+  }
   if (mode === "error") {
     return Promise.resolve(
       envelopeError(422, "invalid", "invalid search query: fts5: syntax error", null),
@@ -39,6 +55,8 @@ beforeEach(() => {
   navigate(`/${CODE}/t/${ID}`);
   payload = null;
   mode = "ok";
+  linkMode = "ok";
+  mutations = [];
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
 
@@ -49,12 +67,13 @@ afterEach(() => {
 
 let teardown = (): void => {};
 
-function mountPanel(links: LinkIds | null = null): HTMLElement {
+function mountPanel(links: LinkIds | null = null, onChanged?: () => void): HTMLElement {
   const harness = mountInto(SimilarPanel, {
     code: CODE,
     id: ID,
     title: "Import drops hand edits",
     links,
+    onChanged,
   });
   teardown = harness.destroy;
   return harness.target;
@@ -83,6 +102,8 @@ describe("SimilarPanel (TCK-0060)", () => {
     // FTS rows never carry a cosine bar (the scales never mix).
     expect(target.querySelector('[data-testid="similar-score"]')).toBeNull();
     expect(document.querySelector(".scorebar")).toBeNull();
+    // …nor a numeric score (TCK-0084 — same scale rule).
+    expect(target.querySelector('[data-testid="similar-score-text"]')).toBeNull();
     // No links prop, no markers (TCK-0082's optional contract).
     expect(target.querySelector('[data-testid="similar-linked"]')).toBeNull();
 
@@ -138,6 +159,61 @@ describe("SimilarPanel (TCK-0060)", () => {
     navigate(`/${CODE}/t/${ID}`);
   });
 
+  it("unlinked rows carry `+ related`; clicking POSTs the link and fires onChanged (TCK-0084)", async () => {
+    payload = {
+      engine: "fts",
+      rows: [
+        { id: "SIM-0002", title: "Unlinked sibling", snippet: "title: «Unlinked»" },
+        { id: "SIM-0003", title: "Already linked", snippet: "title: «Already»" },
+      ],
+      shown: 2,
+      total: 2,
+    };
+    let changed = 0;
+    const target = mountPanel({ blocks: [], blocked_by: [], related: ["SIM-0003"] }, () => (changed += 1));
+    await settled(() => {
+      if (target.querySelectorAll('[data-testid="similar-row"]').length !== 2) {
+        throw new Error("rows not in");
+      }
+    });
+    // A marked row carries no button — the marker superseded the offer.
+    expect(
+      target.querySelector('[data-testid="similar-row"][data-id="SIM-0003"] [data-testid="similar-link"]'),
+    ).toBeNull();
+    const add = target.querySelector<HTMLButtonElement>('[data-testid="similar-link"][data-id="SIM-0002"]')!;
+    expect(add.textContent).toBe("+ related");
+    add.click();
+    await settled(() => {
+      if (changed !== 1) throw new Error("onChanged not fired");
+    });
+    expect(mutations).toEqual([
+      {
+        method: "POST",
+        path: `/api/tasks/${ID}/links`,
+        body: JSON.stringify({ kind: "related", other: "SIM-0002" }),
+      },
+    ]);
+  });
+
+  it("a failed `+ related` add surfaces the server message inline (TCK-0084)", async () => {
+    payload = {
+      engine: "fts",
+      rows: [{ id: "SIM-0002", title: "Sibling", snippet: "title: «S»" }],
+      shown: 1,
+      total: 1,
+    };
+    linkMode = "error";
+    const target = mountPanel({ blocks: [], blocked_by: [], related: [] });
+    await settled(() => {
+      if (!target.querySelector('[data-testid="similar-row"]')) throw new Error("no rows");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="similar-link"]')!.click();
+    await settled(() => {
+      if (!target.querySelector('[data-testid="similar-error"]')) throw new Error("no inline error");
+    });
+    expect(target.querySelector('[data-testid="similar-error"]')?.textContent).toContain("duplicate link");
+  });
+
   it("renders embeddings rows with a score bar and the Shares cell, never a snippet", async () => {
     payload = {
       engine: "embeddings",
@@ -165,6 +241,9 @@ describe("SimilarPanel (TCK-0060)", () => {
     expect(row.getAttribute("title")).toBe("cosine 0.81 · theme: sync, release 1");
     const bar = target.querySelector<HTMLElement>('[data-testid="similar-score"]')!;
     expect(bar.style.getPropertyValue("--score")).toBe("81%");
+    // TCK-0084: the numeric score rides visibly beside the bar (the bar
+    // alone reads as task progress).
+    expect(target.querySelector('[data-testid="similar-score-text"]')?.textContent).toBe("0.81");
     // The Shares cell folds away when nothing is shared ("-" renders no
     // extra cell at all).
     payload = {

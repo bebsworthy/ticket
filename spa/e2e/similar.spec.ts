@@ -88,4 +88,41 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     await expect(page.getByTestId("detail-title")).toHaveText(sibling.title);
     expect(page.url()).toContain(`/t/${encodeURIComponent(sibling.id)}`);
   });
+
+  test("`+ related` on an unlinked row closes the loop (TCK-0084)", async ({ page, request }) => {
+    const rows = await taskRows(request);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    const [host, stranger] = [rows[0]!, rows[1]!];
+    const code = host.id.split("-")[0] ?? "TCK";
+    await page.route(`**/api/tasks/${host.id}/similar`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          data: {
+            engine: "fts",
+            rows: [{ id: stranger.id, title: stranger.title, snippet: "title: «match»" }],
+            shown: 1,
+            total: 1,
+          },
+        }),
+      }),
+    );
+
+    await page.goto(`/${code}/t/${encodeURIComponent(host.id)}`);
+    const panelRow = page.getByTestId("similar-row");
+    await expect(panelRow).toHaveCount(1);
+    // One click links the stranger as related through the REAL server…
+    await page.getByTestId("similar-link").click();
+    // …the chip lands in the relations panel…
+    await expect(
+      page
+        .getByTestId("relations-related")
+        .locator(`[data-testid="relations-chip"][data-id="${stranger.id}"]`),
+    ).toHaveCount(1);
+    // …and the refetch flips the row into its marked state (offer gone).
+    await expect(panelRow).toHaveAttribute("data-linked", "related");
+    await expect(page.getByTestId("similar-link")).toHaveCount(0);
+  });
 });

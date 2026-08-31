@@ -18,6 +18,7 @@
   // the CLI's exit-2 shape) still renders its rows with a
   // `ticket index build` hint, because the rows themselves are payload.
   import { ConflictError } from "../api/envelope.ts";
+  import { linkAdd } from "../api/links.ts";
   import { taskSimilar } from "../api/tasks.ts";
   import type { LinkIds, SimilarData, SimilarEmbeddingsRow, SimilarFtsRow } from "../api/types.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -29,7 +30,16 @@
     id,
     title,
     links = null,
-  }: { code: string; id: string; title: string; links?: LinkIds | null } = $props();
+    onChanged = undefined,
+  }: {
+    code: string;
+    id: string;
+    title: string;
+    links?: LinkIds | null;
+    /** Host refresh hook (TCK-0084) — fired after a `+ related` add lands,
+     * so the refetch flips the row into its marked state. */
+    onChanged?: () => void;
+  } = $props();
 
   // The key captures code + id ONCE (the shell remounts Detail per
   // navigation); under the ticket family's prefix it inherits every
@@ -111,6 +121,27 @@
   function open(rowId: string): void {
     router.go(`/${projectCode}/t/${rowId}`);
   }
+
+  // --- the `+ related` affordance (TCK-0084) -----------------------------------
+
+  let linking = $state<string | null>(null); // the row id currently POSTing
+  let error = $state<string | null>(null);
+
+  /** One click closes the loop: the suggestion becomes a `related` link;
+   * the host refresh flips the row into its marked state. */
+  async function linkAsRelated(rowId: string): Promise<void> {
+    if (linking !== null) return;
+    linking = rowId;
+    error = null;
+    try {
+      await linkAdd(ticketId, "related", rowId);
+      onChanged?.();
+    } catch (cause) {
+      error = (cause as Error).message;
+    } finally {
+      linking = null;
+    }
+  }
 </script>
 
 {#if data}
@@ -120,6 +151,10 @@
          literal one at a block boundary, and the textContent pins want
          `similar N`. -->
     <h2>similar{#if views.length > 0}<span class="count">{" "}{views.length}</span>{/if}</h2>
+
+    {#if error}
+      <p class="error" data-testid="similar-error">{error}</p>
+    {/if}
 
     {#if staleIndex}
       <p class="stale" data-testid="similar-stale">
@@ -138,41 +173,62 @@
       <ul>
         {#each views as row (row.id)}
           <li>
-            <button
-              type="button"
-              class="row"
-              class:fts={row.kind === "fts"}
-              class:linked={row.linked !== null}
-              data-testid="similar-row"
-              data-id={row.id}
-              data-engine={row.kind}
-              data-linked={row.linked ?? undefined}
-              title={row.kind === "embeddings"
-                ? `cosine ${row.score.toFixed(2)}${row.shares !== "-" ? ` · ${row.shares}` : ""}`
-                : row.snippet}
-              onclick={() => open(row.id)}
-            >
-              <span class="id">{row.id}</span>
-              <span class="title">{row.title}</span>
-              {#if row.linked}
-                <span class="linked-mark" data-testid="similar-linked">already {row.linked}</span>
-              {/if}
-              {#if row.kind === "embeddings"}
-                <span
-                  class="scorebar"
-                  aria-hidden="true"
-                  data-testid="similar-score"
-                  style={`--score:${Math.round(Math.max(0, Math.min(1, row.score)) * 100)}%`}
-                >
-                  <span class="fill"></span>
-                </span>
-                {#if row.shares !== "-"}
-                  <span class="extra">{row.shares}</span>
+            <!-- TCK-0084: the wrapper exists so `+ related` can sit beside
+                 the row — buttons never nest, and the row button keeps the
+                 `similar-row` testid (it IS the navigation). -->
+            <div class="rowwrap">
+              <button
+                type="button"
+                class="row"
+                class:fts={row.kind === "fts"}
+                class:linked={row.linked !== null}
+                data-testid="similar-row"
+                data-id={row.id}
+                data-engine={row.kind}
+                data-linked={row.linked ?? undefined}
+                title={row.kind === "embeddings"
+                  ? `cosine ${row.score.toFixed(2)}${row.shares !== "-" ? ` · ${row.shares}` : ""}`
+                  : row.snippet}
+                onclick={() => open(row.id)}
+              >
+                <span class="id">{row.id}</span>
+                <span class="title">{row.title}</span>
+                {#if row.linked}
+                  <span class="linked-mark" data-testid="similar-linked">already {row.linked}</span>
                 {/if}
-              {:else}
-                <span class="extra">{row.snippet}</span>
+                {#if row.kind === "embeddings"}
+                  <span
+                    class="scorebar"
+                    aria-hidden="true"
+                    data-testid="similar-score"
+                    style={`--score:${Math.round(Math.max(0, Math.min(1, row.score)) * 100)}%`}
+                  >
+                    <span class="fill"></span>
+                  </span>
+                  <!-- TCK-0084: the score rides VISIBLE beside the bar —
+                       the bar alone reads as task progress. -->
+                  <span class="scoretext" data-testid="similar-score-text">{row.score.toFixed(2)}</span>
+                  {#if row.shares !== "-"}
+                    <span class="extra">{row.shares}</span>
+                  {/if}
+                {:else}
+                  <span class="extra">{row.snippet}</span>
+                {/if}
+              </button>
+              {#if !row.linked}
+                <button
+                  type="button"
+                  class="addbtn"
+                  data-testid="similar-link"
+                  data-id={row.id}
+                  disabled={linking !== null}
+                  title="link this ticket as related"
+                  onclick={() => void linkAsRelated(row.id)}
+                >
+                  {linking === row.id ? "…" : "+ related"}
+                </button>
               {/if}
-            </button>
+            </div>
           </li>
         {/each}
       </ul>
@@ -247,6 +303,49 @@
   .linked-mark {
     color: var(--tk-text-muted);
     font-style: italic;
+  }
+  /* TCK-0084: the row wrapper lets `+ related` sit beside the navigable
+     row without nesting buttons. */
+  .rowwrap {
+    align-items: flex-start;
+    display: flex;
+    gap: var(--tk-space-1);
+    width: 100%;
+  }
+  .rowwrap .row {
+    flex: 1 1 auto;
+    width: auto;
+  }
+  .addbtn {
+    background: none;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    flex: 0 0 auto;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-2);
+  }
+  .addbtn:hover:not(:disabled) {
+    border-color: var(--tk-accent);
+    color: var(--tk-accent);
+  }
+  .addbtn:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .scoretext {
+    align-self: center;
+    color: var(--tk-text-muted);
+    flex: 0 0 auto;
+    font-family: var(--tk-font-mono);
+  }
+  .error {
+    color: var(--tk-danger);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    overflow-wrap: anywhere;
   }
   .title {
     color: var(--tk-text);

@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0084 — similar panel: one-click `+ related`, visible cosine.**
+  The two descoped details from the TCK-0082 follow-up: an unlinked
+  suggestion now carries a `+ related` button — one click POSTs the link
+  and the refetch flips the row into its `already related` marked state
+  (server errors surface inline; marked rows carry no button) — and
+  embeddings rows show the numeric cosine (`0.81`) beside the score bar,
+  which alone read too much like task progress. UI-only.
+
 - **TCK-0083 — sidebar metadata: release snap-back, honest empty states.**
   The release input stops gaslighting: typing an unparseable value
   ("abc") used to PATCH nothing while the field kept showing the typo as
