@@ -13,8 +13,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { flushSync } from "svelte";
-import { jsonResponse, mountInto, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 import type { Ticket } from "../src/api/types.ts";
+import { router } from "../src/lib/router.svelte.ts";
 
 function ticketRow(id: string, title: string, status = "todo"): Ticket {
   return {
@@ -77,7 +78,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         ? ticketRow("TCK-0003", "Serve loop")
         : show[1] === "TCK-0004"
           ? ticketRow("TCK-0004", "Registry hardening")
-          : null;
+          : ticketRow(show[1], `Resolved ${show[1]}`); // TCK-0081: the fold test links ids beyond the named two
     if (row) {
       return Promise.resolve(
         ok({
@@ -158,6 +159,95 @@ describe("RelationsPanel", () => {
       if (!resolved?.textContent?.includes("Serve loop")) throw new Error("title not resolved");
     });
     expect(target.querySelector('[data-testid="cycle-warning"]')).toBeNull();
+  });
+
+  it("folds long lists: five chips lead, `show all N` reveals, `show less` refolds (TCK-0081)", async () => {
+    const eight = [
+      "TCK-0003",
+      "TCK-0004",
+      "TCK-0005",
+      "TCK-0006",
+      "TCK-0007",
+      "TCK-0008",
+      "TCK-0009",
+      "TCK-0010",
+    ];
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: eight },
+    });
+    const group = () => target.querySelector<HTMLElement>('[data-testid="relations-related"]')!;
+    await waitFor(() => {
+      if (group().querySelectorAll('[data-testid="relations-chip"]').length !== 5) {
+        throw new Error("cap not applied");
+      }
+    });
+    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("show all 8");
+    expect(group().querySelector('[data-testid="relations-chip"][data-id="TCK-0010"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-toggle"]')!.click();
+    flushSync();
+    expect(group().querySelectorAll('[data-testid="relations-chip"]').length).toBe(8);
+    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("show less");
+    expect(group().querySelector('[data-testid="relations-chip"][data-id="TCK-0010"]')).toBeTruthy();
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-toggle"]')!.click();
+    flushSync();
+    expect(group().querySelectorAll('[data-testid="relations-chip"]').length).toBe(5);
+    // The heading count reports the FULL length either way.
+    expect(group().querySelector("h4")?.textContent).toContain("8");
+  });
+
+  it("chips navigate palette-style when the host passes the project code (TCK-0081)", async () => {
+    navigate("/TCK/t/TCK-0001");
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: LINKS,
+      code: "TCK",
+    });
+    // A short list grows no toggle.
+    expect(target.querySelector('[data-testid="relations-toggle"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
+    flushSync();
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0003" });
+  });
+
+  it("chips without a host code render inert (the shared-component contract)", async () => {
+    navigate("/TCK/t/TCK-0001");
+    const { target } = mountInto(RelationsPanel, { id: "TCK-0001", links: LINKS });
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
+    flushSync();
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0001" });
+  });
+
+  it("the remove × carries a per-id accessible name; the resolved status paints the dot (TCK-0081)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: LINKS,
+    });
+    expect(
+      target
+        .querySelector('[data-testid="relations-remove"][data-id="TCK-0003"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("remove link TCK-0003");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="relations-chip"][data-id="TCK-0003"] .dot')) {
+        throw new Error("no status dot");
+      }
+    });
+  });
+
+  it("`+ add` reflects the picker state (aria-expanded + label, TCK-0081)", async () => {
+    const { target } = mountInto(RelationsPanel, { id: "TCK-0001", links: LINKS });
+    const add = () => target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!;
+    expect(add().getAttribute("aria-expanded")).toBe("false");
+    expect(add().textContent?.trim()).toBe("+ add");
+    add().click();
+    flushSync();
+    expect(add().getAttribute("aria-expanded")).toBe("true");
+    expect(add().textContent?.trim()).toBe("close");
+    add().click();
+    flushSync();
+    expect(add().getAttribute("aria-expanded")).toBe("false");
+    expect(add().textContent?.trim()).toBe("+ add");
   });
 
   it("add via the picker POSTs {kind,other} and renders the cycle warning VERBATIM", async () => {

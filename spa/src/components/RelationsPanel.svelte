@@ -2,7 +2,10 @@
   // RelationsPanel (TCK-0025, upgraded by TCK-0028) — the three link lists
   // (blocks / blocked-by / related) with title chips, an "+ add" picker and
   // remove (DELETE link). Built as a SHARED component: the contract is
-  // exactly {id, links, theme?, onChanged}.
+  // {id, links, theme?, chain?, code?, onChanged}. TCK-0081: chips navigate
+  // palette-style (needs `code`), lists longer than five fold behind a
+  // `show all N` toggle, and the remove `×` carries a per-id accessible
+  // name on a ~24px target.
   //
   // Wire reality (TCK-0020): link lists are not a wire resource — they
   // ride `task show` as PLAIN ID ARRAYS, and the {id,title} rows exist
@@ -29,6 +32,8 @@
   import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
   import type { LinkIds, Ticket } from "../api/types.ts";
+  import { router } from "../lib/router.svelte.ts";
+  import { statusColor } from "../lib/statusColor.ts";
   import {
     buildSuggestions,
     combinePickerEntries,
@@ -43,6 +48,7 @@
     links,
     theme = null,
     chain = [],
+    code = "",
     onChanged = undefined,
   }: {
     id: string;
@@ -55,6 +61,9 @@
      * blocker first — rendered as the `A ← B ← C` line under the
      * blocked-by list; empty (the default) hides it. */
     chain?: string[];
+    /** The host project code (TCK-0081) — chips navigate palette-style
+     * to `/:code/t/<id>`; hosts without it render inert chips. */
+    code?: string;
     /** Host refresh hook — called after every successful mutation. */
     onChanged?: () => void;
   } = $props();
@@ -64,6 +73,17 @@
     { key: "blocked_by", label: "blocked-by", kind: "blocked-by" },
     { key: "related", label: "related", kind: "related" },
   ];
+
+  // TCK-0081: a list longer than CAP folds — the first five chips lead and
+  // the rest hide behind a `show all N` toggle (default collapsed on every
+  // mount; the shell remounts Detail per navigation anyway). The h4 count
+  // keeps reporting the full length.
+  const CAP = 5;
+  let expandedLists = $state<Record<string, boolean>>({});
+
+  function toggleList(key: keyof LinkIds): void {
+    expandedLists = { ...expandedLists, [key]: !expandedLists[key] };
+  }
 
   // --- target tickets (id -> row, resolved lazily, kept for life) -----------------------
 
@@ -305,8 +325,13 @@
 <div class="relations" data-testid="relations-panel">
   <h3>
     links
-    <button type="button" data-testid="relations-add" onclick={pickerOpen ? closePicker : openPicker}>
-      + add
+    <button
+      type="button"
+      data-testid="relations-add"
+      aria-expanded={pickerOpen}
+      onclick={pickerOpen ? closePicker : openPicker}
+    >
+      {pickerOpen ? "close" : "+ add"}
     </button>
   </h3>
 
@@ -339,21 +364,40 @@
         <p class="none">none</p>
       {:else}
         <ul>
-          {#each links[list.key] as entry (entry)}
+          {#each (expandedLists[list.key] ? links[list.key] : links[list.key].slice(0, CAP)) as entry (entry)}
             <li>
-              <span
+              <!-- TCK-0081: the chip IS the navigation (the similar-panel
+                   row contract) — one click opens the target ticket; the
+                   full `id · title` rides the tooltip. Inert when the host
+                   passes no project code (unit mounts). -->
+              <button
+                type="button"
                 class="chip"
                 data-testid="relations-chip"
                 data-id={entry}
-                title={known[entry]?.title ?? entry}
+                title={known[entry]?.title ? `${entry} · ${known[entry].title}` : entry}
+                onclick={() => {
+                  if (code) router.go(`/${code}/t/${entry}`);
+                }}
               >
-                {entry}{known[entry]?.title ? ` · ${known[entry]?.title}` : ""}
-              </span>
+                {#if known[entry]?.status}
+                  <span
+                    class="dot"
+                    style={`--st:${statusColor(known[entry]!.status)}`}
+                    aria-hidden="true"
+                  ></span>
+                {/if}
+                <span class="chip-text">
+                  {entry}{known[entry]?.title ? ` · ${known[entry]?.title}` : ""}
+                </span>
+              </button>
               <button
                 type="button"
+                class="remove"
                 data-testid="relations-remove"
                 data-id={entry}
                 disabled={busy}
+                aria-label={`remove link ${entry}`}
                 title="remove this link"
                 onclick={() => void removeLink(list.kind, entry)}
               >
@@ -362,6 +406,16 @@
             </li>
           {/each}
         </ul>
+        {#if links[list.key].length > CAP}
+          <button
+            type="button"
+            class="more"
+            data-testid="relations-toggle"
+            onclick={() => toggleList(list.key)}
+          >
+            {expandedLists[list.key] ? "show less" : `show all ${links[list.key].length}`}
+          </button>
+        {/if}
       {/if}
       {#if list.key === "blocked_by" && chain.length > 0}
         <p class="chain" data-testid="chain-line" title="the transitive blocked-by path (first found)">
@@ -474,25 +528,76 @@
     gap: var(--tk-space-1);
     justify-content: space-between;
   }
+  /* TCK-0081: the chip is a BUTTON now (navigation) wearing the same
+     skin — flex so the status dot and the ellipsized text share the row. */
   .chip {
+    align-items: center;
+    background: none;
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    cursor: pointer;
+    display: inline-flex;
     font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+    max-width: 100%;
+    min-width: 0;
     overflow: hidden;
     padding: 2px var(--tk-space-2);
+    text-align: left;
+  }
+  .chip:hover,
+  .chip:focus-visible {
+    border-color: var(--tk-accent);
+  }
+  .chip .dot {
+    background: var(--st);
+    border-radius: 50%;
+    flex: 0 0 auto;
+    height: 7px;
+    width: 7px;
+  }
+  .chip .chip-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .group button {
+  /* The remove `×`: a ~24px square (touch floor) with a per-id accessible
+     name; the danger hover stays the only red in the group. */
+  .remove {
+    align-items: center;
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    display: inline-flex;
+    flex: 0 0 auto;
+    font: inherit;
+    height: 24px;
+    justify-content: center;
+    width: 24px;
+  }
+  .remove:hover:not(:disabled) {
+    color: var(--tk-danger);
+  }
+  .remove:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  /* The `show all N` / `show less` fold (TCK-0081) — quiet text button. */
+  .more {
     background: none;
     border: none;
     color: var(--tk-text-muted);
     cursor: pointer;
     font: inherit;
-    padding: 0 var(--tk-space-1);
+    font-size: var(--tk-font-size-sm);
+    padding: 0;
+    text-align: left;
   }
-  .group button:hover {
-    color: var(--tk-danger);
+  .more:hover {
+    color: var(--tk-text);
   }
   .none {
     color: var(--tk-text-muted);

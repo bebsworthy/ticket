@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0081 — detail sidebar relations: navigable chips, folded lists,
+  hardened remove.** Relation chips are real buttons now — one click opens
+  the target ticket (the similar-row contract; the full `id · title` rides
+  the tooltip) — wearing a status-colored dot from the panel's lazily
+  resolved tickets. Lists longer than five chips fold behind a
+  `show all N` / `show less` toggle (default collapsed on every mount, so
+  a 17-chip related wall no longer pushes the rest of the sidebar — and,
+  on phones, the whole ticket body — off-screen; the heading count keeps
+  reporting the full length). The remove `×` grows to a ~24px touch target
+  with a per-id accessible name, and `+ add` flips to `close` with
+  `aria-expanded` while the picker is open. UI-only.
+
 - **TCK-0080 — per-status board ordering; priority and version-sort
   features removed (q-000017…q-000021).** Ordering becomes a property of
   the COLUMN, not the ticket: each open status carries its own order

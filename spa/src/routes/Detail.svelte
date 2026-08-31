@@ -1243,6 +1243,7 @@
           links={show.data.links}
           theme={ticket.theme}
           chain={chain.data?.chain ?? []}
+          code={projectCode}
           onChanged={refreshLinks}
         />
 
