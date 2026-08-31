@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0083 — sidebar metadata: release snap-back, honest empty states.**
+  The release input stops gaslighting: typing an unparseable value
+  ("abc") used to PATCH nothing while the field kept showing the typo as
+  if saved — now the field snaps back to the wire value, and the
+  placeholder matches the theme select (`— none —`). The relations lists
+  drop their zero-information `none` lines (the TCK-0052 zero-chip
+  precedent): empty groups render nothing, an all-empty panel invites
+  ("no links yet — + add to link this ticket…"), and the blocked-by
+  transitive chain line still renders even when no direct chips exist.
+  UI-only.
+
 - **TCK-0082 — similar panel: already-linked marking, row count.** The
   similar panel now knows what you've linked: a suggestion that already
   sits in any link list dims and carries an `already related` /

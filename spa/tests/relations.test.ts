@@ -78,7 +78,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         ? ticketRow("TCK-0003", "Serve loop")
         : show[1] === "TCK-0004"
           ? ticketRow("TCK-0004", "Registry hardening")
-          : ticketRow(show[1], `Resolved ${show[1]}`); // TCK-0081: the fold test links ids beyond the named two
+          : ticketRow(show[1]!, `Resolved ${show[1]}`); // TCK-0081: the fold test links ids beyond the named two
     if (row) {
       return Promise.resolve(
         ok({
@@ -248,6 +248,27 @@ describe("RelationsPanel", () => {
     flushSync();
     expect(add().getAttribute("aria-expanded")).toBe("false");
     expect(add().textContent?.trim()).toBe("+ add");
+  });
+
+  it("an all-empty panel invites instead of `none` lines; empty groups stay home (TCK-0083)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: [], related: [] },
+    });
+    expect(target.querySelector('[data-testid="relations-empty"]')?.textContent).toContain(
+      "no links yet",
+    );
+    expect(target.querySelector(".group")).toBeNull();
+    // One link anywhere: the invitation yields, and only the non-empty
+    // group renders.
+    const one = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: ["TCK-0002"], blocked_by: [], related: [] },
+    });
+    expect(one.target.querySelector('[data-testid="relations-empty"]')).toBeNull();
+    expect(one.target.querySelectorAll(".group").length).toBe(1);
+    expect(one.target.querySelector('[data-testid="relations-blocks"]')).toBeTruthy();
+    one.destroy();
   });
 
   it("add via the picker POSTs {kind,other} and renders the cycle warning VERBATIM", async () => {

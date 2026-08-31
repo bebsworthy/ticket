@@ -354,15 +354,23 @@
     <p class="error" data-testid="links-error">{error}</p>
   {/if}
 
+  {#if links.blocks.length + links.blocked_by.length + links.related.length === 0}
+    <!-- TCK-0083: a bare `none` line per list is zero-information noise
+         (the TCK-0052 zero-chip precedent) — empty groups stay home, and
+         an all-empty panel invites instead. -->
+    <p class="empty" data-testid="relations-empty">
+      no links yet — + add to link this ticket as blocks, blocked-by, or related
+    </p>
+  {/if}
+
   {#each LISTS as list (list.key)}
-    <section class="group" data-testid="relations-{list.key}">
-      <h4>
-        {list.label}
-        {#if links[list.key].length > 0}<span class="count">{links[list.key].length}</span>{/if}
-      </h4>
-      {#if links[list.key].length === 0}
-        <p class="none">none</p>
-      {:else}
+    <!-- A group renders only when it has something to say — chips, or
+         (blocked-by only) the transitive chain line. -->
+    {#if links[list.key].length > 0 || (list.key === "blocked_by" && chain.length > 0)}
+      <section class="group" data-testid="relations-{list.key}">
+        <h4>
+          {list.label}{#if links[list.key].length > 0}<span class="count">{links[list.key].length}</span>{/if}
+        </h4>
         <ul>
           {#each (expandedLists[list.key] ? links[list.key] : links[list.key].slice(0, CAP)) as entry (entry)}
             <li>
@@ -416,13 +424,13 @@
             {expandedLists[list.key] ? "show less" : `show all ${links[list.key].length}`}
           </button>
         {/if}
-      {/if}
-      {#if list.key === "blocked_by" && chain.length > 0}
-        <p class="chain" data-testid="chain-line" title="the transitive blocked-by path (first found)">
-          blocked by {chain.join(" ← ")}
-        </p>
-      {/if}
-    </section>
+        {#if list.key === "blocked_by" && chain.length > 0}
+          <p class="chain" data-testid="chain-line" title="the transitive blocked-by path (first found)">
+            blocked by {chain.join(" ← ")}
+          </p>
+        {/if}
+      </section>
+    {/if}
   {/each}
 
   {#if pickerOpen}
@@ -600,6 +608,13 @@
     color: var(--tk-text);
   }
   .none {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  /* TCK-0083: the all-empty invitation (the lists' `none` lines are gone;
+     the picker's `none` rows keep the class above). */
+  .empty {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
     margin: 0;

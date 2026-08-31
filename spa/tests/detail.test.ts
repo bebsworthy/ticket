@@ -588,11 +588,14 @@ describe("the detail editor route", () => {
     });
     expect(patches[1]!.body).toBe(JSON.stringify({ release: 4 }));
 
-    // Junk leaves the release unchanged (no PATCH).
+    // Junk leaves the release unchanged (no PATCH) — and the FIELD snaps
+    // back to the wire value (TCK-0083: the typo never lingers looking
+    // saved). The wire value at this point is 4 (the R4 PATCH above).
     input.value = "abc";
     input.dispatchEvent(new Event("change", { bubbles: true }));
     flushSync();
     expect(patches.length).toBe(2);
+    expect(input.value).toBe("R4");
   });
 
   it("the sidebar renders the transitive chain line under blocked-by (TCK-0028)", async () => {

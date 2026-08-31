@@ -1205,21 +1205,28 @@
           <!-- TCK-0054: the wire value is a bare number, humans read "R3" —
                text input with the shared format/parse twins. Empty clears
                (every sidebar field resets from the UI); a non-empty value
-               that doesn't parse leaves the release unchanged. -->
+               that doesn't parse leaves the release unchanged — and
+               TCK-0083: the field snaps back to the wire value, so the
+               typo never lingers looking saved. -->
           <input
             data-testid="meta-release"
             type="text"
             inputmode="numeric"
-            placeholder="none"
+            placeholder="— none —"
             value={formatRelease(ticket.release)}
             onchange={(event) => {
-              const text = event.currentTarget.value;
+              const input = event.currentTarget;
+              const text = input.value;
               if (text.trim().length === 0) {
                 void patchMeta("release", null);
                 return;
               }
               const parsed = parseRelease(text);
-              if (parsed !== undefined) void patchMeta("release", parsed);
+              if (parsed !== undefined) {
+                void patchMeta("release", parsed);
+              } else {
+                input.value = formatRelease(ticket.release);
+              }
             }}
           />
         </label>
