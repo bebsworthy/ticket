@@ -11,13 +11,15 @@
   // build) show the title snippet — bm25 has no cosine scale. A click
   // navigates palette-style (router.go to the ticket); the current ticket
   // is filtered out defensively (the server excludes it structurally).
+  // TCK-0082: rows the host already links carry an `already <kind>` marker
+  // and dim (the `links` prop), and the heading counts the rows.
   // Empty → the TCK-0052 invitation idiom; a plain error → the panel is
   // not rendered at all; a 409 needs-attention (stale embeddings index —
   // the CLI's exit-2 shape) still renders its rows with a
   // `ticket index build` hint, because the rows themselves are payload.
   import { ConflictError } from "../api/envelope.ts";
   import { taskSimilar } from "../api/tasks.ts";
-  import type { SimilarData, SimilarEmbeddingsRow, SimilarFtsRow } from "../api/types.ts";
+  import type { LinkIds, SimilarData, SimilarEmbeddingsRow, SimilarFtsRow } from "../api/types.ts";
   import { router } from "../lib/router.svelte.ts";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
   import { untrack } from "svelte";
@@ -26,7 +28,8 @@
     code,
     id,
     title,
-  }: { code: string; id: string; title: string } = $props();
+    links = null,
+  }: { code: string; id: string; title: string; links?: LinkIds | null } = $props();
 
   // The key captures code + id ONCE (the shell remounts Detail per
   // navigation); under the ticket family's prefix it inherits every
@@ -54,10 +57,24 @@
   let data = $derived(similar.data ?? conflict);
 
   /** The per-engine view rows: self excluded (defensively — the server
-   * already does), narrowed so the template never mixes score scales. */
+   * already does), narrowed so the template never mixes score scales.
+   * TCK-0082: `linked` names the link kind that already holds the row
+   * (discovery is worthless when every suggestion is already linked — the
+   * row is marked, never hidden). */
   type SimilarView =
-    | { id: string; title: string; kind: "embeddings"; score: number; shares: string }
-    | { id: string; title: string; kind: "fts"; snippet: string };
+    | { id: string; title: string; kind: "embeddings"; score: number; shares: string; linked: string | null }
+    | { id: string; title: string; kind: "fts"; snippet: string; linked: string | null };
+
+  /** The first link kind holding the row — the marker wording follows the
+   * list's own label. Cross-kind duplicates are legal (the store permits
+   * the cycle-closing add), so first match in list order is the marker. */
+  function linkedKind(rowId: string): string | null {
+    if (!links) return null;
+    if (links.blocks.includes(rowId)) return "blocks";
+    if (links.blocked_by.includes(rowId)) return "blocked-by";
+    if (links.related.includes(rowId)) return "related";
+    return null;
+  }
 
   let views = $derived.by(() => {
     const engine = data?.engine ?? "fts";
@@ -71,8 +88,15 @@
               kind: "embeddings",
               score: (row as SimilarEmbeddingsRow).score,
               shares: (row as SimilarEmbeddingsRow).shares,
+              linked: linkedKind(row.id),
             }
-          : { id: row.id, title: row.title, kind: "fts", snippet: (row as SimilarFtsRow).snippet },
+          : {
+              id: row.id,
+              title: row.title,
+              kind: "fts",
+              snippet: (row as SimilarFtsRow).snippet,
+              linked: linkedKind(row.id),
+            },
       );
   });
 
@@ -91,7 +115,11 @@
 
 {#if data}
   <div class="similar" data-testid="similar-panel">
-    <h2>similar</h2>
+    <!-- TCK-0082: the row count rides the heading (the relations h4 idiom).
+         The space is an EXPRESSION — Svelte's whitespace collapsing eats a
+         literal one at a block boundary, and the textContent pins want
+         `similar N`. -->
+    <h2>similar{#if views.length > 0}<span class="count">{" "}{views.length}</span>{/if}</h2>
 
     {#if staleIndex}
       <p class="stale" data-testid="similar-stale">
@@ -114,9 +142,11 @@
               type="button"
               class="row"
               class:fts={row.kind === "fts"}
+              class:linked={row.linked !== null}
               data-testid="similar-row"
               data-id={row.id}
               data-engine={row.kind}
+              data-linked={row.linked ?? undefined}
               title={row.kind === "embeddings"
                 ? `cosine ${row.score.toFixed(2)}${row.shares !== "-" ? ` · ${row.shares}` : ""}`
                 : row.snippet}
@@ -124,6 +154,9 @@
             >
               <span class="id">{row.id}</span>
               <span class="title">{row.title}</span>
+              {#if row.linked}
+                <span class="linked-mark" data-testid="similar-linked">already {row.linked}</span>
+              {/if}
               {#if row.kind === "embeddings"}
                 <span
                   class="scorebar"
@@ -202,6 +235,18 @@
   .id {
     color: var(--tk-text-muted);
     font-family: var(--tk-font-mono);
+  }
+  .count {
+    color: var(--tk-text-muted);
+  }
+  /* TCK-0082: a row the host already links dims and names its kind —
+     the suggestion is marked, never hidden, and stays navigable. */
+  .row.linked {
+    opacity: 0.7;
+  }
+  .linked-mark {
+    color: var(--tk-text-muted);
+    font-style: italic;
   }
   .title {
     color: var(--tk-text);

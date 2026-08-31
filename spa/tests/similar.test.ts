@@ -12,6 +12,7 @@ import SimilarPanel from "../src/components/SimilarPanel.svelte";
 import { envelopeError, jsonResponse, mountInto, navigate, ok, settled } from "./helpers.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
+import type { LinkIds } from "../src/api/types.ts";
 
 const CODE = "SIM";
 const ID = "SIM-0001";
@@ -48,8 +49,13 @@ afterEach(() => {
 
 let teardown = (): void => {};
 
-function mountPanel(): HTMLElement {
-  const harness = mountInto(SimilarPanel, { code: CODE, id: ID, title: "Import drops hand edits" });
+function mountPanel(links: LinkIds | null = null): HTMLElement {
+  const harness = mountInto(SimilarPanel, {
+    code: CODE,
+    id: ID,
+    title: "Import drops hand edits",
+    links,
+  });
   teardown = harness.destroy;
   return harness.target;
 }
@@ -77,9 +83,57 @@ describe("SimilarPanel (TCK-0060)", () => {
     // FTS rows never carry a cosine bar (the scales never mix).
     expect(target.querySelector('[data-testid="similar-score"]')).toBeNull();
     expect(document.querySelector(".scorebar")).toBeNull();
+    // No links prop, no markers (TCK-0082's optional contract).
+    expect(target.querySelector('[data-testid="similar-linked"]')).toBeNull();
 
     // Palette-style navigation through the shared router.
     (row as HTMLButtonElement).click();
+    expect(router.route).toEqual({ name: "detail", code: CODE, id: "SIM-0002" });
+    navigate(`/${CODE}/t/${ID}`);
+  });
+
+  it("marks rows the host already links instead of hiding them; the heading counts (TCK-0082)", async () => {
+    payload = {
+      engine: "fts",
+      rows: [
+        { id: "SIM-0002", title: "Linked related", snippet: "title: «Linked»" },
+        { id: "SIM-0003", title: "Linked blocks", snippet: "title: «Linked»" },
+        { id: "SIM-0004", title: "Linked blocked-by", snippet: "title: «Linked»" },
+        { id: "SIM-0005", title: "Unlinked discovery", snippet: "title: «Unlinked»" },
+      ],
+      shown: 4,
+      total: 4,
+    };
+    const target = mountPanel({
+      blocks: ["SIM-0003"],
+      blocked_by: ["SIM-0004"],
+      related: ["SIM-0002"],
+    });
+    await settled(() => {
+      if (target.querySelectorAll('[data-testid="similar-row"]').length !== 4) {
+        throw new Error("rows not in");
+      }
+    });
+    const linked = (id: string): string | null =>
+      target.querySelector(`[data-testid="similar-row"][data-id="${id}"]`)?.getAttribute("data-linked") ??
+      null;
+    // The marker names the list that holds the row, not always "related".
+    expect(linked("SIM-0002")).toBe("related");
+    expect(linked("SIM-0003")).toBe("blocks");
+    expect(linked("SIM-0004")).toBe("blocked-by");
+    expect(linked("SIM-0005")).toBeNull();
+    expect(
+      target.querySelector(
+        '[data-testid="similar-row"][data-id="SIM-0005"] [data-testid="similar-linked"]',
+      ),
+    ).toBeNull();
+    expect(target.querySelector('[data-testid="similar-row"][data-id="SIM-0003"]')?.textContent).toContain(
+      "already blocks",
+    );
+    // The heading carries the row count (the relations h4 idiom).
+    expect(target.querySelector(".similar h2")?.textContent).toContain("4");
+    // Marked rows stay navigable.
+    (target.querySelector('[data-testid="similar-row"][data-id="SIM-0002"]') as HTMLButtonElement).click();
     expect(router.route).toEqual({ name: "detail", code: CODE, id: "SIM-0002" });
     navigate(`/${CODE}/t/${ID}`);
   });

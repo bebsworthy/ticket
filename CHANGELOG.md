@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0082 — similar panel: already-linked marking, row count.** The
+  similar panel now knows what you've linked: a suggestion that already
+  sits in any link list dims and carries an `already related` /
+  `already blocks` / `already blocked-by` marker instead of silently
+  duplicating the relations lists (the reviewed ticket's 5/5 duplicate
+  suggestions were the motivating screenshot). Marked rows stay
+  navigable — the marker adds information, it doesn't take the row away.
+  The heading counts the visible rows (`similar · N`, the relations
+  heading idiom). UI-only.
+
 - **TCK-0081 — detail sidebar relations: navigable chips, folded lists,
   hardened remove.** Relation chips are real buttons now — one click opens
   the target ticket (the similar-row contract; the full `id · title` rides

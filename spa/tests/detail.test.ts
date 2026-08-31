@@ -614,7 +614,8 @@ describe("the detail editor route", () => {
       if (!target.querySelector('[data-testid="similar-panel"]')) throw new Error("no similar panel");
     });
     const panel = target.querySelector('[data-testid="similar-panel"]')!;
-    expect(panel.querySelector("h2")?.textContent).toBe("similar");
+    // TCK-0082: the heading counts the rows (the relations h4 idiom).
+    expect(panel.querySelector("h2")?.textContent).toBe("similar 1");
     const row = panel.querySelector('[data-testid="similar-row"]');
     expect(row?.getAttribute("data-id")).toBe("EDT-0002");
     expect(row?.getAttribute("data-engine")).toBe("fts");

@@ -43,7 +43,9 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     // embeddings (the dev target/debug binary carries whatever feature
     // set last built it) — both are valid panel payloads.
     await expect(page.getByTestId("similar-panel")).toBeVisible();
-    await expect(page.getByTestId("similar-panel").locator("h2")).toHaveText("similar");
+    // TCK-0082: the heading counts the rows — "similar N" (or bare
+    // "similar" when the invitation renders).
+    await expect(page.getByTestId("similar-panel").locator("h2")).toHaveText(/^similar( \d+)?$/);
     // Either outcome is a healthy payload: matching rows (engine-tagged)
     // or the empty invitation (the dogfood's first title may match
     // nothing — that is data, not a failure).

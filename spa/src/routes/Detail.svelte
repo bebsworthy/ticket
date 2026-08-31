@@ -1252,7 +1252,7 @@
              invalidation sweeps refresh it), gated on a non-empty title
              (the FTS fallback's query IS the title). -->
         {#if ticket.title.trim().length > 0}
-          <SimilarPanel code={projectCode} id={ticketId} title={ticket.title} />
+          <SimilarPanel code={projectCode} id={ticketId} title={ticket.title} links={show.data.links} />
         {/if}
 
         <details class="syncbox" data-testid="sync-details">
