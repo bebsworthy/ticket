@@ -4,13 +4,12 @@ title: Ready-queue view and blocked-by tooltips on the board
 status: backlog
 theme: web-ui
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
 modified: 2026-08-28T17:20:43Z
 closed:
 revision: c450c176be87248a
 blocks: []
-related: []
+related: [TCK-0044]
 ---
 
 # Description
