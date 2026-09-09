@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0088 — asset attachments, phase 3 (web).** The detail sidebar's
+  assets panel: thumbnails (byte route) with a hand-rolled lightbox,
+  upload via button / drag-and-drop / clipboard paste (the screenshot
+  path), per-asset copy-markdown emitting the canonical relative
+  reference, inline caption editing, and two-step removal. The markdown
+  renderer rewrites `assets/<name>` image refs to the byte route —
+  descriptions and specs now show their screenshots inline; dangling
+  references warn instead of rendering broken images. SSE `asset` events
+  converge CLI writes into open views. No new dependency; initial JS
+  134.7 KB gzip against the 300 KB budget.
+
 - **TCK-0087 — asset attachments, phase 2 (API, SSE, parity).**
   The REST twin: `GET/POST /api/tasks/{id}/assets` and
   `GET/PATCH/DELETE /api/tasks/{id}/assets/{aid}` — uploads are raw bytes

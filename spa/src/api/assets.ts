@@ -1,0 +1,103 @@
+// The asset API client (TCK-0088): list/upload/patch/delete over the REST
+// twin, plus the byte-URL helper the panel's <img> elements and the
+// markdown renderer's rewritten relative refs point at.
+//
+// The upload is NOT the envelope `request` core's shape — a raw-bytes body
+// with no Content-Type JSON wrapping (the server reads the body AS the
+// file) — so it does its own fetch + envelope unwrap, importing the same
+// error classes so callers see one error vocabulary.
+
+import { getActiveProject } from "./project.ts";
+import { request } from "./envelope.ts";
+import { ApiError, ConflictError } from "./envelope.ts";
+import type { AssetRow } from "./types.ts";
+
+/** The URL of one asset's bytes (the sniffed-mime, ETag'd byte route). */
+export function assetBytesUrl(ticket: string, assetId: string): string {
+  return `/api/tasks/${ticket}/assets/${assetId}`;
+}
+
+interface EnvelopeLike {
+  ok?: boolean;
+  data?: unknown;
+  error?: { code: string; message: string; details: unknown };
+}
+
+/** `GET /api/tasks/{id}/assets` — the metadata list. */
+export async function assetList(ticket: string): Promise<{ assets: AssetRow[] }> {
+  return request<{ assets: AssetRow[] }>("GET", `/api/tasks/${ticket}/assets`);
+}
+
+/** `POST /api/tasks/{id}/assets?filename=…` — the body is the file. */
+export async function assetUpload(
+  ticket: string,
+  bytes: Blob | Uint8Array | ArrayBuffer,
+  filename: string,
+  caption?: string,
+): Promise<{ asset: AssetRow; path: string; reference: string }> {
+  const headers: Record<string, string> = {};
+  const project = getActiveProject();
+  if (project) headers["X-Ticket-Project"] = project;
+  const query = new URLSearchParams({ filename });
+  if (caption !== undefined && caption !== "") query.set("caption", caption);
+  let response: Response;
+  try {
+    response = await fetch(`/api/tasks/${ticket}/assets?${query}`, {
+      method: "POST",
+      headers,
+      body: bytes instanceof Blob ? bytes : new Uint8Array(bytes),
+    });
+  } catch (cause) {
+    throw new ApiError(0, "network", `cannot reach the ticket server: ${String(cause)}`, null);
+  }
+  return unwrapEnvelope(response);
+}
+
+/** `PATCH /api/tasks/{id}/assets/{aid}` — the caption only. */
+export async function assetSetCaption(
+  ticket: string,
+  assetId: string,
+  caption: string | null,
+): Promise<{ asset: AssetRow }> {
+  return request<{ asset: AssetRow }>(
+    "PATCH",
+    `/api/tasks/${ticket}/assets/${assetId}`,
+    { caption },
+  );
+}
+
+/** `DELETE /api/tasks/{id}/assets/{aid}` — soft delete + mirror removal. */
+export async function assetDelete(
+  ticket: string,
+  assetId: string,
+): Promise<{ asset: AssetRow }> {
+  return request<{ asset: AssetRow }>("DELETE", `/api/tasks/${ticket}/assets/${assetId}`);
+}
+
+/** The shared envelope unwrap for the raw-body surfaces (409-with-ok:true
+ * is the same needs-attention channel the JSON core maps to ConflictError). */
+async function unwrapEnvelope<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  let parsed: EnvelopeLike | null = null;
+  try {
+    parsed = JSON.parse(text) as EnvelopeLike;
+  } catch {
+    // fall through
+  }
+  if (parsed && typeof parsed === "object" && parsed.ok === false) {
+    const error = parsed.error ?? { code: "unknown", message: text, details: null };
+    throw new ApiError(response.status, error.code, error.message, error.details);
+  }
+  if (parsed && typeof parsed === "object" && parsed.ok === true) {
+    if (response.status === 409) {
+      throw new ConflictError((parsed.data ?? {}) as never);
+    }
+    return parsed.data as T;
+  }
+  throw new ApiError(
+    response.status,
+    `http-${response.status}`,
+    `unexpected response (${response.status}): ${text.slice(0, 200)}`,
+    null,
+  );
+}

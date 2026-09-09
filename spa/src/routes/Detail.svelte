@@ -53,6 +53,9 @@
   } from "../lib/editor.svelte.ts";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
+  import AssetsPanel from "../components/AssetsPanel.svelte";
+  import { assetUpload } from "../api/assets.ts";
+  import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import { firstThread, openCommentCount, visibleComments } from "../lib/commentDoc.ts";
@@ -81,6 +84,39 @@
     contentGet(ticketId, "spec"),
   );
   const themes = useQuery<ThemeRow[]>(key("/api/themes"), themesList);
+  // TCK-0088: filename → byte-route URL for the description/spec
+  // renderer's canonical `assets/<name>` image references (they render on
+  // GitHub as mirror-relative links; here they rewrite to the API route).
+  const assetUrls = $derived(
+    new Map<string, string>(
+      ((show.data.assets ?? []) as AssetRow[]).map((asset) => [
+        asset.filename,
+        `/api/tasks/${ticketId}/assets/${asset.id}`,
+      ]),
+    ),
+  );
+
+  // Paste-to-attach: a screenshot on the clipboard uploads to THIS ticket
+  // when the detail view is mounted and the pane is not dirty. Named
+  // files keep their names; unnamed (image clipboard) get a timestamp.
+  async function pasteAttach(event: ClipboardEvent): Promise<void> {
+    const files = event.clipboardData?.files;
+    if (!files || files.length === 0) return;
+    event.preventDefault();
+    try {
+      for (const file of Array.from(files)) {
+        const name = file.name && file.name !== "image.png"
+          ? file.name
+          : `pasted-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+        await assetUpload(ticketId, file, name);
+      }
+      invalidate(`/api/tasks/${ticketId}`);
+      toast("pasted file attached");
+    } catch (cause) {
+      toast(`paste attach failed: ${String(cause)}`);
+    }
+  }
+
   // The transitive blocked-by path (TCK-0028): the sidebar's chain line.
   // Keyed under the ticket family so every task/link invalidation (SSE and
   // local — refreshLinks sweeps the `/api/tasks/<id>` prefix) refetches it.
@@ -693,7 +729,11 @@
   }
 </script>
 
-<svelte:window onkeydown={onWindowKeydown} onbeforeunload={onBeforeUnload} />
+<svelte:window
+  onkeydown={onWindowKeydown}
+  onbeforeunload={onBeforeUnload}
+  onpaste={pasteAttach}
+/>
 
 <section class="detail" data-testid="detail">
   {#if show.error && !show.data}
@@ -875,6 +915,7 @@
                   tombstones={removedComments}
                   showRemoved={showRemoved}
                   locked={false}
+                  assetUrls={assetUrls}
                   onToast={toast}
                   onRemoved={noteRemoved}
                 />
@@ -1253,6 +1294,12 @@
           code={projectCode}
           onChanged={refreshLinks}
         />
+
+        <!-- TCK-0088: the assets panel — upload (button/drop), copy-
+             markdown for the canonical relative reference, inline caption
+             edit, hand-rolled lightbox. Mutations invalidate the ticket
+             family; the SSE `asset` kind does the same for CLI writes. -->
+        <AssetsPanel id={ticketId} assets={(show.data.assets ?? []) as AssetRow[]} onToast={toast} />
 
         <!-- TCK-0060: the similar-tickets panel — fetched on mount through
              the query cache (keyed /api/tasks/<id>/similar, so the existing

@@ -68,6 +68,8 @@ export interface TaskShowData {
   open_question_ids: string[];
   open_comment_ids: string[];
   comments: CommentView[];
+  /** TCK-0086/0087: the live assets (metadata; bytes via the byte route). */
+  assets?: AssetRow[];
   deleted: boolean;
 }
 
@@ -295,4 +297,20 @@ export interface HealthData {
   tickets: number;
   themes: number;
   versions: { app: string; schema: number; md_fmt: number };
+}
+
+// --- assets (TCK-0086/0087) ------------------------------------------------------------
+
+/** `assets` row of the task payload / asset routes (metadata only — bytes
+ * live in the mirror file and stream through the byte route). */
+export interface AssetRow {
+  id: string;
+  ticket: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  caption: string | null;
+  created_at: string;
+  deleted_at: string | null;
 }

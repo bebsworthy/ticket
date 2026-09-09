@@ -56,7 +56,19 @@ export function safeUrl(url: string): boolean {
   return true; // relative, protocol-relative, fragment, query — no scheme
 }
 
-export function renderDocument(rawMarkdown: string, dom: Document): RenderResult {
+export interface RenderDocumentOptions {
+  /**
+   * TCK-0088: filename → byte-route URL for the ticket's assets. An image
+   * whose src is the canonical relative form `assets/<name>` renders
+   * through this map (the mirror-relative reference renders on GitHub;
+   * the SPA serves the bytes from the API). A relative asset ref with NO
+   * map entry renders nothing and warns — a dangling reference is a
+   * missing file, and a silent 404 <img> would read as a rendering bug.
+   */
+  assetUrls?: Map<string, string>;
+}
+
+export function renderDocument(rawMarkdown: string, dom: Document, options?: RenderDocumentOptions): RenderResult {
   const { doc, tree } = parseCanonical(rawMarkdown);
   const { leaves: leafDescs, warnings } = extractLeaves(doc, tree);
   const document = dom;
@@ -148,7 +160,18 @@ export function renderDocument(rawMarkdown: string, dom: Document): RenderResult
           break;
         }
         case "image": {
-          const url = node.url ?? "";
+          let url = node.url ?? "";
+          const assetRef = /^assets\/([^/]+)$/.exec(url);
+          const assetName = assetRef?.[1];
+          if (assetRef && assetName !== undefined && options?.assetUrls) {
+            const mapped = options.assetUrls.get(decodeURIComponent(assetName));
+            if (mapped !== undefined && safeUrl(mapped)) {
+              url = mapped;
+            } else {
+              warnings.push(`unresolved asset reference skipped: ${url}`);
+              break;
+            }
+          }
           if (safeUrl(url)) {
             const el = document.createElement("img");
             el.alt = node.alt ?? "";

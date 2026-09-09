@@ -229,6 +229,43 @@ describe("the anchor core (port spot checks)", () => {
   });
 });
 
+describe("renderDocument asset rewrites (TCK-0088)", () => {
+  it("rewrites canonical assets/<name> image refs through the map", () => {
+    const urls = new Map([["shot.png", "/api/tasks/TCK-0001/assets/a-000001"]]);
+    const { target, destroy } = mountInto(MarkdownView, {
+      source: "![cap](assets/shot.png)",
+      assetUrls: urls,
+    });
+    const img = target.querySelector(".md-render img");
+    expect(img?.getAttribute("src")).toBe("/api/tasks/TCK-0001/assets/a-000001");
+    expect(img?.getAttribute("alt")).toBe("cap");
+    destroy();
+  });
+
+  it("a dangling asset ref renders nothing and warns (never a silent 404 img)", () => {
+    const { target, destroy } = mountInto(MarkdownView, {
+      source: "![cap](assets/missing.png)",
+      assetUrls: new Map(),
+    });
+    expect(target.querySelector(".md-render img")).toBeNull();
+    expect(target.querySelector('[data-testid="md-warnings"]')?.textContent).toContain(
+      "unresolved asset reference",
+    );
+    destroy();
+  });
+
+  it("non-asset image srcs keep the plain scheme-guard path", () => {
+    const { target, destroy } = mountInto(MarkdownView, {
+      source: "![ext](https://example.com/x.png)",
+      assetUrls: new Map(),
+    });
+    expect(target.querySelector(".md-render img")?.getAttribute("src")).toBe(
+      "https://example.com/x.png",
+    );
+    destroy();
+  });
+});
+
 describe("MarkdownView component", () => {
   it("mounts the rendered tree and surfaces warnings", () => {
     const { target, destroy } = mountInto(MarkdownView, { source: FIXTURE });

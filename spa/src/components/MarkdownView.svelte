@@ -7,7 +7,14 @@
   // the ADR's "report, never silent" rule.
   import { renderDocument } from "../lib/markdown/render.ts";
 
-  let { source = "" }: { source?: string } = $props();
+  let {
+    source = "",
+    assetUrls,
+  }: {
+    source?: string;
+    /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
+    assetUrls?: Map<string, string>;
+  } = $props();
 
   let host: HTMLElement | undefined = $state();
   let warnings: string[] = $state([]);
@@ -15,7 +22,7 @@
   $effect(() => {
     const target = host;
     if (!target) return;
-    const result = renderDocument(source, document);
+    const result = renderDocument(source, document, { assetUrls });
     target.replaceChildren(result.root);
     warnings = result.warnings;
     return () => target.replaceChildren();

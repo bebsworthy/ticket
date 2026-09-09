@@ -43,6 +43,7 @@
     tombstones = [],
     showRemoved = false,
     locked = false,
+    assetUrls,
     onToast = (_text: string) => {},
     onRemoved = (_comment: CommentView) => {},
   }: {
@@ -59,6 +60,8 @@
     showRemoved?: boolean;
     /** Dirty editor pane: suspend overlays + commenting (see header note). */
     locked?: boolean;
+    /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
+    assetUrls?: Map<string, string>;
     onToast?: (text: string) => void;
     onRemoved?: (comment: CommentView) => void;
   } = $props();
@@ -80,7 +83,7 @@
           tombstones.filter((row) => row.target === target),
           showRemoved,
         );
-    const result = renderDocument(content, document);
+    const result = renderDocument(content, document, { assetUrls });
     const context = new RenderContext(result.doc, result.leaves);
     hostEl.replaceChildren(result.root);
     warnings = result.warnings;

@@ -1,11 +1,11 @@
 // The SSE hook (TCK-0023 client half of the TCK-0021 contract).
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
-// `hello | task | comment | question | theme | link | sync | gap`, each
+// `hello | task | comment | question | theme | link | asset | sync | gap`, each
 // `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
 //
 //   hello {"project","snapshot","fallback":{"poll_ms":10000}}
-//   task/comment/question/theme/link {"type","kind","id"?,"ticket"?,"rev"?}
+//   task/comment/question/theme/link/asset {"type","kind","id"?,"ticket"?,"rev"?}
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
@@ -41,7 +41,7 @@ export interface HelloEvent {
 }
 
 export interface ChangeEvent {
-  type: "task" | "comment" | "question" | "theme" | "link" | "sync";
+  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "sync";
   kind?: string;
   id?: string;
   ticket?: string;
@@ -299,6 +299,12 @@ export class ProjectFeed {
         break;
       case "theme":
         invalidate("/api/themes");
+        break;
+      case "asset":
+        // TCK-0088: the assets array rides the task show payload — the
+        // family invalidation refreshes the panel (and the description's
+        // rewritten asset images) without a dedicated query.
+        if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
         break;
       case "link":
         if (event.ticket) {
