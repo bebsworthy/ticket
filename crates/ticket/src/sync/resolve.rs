@@ -171,6 +171,59 @@ pub fn resolve_lines(path: &str) -> [String; 2] {
     ]
 }
 
+// --- asset paths (TCK-0086) ---------------------------------------------------------
+
+/// The `(ticket id, filename)` an asset conflict path names
+/// (`docs/tasks/<ID>-slug/assets/<file>`), or `None` for every other path.
+fn asset_file_of(path: &str) -> Option<(String, String)> {
+    let (dir, filename) = path.rsplit_once('/')?;
+    let ticket_dir = dir.strip_suffix(&format!("/{}", crate::assets::ASSET_DIR))?;
+    let dir_name = ticket_dir
+        .rsplit_once('/')
+        .map(|(_, name)| name)
+        .unwrap_or(ticket_dir);
+    let id = crate::sync::ticket_dir_id(dir_name)?;
+    Some((id, filename.to_string()))
+}
+
+/// Archive one discarded asset file to
+/// `.ticket/lost+found/<id>-<filename>-<timestamp>.<ext>` — the text-file
+/// archive's binary sibling: the original filename (extension included)
+/// is preserved verbatim, the same-name re-archive takes `-2`, `-3`, …,
+/// and lost+found is never pruned. Returns the archive path.
+fn archive_asset(
+    resolved: &ResolvedProject,
+    id: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, TicketError> {
+    let dir = resolved.root.join(".ticket").join("lost+found");
+    std::fs::create_dir_all(&dir).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot create the lost+found directory {}: {err}",
+                dir.display()
+            ),
+        )
+    })?;
+    let stamp = now_utc();
+    let mut name = format!("{id}-{filename}-{stamp}");
+    let mut n = 1;
+    while dir.join(&name).exists() {
+        n += 1;
+        name = format!("{id}-{filename}-{stamp}-{n}");
+    }
+    let abs = dir.join(&name);
+    std::fs::write(&abs, bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot archive the asset to {}: {err}", abs.display()),
+        )
+    })?;
+    Ok(format!(".ticket/lost+found/{name}"))
+}
+
 // --- --keep-file --------------------------------------------------------------------
 
 /// Force-import one conflicted file (the file side wins): the TCK-0017
@@ -184,6 +237,89 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
     // wins — then land the canonical bytes.
     if path == mirror::board::board_rel_path(resolved)? {
         return mirror::board::force_import(resolved);
+    }
+    // TCK-0086: an asset conflict's keep-file side re-registers the file's
+    // current bytes — restoring a tombstoned row, or re-importing into a
+    // live one. The bytes on disk are the surviving truth; there is
+    // nothing to parse.
+    if let Some((id, filename)) = asset_file_of(path) {
+        let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the asset file {path}: {err}"),
+            )
+        })?;
+        let sha256 = crate::hashes::file_hash(&bytes);
+        let mime = crate::assets::sniff_mime(&bytes);
+        let ticket = resolved.store.get_ticket(&id)?.ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::NotFound,
+                format!("ticket {id} not found — cannot keep the file side of {path}"),
+            )
+        })?;
+        if ticket.deleted_at.is_some() {
+            return Err(TicketError::new(
+                ErrorKind::Conflict,
+                format!("ticket {id} is deleted — restore it before resolving its asset conflicts"),
+            ));
+        }
+        let row = resolved
+            .store
+            .list_assets(&id, true)?
+            .into_iter()
+            .find(|asset| asset.filename == filename);
+        let fields = match row {
+            // Existential conflict resolved: the tombstone lifts and the
+            // replacement bytes import.
+            Some(row) if row.deleted_at.is_some() => {
+                resolved.store.restore_asset_with_bytes(
+                    &id,
+                    &row.id,
+                    mime,
+                    bytes.len() as i64,
+                    &sha256,
+                )?;
+                vec!["restored".to_string()]
+            }
+            Some(row) => {
+                resolved.store.reconcile_asset(
+                    &id,
+                    Some(&row.id),
+                    &row.filename,
+                    mime,
+                    bytes.len() as i64,
+                    &sha256,
+                )?;
+                vec!["bytes".to_string()]
+            }
+            // No row at all: the orphan-adoption case (normally auto-imported
+            // by the reconcile; --keep-file still means the file wins).
+            None => {
+                resolved.store.reconcile_asset(
+                    &id,
+                    None,
+                    &filename,
+                    mime,
+                    bytes.len() as i64,
+                    &sha256,
+                )?;
+                Vec::new()
+            }
+        };
+        let ticket = resolved.store.get_ticket(&id)?;
+        let revision = ticket.map(|t| t.revision).unwrap_or_default();
+        resolved
+            .store
+            .mirror_record(path, &sha256, &now_utc(), &revision)?;
+        return Ok(ImportNote {
+            path: path.to_string(),
+            fields,
+            desc_lines: None,
+            spec_lines: None,
+            reanchored: 0,
+            reanchor_fuzzy: 0,
+            reanchor_drifted: 0,
+        });
     }
     let name = basename(path);
     let invalid_path = || {
@@ -246,6 +382,47 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
         let written = mirror::board::regenerate_forced(resolved)?;
         return Ok(KeptDbNote {
             path: written,
+            archived_to: archived,
+        });
+    }
+    // TCK-0086: an asset conflict's keep-db side keeps the tombstone —
+    // the replacement bytes are archived (never pruned, never silent) and
+    // the file goes, finishing the removal the human just confirmed.
+    if let Some((id, filename)) = asset_file_of(path) {
+        let archived = if resolved.root.join(path).is_file() {
+            let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read the asset file {path}: {err}"),
+                )
+            })?;
+            Some(archive_asset(resolved, &id, &filename, &bytes)?)
+        } else {
+            None
+        };
+        std::fs::remove_file(resolved.root.join(path)).ok();
+        resolved.store.mirror_delete_path(path)?;
+        let asset = resolved
+            .store
+            .list_assets(&id, true)?
+            .into_iter()
+            .find(|asset| asset.filename == filename);
+        if let Some(row) = asset {
+            if row.deleted_at.is_none() {
+                // A live row cannot be honored by keep-db (the bytes are
+                // gone and the engine never fabricates) — this is a
+                // programming-slip backstop, not an expected path.
+                return Err(TicketError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "asset {} of {id} is live — its missing-file conflict resolves by                          restoring the file or running `ticket task {id} asset remove {}`",
+                        row.id, row.id
+                    ),
+                ));
+            }
+        }
+        return Ok(KeptDbNote {
+            path: path.to_string(),
             archived_to: archived,
         });
     }
@@ -360,6 +537,23 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
                 }
             }
             Err(_) => format!("(cannot render the database side of {})", record.path),
+        };
+    }
+    // TCK-0086: binary assets have no text diff — name the two sides'
+    // hashes so the picker still shows what differs.
+    if let Some((id, filename)) = asset_file_of(&record.path) {
+        let row = resolved
+            .store
+            .list_assets(&id, true)
+            .ok()
+            .and_then(|assets| assets.into_iter().find(|asset| asset.filename == filename));
+        return match row {
+            Some(row) => format!(
+                "(binary asset — no text diff; file sha {} vs row sha {})",
+                &record.file_hash[..record.file_hash.len().min(8)],
+                &row.sha256[..row.sha256.len().min(8)],
+            ),
+            None => "(binary asset — no text diff; the file side is not registered)".to_string(),
         };
     }
     let Some(id) = conflict_ticket_id(&record.path) else {

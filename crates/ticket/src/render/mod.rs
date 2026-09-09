@@ -43,7 +43,7 @@
 //!   per open/answered question.
 
 use crate::comments::{is_drifted, ReanchorReport};
-use crate::model::{Comment, Ticket, TicketStatus};
+use crate::model::{Asset, Comment, Ticket, TicketStatus};
 use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, TicketCounts};
 
 /// Version of the CLI's markdown output contract (SPEC §6): agents may
@@ -79,6 +79,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// `hashes.rs`), so the 16-hex `revision:` values inside existing goldens
 /// change again — the contract shape narrows, so MD_FMT_VERSION moves to
 /// `2` with the re-pinned goldens.
+/// TCK-0086's `## Assets` section is **additive** — it renders only when a
+/// ticket has live assets (the comment-section convention), so every
+/// asset-free ticket's output stays byte-identical; the new `asset list`
+/// surface (asset-list.md) pins separately. Asset adds deliberately do NOT
+/// move the revision (see `hashes.rs`: siblings never do), so no existing
+/// golden's values shift. MD_FMT_VERSION stays `2`, with this paragraph as
+/// the paired marker the governance grep looks for.
 pub const MD_FMT_VERSION: u32 = 2;
 
 /// How many characters of a target's title render inline (show relations,
@@ -113,17 +120,21 @@ pub const LIST_DEFAULT_LIMIT: usize = 50;
 
 /// `task show` / every ticket-mutation render (SPEC §6 sketch, frozen
 /// order): header · meta · relations · counts+revision · `## Description`
-/// (raw markdown) · `## Spec summary` (line count + hash) · `## Comments on
-/// description` · `## Comments on spec` (TCK-0013: each comment section only
-/// when `comments` carries one for that target — comment-free tickets render
-/// byte-identically to the pre-TCK-0013 contract). `comments` holds the
-/// ticket's visible (non-deleted) comments, id-ascending; drift is computed
-/// here at read time against the ticket's current hashes.
+/// (raw markdown) · `## Spec summary` (line count + hash) · `## Assets`
+/// (TCK-0086, only when the ticket has live assets — the additive-section
+/// convention) · `## Comments on description` · `## Comments on spec`
+/// (TCK-0013: each comment section only when `comments` carries one for
+/// that target — comment-free tickets render byte-identically to the
+/// pre-TCK-0013 contract). `comments` holds the ticket's visible
+/// (non-deleted) comments, id-ascending; drift is computed here at read
+/// time against the ticket's current hashes. `assets` holds the live
+/// assets, id-ascending.
 pub fn ticket_show(
     ticket: &Ticket,
     links: &LinkEntries,
     counts: &TicketCounts,
     comments: &[Comment],
+    assets: &[Asset],
 ) -> String {
     let release = ticket
         .release
@@ -188,12 +199,68 @@ pub fn ticket_show(
         ),
     ]
     .to_vec();
+    if !assets.is_empty() {
+        blocks.push(assets_section(assets));
+    }
     for target in [ContentTarget::Desc, ContentTarget::Spec] {
         if let Some(section) = comments_section(target, comments, ticket) {
             blocks.push(section);
         }
     }
     blocks.join("\n\n")
+}
+
+/// The `## Assets` section (TCK-0086): one line per live asset, id-
+/// ascending — id, filename, mime, human size, sha8 — with the caption on
+/// a continuation line when one exists. Omitted entirely when the ticket
+/// has no live assets (asset-free tickets render the exact pre-TCK-0086
+/// bytes).
+pub fn assets_section(assets: &[Asset]) -> String {
+    let mut section = String::from("## Assets");
+    for asset in assets {
+        section.push_str(&format!(
+            "\n\n- {} · {} · {} · {} · sha {}",
+            asset.id,
+            asset.filename,
+            asset.mime,
+            crate::assets::human_size(asset.size),
+            prefix(&asset.sha256, 8),
+        ));
+        if let Some(caption) = &asset.caption {
+            section.push_str(&format!("\n  {caption}"));
+        }
+    }
+    section
+}
+
+/// The `asset list` table (TCK-0086):
+///
+/// ```text
+/// | ID | File | Type | Size | Caption |
+/// |---|---|---|---|---|
+/// | a-000012 | shot.png | image/png | 412.3 KiB | Safari overflow |
+/// ```
+///
+/// Captions truncate at the comment preview width (the shared rule);
+/// caption-less rows render `-` (the list-table convention — unlike the
+/// show section, which drops the line entirely).
+pub fn asset_list_table(assets: &[Asset]) -> String {
+    let mut table = String::from("| ID | File | Type | Size | Caption |\n|---|---|---|---|---|");
+    for asset in assets {
+        table.push_str(&format!(
+            "\n| {} | {} | {} | {} | {} |",
+            asset.id,
+            cell(&asset.filename),
+            asset.mime,
+            crate::assets::human_size(asset.size),
+            asset
+                .caption
+                .as_deref()
+                .map(|caption| cell(&preview_at(caption, COMMENT_PREVIEW_WIDTH)))
+                .unwrap_or_else(|| "-".to_string()),
+        ));
+    }
+    table
 }
 
 /// The `## Comments on <description|spec>` section for one target, or `None`

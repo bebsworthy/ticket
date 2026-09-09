@@ -110,7 +110,7 @@ pub enum Commands {
     /// desc [get|set] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|resolve · link add|remove · links ·
-    /// brief
+    /// asset add|list|get|remove · brief
     #[command(alias = "t")]
     Task {
         #[command(subcommand)]
@@ -146,7 +146,7 @@ pub enum Commands {
     /// Full-text search across tickets (FTS5)
     ///
     /// Searchable: title, description, spec, comments, questions (open and
-    /// closed); deleted tickets never match. The query is FTS5 syntax:
+    /// closed), asset filenames and captions; deleted tickets never match. The query is FTS5 syntax:
     /// bare words (implicit AND), "exact phrase", OR / AND / NOT operators
     /// (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`,
     /// `title:bar` — several filters union their sources, and the union
@@ -160,7 +160,7 @@ pub enum Commands {
         /// -term, col:term)
         query: String,
         /// Where to search (default: all sources)
-        #[arg(long, value_name = "title|desc|spec|comments|questions|all")]
+        #[arg(long, value_name = "title|desc|spec|comments|questions|assets|all")]
         scope: Option<String>,
     },
 
@@ -413,7 +413,7 @@ pub enum TaskCommand {
 /// restore · desc [get|set] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|resolve · link add|remove · links ·
-/// brief
+/// asset add|list|get|remove · brief
 #[derive(Debug, Parser)]
 #[command(
     name = "task",
@@ -498,6 +498,11 @@ pub enum TaskIdCommand {
     Link {
         #[command(subcommand)]
         command: LinkCommand,
+    },
+    /// Media files attached to the ticket (SPEC §5.3)
+    Asset {
+        #[command(subcommand)]
+        command: AssetCommand,
     },
     /// List all links of the ticket
     Links,
@@ -661,6 +666,44 @@ pub enum LinkCommand {
         /// The other ticket's ID
         #[arg(value_name = "OTHER-ID")]
         other_id: String,
+    },
+}
+
+/// `ticket task <ID> asset …` subcommands (SPEC §5.3, TCK-0086). The bytes
+/// live in the mirror file (`<task_dir>/<ID>-<slug>/assets/<name>`,
+/// committed to git); the tracker indexes them.
+#[derive(Debug, Subcommand)]
+pub enum AssetCommand {
+    /// Attach a file to the ticket (bytes land in the ticket's assets/
+    /// mirror directory; `-` reads them from stdin)
+    Add {
+        /// File to attach (or `-` to read the bytes from stdin)
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Stored filename (default: the source basename; sanitized)
+        #[arg(long, value_name = "FILE")]
+        name: Option<String>,
+        /// Alt/caption text (searchable; the markdown alt text)
+        #[arg(long, value_name = "TEXT")]
+        caption: Option<String>,
+    },
+    /// List the ticket's assets
+    List,
+    /// Copy an asset's bytes to a file (binary never prints to a terminal)
+    Get {
+        /// Asset ID (e.g. a-000012)
+        #[arg(value_name = "ASSET")]
+        asset: String,
+        /// Destination file for the bytes
+        #[arg(long, value_name = "FILE")]
+        out: Option<String>,
+    },
+    /// Remove an asset (soft delete; the mirror file is deleted — git
+    /// history keeps the bytes)
+    Remove {
+        /// Asset ID (e.g. a-000012)
+        #[arg(value_name = "ASSET")]
+        asset: String,
     },
 }
 

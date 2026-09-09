@@ -7,11 +7,11 @@ use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
 
-use ticket::cli::CommentCommand;
 use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, SkillCommand,
     SpecCommand, TaskCommand, TaskIdCommand,
 };
+use ticket::cli::{AssetCommand, CommentCommand};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
@@ -229,6 +229,27 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     }
                     QuestionCommand::Resolve { qid } => {
                         ticket::questions::cmd_question_resolve(&target.id, qid, ctx)
+                    }
+                },
+                // Asset commands (TCK-0086, SPEC §5.3).
+                Some(TaskIdCommand::Asset { command }) => match command {
+                    AssetCommand::Add {
+                        path,
+                        name,
+                        caption,
+                    } => ticket::assets::cmd_asset_add(
+                        &target.id,
+                        path,
+                        name.as_deref(),
+                        caption.as_deref(),
+                        ctx,
+                    ),
+                    AssetCommand::List => ticket::assets::cmd_asset_list(&target.id, ctx),
+                    AssetCommand::Get { asset, out } => {
+                        ticket::assets::cmd_asset_get(&target.id, asset, out.as_deref(), ctx)
+                    }
+                    AssetCommand::Remove { asset } => {
+                        ticket::assets::cmd_asset_remove(&target.id, asset, ctx)
                     }
                 },
                 // Content commands (TCK-0006): bare `desc`/`spec` = get.

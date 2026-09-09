@@ -138,7 +138,7 @@ pub fn new_with(
         format!(
             "{}\n\n{}",
             ticket.id,
-            render::ticket_show(&ticket, &links, &counts, &[])
+            render::ticket_show(&ticket, &links, &counts, &[], &[])
         ),
         json!({ "id": ticket.id, "ticket": ticket }),
     )
@@ -163,6 +163,7 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
     let links = resolved.store.ticket_link_entries(id)?;
     let counts = resolved.store.ticket_counts(id)?;
     let comments = resolved.store.ticket_comments_for_show(id)?;
+    let assets = resolved.store.list_assets(id, false)?;
     let banner = if ticket.deleted_at.is_some() {
         format!("{}\n\n", render::deleted_banner(&ticket))
     } else {
@@ -171,10 +172,11 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
     Ok(Output::new(
         format!(
             "{banner}{}",
-            render::ticket_show(&ticket, &links, &counts, &comments)
+            render::ticket_show(&ticket, &links, &counts, &comments, &assets)
         ),
         json!({
             "ticket": ticket,
+            "assets": assets,
             "links": links_json(&links),
             "open_comments": counts.open_comments,
             "open_questions": counts.open_questions,
@@ -1191,13 +1193,14 @@ fn mutation_output(
     let links = resolved.store.ticket_link_entries(&new.id)?;
     let counts = resolved.store.ticket_counts(&new.id)?;
     let comments = resolved.store.ticket_comments_for_show(&new.id)?;
+    let assets = resolved.store.list_assets(&new.id, false)?;
     let changed = render::changed_entries(old, new);
     let markdown = if changed.is_empty() {
-        render::ticket_show(new, &links, &counts, &comments)
+        render::ticket_show(new, &links, &counts, &comments, &assets)
     } else {
         format!(
             "{}\n\n{}",
-            render::ticket_show(new, &links, &counts, &comments),
+            render::ticket_show(new, &links, &counts, &comments, &assets),
             render::changed_markdown(&changed)
         )
     };

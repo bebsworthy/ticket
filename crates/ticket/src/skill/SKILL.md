@@ -53,6 +53,11 @@ ticket task <ID> question resolve
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
+ticket task <ID> asset
+ticket task <ID> asset add
+ticket task <ID> asset list
+ticket task <ID> asset get
+ticket task <ID> asset remove
 ticket task <ID> brief
 ticket list
 ticket search

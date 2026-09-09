@@ -123,6 +123,36 @@ fn show_without_comments_has_no_comment_sections() {
     assert!(!out.markdown.contains("closed comments on"));
 }
 
+#[test]
+fn show_with_assets_is_pinned_additively() {
+    // TCK-0086: the `## Assets` section rides the frozen order (after
+    // `## Spec summary`, before the comment sections). Deterministic: the
+    // section renders id/filename/mime/size/sha8 — no clock reads.
+    let mut resolved = Fixture::new().resolved();
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 1, 2, 3, 4,
+    ];
+    ticket::assets::add_with(
+        &mut resolved,
+        "TCK-0005",
+        std::io::Cursor::new(png),
+        "overflow-shot.png",
+        Some("Similar panel overflows the sidebar on Safari"),
+    )
+    .expect("add");
+    // The add bumped modified_at from the wall clock; re-stamp it (the
+    // populate() technique — modified_at is not hashed, so no recomputes).
+    let conn = resolved.store.conn();
+    conn.execute(
+        "UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'",
+        (),
+    )
+    .expect("fixture modified_at fix");
+    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    check_or_bless("show-assets.md", &out.markdown);
+}
+
 /// `--json` carries the full comments array (SPEC §4.2 view: `from`/`to`,
 /// read-time `drifted`; the removed comment absent).
 #[test]
@@ -440,7 +470,7 @@ fn show_relation_titles_truncate_at_40_chars() {
         deleted_at: None,
     };
     let counts = Default::default();
-    let rendered = render::ticket_show(&ticket, &entries, &counts, &[]);
+    let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[]);
     assert!(
         rendered.contains(&format!("blocks: TCK-0001 ({}…)", "x".repeat(40))),
         "{rendered}"

@@ -65,6 +65,32 @@ impl Store {
         Ok(removed)
     }
 
+    /// Delete the row for ONE exact path (TCK-0086: `asset remove` drops
+    /// the removed file's record; a prefix delete with the full path is the
+    /// same statement, but the dedicated spelling documents the intent).
+    /// Returns whether a row went away.
+    pub fn mirror_delete_path(&self, path: &str) -> Result<bool, TicketError> {
+        let removed = self
+            .conn
+            .execute("DELETE FROM mirror_state WHERE path = ?1", params![path])?;
+        Ok(removed > 0)
+    }
+
+    /// Re-point every row under `old_dir` at `new_dir` (TCK-0086): a ticket
+    /// directory rename moves the whole directory — `assets/` children
+    /// included — but the ordinary regeneration only re-records the three
+    /// mirror files, so the asset rows must FOLLOW the rename instead of
+    /// being dropped as stale (dropping them would misclassify every asset
+    /// file as drifted on the next audit). Returns how many rows moved.
+    pub fn mirror_rename_prefix(&self, old_dir: &str, new_dir: &str) -> Result<usize, TicketError> {
+        let moved = self.conn.execute(
+            "UPDATE mirror_state SET path = ?2 || substr(path, length(?1) + 1) \
+             WHERE substr(path, 1, length(?1)) = ?1",
+            params![old_dir, new_dir],
+        )?;
+        Ok(moved)
+    }
+
     /// Every row whose `path` starts with `prefix`, path-ordered, hashes
     /// included — the drift guard's read surface (TCK-0011): regeneration
     /// and the `ticket sync` audit compare disk bytes against these hashes.

@@ -43,6 +43,7 @@
 
 pub mod resolve;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -110,6 +111,12 @@ struct TicketAudit {
     state: &'static str,
     /// Per-file verdicts in [`MIRROR_FILES`] order: (path, state).
     files: Vec<(String, FileAudit)>,
+    /// Asset-row verdicts (TCK-0086): one per live or tombstoned asset
+    /// whose FILE side needs attention (byte drift, or a tombstone whose
+    /// file was replaced). A missing asset file counts as Drifted here —
+    /// the attention comes from the conflict record the reconcile raises,
+    /// never from a repairable gap.
+    assets: Vec<(String, FileAudit)>,
 }
 
 /// The full audit result over one project.
@@ -574,6 +581,10 @@ fn build_report(
                     "path": path,
                     "state": state.as_str(),
                 })).collect::<Vec<_>>(),
+                "assets": t.assets.iter().map(|(path, state)| json!({
+                    "path": path,
+                    "state": state.as_str(),
+                })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -668,6 +679,14 @@ fn run_imports_and_adoptions(
     let mut changed = false;
     let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
     let located = mirror::locate_tickets(resolved, &ids)?;
+    // TCK-0086: ONE whole-table asset read for the whole pass, grouped by
+    // ticket — the reconcile below consumes its rows from here (the
+    // per-ticket query form was the 105s-on-the-10k-fixture regression the
+    // perf gate caught; TCK-0031's lesson, re-learned).
+    let mut assets_by_ticket: HashMap<String, Vec<crate::model::Asset>> = HashMap::new();
+    for asset in resolved.store.list_all_assets_including_deleted()? {
+        assets_by_ticket.entry(asset.ticket.clone()).or_default().push(asset);
+    }
     for entry in &audit.tickets {
         let mirror = match located.get(&entry.ticket.id) {
             Some(mirror) => mirror.clone(),
@@ -698,6 +717,23 @@ fn run_imports_and_adoptions(
                 verdicts,
             )?);
         }
+        // TCK-0086: the asset reconcile runs for every in-scope ticket —
+        // orphans adopt, byte drift imports, removal windows finish, and
+        // missing/existential cases raise their conflict records. All
+        // inputs are preloaded (batched reads above).
+        let empty = Vec::new();
+        let rows = assets_by_ticket
+            .get(&entry.ticket.id)
+            .unwrap_or(&empty);
+        let asset_report = mirror::assets::reconcile_one(
+            resolved,
+            &entry.ticket,
+            &mirror,
+            rows,
+        )?;
+        changed |= !asset_report.imported.is_empty() || !asset_report.written.is_empty();
+        imported.extend(asset_report.imported);
+        conflicts.extend(asset_report.conflicts);
     }
 
     // Adoption scan over the extra directories (id matches no ticket row):
@@ -747,6 +783,16 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
     let mut audit = Audit::default();
     let tickets = resolved.store.list_tickets(&scope)?;
     let ids: Vec<String> = tickets.iter().map(|ticket| ticket.id.clone()).collect();
+    // TCK-0086: one whole-table asset read, grouped by ticket — the
+    // per-ticket asset verdicts ride the same parallel workers (the rows
+    // travel with the pair; the worker stays store-free).
+    let mut assets_by_ticket: HashMap<String, Vec<crate::model::Asset>> = HashMap::new();
+    for asset in resolved.store.list_all_assets()? {
+        assets_by_ticket
+            .entry(asset.ticket.clone())
+            .or_default()
+            .push(asset);
+    }
     // One whole-table mirror_state read for the whole audit (the
     // per-ticket prefix scan was O(tickets x rows) — the TCK-0031 perf
     // fixture put 10k tickets x 30k rows in the minutes).
@@ -759,13 +805,18 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
     // Pair every ticket with its prelocated mirror BEFORE threading (an
     // id locate_tickets somehow missed falls back to the real single
     // locator here, on the main thread, where the store is reachable).
-    let mut pairs: Vec<(Ticket, crate::mirror::TicketMirror)> = Vec::with_capacity(tickets.len());
+    let mut pairs: Vec<(
+        Ticket,
+        crate::mirror::TicketMirror,
+        Vec<crate::model::Asset>,
+    )> = Vec::with_capacity(tickets.len());
     for ticket in tickets {
         let mirror = match located.get(&ticket.id) {
             Some(mirror) => mirror.clone(),
             None => locate_ticket(resolved, &ticket.id)?, // unreachable by construction
         };
-        pairs.push((ticket, mirror));
+        let assets = assets_by_ticket.remove(&ticket.id).unwrap_or_default();
+        pairs.push((ticket, mirror, assets));
     }
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -780,7 +831,7 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
             handles.push(scope.spawn(move || {
                 chunk
                     .iter()
-                    .map(|(ticket, mirror)| audit_one_ticket(root, mirror, ticket))
+                    .map(|(ticket, mirror, assets)| audit_one_ticket(root, mirror, ticket, assets))
                     .collect::<Vec<_>>()
             }));
         }
@@ -849,6 +900,7 @@ fn audit_one_ticket(
     root: &Path,
     mirror: &crate::mirror::TicketMirror,
     ticket: &Ticket,
+    assets: &[crate::model::Asset],
 ) -> Result<(TicketAudit, usize), TicketError> {
     let dir_gone = mirror.rel_dir.is_none();
     // The directory the audit reports: the on-disk one, or (gone) the
@@ -863,6 +915,7 @@ fn audit_one_ticket(
         (None, None) => format!("{}/{}", mirror.rel_task, expected_dir_name(ticket)),
     };
     let mut files: Vec<(String, FileAudit)> = Vec::with_capacity(MIRROR_FILES.len());
+    let mut asset_verdicts: Vec<(String, FileAudit)> = Vec::new();
     let mut stale = 0usize;
     let mut any_drifted = false;
     let mut any_missing = false;
@@ -877,6 +930,7 @@ fn audit_one_ticket(
         return Ok((
             TicketAudit {
                 files,
+                assets: Vec::new(),
                 state: "missing",
                 ticket: ticket.clone(),
                 rel_dir,
@@ -934,6 +988,38 @@ fn audit_one_ticket(
         };
         files.push((rel_path, verdict));
     }
+    // TCK-0086: the asset rows audit alongside the three files. Byte drift
+    // (or a missing file) on a live row is attention; a tombstoned row
+    // whose file was REPLACED is attention (an untouched tombstone file is
+    // the removal crash window — it finishes cleanly, never attention).
+    for asset in assets {
+        let rel_path = format!("{}/assets/{}", rel_dir, asset.filename);
+        let verdict = match std::fs::read(root.join(&rel_path)) {
+            Ok(bytes) => {
+                if file_hash(&bytes) == asset.sha256 {
+                    FileAudit::Clean
+                } else {
+                    any_drifted = true;
+                    FileAudit::Drifted
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if asset.deleted_at.is_none() {
+                    any_drifted = true;
+                    FileAudit::Drifted
+                } else {
+                    FileAudit::Clean
+                }
+            }
+            Err(err) => {
+                return Err(TicketError::new(
+                    crate::error::ErrorKind::Io,
+                    format!("cannot read the asset file {rel_path}: {err}"),
+                ));
+            }
+        };
+        asset_verdicts.push((rel_path, verdict));
+    }
     let state = if any_drifted {
         "conflict"
     } else if dir_gone || any_missing {
@@ -944,6 +1030,7 @@ fn audit_one_ticket(
     Ok((
         TicketAudit {
             files,
+            assets: asset_verdicts,
             state,
             ticket: ticket.clone(),
             rel_dir,

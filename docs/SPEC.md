@@ -167,6 +167,18 @@ Cycles in `blocks` are permitted but produce a warning in output.
 
 Registry per project: `{ slug, name, description?, color? }`. Tickets reference by slug (rename-safe). Deleting a theme is blocked while tickets reference it.
 
+### 4.6 Asset
+
+Media attached to a ticket (TCK-0086): `{ id (a-NNNNNN), ticket, filename, mime, size, sha256, caption?, created_at, deleted_at }` (schema v6).
+
+- **File-authoritative:** the bytes live ONLY in the mirror file `<task_dir>/<ID>-<slug>/assets/<filename>` — committed to git like every mirror artifact. The database row is metadata; it never holds a copy. A fresh clone + `ticket sync` rebuilds every row by hashing and sniffing the files (self-sufficient mirror).
+- `filename` is sanitized at add time (basename only, control characters stripped, no leading dots, ≤ 80 bytes) and unique among the ticket's live assets (a `-2` suffix disambiguates); the (ticket, filename) pair carries a partial UNIQUE index.
+- `mime` is sniffed from magic bytes at add/import time — never a client-claimed value. Raster images (png/jpeg/gif/webp) and PDF are recognized; everything else (SVG explicitly included: scriptable, so never renderable inline) is `application/octet-stream`.
+- Per-file cap: **16 MiB** — equal to the server body cap so the CLI and the API accept exactly the same files.
+- Sibling invariance: asset ops bump only the ticket's `modified_at` (never the hashes/revision — the comment/question rule). The sync engine's reconcile writes (adoption, byte-drift import) are bookkeeping and bump nothing.
+- `asset remove` is a soft delete: the row tombstones and the mirror file is deleted; git history retains the bytes.
+- Searchable: filename + caption enter the FTS index as `asset` rows (§6 `--scope assets`).
+
 ---
 
 ## 5. Storage
@@ -178,7 +190,7 @@ Registry per project: `{ slug, name, description?, color? }`. Tickets reference 
   config.toml      # shortcode, project name, task_dir, schema version, created_at
   ticket.db        # SQLite (WAL mode): tickets, comments, questions, links,
                    # themes, counters, FTS index, mirror file hashes,
-                   # (optional, M4) embeddings
+                   # assets (metadata only — §4.6), (optional, M4) embeddings
 ```
 
 `config.toml`:
@@ -198,6 +210,11 @@ created_at = "2026-08-24T16:30:00Z"
   PRJ-0042-Implement_the_smurf_in_the_zorglub/
     ticket.md       # metadata (frontmatter) + description     — hand-editable, imported
     spec.md         # spec                                       — hand-editable, imported
+    assets/         # attached media files (§4.6) — file-authoritative: the
+                    #   bytes live HERE; the DB rows are metadata. Orphan
+                    #   files adopt; hand-replaced bytes import (file wins);
+                    #   a missing file with a live row is a conflict — never
+                    #   fabricated
     questions.md    # generated Q&A view, not imported
   _board.md         # per-column card order (TCK-0080)          — hand-editable, imported
 ```
@@ -260,6 +277,8 @@ Direction: **DB → files** on every write; **files → DB** on detected hand-ed
 4. `ticket sync` with no arguments: audit all projects/tickets — perform safe auto-imports, list conflicts. Exit code is non-zero while conflicts remain (agents can detect); `--json` supported.
 
 Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, and `spec.md` body. Everything else (comments, questions, ids, counters) is DB-owned.
+
+**Assets (§4.6) ride the same engine with file-authoritative rules** — every pass (mutation pre-write and `ticket sync`) reconciles each ticket's `assets/` directory: an orphan file (no row — a hand drop, a fresh clone, or `asset add`'s file-before-row crash window) **adopts** as a new row; a file whose bytes differ from its live row's `sha256` **imports** (the file wins; filename and caption are kept — the edits touch disjoint fields); a live row whose file is MISSING is a **conflict** (the engine never fabricates bytes — restore from git history or `asset remove`); a tombstoned row whose file remains untouched finishes its removal, while a REPLACED file behind a tombstone is a genuine conflict (`--keep-file` lifts the tombstone and imports the new bytes; `--keep-db` archives the file and stays removed).
 
 ### 5.3 Project registry
 
@@ -331,10 +350,14 @@ ticket task <ID> question resolve <qid>
 
 ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
 ticket task <ID> links
+ticket task <ID> asset add <PATH>|- [--name FILE] [--caption TEXT]   # bytes land in <dir>/assets/ (TCK-0086)
+ticket task <ID> asset list
+ticket task <ID> asset get <aid> -o FILE     # bytes to a file; never a terminal
+ticket task <ID> asset remove <aid>          # soft delete; mirror file deleted
 ticket task <ID> brief                # paste-ready agent briefing (TCK-0064)
 
 ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N]
-ticket search <query> [--scope title|desc|spec|comments|questions|all]   # FTS
+ticket search <query> [--scope title|desc|spec|comments|questions|assets|all]   # FTS
 ticket similar <ID>                      # M4, embedding similarity
 
 ticket theme list|add|rename|delete <…>
@@ -428,6 +451,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 - **Last-write-wins** in v1; optimistic locking (`expect_revision`) is a documented v2 candidate if multi-agent contention proves real.
 - ID counters allocated inside the insert transaction (no reuse even on crash).
 - Mirror integrity: per-file hashes in `mirror_state`, atomic writes, the sync engine (§5.2.1); `ticket sync` repairs a mirror interrupted by a crash.
+- Asset integrity (§4.6): every row carries the file's full sha256; `asset get` verifies bytes against it before handing them out, and the sync engine's reconcile is what heals every asset crash window (adoption for file-before-row, removal-finish for row-before-file) — a missing asset file is attention (exit 2), never a fabricated file.
 
 ---
 
@@ -449,6 +473,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.6 (2026-09-09, TCK-0086):** §4.6 Asset added — media attached to a ticket, **file-authoritative** (human decision, q-000022): the bytes live only in the committed mirror file `<task_dir>/<ID>-<slug>/assets/<filename>`; the DB row (schema v6: `assets` + two partial indexes) is metadata with the full sha256 as the integrity anchor, so a fresh clone + `ticket sync` rebuilds every row by hashing/sniffing. Reconcile rules join §5.2.1: orphans adopt, byte drift imports (file wins; filename/caption merge), a missing file is a conflict — never fabricated; `asset add` writes file-first (crash window = adoption), `asset remove` tombstones then deletes the file. Sanitization (basename, control chars stripped, ≤80 B, `-2` suffix, partial UNIQUE index), magic-byte mime sniffing (SVG never inline-eligible), and a 16 MiB per-file cap equal to the server body cap (q-000023). §6 tree grows `task <ID> asset add|list|get|remove` (get requires `-o`; binary never prints) and `search --scope` gains `assets` (help bytes move deliberately; `MD_FMT_VERSION` stays 2 — the `## Assets` show section is additive and asset-free output is byte-identical, per the paired-marker paragraph). Asset ops bump only `modified_at` (the sibling rule); the revision stream is untouched.
 
 - **0.4.11 (2026-08-31, TCK-0084):** §7: the similar panel's unlinked rows carry a `+ related` affordance (POSTs the link directly; the host refetch flips the row into its `already related` marked state; inline error surface), and embeddings rows show the numeric cosine beside the score bar. UI-only — no wire, schema, or CLI-tree change.
 - **0.4.10 (2026-08-31, TCK-0083):** §7: the sidebar's relation lists drop the zero-information `none` filler (empty groups render nothing; an all-empty panel shows one invitation line; a chain-only blocked-by group still renders for the transitive line), and the `release` input snaps back to the wire value on unparseable input instead of letting the typo linger (placeholder `— none —`, matching the theme select). UI-only — no wire, schema, or CLI-tree change.

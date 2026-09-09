@@ -1021,6 +1021,11 @@ pub(crate) fn adopt_dir(
     // bytes with the render of the just-adopted content IS the expected
     // one-time canonicalization).
     super::regenerate_ticket_forced(resolved, &adopted.id)?;
+    // TCK-0086: an adopted directory's `assets/` children (a fresh clone,
+    // a hand-authored media dir) adopt as asset rows in the same pass —
+    // the audit ran before this directory existed as a row, so nothing
+    // else would pick them up this run.
+    super::assets::reconcile_ticket(resolved, &adopted.id)?;
     Ok(AdoptOutcome::Adopted(AdoptionNote {
         path: rel_path,
         id: adopted.id,

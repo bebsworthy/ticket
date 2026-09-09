@@ -64,6 +64,7 @@
 //! conflicted file simply moves along un-overwritten and its record is
 //! reported under the final path.
 
+pub mod assets;
 pub mod board;
 pub mod import;
 
@@ -714,11 +715,18 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
         });
         if importable {
             report.merge(&regenerate_ticket_impl(resolved, id, true)?);
+            // TCK-0086: the early return still owes the asset reconcile —
+            // hand edits and asset drift can coexist on one ticket.
+            report.merge(&assets::reconcile_ticket(resolved, id)?);
             // The embedded board arm of that pass has already resolved the
             // board file — nothing left to do for it here.
             return Ok(report);
         }
     }
+    // TCK-0086: the asset reconcile — adopt orphan files, import byte
+    // drift, finish removal crash windows, and raise missing-file
+    // conflicts. Bookkeeping writes only (no `modified_at` bumps).
+    report.merge(&assets::reconcile_ticket(resolved, id)?);
     // The board half (TCK-0080): the project-level order file drifts and
     // imports independently of any one ticket's files.
     report.merge(&board::board_pass(resolved)?);
@@ -1021,7 +1029,18 @@ fn regenerate_ticket_impl(
     // stranded between the move and the write. The fresh writes below
     // re-record the target's rows; a conflicted file keeps NO row (its
     // next classification stays Drifted: present, never generated there).
+    // TCK-0086: the renamed directory's own rows move FIRST (the rename
+    // carried `assets/` children the re-renders below never re-record) —
+    // dropping them would misclassify every asset file as drifted.
     let target_dir = target_rel.to_string_lossy().into_owned();
+    if let Some(current_dir) = &current {
+        let current_str = current_dir.to_string_lossy().into_owned();
+        if current_str != target_dir {
+            resolved
+                .store
+                .mirror_rename_prefix(&current_str, &target_dir)?;
+        }
+    }
     let mut stale_dirs: Vec<String> = states
         .iter()
         .map(|state| dir_name_of(&state.path).to_string())

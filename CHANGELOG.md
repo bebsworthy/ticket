@@ -5,6 +5,23 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0086 — asset attachments, phase 1 (schema v6, CLI, sync).**
+  `ticket task <ID> asset add|list|get|remove`: media files attach to
+  tickets and live as committed mirror files under
+  `<task_dir>/<ID>-<slug>/assets/` — file-authoritative: the DB row is
+  metadata (magic-byte mime sniff, sanitized name, full sha256 anchor,
+  caption), so a fresh clone + `ticket sync` rebuilds every row by hashing
+  the files. The reconcile joins the sync engine: orphan files adopt
+  (healing `asset add`'s file-before-row kill window — kill-point row 7),
+  hand-replaced bytes import with filename/caption preserved (the file
+  wins), a missing file is a conflict with restore-from-git hints — never
+  fabricated. `task show` gains an additive `## Assets` section
+  (asset-free output is byte-identical; `MD_FMT_VERSION` stays 2),
+  `asset get -o` verifies bytes against the row sha before writing, and
+  `search --scope assets` indexes filename + caption. Per-file cap 16 MiB
+  (equals the server body cap); SVG is stored octet-stream (never
+  inline-eligible).
+
 - **TCK-0084 — similar panel: one-click `+ related`, visible cosine.**
   The two descoped details from the TCK-0082 follow-up: an unlinked
   suggestion now carries a `+ related` button — one click POSTs the link

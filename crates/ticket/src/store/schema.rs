@@ -176,7 +176,50 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ON tickets(status, card_rank) WHERE deleted_at IS NULL;",
             post_fn: Some(backfill_v5),
         },
+        Migration {
+            // TCK-0086: task assets. File-authoritative (SPEC §5.3): the
+            // bytes live only in the mirror file
+            // `<task_dir>/<ID>-<slug>/assets/<filename>`; this table is the
+            // metadata index (mime sniffed at add/import time, sha256 the
+            // integrity anchor the sync engine verifies bytes against — the
+            // database never holds a copy). The (ticket, filename) unique
+            // index makes one live name per ticket a database invariant,
+            // not just a convention; the counter seed rides the post hook
+            // (seed_v1 is a shipped v1 hook and must not grow a counter).
+            version: 6,
+            // IF NOT EXISTS throughout: the v1-regression test (and any
+            // partial-state crash) can re-run this step against a database
+            // that already carries the table — the same idempotence shape
+            // the v3/v5 index steps use.
+            sql: "CREATE TABLE IF NOT EXISTS assets (\n\
+                  \x20 id TEXT PRIMARY KEY,\n\
+                  \x20 ticket TEXT NOT NULL REFERENCES tickets(id),\n\
+                  \x20 filename TEXT NOT NULL,\n\
+                  \x20 mime TEXT NOT NULL,\n\
+                  \x20 size INTEGER NOT NULL,\n\
+                  \x20 sha256 TEXT NOT NULL,\n\
+                  \x20 caption TEXT,\n\
+                  \x20 created_at TEXT NOT NULL,\n\
+                  \x20 deleted_at TEXT\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_assets_ticket \
+                  ON assets(ticket) WHERE deleted_at IS NULL;\n\
+                  CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_ticket_filename \
+                  ON assets(ticket, filename) WHERE deleted_at IS NULL;",
+            post_fn: Some(seed_v6),
+        },
     ]
+}
+
+/// The v6 counter seed (TCK-0086): the `asset` counter row. Idempotent, and
+/// deliberately NOT folded into `seed_v1` — shipped migration hooks never
+/// change (append-only rules), so each new counter seeds in its own step.
+fn seed_v6(conn: &Connection) -> Result<(), TicketError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO counters (name, value) VALUES ('asset', 0)",
+        (),
+    )?;
+    Ok(())
 }
 
 /// The v5 rank backfill (TCK-0080): every non-deleted row in an open status

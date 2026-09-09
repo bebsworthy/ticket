@@ -54,6 +54,10 @@ pub const SOURCE_DESC: &str = "desc";
 pub const SOURCE_SPEC: &str = "spec";
 pub const SOURCE_COMMENT: &str = "comment";
 pub const SOURCE_QUESTION: &str = "question";
+/// TCK-0086: one row per live asset — filename plus caption (searching
+/// "screenshot" finds the ticket). Body is `<filename>\n<caption>` when a
+/// caption exists, the bare filename otherwise.
+pub const SOURCE_ASSET: &str = "asset";
 
 /// Hard ceiling for one description/spec chunk (~2 KB, char-boundary safe).
 const CHUNK_MAX_BYTES: usize = 2048;
@@ -145,6 +149,27 @@ fn rows_for_ticket(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for body in question_bodies {
         rows.push((SOURCE_QUESTION, body));
+    }
+    // TCK-0086: one row per live asset — the filename plus its caption, so
+    // `ticket search screenshot` lands on the ticket that carries one.
+    // Deleted assets are excluded (hidden from every surface, the house
+    // rule); soft delete/restore/purge reindex through the shared helpers.
+    let mut stmt = conn.prepare(
+        "SELECT filename, caption FROM assets WHERE ticket = ?1 AND deleted_at IS NULL \
+         ORDER BY id",
+    )?;
+    let asset_bodies = stmt
+        .query_map(params![ticket.id], |row| {
+            let filename: String = row.get(0)?;
+            let caption: Option<String> = row.get(1)?;
+            Ok(match caption {
+                Some(caption) => format!("{filename}\n{caption}"),
+                None => filename,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for body in asset_bodies {
+        rows.push((SOURCE_ASSET, body));
     }
     Ok(rows)
 }

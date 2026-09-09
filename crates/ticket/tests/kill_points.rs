@@ -25,6 +25,7 @@
 //! | 4 | transaction begin ↔ commit | nothing applied (WAL rollback), commands work, sync exit 0 |
 //! | 5 | regen temp-write ↔ rename | old file intact + `.tmp` stray, retry lands, sync exit 0 |
 //! | 6 | lost+found write ↔ overwrite | archive on disk BEFORE the overwrite (order proven), retry converges, both archives kept |
+//! | 7 | asset file+state row ↔ metadata row (TCK-0086) | add aborts after the file lands → orphan adopted by the next pass, sync exit 0 (test: `assets.rs::spawned_poison_orphan_is_adopted_by_the_next_pass`) |
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

@@ -1,0 +1,513 @@
+//! `ticket task <ID> asset …` command implementations (TCK-0086, SPEC §5.3):
+//! `add` (path or `-` for stdin, with `--name`/`--caption`), `list`, `get`
+//! (bytes to a file — never a terminal), and `remove` (soft delete + mirror
+//! file removal).
+//!
+//! **File-first ordering is this module's contract** (SPEC §5.3): `add`
+//! writes the mirror file (atomic temp + persist, mirror_state recorded —
+//! the ordinary [`mirror::write_mirror_file`] path, poison hooks included)
+//! BEFORE the row transaction commits. The two windows this creates both
+//! heal: a crash between file and row leaves an orphan the sync reconcile
+//! ADOPTS (a row never exists without bytes); a crash after the row commit
+//! is an ordinary completed add. `remove` runs the row transaction first
+//! and deletes the file after — its window (row tombstoned, file still
+//! present, bytes matching the recorded hash) is the regenerate direction
+//! the reconcile finishes automatically.
+//!
+//! Every mutation runs the pre-write [`mirror::import_pass`] first (the
+//! single-op rule all mutating commands follow) — which, since the
+//! reconcile lives inside that pass, also imports any hand-replaced asset
+//! bytes before the command acts on them.
+
+use std::io::Read;
+
+use serde_json::json;
+
+use crate::cli::CliContext;
+use crate::consts::{ASSET_FILENAME_MAX_BYTES, ASSET_MAX_BYTES};
+use crate::envelope::Output;
+use crate::error::{ErrorKind, TicketError};
+use crate::hashes::file_hash;
+use crate::mirror;
+use crate::project::resolution::ResolvedProject;
+use crate::render;
+use crate::server::events;
+use crate::store::NewAsset;
+
+/// The mirror-directory segment assets live under, inside a ticket's
+/// directory. The name is part of the mirror layout contract (SPEC §5.3)
+/// and of the in-document reference form (`assets/<file>`).
+pub const ASSET_DIR: &str = "assets";
+
+// --- add -------------------------------------------------------------------------
+
+/// `task <ID> asset add <PATH>|‑ [--name] [--caption]` (env wrapper).
+/// `PATH` `-` reads the bytes from stdin.
+pub fn cmd_asset_add(
+    id: &str,
+    path: &str,
+    name: Option<&str>,
+    caption: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let raw_name = match name {
+        Some(name) => name.to_string(),
+        None if path == "-" => "attachment.bin".to_string(),
+        None => std::path::Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment.bin".to_string()),
+    };
+    let mut resolved = crate::project::resolution::resolve(ctx)?;
+    if path == "-" {
+        add_with(&mut resolved, id, std::io::stdin(), &raw_name, caption)
+    } else {
+        // The source path resolves against the CALLER's CWD, not the
+        // project root — `asset add ../shot.png` means the caller's file.
+        let file = std::fs::File::open(path).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot open asset source {path}: {err}"),
+            )
+        })?;
+        add_with(&mut resolved, id, file, &raw_name, caption)
+    }
+}
+
+/// The add core: read (capped) → sniff → sanitize → file-first write →
+/// row insert. See the module docs for the ordering contract.
+pub fn add_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    input: impl Read,
+    raw_name: &str,
+    caption: Option<&str>,
+) -> Result<Output, TicketError> {
+    // The cap rides the read: oversized input fails after ASSET_MAX_BYTES+1
+    // bytes instead of buffering without bound (the API inherits its cap
+    // from MAX_BODY — parity by construction).
+    let mut bytes = Vec::new();
+    input
+        .take(ASSET_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| {
+            TicketError::new(ErrorKind::Io, format!("cannot read the asset bytes: {err}"))
+        })?;
+    if bytes.len() > ASSET_MAX_BYTES {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "asset exceeds the {} cap ({} bytes read) — downscale or compress it first",
+                human_size(ASSET_MAX_BYTES as i64),
+                bytes.len()
+            ),
+        )
+        .with_details(json!({
+            "max_bytes": ASSET_MAX_BYTES,
+            "read_bytes": bytes.len(),
+        })));
+    }
+    if bytes.is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "empty asset input — an empty file is almost certainly a piping mistake; \
+             point at a real file (or pipe bytes) instead",
+        ));
+    }
+    let mime = sniff_mime(&bytes);
+    let filename = sanitize_asset_filename(raw_name).ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!(
+                "--name {raw_name:?} sanitizes to nothing (basename only, no control \
+                 characters, no leading dots) — pass a usable --name"
+            ),
+        )
+    })?;
+
+    // Single-op import pass: hand edits to this ticket's files (including
+    // hand-replaced asset bytes) absorb before this command acts.
+    let pre_report = mirror::import_pass(resolved, id)?;
+
+    let ticket = crate::task::require(resolved, id)?;
+    let mirror_loc = mirror::locate_ticket(resolved, id)?;
+    let rel_dir = match &mirror_loc.rel_dir {
+        Some(rel_dir) => rel_dir.clone(),
+        None => {
+            // A live ticket always has a mirror dir in practice; recreate
+            // rather than error when a crash or hand-delete took it.
+            mirror::regenerate_ticket(resolved, id)?;
+            mirror::locate_ticket(resolved, id)?
+                .rel_dir
+                .ok_or_else(|| {
+                    TicketError::new(
+                        ErrorKind::Storage,
+                        format!("ticket {id} has no mirror directory even after regeneration"),
+                    )
+                })?
+        }
+    };
+
+    // Live-name collision → a `-2` suffix BEFORE the extension (the same
+    // shape directory-collision disambiguation uses). The (ticket, filename)
+    // unique index is the backstop, not the mechanism.
+    let filename = {
+        let taken: Vec<String> = resolved
+            .store
+            .list_assets(id, false)?
+            .into_iter()
+            .map(|asset| asset.filename)
+            .collect();
+        dedupe_asset_filename(filename, &taken)
+    };
+
+    let sha256 = file_hash(&bytes);
+    let assets_dir = format!("{rel_dir}/{ASSET_DIR}");
+    // File-first: the bytes land (and their mirror_state row records) BEFORE
+    // the metadata row exists. A crash here is the orphan the reconcile adopts.
+    // The subdir must exist before the persist (the temp lands in the ticket
+    // directory; the atomic rename targets `assets/<filename>`).
+    let assets_abs = resolved.root.join(&assets_dir);
+    std::fs::create_dir_all(&assets_abs).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot create the assets directory {}: {err}",
+                assets_abs.display()
+            ),
+        )
+    })?;
+    mirror::write_mirror_file(
+        resolved,
+        &rel_dir,
+        &format!("{ASSET_DIR}/{filename}"),
+        &bytes,
+        &ticket.revision,
+        &crate::clock::now_utc(),
+    )?;
+    // Test-only crash hook (TCK-0086 kill-point window 7): with
+    // `TICKET_TEST_POISON_ASSET_ROW=<filename>` the process aborts AFTER the
+    // file + its mirror_state row landed but BEFORE the metadata row — the
+    // exact orphan the reconcile adopts.
+    if std::env::var("TICKET_TEST_POISON_ASSET_ROW").as_deref() == Ok(filename.as_str()) {
+        std::process::abort();
+    }
+    let created = resolved.store.add_asset(
+        id,
+        NewAsset {
+            filename: filename.clone(),
+            mime: mime.to_string(),
+            size: bytes.len() as i64,
+            sha256: sha256.clone(),
+            caption: caption.map(str::to_string),
+        },
+    );
+    if let Err(err) = created {
+        // The row insert failed after the file landed (unique-index race or
+        // storage error). The file stays — the reconcile will adopt or the
+        // remove path cleans it; the error is the truthful outcome either way.
+        return Err(err);
+    }
+    let asset = created?;
+    let refreshed = crate::task::require(resolved, id)?;
+    events::emit(resolved, events::Change::task("updated", &refreshed));
+
+    let rel_path = format!("{assets_dir}/{filename}");
+    let reference = format!(
+        "![{}]({ASSET_DIR}/{filename})",
+        asset.caption.as_deref().unwrap_or(filename.as_str())
+    );
+    let markdown = format!(
+        "asset {} · {} · {} · {} · sha {}\n  → {rel_path}\n  reference: {reference}",
+        asset.id,
+        asset.filename,
+        asset.mime,
+        human_size(asset.size),
+        &asset.sha256[..8.min(asset.sha256.len())],
+    );
+    Ok(Output::new(
+        markdown,
+        json!({
+            "asset": asset,
+            "path": rel_path,
+            "reference": reference,
+        }),
+    )
+    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
+        &pre_report,
+    )))
+    .with_notes(crate::task::import_notes(&[pre_report])))
+}
+
+// --- list ------------------------------------------------------------------------
+
+/// `task <ID> asset list` (env wrapper).
+pub fn cmd_asset_list(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let resolved = crate::project::resolution::resolve(ctx)?;
+    list_with(&resolved, id)
+}
+
+/// The list core: the `asset list` table (id, file, type, size, caption).
+pub fn list_with(resolved: &ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    crate::task::require(resolved, id)?;
+    let assets = resolved.store.list_assets(id, false)?;
+    Ok(Output::new(
+        if assets.is_empty() {
+            format!("assets · {id}\n\n_None._")
+        } else {
+            format!("assets · {}\n\n{}", id, render::asset_list_table(&assets))
+        },
+        json!({ "assets": assets }),
+    ))
+}
+
+// --- get -------------------------------------------------------------------------
+
+/// `task <ID> asset get <ASSET> -o <file>` (env wrapper).
+pub fn cmd_asset_get(
+    id: &str,
+    asset_id: &str,
+    out: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let resolved = crate::project::resolution::resolve(ctx)?;
+    get_with(&resolved, id, asset_id, out)
+}
+
+/// The get core: resolve the mirror file, VERIFY its bytes against the
+/// row's sha256 (a mismatch means the reconcile has not run yet — sync
+/// first, never hand out bytes the row does not vouch for), write to `-o`.
+/// Binary never reaches a terminal: `-o` is required.
+pub fn get_with(
+    resolved: &ResolvedProject,
+    id: &str,
+    asset_id: &str,
+    out: Option<&str>,
+) -> Result<Output, TicketError> {
+    let Some(out) = out else {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "asset get writes bytes to a file — pass -o <file> (binary is never printed \
+             to a terminal)",
+        ));
+    };
+    crate::task::require(resolved, id)?;
+    let asset = resolved.store.get_asset(id, asset_id)?;
+    let mirror = mirror::locate_ticket(resolved, id)?;
+    let Some(rel_dir) = mirror.rel_dir else {
+        return Err(missing_file_error(id, &asset));
+    };
+    let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
+    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            missing_file_error(id, &asset)
+        } else {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the asset file {rel_path}: {err}"),
+            )
+        }
+    })?;
+    if file_hash(&bytes) != asset.sha256 {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "asset file {rel_path} does not match its recorded sha256 — run `ticket sync` \
+                 to reconcile before reading it"
+            ),
+        ));
+    }
+    let dest = std::path::Path::new(out);
+    std::fs::write(dest, &bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot write {} to {}: {err}",
+                asset.filename,
+                dest.display()
+            ),
+        )
+    })?;
+    Ok(Output::new(
+        format!(
+            "wrote {} ({}) from asset {} · sha {}",
+            dest.display(),
+            human_size(asset.size),
+            asset.id,
+            &asset.sha256[..8],
+        ),
+        json!({
+            "asset": asset,
+            "out": dest.to_string_lossy(),
+            "bytes": bytes.len(),
+        }),
+    ))
+}
+
+// --- remove ----------------------------------------------------------------------
+
+/// `task <ID> asset remove <ASSET>` (env wrapper).
+pub fn cmd_asset_remove(id: &str, asset_id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = crate::project::resolution::resolve(ctx)?;
+    remove_with(&mut resolved, id, asset_id)
+}
+
+/// The remove core: tombstone the row first (the transaction commits
+/// before any file work), then delete the mirror file, then drop its
+/// mirror_state row. The crash window in between is the regenerate
+/// direction — the reconcile finishes the removal automatically.
+pub fn remove_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    asset_id: &str,
+) -> Result<Output, TicketError> {
+    let pre_report = mirror::import_pass(resolved, id)?;
+    let asset = resolved.store.get_asset(id, asset_id)?;
+    let removed = resolved.store.remove_asset(id, asset_id)?;
+    let mirror = mirror::locate_ticket(resolved, id)?;
+    if let Some(rel_dir) = &mirror.rel_dir {
+        let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
+        let abs = resolved.root.join(&rel_path);
+        match std::fs::remove_file(&abs) {
+            Ok(()) => {
+                resolved.store.mirror_delete_path(&rel_path)?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Already gone (hand-deleted earlier): the tombstone is the
+                // truth; the reconcile drops the stale mirror_state row.
+                resolved.store.mirror_delete_path(&rel_path)?;
+            }
+            Err(err) => {
+                return Err(TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot delete the asset file {rel_path}: {err}"),
+                ))
+            }
+        }
+    }
+    let refreshed = crate::task::require(resolved, id)?;
+    events::emit(resolved, events::Change::task("updated", &refreshed));
+    Ok(Output::new(
+        format!(
+            "asset {} removed ({}) — the mirror file is deleted; git history keeps the bytes \
+             until you commit (and forever after)",
+            removed.id, removed.filename
+        ),
+        json!({ "asset": removed }),
+    )
+    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
+        &pre_report,
+    )))
+    .with_notes(crate::task::import_notes(&[pre_report])))
+}
+
+// --- shared helpers ------------------------------------------------------------------
+
+/// Magic-byte mime sniffing (SPEC §5.3: never a client-claimed type).
+/// Raster images plus PDF — the inline allowlist's inputs; everything else
+/// (SVG explicitly included: scriptable, so it must never render inline)
+/// is `application/octet-stream` and travels attachment-only.
+pub fn sniff_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return "application/pdf";
+    }
+    "application/octet-stream"
+}
+
+/// Sanitize a caller-supplied asset name into a safe mirror filename:
+/// basename (both separators), control characters stripped, leading and
+/// trailing dots/whitespace trimmed (no dotfiles, no `..` games), then a
+/// char-boundary truncate to [`ASSET_FILENAME_MAX_BYTES`]. `None` when
+/// nothing survives — the caller turns that into the precise `--name`
+/// error.
+pub fn sanitize_asset_filename(raw: &str) -> Option<String> {
+    let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = basename
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.len() <= ASSET_FILENAME_MAX_BYTES {
+        return Some(cleaned);
+    }
+    // Char-boundary truncate, preserving the extension where one survives
+    // the cut (best effort — the cap is the contract, the extension is a
+    // nicety).
+    let mut end = ASSET_FILENAME_MAX_BYTES;
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(cleaned[..end].to_string())
+}
+
+/// A `-2` suffix before the extension when `filename` is already a live
+/// asset name of the ticket (`shot.png` → `shot-2.png`), counting up.
+fn dedupe_asset_filename(filename: String, taken: &[String]) -> String {
+    if !taken.iter().any(|name| name == &filename) {
+        return filename;
+    }
+    let (stem, ext) = match filename.rsplit_once('.') {
+        // A dot with no stem (`".png"` cannot survive sanitization's dot
+        // trim, so a leading-dot match here means a plain dotless name) —
+        // keep it whole.
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (filename.clone(), String::new()),
+    };
+    for n in 2.. {
+        let candidate = format!("{stem}-{n}{ext}");
+        if !taken.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("the suffix loop always finds a free name")
+}
+
+/// The missing-mirror-file error for a live asset row — needs a human, not
+/// a fabricated file (SPEC §5.3: the sync engine never invents bytes).
+fn missing_file_error(id: &str, asset: &crate::model::Asset) -> TicketError {
+    TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "asset file {} is missing (row {} records sha {}) — restore it from git history \
+             (`git checkout -- <path>`) or run `ticket task {id} asset remove {}`",
+            asset.filename,
+            asset.id,
+            &asset.sha256[..8],
+            asset.id,
+        ),
+    )
+}
+
+/// Human byte size for summary lines: `512 B` · `412.3 KiB` · `3.4 MiB`.
+pub fn human_size(bytes: i64) -> String {
+    let kib = 1024.0;
+    if (bytes as f64) < kib {
+        return format!("{bytes} B");
+    }
+    let mib = kib * 1024.0;
+    let (value, unit) = if (bytes as f64) < mib {
+        (bytes as f64 / kib, "KiB")
+    } else {
+        (bytes as f64 / mib, "MiB")
+    };
+    format!("{value:.1} {unit}")
+}

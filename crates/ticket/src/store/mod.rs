@@ -8,6 +8,7 @@
 //! across threads and processes. One connection per process; the server may
 //! add a pool later, serializing writes through a mutex.
 
+mod assets;
 mod fts;
 mod links;
 mod mirror_state;
@@ -35,14 +36,15 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
+pub use assets::{format_asset_id, NewAsset};
 pub use comments::{format_comment_id, CommentFilter};
 #[cfg(feature = "embeddings")]
 pub use embeddings::{
     decode_vec, encode_vec, EmbedStateRow, EmbeddingCounts, EmbeddingRow, NewEmbeddingChunk,
 };
 pub use fts::{
-    chunk_body, FtsHit, FtsRow, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC,
-    SOURCE_TITLE,
+    chunk_body, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION,
+    SOURCE_SPEC, SOURCE_TITLE,
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use questions::{
@@ -62,7 +64,7 @@ const WAL_SWITCH_ATTEMPTS: u32 = 10;
 const WAL_SWITCH_BACKOFF: Duration = Duration::from_millis(50);
 
 /// The ID-allocation counters held in the `counters` table (SPEC §4.1:
-/// per-project, monotonic, zero-padded only at render time).
+/// per-project, monotonic from 1, zero-padded only at render time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CounterKind {
     /// Ticket numbers: `TCK-0042` ← counter 42.
@@ -71,10 +73,18 @@ pub enum CounterKind {
     Comment,
     /// Question numbers: `q-000045` ← counter 45.
     Question,
+    /// Asset numbers: `a-000012` ← counter 12 (TCK-0086). Deliberately NOT
+    /// in [`CounterKind::ALL`]: that array is what the SHIPPED v1 seed hook
+    /// iterates, and shipped migration hooks never change (append-only
+    /// rules) — the asset counter seeds in the v6 step instead, and every
+    /// write path ensure-seeds before allocating (the comment pattern).
+    Asset,
 }
 
 impl CounterKind {
-    /// Every counter kind, in seed order.
+    /// The v1 seed set — frozen: `seed_v1` is a shipped migration hook, so
+    /// this array's membership and order are part of schema history. Later
+    /// counters (`asset`, TCK-0086) seed in their own migration step.
     pub const ALL: [CounterKind; 3] = [
         CounterKind::Ticket,
         CounterKind::Comment,
@@ -87,6 +97,7 @@ impl CounterKind {
             CounterKind::Ticket => "ticket",
             CounterKind::Comment => "comment",
             CounterKind::Question => "question",
+            CounterKind::Asset => "asset",
         }
     }
 }

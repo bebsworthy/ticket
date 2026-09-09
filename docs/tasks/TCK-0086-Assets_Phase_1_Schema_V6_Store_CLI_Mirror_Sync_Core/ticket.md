@@ -1,13 +1,13 @@
 ---
 id: TCK-0086
 title: 'Assets phase 1 — schema v6, store, CLI, mirror/sync core'
-status: todo
+status: doing
 theme:
 release:
 created: 2026-09-09T13:57:32Z
-modified: 2026-09-09T13:58:38Z
+modified: 2026-09-09T14:21:36Z
 closed:
-revision: 57fb980851d5097a
+revision: b2b91a732527ceeb
 blocks: [TCK-0087]
 related: [TCK-0085]
 ---

@@ -362,7 +362,7 @@ fn empty_query_and_bad_scope_are_invalid() {
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
         err.message
-            .contains("title|desc|spec|comments|questions|all"),
+            .contains("title|desc|spec|comments|questions|assets|all"),
         "{}",
         err.message
     );

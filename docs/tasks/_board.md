@@ -20,6 +20,6 @@
 
 ## todo
 - TCK-0075
-- TCK-0086
 
 ## doing
+- TCK-0086

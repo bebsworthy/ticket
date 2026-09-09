@@ -190,6 +190,9 @@ pub struct PurgeReport {
     pub questions: usize,
     pub suggestions: usize,
     pub links: usize,
+    /// Asset rows deleted with the ticket (TCK-0086); their mirror
+    /// files go with the directory in `mirror::purge_ticket`.
+    pub assets: usize,
 }
 
 /// One `ticket list` row: the ticket plus its total link count (blocks +
@@ -471,6 +474,9 @@ impl Store {
                 params![id],
             )? + conn
                 .execute("DELETE FROM related WHERE a = ?1 OR b = ?1", params![id])?;
+            // TCK-0086: the asset rows die with the ticket (their mirror
+            // files go with the task directory in `mirror::purge_ticket`).
+            let assets = conn.execute("DELETE FROM assets WHERE ticket = ?1", params![id])?;
             // TCK-0016: the index rows die with the ticket.
             super::fts::remove_ticket_rows_in_tx(conn, id)?;
             conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])?;
@@ -480,6 +486,7 @@ impl Store {
                 questions,
                 suggestions: suggestions as usize,
                 links,
+                assets,
             })
         })();
         finish_tx(conn, result)

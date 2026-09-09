@@ -15,6 +15,7 @@
 //! TCK-0008, and `server` (the `serve` axum skeleton) with TCK-0019.
 //! `embed` (TCK-0029) exists only under the optional `embeddings` feature.
 
+pub mod assets;
 pub mod brief;
 pub mod cli;
 pub mod clock;

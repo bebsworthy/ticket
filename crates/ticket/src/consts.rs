@@ -14,8 +14,21 @@
 /// tickets `priority` column); `5` since TCK-0080 (the `card_rank` column +
 /// index; `priority` is orphaned — append-only rules forbid dropping the
 /// column, so it stays at its `none` default and no surface reads or writes
-/// it); migrations are append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 5;
+/// it); `6` since TCK-0086 (the `assets` table); migrations are
+/// append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 6;
+
+/// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
+/// to equal the server's `MAX_BODY` so the CLI and the API accept exactly
+/// the same files (parity by construction). The CLI enforces it while
+/// reading (path or stdin); the API inherits it from the body cap.
+pub const ASSET_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Sanitized-filename cap for task assets (TCK-0086): bytes of the stored
+/// `filename` after basename/control-char stripping, truncated at a char
+/// boundary. Long enough for descriptive screenshot names, short enough
+/// for table cells and URLs.
+pub const ASSET_FILENAME_MAX_BYTES: usize = 80;
 
 /// Name of the per-project Ticket directory under the project root
 /// (SPEC §5.1). Project resolution (TCK-0003) walks up looking for it;

@@ -187,6 +187,35 @@ assert_in "$out" "imported:"
 out=$(t 0 "$BIN" sync)
 assert_in "$out" "conflicts: 0"
 
+# --- 11b. assets: add → reference → hand-replace imports → clone-adopt --------------------------
+step "asset add + reference"
+printf '\x89PNG\r\n\x1a\nfake-png-bytes' > "$WORK/shot.png"
+out=$(t 0 "$BIN" task "$ID" asset add "$WORK/shot.png" --caption "Loop test shot")
+assert_in "$out" "asset a-000001 · shot.png · image/png"
+assert_in "$out" "reference: ![Loop test shot](assets/shot.png)"
+step "asset flows through show / list / search"
+out=$(t 0 "$BIN" task "$ID")
+assert_in "$out" "## Assets"
+assert_in "$out" "- a-000001 · shot.png · image/png"
+out=$(t 0 "$BIN" task "$ID" asset list)
+assert_in "$out" "| a-000001 | shot.png | image/png |"
+out=$(t 0 "$BIN" search "loop shot" --scope assets)
+assert_in "$out" "$ID"
+step "asset byte drift: the file wins, caption stays"
+printf '\x89PNG\r\n\x1a\nREPLACED' > "$DIR/assets/shot.png"
+out=$(t 0 "$BIN" sync)
+assert_in "$out" "imported:"
+assert_in "$out" "assets/shot.png · bytes changed"
+out=$(t 0 "$BIN" sync)
+assert_in "$out" "conflicts: 0"
+step "asset remove leaves no trace (and refuses a bogus id)"
+t 1 "$BIN" task "$ID" asset remove a-009999
+out=$(t 0 "$BIN" task "$ID" asset remove a-000001)
+assert_in "$out" "asset a-000001 removed"
+[ -f "$DIR/assets/shot.png" ] && die "asset file should be gone"
+out=$(t 0 "$BIN" sync)
+assert_in "$out" "conflicts: 0"
+
 # --- 13. the golden tree -----------------------------------------------------------------------------
 step "golden tree"
 # The poisoned run's abandoned `.tmp` sibling is a faithful crash

@@ -177,6 +177,36 @@ pub struct RelatedLink {
     pub b: String,
 }
 
+/// An asset row (TCK-0086, SPEC §5.3 / schema v6 `assets`): media attached
+/// to a ticket. File-authoritative by design — the bytes live ONLY in the
+/// mirror file `<task_dir>/<ID>-<slug>/assets/<filename>` (committed to
+/// git); the row is metadata, with `sha256` the integrity anchor that lets
+/// the sync engine verify/import bytes without the database holding a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Asset {
+    /// `a-000012`.
+    pub id: String,
+    /// Owning ticket id.
+    pub ticket: String,
+    /// Sanitized on-disk name (basename, control chars stripped, ≤
+    /// [`crate::consts::ASSET_FILENAME_MAX_BYTES`] bytes) — unique among the
+    /// ticket's live assets, and the last path segment of the mirror file.
+    pub filename: String,
+    /// Sniffed from magic bytes at add/import time (`image/png`,
+    /// `application/octet-stream`, …) — never a client-claimed value.
+    pub mime: String,
+    /// Byte size of the mirror file.
+    pub size: i64,
+    /// Full 64-hex sha256 of the file bytes ([`crate::hashes::file_hash`]).
+    pub sha256: String,
+    /// Optional alt/caption text (searchable, and the markdown alt text).
+    pub caption: Option<String>,
+    /// Canonical UTC timestamp of the add.
+    pub created_at: String,
+    /// Soft-delete tombstone (`asset remove`).
+    pub deleted_at: Option<String>,
+}
+
 /// A mirror-file state row (SPEC §5.2.1 / schema v1 `mirror_state`): the
 /// content hash of the last generated file, for hand-edit detection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

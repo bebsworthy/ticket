@@ -57,7 +57,7 @@ use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render::{self, cell, inline_title};
 use crate::store::{
-    FtsHit, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
+    FtsHit, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
 };
 
 /// Rows `ticket search` prints per run — fixed (the frozen CLI tree has no
@@ -92,6 +92,7 @@ pub enum SearchScope {
     Spec,
     Comments,
     Questions,
+    Assets,
     All,
 }
 
@@ -105,17 +106,18 @@ impl SearchScope {
             "spec" => Ok(SearchScope::Spec),
             "comments" => Ok(SearchScope::Comments),
             "questions" => Ok(SearchScope::Questions),
+            "assets" | "asset" => Ok(SearchScope::Assets),
             "all" => Ok(SearchScope::All),
             other => Err(TicketError::new(
                 ErrorKind::Invalid,
                 format!(
                     "invalid scope {other:?}: must be one of \
-                     title|desc|spec|comments|questions|all"
+                     title|desc|spec|comments|questions|assets|all"
                 ),
             )
             .with_details(json!({
                 "scope": other,
-                "valid": ["title", "desc", "spec", "comments", "questions", "all"],
+                "valid": ["title", "desc", "spec", "comments", "questions", "assets", "all"],
             }))),
         }
     }
@@ -128,6 +130,7 @@ impl SearchScope {
             SearchScope::Spec => &[SOURCE_SPEC],
             SearchScope::Comments => &[SOURCE_COMMENT],
             SearchScope::Questions => &[SOURCE_QUESTION],
+            SearchScope::Assets => &[SOURCE_ASSET],
             SearchScope::All => &[],
         }
     }
@@ -437,6 +440,7 @@ fn domain_source(name: &str) -> Option<&'static str> {
         "spec" => Some(SOURCE_SPEC),
         "comment" | "comments" => Some(SOURCE_COMMENT),
         "question" | "questions" => Some(SOURCE_QUESTION),
+        "asset" | "assets" => Some(SOURCE_ASSET),
         _ => None,
     }
 }
