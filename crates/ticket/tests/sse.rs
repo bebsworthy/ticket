@@ -1792,6 +1792,69 @@ fn external_theme_writes_reach_connected_views() {
     );
 }
 
+/// The asset twin (TCK-0087): an external CLI `asset add` touches no
+/// ticket row the revision covers, so the per-ticket asset fingerprint is
+/// what surfaces it — one id-less `changed` event naming the ticket.
+#[test]
+fn external_asset_writes_reach_connected_views() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "Asset probe"], None);
+    let png = server.root.join("probe.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nprobe-bytes").expect("write asset source");
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    cli(
+        &server,
+        &[
+            "task",
+            "TCK-0001",
+            "asset",
+            "add",
+            png.to_str().expect("utf8"),
+        ],
+        None,
+    );
+    let frame = client
+        .next_named("asset", Duration::from_secs(2))
+        .expect("asset event for the external add");
+    assert_eq!(frame.data_json()["kind"], "changed");
+    assert_eq!(frame.data_json()["ticket"], "TCK-0001");
+    assert!(
+        client
+            .next_named("asset", Duration::from_millis(700))
+            .is_none(),
+        "one add = one synthetic (the CLI's own in-process path emitted nothing here)"
+    );
+
+    // The caption edit (API-only surface) moves the aggregate too.
+    let reply = common::api::request(
+        server.port,
+        "PATCH",
+        "/api/tasks/TCK-0001/assets/a-000001",
+        &[],
+        Some(r#"{"caption":"probed"}"#),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let frame = client
+        .next_named("asset", Duration::from_secs(2))
+        .expect("asset event for the caption edit");
+    assert_eq!(frame.data_json()["kind"], "updated");
+
+    cli(
+        &server,
+        &["task", "TCK-0001", "asset", "remove", "a-000001"],
+        None,
+    );
+    let frame = client
+        .next_named("asset", Duration::from_secs(2))
+        .expect("asset event for the external remove");
+    // The aggregate cannot name the op — every external move is the same
+    // id-less `changed`; the client refetches the ticket family.
+    assert_eq!(frame.data_json()["kind"], "changed");
+}
+
 /// The link twin: external CLI link add/remove surfaces as one `changed`
 /// event PER ENDPOINT (both tickets' fingerprints moved) — the same
 /// two-event shape the in-process API ops emit.

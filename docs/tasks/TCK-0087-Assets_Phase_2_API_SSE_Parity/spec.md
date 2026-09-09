@@ -35,3 +35,12 @@ files, revision digest in place).
 `cargo test` (api + parity), `cargo test --features embeddings`,
 `clippy -D warnings`, `fmt`, `check-goldens.sh` untouched-leg sanity.
 Commit: `feat(TCK-0087): …`.
+
+
+## Planning correction (2026-09-09)
+
+The SSE step cannot lean on "the revision fingerprint already moves" — the
+as-built TCK-0086 deliberately leaves the revision untouched (sibling
+invariance). Add an asset fingerprint to the watcher instead (the
+link-fingerprint precedent: count + max rowid per ticket), emitting the
+`asset` delta kind for external CLI writes.

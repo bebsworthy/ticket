@@ -211,6 +211,7 @@ pub fn add_with(
     let asset = created?;
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
+    events::emit(resolved, events::Change::asset("created", &asset.id, id));
 
     let rel_path = format!("{assets_dir}/{filename}");
     let reference = format!(
@@ -387,6 +388,7 @@ pub fn remove_with(
     }
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
+    events::emit(resolved, events::Change::asset("deleted", asset_id, id));
     Ok(Output::new(
         format!(
             "asset {} removed ({}) — the mirror file is deleted; git history keeps the bytes \
@@ -510,4 +512,35 @@ pub fn human_size(bytes: i64) -> String {
         (bytes as f64 / mib, "MiB")
     };
     format!("{value:.1} {unit}")
+}
+
+// --- caption (API PATCH; a future CLI twin shares this core) --------------------
+
+/// Set one asset's caption. The same envelope shape as the other asset
+/// mutations: the updated entity prints, asset + task events announce.
+pub fn set_caption_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    asset_id: &str,
+    caption: Option<String>,
+) -> Result<Output, TicketError> {
+    let pre_report = mirror::import_pass(resolved, id)?;
+    let asset = resolved
+        .store
+        .set_asset_caption(id, asset_id, caption.as_deref())?;
+    let refreshed = crate::task::require(resolved, id)?;
+    events::emit(resolved, events::Change::task("updated", &refreshed));
+    events::emit(resolved, events::Change::asset("updated", asset_id, id));
+    Ok(Output::new(
+        format!(
+            "asset {} caption: {}",
+            asset.id,
+            asset.caption.as_deref().unwrap_or("(none)")
+        ),
+        json!({ "asset": asset }),
+    )
+    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
+        &pre_report,
+    )))
+    .with_notes(crate::task::import_notes(&[pre_report])))
 }

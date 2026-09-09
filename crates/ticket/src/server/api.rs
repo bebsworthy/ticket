@@ -47,6 +47,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::assets as asset_core;
 use crate::envelope::{self, Output};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::TicketStatus;
@@ -132,6 +133,16 @@ pub fn api_router() -> axum::Router<AppState> {
         .route(
             "/tasks/{id}/links",
             axum::routing::post(link_add).delete(link_remove),
+        )
+        .route(
+            "/tasks/{id}/assets",
+            axum::routing::get(assets_list).post(asset_upload),
+        )
+        .route(
+            "/tasks/{id}/assets/{aid}",
+            axum::routing::get(asset_bytes)
+                .patch(asset_caption)
+                .delete(asset_delete),
         )
         .route("/tasks/{id}/chain", axum::routing::get(task_chain))
         .route("/tasks/{id}/brief", axum::routing::get(task_brief))
@@ -1467,6 +1478,220 @@ fn similar_api_with(
 }
 
 // --- themes -------------------------------------------------------------------------
+
+// --- assets (TCK-0087, SPEC §5.3) --------------------------------------------------
+
+/// `GET /api/tasks/{id}/assets` — the metadata list (no bytes); the CLI
+/// `asset list` core renders it.
+async fn assets_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        asset_core::list_with(resolved, &id)
+    })
+    .await
+}
+
+/// `POST /api/tasks/{id}/assets?filename=<name>` — the body IS the bytes
+/// (no multipart; the raw-body pattern). `filename` is required (the API
+/// has no source path to derive one from — it is `--name`'s twin) and
+/// `caption` optional; both ride the same sanitization/sniffing the CLI
+/// core applies. `MAX_BODY` is the 16 MiB cap, matching the CLI's — parity
+/// by construction. Oversize answers 422 (`Invalid`), the house envelope.
+async fn asset_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["filename", "caption"]) {
+        return error_response(err);
+    }
+    let filename = match parsed.one("filename") {
+        Ok(Some(name)) => name,
+        Ok(None) => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                "the filename query parameter is required — POST the raw bytes to \
+                 /api/tasks/{id}/assets?filename=<name> (the body is the file; no multipart)",
+            ))
+        }
+        Err(err) => return error_response(err),
+    };
+    let caption = parsed.one("caption").unwrap_or(None);
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        asset_core::add_with(
+            resolved,
+            &id,
+            bytes.as_slice(),
+            &filename,
+            caption.as_deref(),
+        )
+    })
+    .await
+}
+
+/// Inline-eligible mimes (SPEC §5.3): raster images plus PDF. Everything
+/// else — SVG explicitly — downloads as `application/octet-stream`
+/// (scriptable content must never render in the browser origin).
+fn inline_eligible(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
+    )
+}
+
+/// `GET /api/tasks/{id}/assets/{aid}` — the bytes, streamed from the
+/// mirror file after the row's sha256 verifies them. `ETag: <sha256>` with
+/// `If-None-Match` → 304; `X-Content-Type-Options: nosniff`; the sniffed
+/// mime inline for the allowlist, everything else
+/// `application/octet-stream` + `Content-Disposition: attachment`.
+/// NOT the envelope — a raw-byte channel (the `desc get` philosophy).
+async fn asset_bytes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+) -> Response {
+    #[derive(Debug)]
+    struct AssetBytes {
+        bytes: Vec<u8>,
+        mime: String,
+        filename: String,
+        sha256: String,
+    }
+    let loaded = run_core(&state, &headers, move |resolved| {
+        asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
+        let asset = resolved.store.get_asset(&id, &aid)?;
+        let mirror = crate::mirror::locate_ticket(resolved, &id)?;
+        let rel_dir = mirror.rel_dir.ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::Conflict,
+                format!("asset {aid} has no mirror directory — run `ticket sync`"),
+            )
+        })?;
+        let rel_path = format!("{rel_dir}/{}/{}", asset_core::ASSET_DIR, asset.filename);
+        let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "asset file {rel_path} is unreadable ({err}) — run `ticket sync` to \
+                     reconcile"
+                ),
+            )
+        })?;
+        if crate::hashes::file_hash(&bytes) != asset.sha256 {
+            return Err(TicketError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "asset file {rel_path} does not match its recorded sha256 — run \
+                     `ticket sync` to reconcile before reading it"
+                ),
+            ));
+        }
+        Ok(AssetBytes {
+            bytes,
+            mime: asset.mime,
+            filename: asset.filename,
+            sha256: asset.sha256,
+        })
+    })
+    .await;
+    let asset = match loaded {
+        Ok(asset) => asset,
+        Err(err) => return error_response(err),
+    };
+    // ETag revalidation BEFORE the body: a match is a header-only 304.
+    let etag = format!("\"{}\"", asset.sha256);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|candidate| candidate.split(',').any(|tag| tag.trim() == etag))
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag.as_str()),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+        )
+            .into_response();
+    }
+    let disposition = if inline_eligible(&asset.mime) {
+        format!("inline; filename=\"{}\"", asset.filename.replace('"', ""))
+    } else {
+        format!(
+            "attachment; filename=\"{}\"",
+            asset.filename.replace('"', "")
+        )
+    };
+    let mime = if inline_eligible(&asset.mime) {
+        asset.mime.clone()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.as_str()),
+            (header::CONTENT_DISPOSITION, disposition.as_str()),
+            (header::ETAG, etag.as_str()),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        asset.bytes,
+    )
+        .into_response()
+}
+
+/// `PATCH /api/tasks/{id}/assets/{aid}` — the caption only; strict JSON
+/// `{"caption": "<text>"}` (`null` clears). The caption core is the CLI
+/// twin's seam, so the events and the drift guard ride along.
+async fn asset_caption(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    #[derive(serde::Deserialize)]
+    struct CaptionPatch {
+        caption: Option<String>,
+    }
+    let patch: CaptionPatch = match strict_json(&bytes, "the caption patch") {
+        Ok(patch) => patch,
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        asset_core::set_caption_with(resolved, &id, &aid, patch.caption)
+    })
+    .await
+}
+
+/// `DELETE /api/tasks/{id}/assets/{aid}` — the CLI `asset remove` core
+/// (soft delete + mirror-file removal, byte-identical errors).
+async fn asset_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+) -> Response {
+    respond_with(&state, &headers, move |resolved| {
+        asset_core::remove_with(resolved, &id, &aid)
+    })
+    .await
+}
 
 /// `GET /api/themes` — the registry table rows for the manager (TCK-0028):
 /// the `theme list` rows plus `usage` (non-deleted referrer count); the

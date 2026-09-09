@@ -198,6 +198,11 @@ pub(crate) enum ChangeType {
     Question,
     Theme,
     Link,
+    /// TCK-0087: asset mutations (add/remove/caption, and the external-CLI
+    /// synthetics from the asset fingerprint). The id-less aggregate
+    /// cannot name WHICH asset moved on the synthetic path; clients
+    /// refetch the ticket family.
+    Asset,
     Sync,
     /// The watcher observed a commit it could not attribute to any
     /// ticket/child/theme/link delta (TCK-0073: a cross-process status
@@ -217,6 +222,7 @@ impl ChangeType {
             ChangeType::Question => "question",
             ChangeType::Theme => "theme",
             ChangeType::Link => "link",
+            ChangeType::Asset => "asset",
             ChangeType::Sync => "sync",
             ChangeType::Gap => "gap",
         }
@@ -276,6 +282,19 @@ impl Change {
             ty: ChangeType::Link,
             kind: "changed",
             id: String::new(),
+            ticket: Some(ticket.to_string()),
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// An asset event (`created|updated|deleted`) naming its ticket —
+    /// the in-process twins carry the asset id.
+    pub fn asset(kind: &'static str, id: &str, ticket: &str) -> Self {
+        Change {
+            ty: ChangeType::Asset,
+            kind,
+            id: id.to_string(),
             ticket: Some(ticket.to_string()),
             rev: None,
             summary: None,
@@ -543,6 +562,9 @@ struct HubInner {
     /// against the ring's in-process twins.
     theme_print: ThemePrint,
     link_prints: HashMap<String, LinkPrint>,
+    /// Per-ticket asset fingerprints (TCK-0087) — same role as the two
+    /// aggregates above, for the assets table.
+    asset_prints: HashMap<String, AssetPrint>,
     /// The whole-board order fingerprint (TCK-0080): a rank-only drag
     /// (same-column reorder, board-file import) moves no ticket revision,
     /// so the ticket diff cannot see it — this aggregate is what lets the
@@ -602,6 +624,7 @@ impl EventHub {
         merge_approved_counts(&conn, &mut question_prints, 0, watermark_question_rowid);
         let theme_print = scan_theme_print(&conn);
         let link_prints = scan_link_prints(&conn);
+        let asset_prints = scan_asset_prints(&conn);
         let board_print = scan_board_print(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
@@ -619,6 +642,7 @@ impl EventHub {
                 question_prints,
                 theme_print,
                 link_prints,
+                asset_prints,
                 board_print,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
@@ -1046,6 +1070,32 @@ impl EventHub {
         }
         inner.link_prints = links;
 
+        // 5b. Assets (TCK-0087): per-ticket fingerprints — each moved
+        //     ticket gets one id-less `changed` synthetic, the same shape
+        //     the in-process asset ops emit, so the client's invalidation
+        //     (ticket family, assets panel) applies unchanged.
+        let assets = scan_asset_prints(&inner.conn);
+        let mut moved_assets: Vec<String> = inner
+            .asset_prints
+            .keys()
+            .chain(assets.keys())
+            .filter(|ticket| {
+                let old = inner.asset_prints.get(*ticket).copied().unwrap_or_default();
+                let new = assets.get(*ticket).copied().unwrap_or_default();
+                new.changed(&old)
+            })
+            .cloned()
+            .collect();
+        moved_assets.sort();
+        moved_assets.dedup();
+        for ticket in &moved_assets {
+            candidates.push(Candidate {
+                change: Change::asset("changed", "", ticket),
+                since: floor,
+            });
+        }
+        inner.asset_prints = assets;
+
         // 6. Board order (TCK-0080): the order-sensitive whole-board
         //    fingerprint — a rank-only drag (same-column reorder, or an
         //    external `_board.md` import) moves no ticket revision, so the
@@ -1279,6 +1329,63 @@ impl QuestionPrint {
         self.approved += other.approved;
         self.answer_len += other.answer_len;
     }
+}
+
+/// The per-ticket asset fingerprint (TCK-0087): asset ops touch no ticket
+/// row the diff can see (the revision deliberately excludes siblings), so
+/// this aggregate is what lets the reconcile announce external CLI asset
+/// writes at all. Count plus an order-independent mass (FNV-1a over
+/// id·filename·sha256·caption·tombstone) — add/remove/caption/byte
+/// re-import all move it; the synthetic is id-less and the client
+/// refetches the ticket family, exactly the link aggregate's residue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct AssetPrint {
+    count: i64,
+    mass: u64,
+}
+
+impl AssetPrint {
+    fn changed(&self, old: &Self) -> bool {
+        self != old
+    }
+}
+
+/// Scan the per-ticket asset fingerprints (one table walk; assets are
+/// low-frequency — no watermark sweep machinery, the link_prints shape).
+fn scan_asset_prints(conn: &Connection) -> HashMap<String, AssetPrint> {
+    let mut prints: HashMap<String, AssetPrint> = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT ticket, id, filename, sha256, COALESCE(caption, ''), \
+         COALESCE(deleted_at, '') FROM assets",
+    ) else {
+        return prints;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    }) else {
+        return prints;
+    };
+    for row in rows.flatten() {
+        let (ticket, id, filename, sha256, caption, deleted) = row;
+        let mut mass: u64 = 0xcbf2_9ce4_8422_2325;
+        for field in [&id, &filename, &sha256, &caption, &deleted] {
+            for byte in field.as_bytes() {
+                mass ^= u64::from(*byte);
+                mass = mass.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        let print = prints.entry(ticket).or_default();
+        print.count += 1;
+        print.mass = print.mass.wrapping_add(mass);
+    }
+    prints
 }
 
 /// The registry-wide theme fingerprint (TCK-0031, closing the GATE-3

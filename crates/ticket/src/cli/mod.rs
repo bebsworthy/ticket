@@ -695,7 +695,7 @@ pub enum AssetCommand {
         #[arg(value_name = "ASSET")]
         asset: String,
         /// Destination file for the bytes
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, short = 'o', value_name = "FILE")]
         out: Option<String>,
     },
     /// Remove an asset (soft delete; the mirror file is deleted — git

@@ -685,7 +685,10 @@ fn run_imports_and_adoptions(
     // perf gate caught; TCK-0031's lesson, re-learned).
     let mut assets_by_ticket: HashMap<String, Vec<crate::model::Asset>> = HashMap::new();
     for asset in resolved.store.list_all_assets_including_deleted()? {
-        assets_by_ticket.entry(asset.ticket.clone()).or_default().push(asset);
+        assets_by_ticket
+            .entry(asset.ticket.clone())
+            .or_default()
+            .push(asset);
     }
     for entry in &audit.tickets {
         let mirror = match located.get(&entry.ticket.id) {
@@ -722,15 +725,8 @@ fn run_imports_and_adoptions(
         // missing/existential cases raise their conflict records. All
         // inputs are preloaded (batched reads above).
         let empty = Vec::new();
-        let rows = assets_by_ticket
-            .get(&entry.ticket.id)
-            .unwrap_or(&empty);
-        let asset_report = mirror::assets::reconcile_one(
-            resolved,
-            &entry.ticket,
-            &mirror,
-            rows,
-        )?;
+        let rows = assets_by_ticket.get(&entry.ticket.id).unwrap_or(&empty);
+        let asset_report = mirror::assets::reconcile_one(resolved, &entry.ticket, &mirror, rows)?;
         changed |= !asset_report.imported.is_empty() || !asset_report.written.is_empty();
         imported.extend(asset_report.imported);
         conflicts.extend(asset_report.conflicts);

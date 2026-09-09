@@ -15,11 +15,10 @@
 - TCK-0065
 - TCK-0066
 - TCK-0068
-- TCK-0087
 - TCK-0088
 
 ## todo
 - TCK-0075
 
 ## doing
-- TCK-0086
+- TCK-0087

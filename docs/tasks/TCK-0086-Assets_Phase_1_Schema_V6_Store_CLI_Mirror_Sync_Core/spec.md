@@ -66,3 +66,26 @@ phase must land alone and green before TCK-0087 (API) and TCK-0088 (web).
 `cargo test --features embeddings`; `cargo test --release perf_ -- --ignored
 --test-threads=1` once (show/list/sync hot paths touched);
 `scripts/e2e-loop.sh` green. Commit: `feat(TCK-0086): …`.
+
+
+## As-built deviations (2026-09-09)
+
+- **No revision digest** (the plan's hashes.rs step): `hashes.rs` is
+  untouched. The house rule — comments/questions/links never move the
+  revision, and TCK-0080 explicitly avoided churn to protect
+  `embedded_revision` — wins. The file-authoritative reconcile does not
+  need it (asset drift is path-local via mirror_state); TCK-0087 adds an
+  asset *watcher fingerprint* (the link-fingerprint precedent) instead.
+- The v6 DDL is `IF NOT EXISTS` throughout (idempotent over partial-state
+  databases — the v1-regression migration test re-runs it).
+- `asset remove` drops the exact `mirror_state` row; directory renames
+  REMAP asset state rows to the new prefix (`mirror_rename_prefix`)
+  instead of letting the stale sweep drop them.
+- The sync audit classifies asset rows per ticket (`assets:` array in the
+  sync JSON is additive); byte drift / missing file count toward the
+  ticket's conflict state, so exit-2 gating sees them.
+- **Perf gate catch:** the first reconcile wiring ran per-ticket store
+  queries inside `ticket sync` — 105 s on the 10k fixture (budget 2 s /
+  ceiling 6 s). Rebuilt as one whole-table read + the shared
+  `locate_tickets` map (`mirror::assets::reconcile_one`): 2.74 s, within
+  ceiling. TCK-0031's lesson, re-learned and recorded.

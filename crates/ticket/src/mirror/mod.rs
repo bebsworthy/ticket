@@ -178,10 +178,19 @@ pub fn locate_tickets(
 ) -> Result<HashMap<String, TicketMirror>, TicketError> {
     let rel_task = relative_task_dir(resolved)?;
     let task_prefix = format!("{rel_task}/");
+    // Group by each row's TICKET directory — the first component under
+    // the task dir, NOT the file's parent: asset rows
+    // (`<dir>/assets/<name>`) must land in their owner's group or the
+    // batch path (audit, sync reconcile) would never see them.
     let mut by_dir: HashMap<String, Vec<MirrorState>> = HashMap::new();
     for state in resolved.store.mirror_states()? {
-        if let Some((dir, _file)) = state.path.rsplit_once('/') {
-            by_dir.entry(dir.to_string()).or_default().push(state);
+        if let Some(rest) = state.path.strip_prefix(&task_prefix) {
+            if let Some(top) = rest.split('/').next() {
+                by_dir
+                    .entry(format!("{task_prefix}{top}"))
+                    .or_default()
+                    .push(state);
+            }
         }
     }
     let mut located = HashMap::with_capacity(ids.len());
@@ -1041,9 +1050,22 @@ fn regenerate_ticket_impl(
                 .mirror_rename_prefix(&current_str, &target_dir)?;
         }
     }
+    // The row's TICKET directory — the FIRST component under the task dir,
+    // not the file's parent (asset rows sit at `<dir>/assets/<name>`, and
+    // the parent-of-file form would classify every asset row's directory
+    // as foreign and sweep it — the TCK-0086 parity-catch bug).
+    let top_dir_of = |path: &str| -> String {
+        match path.strip_prefix(&format!("{rel_task}/")) {
+            Some(rest) => match rest.split('/').next() {
+                Some(top) => format!("{rel_task}/{top}"),
+                None => path.to_string(),
+            },
+            None => path.to_string(),
+        }
+    };
     let mut stale_dirs: Vec<String> = states
         .iter()
-        .map(|state| dir_name_of(&state.path).to_string())
+        .map(|state| top_dir_of(&state.path))
         .filter(|dir| dir != &target_dir)
         .collect();
     stale_dirs.sort_unstable();

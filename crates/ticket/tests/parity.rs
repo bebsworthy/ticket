@@ -230,6 +230,77 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"kind":"blocks","other":"TCK-0002"}"#),
     );
 
+    // assets (TCK-0087): the same bytes land through the CLI (file source)
+    // and the API (raw POST) — identical rows (modulo timestamps), so the
+    // world compare covers the asset table, and the byte routes return
+    // byte-equal bodies.
+    let asset_bytes: &[u8] = b"parity asset bytes\nsecond line\n";
+    let cli_asset = cli.root.join("parity-asset.txt");
+    std::fs::write(&cli_asset, asset_bytes).expect("write cli asset source");
+    let api_asset = api.root.join("parity-asset.txt");
+    std::fs::write(&api_asset, asset_bytes).expect("write api asset source");
+    cli_expect(
+        &cli.registry_file,
+        &cli.root,
+        [
+            "task",
+            "TCK-0001",
+            "asset",
+            "add",
+            cli_asset.to_str().expect("utf8"),
+            "--name",
+            "parity-asset.txt",
+            "--caption",
+            "parity shot",
+        ],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/assets?filename=parity-asset.txt&caption=parity%20shot",
+        Some(std::str::from_utf8(asset_bytes).expect("utf8 asset")),
+    );
+    // Byte routes agree (and both verify against the row sha).
+    let cli_out = run_cli(
+        &cli.registry_file,
+        &cli.root,
+        [
+            "task",
+            "TCK-0001",
+            "asset",
+            "get",
+            "a-000001",
+            "-o",
+            cli.root.join("out.txt").to_str().expect("utf8"),
+        ],
+        None,
+    );
+    assert_eq!(cli_out.status.code(), Some(0), "cli asset get");
+    assert_eq!(
+        std::fs::read(cli.root.join("out.txt")).expect("cli bytes"),
+        asset_bytes
+    );
+    let fetched = common::api::request(
+        port,
+        "GET",
+        "/api/tasks/TCK-0001/assets/a-000001",
+        &[],
+        None,
+    );
+    assert_eq!(fetched.status, 200, "asset byte route");
+    assert_eq!(fetched.body, asset_bytes);
+    // The list route rides along (metadata only, no bytes).
+    cli_expect(
+        &cli.registry_file,
+        &cli.root,
+        ["task", "TCK-0001", "asset", "list"],
+        None,
+        0,
+    );
+    expect_ok(port, "GET", "/api/tasks/TCK-0001/assets", None);
+
     // theme rename
     cli_expect(
         &cli.registry_file,
@@ -326,6 +397,99 @@ fn cli_and_api_produce_identical_worlds() {
 
     // THE assertion: same database, same mirror tree.
     assert_worlds_equal(&cli.root, &api.root, &api.root.join("docs/tasks"));
+}
+
+#[test]
+fn asset_byte_route_serves_allowlist_headers_and_etag() {
+    let api = api_server("TCK");
+    let port = api.port;
+    expect_ok(
+        port,
+        "POST",
+        "/api/tasks",
+        Some(r#"{"title":"Asset route probe"}"#),
+    );
+
+    // PNG (allowlist) uploads and serves inline with nosniff + ETag.
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    ];
+    let reply = common::api::request_bytes(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/assets?filename=shot.png",
+        &[],
+        Some(png),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let body = reply.json();
+    let sha = body["data"]["asset"]["sha256"]
+        .as_str()
+        .expect("sha")
+        .to_string();
+    assert_eq!(body["data"]["asset"]["mime"], "image/png");
+
+    let reply = common::api::request(
+        port,
+        "GET",
+        "/api/tasks/TCK-0001/assets/a-000001",
+        &[],
+        None,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), "image/png");
+    assert_eq!(reply.header("x-content-type-options"), "nosniff");
+    assert_eq!(reply.header("etag"), format!("\"{sha}\""));
+    assert!(reply.header("content-disposition").starts_with("inline"));
+    assert_eq!(reply.body, png);
+
+    // Conditional GET: a matching ETag is a header-only 304.
+    let reply = common::api::request(
+        port,
+        "GET",
+        "/api/tasks/TCK-0001/assets/a-000001",
+        &[("If-None-Match", &format!("\"{sha}\""))],
+        None,
+    );
+    assert_eq!(reply.status, 304);
+
+    // SVG uploads sniff to octet-stream and serve attachment-only — never
+    // inline, never image/svg+xml (SPEC §5.3).
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+    let reply = common::api::request_bytes(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/assets?filename=evil.svg",
+        &[],
+        Some(svg),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let reply = common::api::request(
+        port,
+        "GET",
+        "/api/tasks/TCK-0001/assets/a-000002",
+        &[],
+        None,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), "application/octet-stream");
+    assert!(reply
+        .header("content-disposition")
+        .starts_with("attachment"));
+
+    // Empty body: 422 with the house envelope (the CLI's piping-mistake
+    // message — the same read path, no half-read-body RST race that an
+    // over-cap raw-TCP upload would hit).
+    let reply = common::api::request_bytes(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/assets?filename=empty.bin",
+        &[],
+        Some(&[]),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body_str());
+    let body = reply.json();
+    assert_eq!(body["ok"], serde_json::json!(false));
 }
 
 /// The shared invalid-input matrix: every input the CLI rejects, the API

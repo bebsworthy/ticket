@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0087 — asset attachments, phase 2 (API, SSE, parity).**
+  The REST twin: `GET/POST /api/tasks/{id}/assets` and
+  `GET/PATCH/DELETE /api/tasks/{id}/assets/{aid}` — uploads are raw bytes
+  (the 16 MiB body cap is the file cap; `?filename=`/`?caption=`), the
+  byte route streams the mirror file after verifying it against the row's
+  sha256, with `ETag` + 304 revalidation, `nosniff`, and the sniffed-mime
+  inline allowlist (SVG always downloads). SSE grows the `asset` event:
+  in-process ops announce `created|updated|deleted`, and a new per-ticket
+  asset fingerprint (count + FNV mass) surfaces external CLI writes as
+  id-less `changed` synthetics within one watcher tick. Parity harness
+  extended: twin worlds carry identical asset tables, state rows, and
+  byte-equal downloads. Parity caught a real phase-1 bug en route: every
+  mirror regeneration swept asset `mirror_state` rows (the stale-dir
+  derivation was depth-blind to `assets/` children) — fixed and pinned.
+
 - **TCK-0086 — asset attachments, phase 1 (schema v6, CLI, sync).**
   `ticket task <ID> asset add|list|get|remove`: media files attach to
   tickets and live as committed mirror files under
