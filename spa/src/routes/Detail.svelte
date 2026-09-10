@@ -1384,12 +1384,10 @@
     .grid {
       grid-template-columns: minmax(0, 1fr);
     }
-    /* TCK-0078 (F8): the stacked layout puts metadata FIRST — theme/
-       release and links are reachable within a screenful
-       instead of below the whole document. Desktop order is unchanged. */
-    .side {
-      order: -1;
-    }
+    /* TCK-0090: DOM order rules the stack — the document (id/title/
+       desc) leads, the sidebar (metadata) follows. Supersedes TCK-0078
+       F8's metadata-first `order: -1`, which buried the content below
+       the fold; the ≤45rem sticky Save bar below is untouched. */
   }
   .head {
     border-bottom: 1px solid var(--tk-border);

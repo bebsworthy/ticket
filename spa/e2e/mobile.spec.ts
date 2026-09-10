@@ -220,18 +220,19 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await expect(page.locator('[data-status="idea"] [data-id="MOB-0002"]')).toBeVisible();
   });
 
-  test("stacked detail: metadata leads; the edit-mode Save bar stays in the viewport", async ({
+  test("stacked detail: the document leads; the edit-mode Save bar stays in the viewport", async ({
     page,
   }) => {
     await page.goto(`${base}/MOB/t/MOB-0001`);
     await expect(page.getByTestId("detail-title")).toHaveText("Mobile fixture one");
 
-    // The sidebar renders ABOVE the document on the stacked layout (F8).
-    const sideBox = await page.getByTestId("detail-sidebar").boundingBox();
+    // TCK-0090 (superseding TCK-0078 F8's metadata-first order): the
+    // document renders ABOVE the sidebar on the stacked layout.
     const mainBox = await page.getByTestId("editor-tabs").boundingBox();
-    expect(sideBox).not.toBeNull();
+    const sideBox = await page.getByTestId("detail-sidebar").boundingBox();
     expect(mainBox).not.toBeNull();
-    expect(sideBox!.y, "metadata precedes the document").toBeLessThan(mainBox!.y);
+    expect(sideBox).not.toBeNull();
+    expect(mainBox!.y, "the document precedes metadata").toBeLessThan(sideBox!.y);
 
     // Edit mode: Save is visible without scrolling (the sticky bar, F8).
     await page.getByTestId("editor-edit").click();

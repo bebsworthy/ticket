@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0090 — stacked detail page leads with content.** On narrow
+  viewports (≤ 60rem) the detail page renders the ticket header and the
+  description/spec BEFORE the sidebar (metadata, links, assets, similar,
+  sync) — inverting TCK-0078's metadata-first stacked order, which
+  buried the title/description below the fold. Desktop's two-column
+  layout and the ≤ 45rem sticky Save bar are unchanged.
+
 - **TCK-0088 — asset attachments, phase 3 (web).** The detail sidebar's
   assets panel: thumbnails (byte route) with a hand-rolled lightbox,
   upload via button / drag-and-drop / clipboard paste (the screenshot
