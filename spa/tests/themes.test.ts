@@ -177,6 +177,10 @@ describe("the Themes manager route", () => {
     const description = target.querySelector<HTMLInputElement>('[data-testid="theme-create-description"]')!;
     description.value = "keeps files honest";
     description.dispatchEvent(new Event("input", { bubbles: true }));
+    // TCK-0100: the hex field lives behind "Custom…".
+    expect(target.querySelector('[data-testid="theme-create-color"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="theme-create-color-custom"]')!.click();
+    flushSync();
     const color = target.querySelector<HTMLInputElement>('[data-testid="theme-create-color"]')!;
     color.value = "#9ece6a";
     color.dispatchEvent(new Event("input", { bubbles: true }));
@@ -215,6 +219,12 @@ describe("the Themes manager route", () => {
     expect(name.value).toBe("Core");
     name.value = "Core Renamed";
     name.dispatchEvent(new Event("input", { bubbles: true }));
+    // Core's #7aa2f7 IS a preset: its swatch is pressed, the hex field folded.
+    expect(
+      target.querySelector('[data-testid="theme-edit-swatch"][data-color="#7aa2f7"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    target.querySelector<HTMLButtonElement>('[data-testid="theme-edit-color-custom"]')!.click();
+    flushSync();
     const color = target.querySelector<HTMLInputElement>('[data-testid="theme-edit-color"]')!;
     color.value = "#f7768e";
     color.dispatchEvent(new Event("input", { bubbles: true }));
@@ -287,5 +297,85 @@ describe("the Themes manager route", () => {
     // Still referenced: the row stays.
     expect(target.querySelector('[data-testid="themes-row"][data-slug="web-ui"]')).toBeTruthy();
     expect(deletes).toEqual(["web-ui"]);
+  });
+  it("TCK-0100: a create with no chosen color gets the least-used preset; a swatch click picks one", async () => {
+    const { target } = mountInto(Themes, { code: "THM" });
+    await waitFor(() => {
+      if (target.querySelectorAll('[data-testid="themes-row"]').length !== 2)
+        throw new Error("rows not rendered");
+    });
+    const name = target.querySelector<HTMLInputElement>('[data-testid="theme-create-name"]')!;
+    name.value = "Ops";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    // At rest the Auto chip is pressed and the preview says so.
+    expect(target.querySelector('[data-testid="theme-create-color-auto"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(target.querySelector('[data-testid="theme-chip-preview"]')?.textContent).toContain("(auto color)");
+    target.querySelector<HTMLButtonElement>('[data-testid="theme-create-submit"]')!.click();
+    await waitFor(() => {
+      if (posts.length !== 1) throw new Error("no POST");
+    });
+    // core wears #7aa2f7; web-ui none → the first unused preset, #0969da.
+    expect(JSON.parse(posts[0]!.body)).toEqual({ name: "Ops", color: "#0969da" });
+
+    // A swatch click is an explicit choice.
+    await waitFor(() => {
+      if (target.querySelector<HTMLInputElement>('[data-testid="theme-create-name"]')!.value !== "")
+        throw new Error("form not reset");
+    });
+    name.value = "Ops Two";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLButtonElement>('[data-testid="theme-create-swatch"][data-color="#8250df"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-testid="theme-create-color-auto"]')?.getAttribute("aria-pressed")).toBe("false");
+    target.querySelector<HTMLButtonElement>('[data-testid="theme-create-submit"]')!.click();
+    await waitFor(() => {
+      if (posts.length !== 2) throw new Error("no second POST");
+    });
+    expect(JSON.parse(posts[1]!.body)).toEqual({ name: "Ops Two", color: "#8250df" });
+  });
+
+  it("TCK-0100: 'Assign colors' is explicit — nothing changes on load; one click colors every uncolored theme", async () => {
+    const { target } = mountInto(Themes, { code: "THM" });
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="themes-assign-colors"]')) throw new Error("no assign action");
+    });
+    // Loading the page mutated NOTHING.
+    expect(patches).toHaveLength(0);
+    expect(target.querySelector('[data-testid="themes-assign-colors-line"]')?.textContent).toContain(
+      "1 theme has no color",
+    );
+    target.querySelector<HTMLButtonElement>('[data-testid="themes-assign-colors"]')!.click();
+    await waitFor(() => {
+      if (patches.length !== 1) throw new Error("no PATCH");
+    });
+    // Only the uncolored theme, through the ordinary rename (color only).
+    expect(patches[0]!.path).toBe("/api/themes/web-ui");
+    expect(JSON.parse(patches[0]!.body)).toEqual({ color: "#0969da" });
+    // The refetch lands every theme colored: the action goes away.
+    await waitFor(() => {
+      if (target.querySelector('[data-testid="themes-assign-colors"]')) throw new Error("still offered");
+    });
+  });
+
+  it("TCK-0100: the In use count routes to the board filtered by the theme; row actions sit in a div, not a flex td", async () => {
+    navigate("/THM/themes");
+    const { target } = mountInto(Themes, { code: "THM" });
+    await waitFor(() => {
+      if (target.querySelectorAll('[data-testid="themes-row"]').length !== 2)
+        throw new Error("rows not rendered");
+    });
+    const core = target.querySelector('[data-testid="themes-row"][data-slug="core"]')!;
+    const cell = core.querySelector('[data-testid="theme-edit"]')!.parentElement!;
+    expect(cell.tagName).toBe("DIV");
+    expect(cell.parentElement?.tagName).toBe("TD");
+    // Delete is the danger variant.
+    expect(core.querySelector('[data-testid="theme-delete"]')?.className).toContain("tk-btn-danger");
+    const usage = core.querySelector<HTMLAnchorElement>('[data-testid="theme-usage"]')!;
+    expect(usage.getAttribute("href")).toBe("/THM?theme=core");
+    usage.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    flushSync();
+    expect(location.pathname + location.search).toBe("/THM?theme=core");
+    navigate("/THM/themes");
   });
 });

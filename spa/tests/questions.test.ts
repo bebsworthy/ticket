@@ -681,6 +681,8 @@ describe("the inbox route", () => {
               ticket: "TCK-0001",
               ticket_title: "Alpha",
               ticket_deleted: false,
+              ticket_status: "doing",
+              ticket_theme: "web-ui",
             },
           ],
           total: 2,
@@ -699,7 +701,14 @@ describe("the inbox route", () => {
     const openRow = harness.target.querySelector('[data-testid="inbox-row"]')!;
     expect(openRow.getAttribute("data-qid")).toBe("q-000001"); // oldest first within a view
     expect(openRow.getAttribute("data-status")).toBe("open");
-    expect(openRow.querySelector('[data-testid="inbox-excerpt"]')?.textContent).toBe("first one");
+    // TCK-0100: open questions start expanded — the full text, no excerpt.
+    expect(openRow.querySelector('[data-testid="inbox-question-text"]')?.textContent?.trim()).toBe("first one");
+    expect(openRow.querySelector('[data-testid="inbox-excerpt"]')).toBeNull();
+    // …and the row carries its ticket's status + theme.
+    expect(openRow.querySelector('[data-testid="inbox-ticket-status"]')?.textContent?.trim()).toBe("doing");
+    expect(openRow.querySelector('[data-testid="inbox-ticket-theme"] [data-testid="theme-chip"]')?.getAttribute("data-slug")).toBe("web-ui");
+    // The first open question holds the keyboard focus from the start.
+    expect(openRow.getAttribute("data-focused")).toBe("true");
     harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
     await waitFor(() => {
       if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1)
@@ -729,20 +738,22 @@ describe("the inbox route", () => {
     });
     const rowEl = harness.target.querySelector('[data-testid="inbox-row"]') as HTMLElement;
     const expanded = (): Element | null => rowEl.querySelector(".qtext"); // the expanded question body
-    expect(expanded()).toBeNull(); // collapsed initially
+    expect(expanded()).toBeTruthy(); // TCK-0100: an OPEN question starts expanded
 
     // The title span toggles…
     (rowEl.querySelector(".title") as HTMLElement).click();
     flushSync();
-    expect(expanded()).toBeTruthy();
+    expect(expanded()).toBeNull();
     // …and the arrow button still toggles EXACTLY once (the header's
     // bubbled click skips a/button targets).
     (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
     flushSync();
-    expect(expanded()).toBeNull();
+    expect(expanded()).toBeTruthy();
 
-    // Expand via the body again, then hit the deep link: navigation must
-    // not flip expansion.
+    // Fold via the body, expand again, then hit the deep link: navigation
+    // must not flip expansion.
+    (rowEl.querySelector(".title") as HTMLElement).click();
+    flushSync();
     (rowEl.querySelector(".title") as HTMLElement).click();
     flushSync();
     expect(expanded()).toBeTruthy();
@@ -753,68 +764,144 @@ describe("the inbox route", () => {
     expect(expanded()).toBeTruthy();
   });
 
-  it("approve is select..submit in the inbox too: a bare pick never commits (TCK-0042)", async () => {
+  /** TCK-0100: a two-question inbox whose POSTs flip the approved row to
+   * answered (the refetch drops it from the open view). */
+  function interactiveInbox(): { posts: Array<{ path: string; body: string }> } {
     const localPosts: Array<{ path: string; body: string }> = [];
-    const row = {
+    const make = (id: string, ticket: string, question: string) => ({
       ...view({
-        id: "q-000009",
+        id,
         status: "open",
-        question: "pick one",
+        question,
         suggestions: [
-          { text: "first option", approved: false },
+          { text: "first `option`", approved: false },
           { text: "second option", approved: false },
         ],
       }),
-      ticket: "TCK-0009",
-      ticket_title: "Interactive",
+      ticket,
+      ticket_title: `Host of ${id}`,
       ticket_deleted: false,
-    };
-    let answered = false;
+    });
+    const rows = [make("q-000009", "TCK-0009", "pick one"), make("q-000010", "TCK-0010", "and this")];
+    const answered = new Set<string>();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://spa.local");
         if (init?.method === "POST") {
           localPosts.push({ path: url.pathname, body: String(init.body) });
-          answered = true;
-          return ok({
-            ...row,
-            status: "answered",
-            suggestions: row.suggestions.map((s, i) => (i === 0 ? { ...s, approved: true } : s)),
-          });
+          const qid = url.pathname.split("/")[5]!;
+          answered.add(qid);
+          const row = rows.find((entry) => entry.id === qid)!;
+          return ok({ ...row, status: "answered" });
         }
-        return ok({ rows: answered ? [] : [row], total: 1, shown: 1 });
+        if (url.pathname === "/api/themes") return ok([]);
+        const live = rows.filter((row) => !answered.has(row.id));
+        return ok({ rows: live, total: live.length, shown: live.length });
       }),
     );
+    return { posts: localPosts };
+  }
+
+  function press(key: string): void {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    flushSync();
+  }
+
+  it("TCK-0100: each suggestion approves in one click on its own button; the text never commits", async () => {
+    const { posts: localPosts } = interactiveInbox();
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
     await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
+      if (harness.target.querySelectorAll('[data-testid="inbox-suggestion-approve"]').length !== 4) {
+        throw new Error("suggestions not inline");
+      }
     });
-    const rowEl = harness.target.querySelector('[data-testid="inbox-row"]')!;
-    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
-    await waitFor(() => {
-      if (!rowEl.querySelector('[data-testid="inbox-suggestion"]')) throw new Error("not expanded");
-    });
-
-    // The submit is disabled until a selection exists…
-    const submit = rowEl.querySelector<HTMLButtonElement>('[data-testid="inbox-approve"]')!;
-    expect(submit.disabled).toBe(true);
-    // …and picking alone must NOT commit (the ticket's mis-click case).
-    (rowEl.querySelector('[data-testid="inbox-suggestion"][data-idx="0"]') as HTMLButtonElement).click();
+    const rowEl = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')!;
+    // Inline markdown: the code span renders as <code>, no backticks.
+    const first = rowEl.querySelector('[data-testid="inbox-suggestion"][data-idx="0"]')!;
+    expect(first.querySelector("code")?.textContent).toBe("option");
+    expect(first.textContent).not.toContain("`");
+    // A click on the suggestion TEXT is inert (the mis-click case).
+    (first.querySelector(".stext") as HTMLElement).click();
     flushSync();
     expect(localPosts).toHaveLength(0);
-    expect(submit.disabled).toBe(false);
 
-    submit.click();
+    // The second row's Approve commits exactly that suggestion.
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="inbox-suggestion-approve"][data-idx="1"]')!.click();
     await waitFor(() => {
       if (localPosts.length !== 1) throw new Error("no POST");
     });
-    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
-    // The refetch lands the answered world: the open view empties.
+    expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
+    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 2 }));
+    // The refetch moves it out of the open view; the focus hands over to
+    // the next question.
     await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-empty"]')) throw new Error("not emptied");
+      if (harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')) {
+        throw new Error("still open");
+      }
     });
+    expect(
+      harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000010"]')?.getAttribute("data-focused"),
+    ).toBe("true");
+  });
+
+  it("TCK-0100: keyboard — j/k move, a digit only PICKS, Enter approves the pick, Esc drops it", async () => {
+    const { posts: localPosts } = interactiveInbox();
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    const row = (qid: string) => harness.target.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`)!;
+    await waitFor(() => {
+      if (row("q-000009")?.getAttribute("data-focused") !== "true") throw new Error("no initial focus");
+    });
+    press("j");
+    expect(row("q-000010").getAttribute("data-focused")).toBe("true");
+    expect(row("q-000009").getAttribute("data-focused")).toBeNull();
+    press("j"); // clamped at the last row
+    expect(row("q-000010").getAttribute("data-focused")).toBe("true");
+    press("k");
+    expect(row("q-000009").getAttribute("data-focused")).toBe("true");
+
+    // A digit picks — visibly — and sends nothing.
+    press("2");
+    const picked = row("q-000009").querySelector('[data-testid="inbox-suggestion"][data-idx="1"]')!;
+    expect(picked.getAttribute("data-picked")).toBe("true");
+    expect(picked.querySelector('[data-testid="inbox-pick-hint"]')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(localPosts).toHaveLength(0);
+    // Esc drops the pick; an out-of-range digit picks nothing.
+    press("Escape");
+    expect(picked.getAttribute("data-picked")).toBeNull();
+    press("7");
+    expect(row("q-000009").querySelector('[data-picked="true"]')).toBeNull();
+
+    // Pick + Enter approves exactly the picked suggestion.
+    press("1");
+    press("Enter");
+    await waitFor(() => {
+      if (localPosts.length !== 1) throw new Error("no POST");
+    });
+    expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
+    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
+  });
+
+  it("TCK-0100: Enter (no pick) and o open the focused question's ticket", async () => {
+    interactiveInbox();
+    navigate("/TCK/q");
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-row"][data-focused="true"]')) {
+        throw new Error("no initial focus");
+      }
+    });
+    press("Enter");
+    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0009?tab=questions&focus=q-000009");
+    navigate("/TCK/q");
+    press("j");
+    press("o");
+    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0010?tab=questions&focus=q-000010");
+    navigate("/TCK/q");
   });
 
   it("empty project renders the loop-teaching empty state verbatim", async () => {

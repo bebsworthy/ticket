@@ -15,10 +15,12 @@
 
 import { router } from "../lib/router.svelte.ts";
 
-/** The route's project code (null on root/notfound — the picker's
- * routes; requests then omit the header and the server answers with
- * its primary). */
+/** The route's project code (null on root — the picker's route — and on
+ * a notfound path with no shortcode-shaped first segment; requests then
+ * omit the header and the server answers with its primary). TCK-0100: a
+ * notfound path under a project (`/TCK/nowhere`) keeps that project's
+ * context, because the 404 renders inside its shell (switcher + badge). */
 export function getActiveProject(): string | null {
   const route = router.route;
-  return route.name === "root" || route.name === "notfound" ? null : route.code;
+  return route.name === "root" ? null : route.code;
 }

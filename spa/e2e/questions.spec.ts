@@ -151,15 +151,22 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(rows.nth(0)).toContainText("Mirror regeneration");
     await expect(rows.nth(1)).toHaveAttribute("data-qid", "q-000004");
     await expect(rows.nth(1)).toContainText("Search tuning");
-    expect(await list.getByTestId("inbox-excerpt").first().textContent()).toContain(
+    // TCK-0100: open questions start expanded — full text + inline
+    // suggestions, and each row shows its ticket's status.
+    await expect(rows.nth(0).getByTestId("inbox-question-text")).toContainText(
       "Should the mirror regenerate",
     );
+    await expect(rows.nth(0).getByTestId("inbox-suggestion-approve")).toHaveCount(2);
+    await expect(rows.nth(0).getByTestId("inbox-ticket-status")).toHaveText("doing");
+    await expect(rows.nth(1).getByTestId("inbox-ticket-status")).toHaveText("todo");
+    await expect(rows.nth(0)).toHaveAttribute("data-focused", "true");
     await page.getByTestId("inbox-view-answered").click();
     await expect(list.getByTestId("inbox-row")).toHaveCount(1);
     await expect(list.getByTestId("inbox-row")).toHaveAttribute("data-qid", "q-000002");
 
-    // The nav badge counts the OPEN rows only (q-000001 + q-000004).
-    await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 2");
+    // The nav badge counts the OPEN rows only (q-000001 + q-000004) —
+    // TCK-0100: just the number.
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("2");
   });
 
   test("THE LOOP: CLI asks → inbox shows (SSE) → web approves → CLI sees answered → CLI resolves → web collapses (SSE)", async ({
@@ -167,7 +174,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   }) => {
     await page.goto(`${base}/QST/q`);
     await expect(page.getByTestId("inbox-list")).toBeVisible();
-    await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 2");
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("2");
 
     // 1. The agent asks — a CLI subprocess against the same project.
     cli(["task", "QST-0003", "question", "add"], {
@@ -179,7 +186,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const row = page.getByTestId("inbox-row").filter({ hasText: "Ship the docs pass" });
     await expect(row).toBeVisible({ timeout: 8000 });
     await expect(row).toHaveAttribute("data-qid", "q-000005");
-    await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 3", { timeout: 8000 });
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("3", { timeout: 8000 });
 
     // 3. The human follows the row into the ticket's Questions tab.
     await row.getByTestId("inbox-row-link").click();
@@ -192,7 +199,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     //    Approve (TCK-0099), the question flips to answered.
     await card.getByTestId("question-suggestion-approve").first().click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
-    await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 2", { timeout: 15_000 });
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("2", { timeout: 15_000 });
 
     // 5. The agent reads the answer channel — the SAME database.
     const answeredList = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
@@ -437,7 +444,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(rows.first()).toContainText("SCD-0001");
     await expect(rows.first()).toContainText("Second project host");
     await expect(list).not.toContainText("QST-");
-    await expect(page.getByTestId("nav-questions-badge")).toHaveText("Q 1");
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("1");
 
     // The board, cold: its own ticket, no primary cards, no 404s (the
     // old failure mode surfaced as per-card `task show` 404s for the
@@ -468,36 +475,26 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("inbox-deleted-chip")).toHaveCount(1);
   });
 
-  test("inbox approve is select..submit: a mis-click never commits (TCK-0042)", async ({ page }) => {
-    // The ticket's own surface: the inbox approved suggestions on a single
-    // click. Now a pick selects (reversible) and ONE Approve commits.
+  test("TCK-0100: inbox one-click approve per suggestion; a click on the TEXT never commits", async ({ page }) => {
     cli(["task", "QST-0003", "question", "add"], {
-      input: '{"question":"Inbox mis-click safety?","suggestions":[{"text":"safe a"},{"text":"safe b"}]}',
+      input: '{"question":"Inbox mis-click safety with `code`?","suggestions":[{"text":"safe `a`"},{"text":"safe b"}]}',
     });
     await page.goto(`${base}/QST/q`);
     const row = page.locator('[data-testid="inbox-row"]').filter({ hasText: "Inbox mis-click safety" });
     await expect(row).toBeVisible();
-    await row.locator("button.expand").click();
+    // Expanded on arrival; markdown renders inline (no backticks).
+    await expect(row.getByTestId("inbox-question-text").locator("code")).toHaveText("code");
     await expect(row.getByTestId("inbox-suggestion")).toHaveCount(2);
+    await expect(row.getByTestId("inbox-suggestion").first().locator("code")).toHaveText("a");
 
-    // The submit is disabled until a selection exists…
-    const approve = row.getByTestId("inbox-approve");
-    await expect(approve).toBeDisabled();
-    // …and picking alone must NOT commit — the question stays open even
-    // after a settle, server-side.
-    await row.locator('[data-testid="inbox-suggestion"][data-idx="1"]').click();
-    await expect(row.locator('[data-testid="inbox-suggestion"][data-idx="1"]')).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    await expect(approve).toBeEnabled();
+    // A click on the suggestion text alone must NOT commit.
+    await row.locator('[data-testid="inbox-suggestion"][data-idx="1"] .stext').click();
     await page.waitForTimeout(400);
     const stillOpen = cli(["task", "QST-0003", "question", "list", "--status", "open"]);
     expect(stillOpen).toContain("Inbox mis-click safety");
 
-    // Submit commits the SELECTED suggestion (the second one).
-    await approve.click();
-    // The row leaves the OPEN view on the refetch — it lives one tab away.
+    // The row's own Approve commits exactly that suggestion (the second).
+    await row.locator('[data-testid="inbox-suggestion-approve"][data-idx="1"]').click();
     await expect(row).toHaveCount(0, { timeout: 15_000 });
     await page.getByTestId("inbox-view-answered").click();
     const answeredRow = page
@@ -507,6 +504,47 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const answered = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
     expect(answered).toContain("Inbox mis-click safety");
     expect(answered).toContain("2 (1 approved)");
+  });
+
+  test("TCK-0100: inbox keyboard — j/k move, a digit picks (no commit), Enter approves, o opens", async ({ page }) => {
+    cli(["task", "QST-0002", "question", "add"], {
+      input: [
+        '{"question":"Keyboard first?","suggestions":[{"text":"kb one"},{"text":"kb two"}]}',
+        '{"question":"Keyboard second?","suggestions":[{"text":"kb three"}]}',
+      ].join("\n"),
+    });
+    await page.goto(`${base}/QST/q`);
+    const rows = page.getByTestId("inbox-row");
+    await expect(rows.first()).toHaveAttribute("data-focused", "true");
+    const first = rows.filter({ hasText: "Keyboard first?" });
+    const second = rows.filter({ hasText: "Keyboard second?" });
+    await expect(first).toBeVisible();
+    // Walk down to "Keyboard first?" with j.
+    for (let i = 0; i < 10 && (await first.getAttribute("data-focused")) !== "true"; i++) {
+      await page.keyboard.press("j");
+    }
+    await expect(first).toHaveAttribute("data-focused", "true");
+
+    // A digit only PICKS: visible, nothing sent.
+    await page.keyboard.press("2");
+    await expect(first.locator('[data-testid="inbox-suggestion"][data-idx="1"]')).toHaveAttribute("data-picked", "true");
+    await page.waitForTimeout(400);
+    expect(cli(["task", "QST-0002", "question", "list", "--status", "open"])).toContain("Keyboard first?");
+
+    // Enter approves the pick; the focus hands over to the next question.
+    await page.keyboard.press("Enter");
+    await expect(first).toHaveCount(0, { timeout: 15_000 });
+    expect(cli(["task", "QST-0002", "question", "list", "--status", "answered"])).toContain("Keyboard first?");
+    await expect(second).toHaveAttribute("data-focused", "true");
+
+    // o opens the focused question's ticket (the deep-link focus pulse).
+    await page.keyboard.press("o");
+    await expect(page.getByTestId("questions-tab")).toBeVisible();
+    expect(page.url()).toContain("/QST/t/QST-0002?tab=questions&focus=");
+
+    // The shortcut sheet documents the inbox keys.
+    await page.keyboard.press("?");
+    await expect(page.getByTestId("shortcut-help")).toContainText("Pick that suggestion of the focused question");
   });
 
   test("TCK-0099: the detail panel renders inline markdown in questions; one-click approve per row", async ({

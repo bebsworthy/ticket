@@ -10,6 +10,15 @@
   // derivation, the delete guard, rename-safety) lives in the store layer
   // (TCK-0008); SSE `theme` events invalidate /api/themes so the table
   // (and every board chip) live-updates.
+  //
+  // TCK-0100 (layout + color pass): the create form sits BESIDE the table
+  // on wide screens (stacked on narrow); color is one swatch row plus a
+  // "Custom…" reveal for the hex field / native picker (three always-on
+  // inputs before); a theme created with no color chosen gets the
+  // least-used preset (lib/themeColors.ts — client-side, the server needs
+  // nothing new); uncolored themes get an explicit one-click "Assign
+  // colors" (never a silent mutation on load); "In use" counts route to
+  // the board filtered by the theme.
   import { untrack } from "svelte";
   import { AlertDialog, Dialog } from "bits-ui";
   import { themeAdd, themeDelete, themeRename, themesList } from "../api/registry.ts";
@@ -18,6 +27,8 @@
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import type { Ticket, ThemeRow } from "../api/types.ts";
   import { themeSlugPreview, deriveThemeSlug, SLUG_MAX } from "../lib/themeSlug.ts";
+  import { THEME_PRESETS, assignColors, isHexColor, isPreset, leastUsedPreset } from "../lib/themeColors.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
 
   let { code }: { code: string } = $props();
   const projectCode = untrack(() => code); // captured once (remount-per-nav)
@@ -38,12 +49,20 @@
     return row.usage ?? row.tickets ?? 0;
   }
 
-  // T3 (TCK-0036): an accessible categorical ramp instead of one
-  // hardcoded default; the picker previews the chip as it will render.
-  const PRESETS = [
-    "#0969da", "#7aa2f7", "#1a7f37", "#bf8700",
-    "#cf222e", "#8250df", "#57606a", "#0ea5a4",
-  ];
+  // T3 (TCK-0036): an accessible categorical ramp (THEME_PRESETS, now in
+  // lib/themeColors.ts); the picker previews the chip as it will render.
+
+  /** TCK-0100: the board filtered by a theme (TCK-0051's `?theme=<slug>`
+   * serialization — lib/boardFilters.ts). */
+  function boardFor(slug: string): string {
+    return `/${encodeURIComponent(projectCode)}?theme=${encodeURIComponent(slug)}`;
+  }
+
+  function follow(event: MouseEvent, path: string): void {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    router.go(path);
+  }
 
   // T2 (TCK-0035): used themes are the working set — first, loudest.
   // Zero-use themes fold into one quiet disclosure so 8 empty registry
@@ -69,6 +88,11 @@
   let creating = $state(false);
 
   let preview = $derived(themeSlugPreview(newName));
+  /** TCK-0100: the color a create with NO chosen color gets. */
+  let autoColor = $derived(leastUsedPreset(themes.data ?? []));
+  let createCustom = $state(false);
+  /** The color the chip preview (and the POST) will carry. */
+  let createColor = $derived(newColor.trim() || autoColor);
 
   // Display-side translation of the mirrored refusals (themeSlug.ts keeps
   // the SERVER wording for parity tests): the form speaks UI, not flags.
@@ -90,11 +114,13 @@
         // NO explicit slug: the server derives for truth (the preview is
         // display-only) — that split is the parity acceptance's subject.
         description: newDescription.trim() || undefined,
-        color: newColor.trim() || undefined,
+        // TCK-0100: no chosen color → the least-used preset.
+        color: createColor,
       });
       newName = "";
       newDescription = "";
       newColor = "";
+      createCustom = false;
       refresh();
     } catch (cause) {
       // Collision refusals are server-side by design (the preview cannot
@@ -113,12 +139,15 @@
   let editColor = $state("");
   let editError = $state<string | null>(null);
   let savingEdit = $state(false);
+  let editCustom = $state(false);
 
   function openEdit(row: ThemeRow): void {
     editing = row;
     editName = row.name;
     editDescription = row.description ?? "";
     editColor = row.color ?? "";
+    // A non-preset color opens with its hex field showing.
+    editCustom = editColor !== "" && !isPreset(editColor);
     editError = null;
   }
 
@@ -143,6 +172,33 @@
       editError = (cause as Error).message;
     } finally {
       savingEdit = false;
+    }
+  }
+
+  // --- assign colors (TCK-0100) -------------------------------------------------------
+
+  let uncolored = $derived((themes.data ?? []).filter((row) => !row.color));
+  let assigning = $state(false);
+  let assignError = $state<string | null>(null);
+
+  /** One click: every uncolored theme gets a preset (least-used first),
+   * through the ordinary rename PATCH — display fields only, the slug and
+   * every reference untouched. */
+  async function submitAssign(): Promise<void> {
+    if (assigning) return;
+    const plan = assignColors(themes.data ?? []);
+    if (plan.length === 0) return;
+    assigning = true;
+    assignError = null;
+    try {
+      for (const { slug, color } of plan) {
+        await themeRename(slug, { color });
+      }
+    } catch (cause) {
+      assignError = (cause as Error).message;
+    } finally {
+      assigning = false;
+      refresh();
     }
   }
 
@@ -244,22 +300,131 @@
         <a
           class="usage"
           data-testid="theme-usage"
-          href={`/${encodeURIComponent(code)}?theme=${encodeURIComponent(row.slug)}`}
+          href={boardFor(row.slug)}
           title="non-deleted tickets on this theme — click to filter the board (the delete guard also counts tombstoned referrers: {row.tickets ?? 0})"
+          onclick={(event) => follow(event, boardFor(row.slug))}
         >
           {usageOf(row)}
         </a>
       </td>
-      <td class="actions">
-        <button type="button" class="tk-btn tk-btn-secondary" data-testid="theme-edit" data-slug={row.slug} onclick={() => openEdit(row)}>
-          Edit
-        </button>
-        <button type="button" class="tk-btn tk-btn-danger" data-testid="theme-delete" data-slug={row.slug} onclick={() => void openDelete(row)}>
-          Delete
-        </button>
+      <!-- TCK-0100: the flex row lives INSIDE the cell — `display:flex`
+           on the td itself broke the table's border model (the doubled
+           borders). -->
+      <td class="actions-cell">
+        <div class="actions">
+          <button type="button" class="tk-btn tk-btn-secondary tk-btn-sm" data-testid="theme-edit" data-slug={row.slug} onclick={() => openEdit(row)}>
+            Edit
+          </button>
+          <button type="button" class="tk-btn tk-btn-danger tk-btn-sm" data-testid="theme-delete" data-slug={row.slug} onclick={() => void openDelete(row)}>
+            Delete
+          </button>
+        </div>
       </td>
     </tr>
   {/snippet}
+
+  <!-- TCK-0100: ONE color control — the preset swatches, a leading Auto
+       (create: the least-used preset) or None (edit: clear) chip, and a
+       "Custom…" reveal for the hex field + native picker. -->
+  {#snippet colorPicker(
+    prefix: "create" | "edit",
+    value: string,
+    set: (next: string) => void,
+    custom: boolean,
+    toggleCustom: () => void,
+    auto: string | null,
+  )}
+    <div class="swatches" role="group" aria-label="Color" data-testid={`theme-${prefix}-swatches`}>
+      {#if auto !== null}
+        <button
+          type="button"
+          class="swatch-btn auto"
+          class:sel={value === ""}
+          aria-pressed={value === ""}
+          style={`--c:${auto}`}
+          title={`Auto — the least-used color (${auto})`}
+          aria-label="automatic color"
+          data-testid="theme-create-color-auto"
+          onclick={() => set("")}
+        >A</button>
+      {:else}
+        <button
+          type="button"
+          class="swatch-btn none"
+          class:sel={value === ""}
+          aria-pressed={value === ""}
+          title="No color"
+          aria-label="no color"
+          data-testid="theme-edit-color-none"
+          onclick={() => set("")}
+        ></button>
+      {/if}
+      {#each THEME_PRESETS as preset (preset)}
+        <button
+          type="button"
+          class="swatch-btn"
+          class:sel={value.toLowerCase() === preset}
+          aria-pressed={value.toLowerCase() === preset}
+          style={`background:${preset}`}
+          title={preset}
+          aria-label={`use ${preset}`}
+          data-testid={`theme-${prefix}-swatch`}
+          data-color={preset}
+          onclick={() => set(preset)}
+        ></button>
+      {/each}
+      <button
+        type="button"
+        class="tk-btn tk-btn-ghost tk-btn-sm"
+        aria-expanded={custom}
+        data-testid={`theme-${prefix}-color-custom`}
+        onclick={toggleCustom}
+      >
+        Custom…
+      </button>
+    </div>
+    {#if custom}
+      <div class="customline">
+        <input
+          data-testid={`theme-${prefix}-color-picker`}
+          type="color"
+          aria-label="pick a custom color"
+          value={isHexColor(value) ? value : (auto ?? THEME_PRESETS[0])}
+          oninput={(event) => set(event.currentTarget.value)}
+        />
+        <input
+          data-testid={`theme-${prefix}-color`}
+          type="text"
+          aria-label="hex color"
+          placeholder="#rrggbb"
+          value={value}
+          oninput={(event) => set(event.currentTarget.value)}
+        />
+      </div>
+    {/if}
+  {/snippet}
+
+  <div class="layout">
+  <div class="tablecol">
+  {#if uncolored.length > 0 && !themes.error}
+    <!-- TCK-0100: an explicit action — existing themes are never
+         recolored behind the user's back. -->
+    <p class="assignline" data-testid="themes-assign-colors-line">
+      {uncolored.length === 1 ? "1 theme has" : `${uncolored.length} themes have`} no color — gray chips on the board.
+      <button
+        type="button"
+        class="tk-btn tk-btn-secondary tk-btn-sm"
+        data-testid="themes-assign-colors"
+        disabled={assigning}
+        onclick={() => void submitAssign()}
+      >
+        {assigning ? "Assigning…" : "Assign colors"}
+      </button>
+    </p>
+    {#if assignError}
+      <p class="error" data-testid="themes-assign-error">{assignError}</p>
+    {/if}
+  {/if}
 
   {#if themes.error}
     <p class="error" data-testid="themes-error">{(themes.error as Error).message}</p>
@@ -301,9 +466,10 @@
           {/if}
         {/if}
       </tbody>
-    </table>
+ </table>
     </div>
   {/if}
+  </div>
 
   <form class="create" data-testid="theme-create" onsubmit={(event) => { event.preventDefault(); void submitCreate(); }}>
     <h2 class="tk-section-label">New theme</h2>
@@ -337,41 +503,25 @@
         oninput={(event) => (newDescription = event.currentTarget.value)}
       />
     </label>
-    <label class="colorline tk-field-label">
-      Color
-      <input
-        data-testid="theme-create-color-picker"
-        type="color"
-        value={/^#[0-9a-fA-F]{6}$/.test(newColor) ? newColor : PRESETS[0]}
-        oninput={(event) => (newColor = event.currentTarget.value)}
-      />
-      <input
-        data-testid="theme-create-color"
-        type="text"
-        placeholder="Hex (optional)"
-        value={newColor}
-        oninput={(event) => (newColor = event.currentTarget.value)}
-      />
-    </label>
-    <div class="swatches" role="group" aria-label="preset colors" data-testid="swatch-presets">
-      {#each PRESETS as preset (preset)}
-        <button
-          type="button"
-          class="swatch-btn"
-          style={`background:${preset}`}
-          title={preset}
-          aria-label={`use ${preset}`}
-          onclick={() => (newColor = preset)}
-        ></button>
-      {/each}
+    <div class="field">
+      <span class="tk-field-label">Color</span>
+      {@render colorPicker(
+        "create",
+        newColor,
+        (next) => (newColor = next),
+        createCustom,
+        () => (createCustom = !createCustom),
+        autoColor,
+      )}
     </div>
     {#if newName.trim().length > 0}
       <p class="chipline" data-testid="theme-chip-preview">
         Chip preview:
         <span
           class="chip-demo"
-          style={/^#[0-9a-fA-F]{6}$/.test(newColor) ? `--c:${newColor}` : ""}
+          style={isHexColor(createColor) ? `--c:${createColor}` : ""}
         >{newName}</span>
+        {#if newColor.trim() === ""}<span class="dim">(auto color)</span>{/if}
       </p>
     {/if}
     {#if createError}
@@ -386,6 +536,7 @@
       {creating ? "Creating…" : "Create"}
     </button>
   </form>
+  </div>
 
   {#if editing}
     <!-- TCK-0069: Bits UI Dialog — focus trap/restore + Escape come from
@@ -431,31 +582,16 @@
             oninput={(event) => (editDescription = event.currentTarget.value)}
           />
         </label>
-        <label class="colorline tk-field-label">
-          Color
-          <input
-            data-testid="theme-edit-color-picker"
-            type="color"
-            value={/^#[0-9a-fA-F]{6}$/.test(editColor) ? editColor : PRESETS[0]}
-            oninput={(event) => (editColor = event.currentTarget.value)}
-          />
-          <input
-            data-testid="theme-edit-color"
-            type="text"
-            value={editColor}
-            oninput={(event) => (editColor = event.currentTarget.value)}
-          />
-        </label>
-        <div class="swatches" role="group" aria-label="preset colors">
-          {#each PRESETS as preset (preset)}
-            <button
-              type="button"
-              class="swatch-btn"
-              style={`background:${preset}`}
-              title={preset}
-              onclick={() => (editColor = preset)}
-            ></button>
-          {/each}
+        <div class="field">
+          <span class="tk-field-label">Color</span>
+          {@render colorPicker(
+            "edit",
+            editColor,
+            (next) => (editColor = next),
+            editCustom,
+            () => (editCustom = !editCustom),
+            null,
+          )}
         </div>
         {#if editError}
           <p class="error" data-testid="theme-edit-error">{editError}</p>
@@ -620,7 +756,61 @@
   .actions {
     display: flex;
     gap: var(--tk-space-1);
+    justify-content: flex-end;
     white-space: nowrap;
+  }
+  .actions-cell {
+    width: 1%; /* shrink-to-fit: the identity column takes the slack */
+  }
+  /* TCK-0100: the table and the create form side by side on wide
+     screens; stacked (form below) under 64rem. */
+  .layout {
+    align-items: start;
+    display: grid;
+    gap: var(--tk-space-5);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (min-width: 64rem) {
+    .layout {
+      grid-template-columns: minmax(0, 1fr) 24rem;
+    }
+    .create {
+      position: sticky;
+      top: var(--tk-space-4);
+    }
+  }
+  .tablecol {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-3);
+    min-width: 0;
+  }
+  .tablecol table {
+    width: 100%;
+  }
+  .assignline {
+    align-items: center;
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    margin: 0;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-1);
+  }
+  .customline {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-2);
+  }
+  .customline input[type="color"] {
+    height: 1.75rem;
+    padding: 2px;
+    width: 2.5rem;
   }
   /* TCK-0101: row + modal actions are .tk-btn variants (tokens.css) —
      Delete and its confirm wear .tk-btn-danger. */
@@ -630,8 +820,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
-    margin-top: var(--tk-space-4);
-    max-width: 26rem;
+    max-width: 32rem;
     padding: var(--tk-space-3);
   }
   .create label {
@@ -649,17 +838,9 @@
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
   }
-  .colorline {
-    align-items: center;
-    flex-direction: row !important;
-  }
-  .colorline input[type="color"] {
-    height: 1.75rem;
-    padding: 2px;
-    width: 2.5rem;
-  }
   /* T3 (TCK-0036): preset ramp + honest chip preview */
   .swatches {
+    align-items: center;
     display: flex;
     flex-wrap: wrap;
     gap: var(--tk-space-1);
@@ -668,12 +849,37 @@
     border: 1px solid var(--tk-border);
     border-radius: 50%;
     cursor: pointer;
-    height: 1.1rem;
+    flex: none;
+    height: 1.4rem;
+    min-height: 0; /* the coarse-pointer floor would stretch the circle */
     padding: 0;
-    width: 1.1rem;
+    width: 1.4rem;
   }
   .swatch-btn:hover {
+    outline: 2px solid color-mix(in srgb, var(--tk-accent) 50%, transparent);
+  }
+  .swatch-btn.sel {
     outline: 2px solid var(--tk-accent);
+    outline-offset: 1px;
+  }
+  /* Auto: the color it would pick, as a ring with an "A". */
+  .swatch-btn.auto {
+    background: var(--tk-surface);
+    border: 2px solid var(--c);
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    font-weight: 600;
+    line-height: 1;
+  }
+  /* None: an empty circle with a slash. */
+  .swatch-btn.none {
+    background: linear-gradient(
+      to top right,
+      transparent calc(50% - 1px),
+      var(--tk-text-muted) calc(50% - 1px),
+      var(--tk-text-muted) calc(50% + 1px),
+      transparent calc(50% + 1px)
+    );
   }
   .chipline {
     align-items: center;

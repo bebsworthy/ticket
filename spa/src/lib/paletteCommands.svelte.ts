@@ -19,7 +19,7 @@ import { requestBoardCommand } from "./boardCommands.svelte.ts";
 import { help } from "./help.svelte.ts";
 import { requestNewTicket } from "./newTicket.svelte.ts";
 import { router } from "./router.svelte.ts";
-import { toggleTheme } from "./theme.svelte.ts";
+import { setThemeMode, theme, toggleTheme } from "./theme.svelte.ts";
 
 export interface PaletteCommand {
   id: string;
@@ -118,6 +118,21 @@ export function buildPaletteCommands(
     scope: "global",
     run: toggleTheme,
   });
+  // TCK-0100: the header's tri-state, explicitly — the toggle above flips
+  // the applied scheme; these pick a mode (the current one is hinted).
+  for (const [mode, label] of [
+    ["system", "Appearance: follow system"],
+    ["light", "Appearance: light"],
+    ["dark", "Appearance: dark"],
+  ] as const) {
+    commands.push({
+      id: `cmd-theme-${mode}`,
+      label,
+      hint: theme.mode === mode ? "current" : undefined,
+      scope: "global",
+      run: () => setThemeMode(mode),
+    });
+  }
 
   if (router.route.name === "board") {
     commands.push(

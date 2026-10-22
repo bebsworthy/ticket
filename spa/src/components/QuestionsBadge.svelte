@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The nav's "Q N" badge query, isolated so it can be KEYED BY PROJECT
+  // The nav's open-question badge query, isolated so it can be KEYED BY PROJECT
   // (GATE-3 hardening): App mounts once per page load, but the badge's
   // data is project-scoped — wrapping this component in `{#key code}`
   // gives every project its own cache entry (projectKey) and its own
@@ -33,8 +33,10 @@
   const count = $derived(openQuestionCount(open.data?.rows ?? []));
 </script>
 
+<!-- TCK-0100: just the number — the tab already says "Questions" (the
+     old "Questions Q 2" said it twice); the tooltip spells it out. -->
 {#if count > 0}
-  <span class="badge" data-testid="nav-questions-badge">Q {count}</span>
+  <span class="badge" data-testid="nav-questions-badge" title={`${count} open question${count === 1 ? "" : "s"}`}>{count}</span>
 {/if}
 
 <style>
@@ -44,8 +46,11 @@
     border-radius: 999px;
     color: var(--tk-status-doing-ink);
     font-family: var(--tk-font-mono);
-    font-size: var(--tk-font-size-sm);
+    font-size: var(--tk-font-size-xs);
+    line-height: 1.5;
     margin-left: var(--tk-space-1);
-    padding: 0 var(--tk-space-2);
+    min-width: 1.5em;
+    padding: 0 var(--tk-space-1);
+    text-align: center;
   }
 </style>

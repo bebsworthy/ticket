@@ -290,6 +290,14 @@ fn questions_inbox_project_wide_join() {
     assert_eq!(open["total"], json!(1));
     assert_eq!(open["rows"][0]["id"], json!("q-000002"));
 
+    // TCK-0100: the join also carries the owning ticket's status + theme.
+    ok(
+        port,
+        "PATCH",
+        "/api/tasks/TCK-0002",
+        Some(r#"{"status":"doing","theme":"web-ui"}"#),
+    );
+
     // The inbox's ONE call: open + answered, oldest first, every row
     // joined with its ticket id + title and carrying the SPEC §4.3 view.
     let both = ok(
@@ -311,6 +319,10 @@ fn questions_inbox_project_wide_join() {
     // ticket is soft-deleted — asserted below on the deleted corner.
     assert_eq!(both["rows"][0]["ticket_deleted"], json!(false));
     assert_eq!(both["rows"][1]["ticket_deleted"], json!(false));
+    assert_eq!(both["rows"][1]["ticket_status"], json!("doing"));
+    assert_eq!(both["rows"][1]["ticket_theme"], json!("web-ui"));
+    assert_eq!(both["rows"][0]["ticket_theme"], json!(null));
+    assert!(both["rows"][0]["ticket_status"].is_string());
 
     // Single-status and the resolved corner.
     let answered = ok(port, "GET", "/api/questions?status=answered", None);

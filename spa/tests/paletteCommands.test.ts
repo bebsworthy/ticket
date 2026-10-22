@@ -12,7 +12,7 @@ import { drainBoardCommands, boardCommands } from "../src/lib/boardCommands.svel
 import { help } from "../src/lib/help.svelte.ts";
 import { buildPaletteCommands } from "../src/lib/paletteCommands.svelte.ts";
 import { palette } from "../src/lib/palette.svelte.ts";
-import { theme } from "../src/lib/theme.svelte.ts";
+import { setThemeMode, theme } from "../src/lib/theme.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { mountInto, navigate, ok } from "./helpers.ts";
@@ -160,11 +160,33 @@ describe("palette command registry (TCK-0055)", () => {
 
   it("toggle dark mode flips the SHARED theme state (button + palette stay in sync)", () => {
     const before = theme.mode;
+    const applied = theme.applied;
     const dark = buildPaletteCommands("TCK", {}).find((command) => command.id === "cmd-dark-mode")!;
     dark.run();
-    expect(theme.mode).toBe(before === "dark" ? "light" : "dark");
-    expect(document.documentElement.dataset.theme).toBe(theme.mode);
-    theme.mode = before; // leave the module state as found
+    // TCK-0100: the toggle flips the APPLIED scheme into an explicit mode.
+    expect(theme.applied).toBe(applied === "dark" ? "light" : "dark");
+    expect(theme.mode).toBe(theme.applied);
+    expect(document.documentElement.dataset.theme).toBe(theme.applied);
+    setThemeMode(before); // leave the module state as found
+  });
+
+  it("TCK-0100: the appearance commands pick system / light / dark explicitly", () => {
+    const before = theme.mode;
+    const commands = buildPaletteCommands("TCK", {});
+    commands.find((command) => command.id === "cmd-theme-dark")!.run();
+    expect(theme.mode).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    commands.find((command) => command.id === "cmd-theme-light")!.run();
+    expect(document.documentElement.dataset.theme).toBe("light");
+    // jsdom has no matchMedia: "system" resolves to light there.
+    commands.find((command) => command.id === "cmd-theme-system")!.run();
+    expect(theme.mode).toBe("system");
+    expect(theme.applied).toBe("light");
+    // The current mode is hinted on its row.
+    const rebuilt = buildPaletteCommands("TCK", {});
+    expect(rebuilt.find((command) => command.id === "cmd-theme-system")?.hint).toBe("current");
+    expect(rebuilt.find((command) => command.id === "cmd-theme-dark")?.hint).toBeUndefined();
+    setThemeMode(before);
   });
 });
 

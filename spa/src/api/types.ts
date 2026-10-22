@@ -172,6 +172,10 @@ export interface QuestionInboxRow extends QuestionView {
   ticket: string;
   ticket_title: string;
   ticket_deleted: boolean;
+  /** TCK-0100: the owning ticket's status and theme slug (optional on
+   * the wire for an older server). */
+  ticket_status?: string;
+  ticket_theme?: string | null;
 }
 
 /** `GET /api/questions` data. */

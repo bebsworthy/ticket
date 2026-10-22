@@ -8,9 +8,10 @@
 //
 // Covers the ruled acceptance: cards no longer claim touch gestures
 // (touch-action released; a touch press never arms the drag — while a
-// mouse press still does), the shell fits 360px with nav + theme toggle
-// reachable and no horizontal page scroll, the coarse-pointer palette/help
-// buttons exist on touch and are absent on desktop, a kebab Move-to…
+// mouse press still does), the shell fits 360px in ONE header row with nav,
+// search, help, and the theme choice behind the menu button (TCK-0100) and
+// no horizontal page scroll, the palette/help entries exist on touch (menu)
+// and on desktop (header), a kebab Move-to…
 // completes a status change by tap, and on the stacked detail the
 // metadata leads while the edit-mode Save bar stays in the viewport.
 
@@ -148,39 +149,73 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await expect(page.locator('[data-status="idea"] [data-id="MOB-0002"]')).toBeVisible();
   });
 
-  test("shell fits 360px: nav + theme toggle reachable, no horizontal page scroll", async ({
+  test("shell fits 360px: ONE header row; the menu reveals nav, search, help, theme; no horizontal scroll", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.goto(`${base}/MOB`);
     await expect(page.getByTestId("board")).toBeVisible();
 
-    for (const id of ["nav-new-ticket", "nav-board", "nav-themes", "nav-questions", "theme-toggle"]) {
+    // TCK-0100: the chrome is one compact row — switcher · + New · menu —
+    // (TCK-0078's wrap took three rows, ~145px) and no visible "Project".
+    const header = await page.locator("header.top").boundingBox();
+    expect(header).not.toBeNull();
+    expect(header!.height).toBeLessThan(64);
+    for (const id of ["project-switcher", "nav-new-ticket", "nav-menu"]) {
+      const box = await page.getByTestId(id).boundingBox();
+      expect(box, id).not.toBeNull();
+      expect(box!.x + box!.width, id).toBeLessThanOrEqual(360);
+      expect(box!.y + box!.height, id).toBeLessThanOrEqual(header!.y + header!.height);
+    }
+    // The "Project" label is screen-reader-only now (a 1px clipped box).
+    const label = await page.locator(".switcher .sr").boundingBox();
+    expect(label === null || label.width <= 1).toBe(true);
+    await expect(page.getByTestId("nav-board")).toBeHidden();
+
+    // The menu button reveals everything else, all inside 360px.
+    const menu = page.getByTestId("nav-menu");
+    await menu.click();
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    for (const id of ["nav-board", "nav-themes", "nav-questions", "nav-palette", "nav-help", "theme-toggle"]) {
       const box = await page.getByTestId(id).boundingBox();
       expect(box, id).not.toBeNull();
       expect(box!.x, id).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width, id).toBeLessThanOrEqual(360);
     }
+    // Navigating from the menu closes it.
+    await page.getByTestId("nav-themes").click();
+    await expect(page.getByTestId("themes")).toBeVisible();
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("nav-themes")).toBeHidden();
+    // An outside tap closes it too.
+    await menu.click();
+    await expect(page.getByTestId("nav-board")).toBeVisible();
+    await page.locator("main").click({ position: { x: 10, y: 300 } });
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+
     const overflow = await page.evaluate(
       () => document.scrollingElement?.scrollWidth ?? document.documentElement.scrollWidth,
     );
     expect(overflow).toBeLessThanOrEqual(361);
   });
 
-  test("palette + help gain coarse-pointer buttons; desktop renders none", async ({ page, browser }) => {
+  test("palette + help: menu entries on a phone; visible header buttons on desktop (TCK-0100)", async ({ page, browser }) => {
     await page.goto(`${base}/MOB`);
-    // Touch context (coarse pointer): the buttons render and both open.
+    // Touch context: both live in the phone menu and both open.
+    await page.getByTestId("nav-menu").click();
     const jump = page.getByTestId("nav-palette");
     await expect(jump).toBeVisible();
     await jump.click();
     await expect(page.getByTestId("command-palette")).toBeVisible();
     await page.keyboard.press("Escape");
+    await page.getByTestId("nav-menu").click();
     await page.getByTestId("nav-help").click();
     await expect(page.getByTestId("shortcut-help")).toBeVisible();
     await page.getByTestId("help-overlay").click({ position: { x: 8, y: 8 } });
     await expect(page.getByTestId("shortcut-help")).toHaveCount(0);
 
-    // Desktop context (fine pointer, no touch): no new chrome. The parent
+    // Desktop context (fine pointer, no touch): TCK-0100 shows the Search
+    // field and ? in the header itself — no menu button. The parent
     // project emulates a phone, and contexts inherit its device options —
     // so the desktop regime is asserted EXPLICITLY here.
     const desktop = await browser.newContext({
@@ -190,8 +225,10 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     });
     const page2 = await desktop.newPage();
     await page2.goto(`${base}/MOB`);
-    await expect(page2.getByTestId("nav-palette")).toBeHidden();
-    await expect(page2.getByTestId("nav-help")).toBeHidden();
+    await expect(page2.getByTestId("nav-palette")).toBeVisible();
+    await expect(page2.getByTestId("nav-palette")).toContainText("Search");
+    await expect(page2.getByTestId("nav-help")).toBeVisible();
+    await expect(page2.getByTestId("nav-menu")).toBeHidden();
     await desktop.close();
   });
 

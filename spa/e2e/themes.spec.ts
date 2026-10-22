@@ -214,6 +214,9 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
 
     await page.getByTestId("theme-create-name").fill("Ops Backend");
     await page.getByTestId("theme-create-description").fill("the ops surface");
+    // TCK-0100: the hex field lives behind "Custom…".
+    await expect(page.getByTestId("theme-create-color")).toHaveCount(0);
+    await page.getByTestId("theme-create-color-custom").click();
     await page.getByTestId("theme-create-color").fill("#9ece6a");
     await expect(page.getByTestId("theme-slug-preview").locator("code")).toHaveText("ops-backend");
     await page.getByTestId("theme-create-submit").click();
@@ -238,6 +241,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
       "stable identity — references keep working across renames",
     );
     await modal.getByTestId("theme-edit-name").fill("Ops Backend Team");
+    // A non-preset color opens the edit modal with its hex field showing.
     await modal.getByTestId("theme-edit-color").fill("#f7768e");
     await modal.getByTestId("theme-edit-save").click();
     await expect(modal).toHaveCount(0);
@@ -429,5 +433,65 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     // Dismissable.
     await page.getByTestId("cycle-warning-dismiss").click();
     await expect(page.getByTestId("cycle-warning")).toHaveCount(0);
+  });
+  // --- TCK-0100: colors + the in-use link -------------------------------------------
+
+  test("TCK-0100: a create with no chosen color gets the least-used preset", async ({ page }) => {
+    await page.goto(`${base}/THM/themes`);
+    await expect(page.getByTestId("themes-table")).toBeVisible();
+    await page.getByTestId("theme-create-name").fill("Auto Hue");
+    await expect(page.getByTestId("theme-create-color-auto")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("theme-chip-preview")).toContainText("(auto color)");
+    await page.getByTestId("theme-create-submit").click();
+    await expect(page.getByTestId("theme-create-name")).toHaveValue("");
+    const listed = JSON.parse(cli(["theme", "list"], { json: true })) as {
+      data: Array<{ slug: string; color: string | null }>;
+    };
+    const auto = listed.data.find((row) => row.slug === "auto-hue");
+    expect(auto?.color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(["#0969da", "#7aa2f7", "#1a7f37", "#bf8700", "#cf222e", "#8250df", "#57606a", "#0ea5a4"]).toContain(
+      auto?.color,
+    );
+  });
+
+  test("TCK-0100: the In use count routes to the board filtered by that theme", async ({ page }) => {
+    await page.goto(`${base}/THM/themes`);
+    const row = page.locator('[data-testid="themes-row"][data-slug="web-ui"]');
+    await expect(row.getByTestId("theme-usage")).toHaveAttribute("href", "/THM?theme=web-ui");
+    await row.getByTestId("theme-usage").click();
+    await expect(page.getByTestId("board")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("?theme=web-ui");
+    await expect(page.getByTestId("filter-theme")).toHaveValue("web-ui");
+    await expect(page.locator('[data-testid="ticket-card"][data-id="THM-0001"]')).toBeVisible();
+    await expect(page.locator('[data-testid="ticket-card"][data-id="THM-0002"]')).toHaveCount(0);
+  });
+
+  test("TCK-0100: Assign colors is explicit — loading changes nothing; one click colors every uncolored theme", async ({ page }) => {
+    cli(["theme", "add", "Bare Theme"]); // uncolored by construction (CLI default)
+    const before = JSON.parse(cli(["theme", "list"], { json: true })) as {
+      data: Array<{ slug: string; color: string | null }>;
+    };
+    const uncolored = before.data.filter((row) => !row.color).length;
+    expect(uncolored).toBeGreaterThan(0);
+    await page.goto(`${base}/THM/themes`);
+    const assign = page.getByTestId("themes-assign-colors");
+    await expect(assign).toBeVisible();
+    await page.waitForTimeout(300);
+    // Nothing was recolored on load.
+    const onLoad = JSON.parse(cli(["theme", "list"], { json: true })) as {
+      data: Array<{ slug: string; color: string | null }>;
+    };
+    expect(onLoad.data.filter((row) => !row.color).length).toBe(uncolored);
+
+    await assign.click();
+    await expect(assign).toHaveCount(0, { timeout: 15_000 });
+    const after = JSON.parse(cli(["theme", "list"], { json: true })) as {
+      data: Array<{ slug: string; color: string | null }>;
+    };
+    expect(after.data.every((row) => typeof row.color === "string" && row.color.length > 0)).toBe(true);
+    // Already-colored themes kept their colors.
+    for (const row of before.data.filter((entry) => entry.color)) {
+      expect(after.data.find((entry) => entry.slug === row.slug)?.color).toBe(row.color);
+    }
   });
 });

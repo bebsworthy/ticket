@@ -5,6 +5,25 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0100 — shell & navigation UX pass.** The header mixed pill
+  buttons with text links, said `Questions Q 2`, hid search behind ⌘K on
+  desktop, and wrapped to three rows (~145px) on a phone; the theme
+  button showed the current mode instead of what a click does; and a
+  project served from outside the registry left the switcher blank. Now:
+  Board · Themes · Questions are one tab style (links, one active view),
+  the badge is just the count, `Search ⌘K` and `?` sit in the header,
+  the theme is a System / Light / Dark choice (System follows the OS
+  live), the phone header is one row with a menu, and the switcher
+  always shows the served project. `/TCK/TCK-0091` now opens the ticket
+  (the URL becomes `/TCK/t/TCK-0091`), and a 404 keeps the nav with a
+  link back. The Questions inbox opens every open question expanded with
+  a one-click Approve per suggestion, the ticket's status and theme on
+  each row, and keys — `j`/`k`, `1`–`9` to pick, Enter to approve or
+  open, `o` to open. The themes page puts the form beside the table,
+  folds three color inputs into swatches + `Custom…`, gives a new theme
+  the least-used color when none is picked, offers `Assign colors` for
+  uncolored themes, and links each In use count to the filtered board.
+
 - **TCK-0099 — detail page UX pass.** Edit and Copy brief sat below the
   document (forty lines down on a long spec), there was no way back up
   the hierarchy, and the comment surface spoke in coordinates. The page

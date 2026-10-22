@@ -2,6 +2,12 @@
   // ProjectSwitcher — the registry listing (GET /api/projects) as a select;
   // switching navigates to the project's board (/:code). Loads once on
   // mount; the current selection follows the active route.
+  //
+  // TCK-0100: the route's project is ALWAYS an option — a server can serve
+  // a project that isn't in the registry (an unregistered root, or a
+  // registry that moved), and a <select> whose value matches no option
+  // renders blank. The visible "Project" label is gone (the select names
+  // itself); the accessible name stays.
   import { projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -20,19 +26,25 @@
     };
   });
 
+  // Defensive over the cache (a mocked server can answer a non-array).
+  const rows = $derived(Array.isArray(projects.data) ? projects.data : []);
+  const listed = $derived(rows.some((project) => project.shortcode === code));
+
   function change(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
     if (value) router.go(`/${value}`);
   }
 </script>
 
-<label class="switcher tk-field-label">
-  <span class="label">Project</span>
-  <select data-testid="project-switcher" value={code} onchange={change}>
-    {#if projects.loading && !projects.data}
-      <option value={code}>{code}</option>
+<label class="switcher">
+  <span class="sr">Project</span>
+  <select data-testid="project-switcher" value={code} onchange={change} title="Switch project">
+    {#if !listed}
+      <!-- Loading, or served-but-unregistered: the current project still
+           shows (TCK-0100). -->
+      <option value={code} data-testid="project-switcher-current">{code}</option>
     {/if}
-    {#each projects.data ?? [] as project (project.shortcode)}
+    {#each rows as project (project.shortcode)}
       <option value={project.shortcode}>
         {project.shortcode}{project.tickets === null ? " (unavailable)" : ` · ${project.tickets}`}
       </option>
@@ -41,6 +53,14 @@
 </label>
 
 <style>
+  .sr {
+    clip: rect(0 0 0 0);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
   .switcher {
     align-items: center;
     display: flex;

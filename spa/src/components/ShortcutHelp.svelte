@@ -30,6 +30,14 @@
     ["esc", "Clear the bulk selection, then the cursor"],
     ["/", "Jump to the Find field"],
   ];
+  // TCK-0100: the Questions inbox's answering keys (lib/inboxKeys.ts).
+  const questions = [
+    ["j / k", "Move to the next / previous question"],
+    ["1 … 9", "Pick that suggestion of the focused question (nothing is sent yet)"],
+    ["↵", "Approve the picked suggestion — or, with no pick, open the ticket"],
+    ["o", "Open the focused question's ticket"],
+    ["esc", "Drop the pick, then the focus"],
+  ];
   const global = [
     ["⌘K / ctrl K", "Command palette — jump or run"],
     ["?", "This sheet"],
@@ -62,6 +70,12 @@
           <section>
             <h3 class="tk-section-label">Board</h3>
             {#each board as [keys, description] (keys)}
+              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {/each}
+          </section>
+          <section>
+            <h3 class="tk-section-label">Questions</h3>
+            {#each questions as [keys, description] (keys)}
               <p><kbd>{keys}</kbd><span>{description}</span></p>
             {/each}
           </section>
@@ -99,7 +113,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-3);
+    /* TCK-0100: four sections now — scroll inside the sheet on short
+       viewports instead of clipping. */
+    max-height: 90vh;
     max-width: 30rem;
+    overflow-y: auto;
     padding: var(--tk-space-4);
     width: min(92vw, 30rem);
   }

@@ -8,6 +8,16 @@
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
 //   /:code/q              -> open-questions inbox
+//   /:code/<CODE>-<n>     -> alias of /:code/t/<CODE>-<nnnn> (TCK-0100: the
+//                            natural URL guess; the router REPLACES the URL
+//                            with the canonical form — `themes`/`q` are not
+//                            id-shaped, so they always win)
+//
+// Anything else is `notfound`, which carries the first segment as `code`
+// when it is shortcode-shaped (TCK-0100: the 404 renders inside the shell,
+// with that project's nav and a link back to its board).
+
+import { jumpIdFor } from "./paletteJump.ts";
 
 export type Route =
   | { name: "root" }
@@ -15,20 +25,76 @@ export type Route =
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
   | { name: "questions"; code: string }
-  | { name: "notfound"; path: string };
+  | { name: "notfound"; path: string; code: string | null };
+
+/** A shortcode-shaped first segment (letters + digits, letter first). */
+const SHORTCODE = /^[A-Za-z][A-Za-z0-9]*$/;
+/** `<CODE>-<digits>` — only the qualified form aliases (a bare number
+ * stays a 404: `/TCK/12` is too easy to hit by accident). */
+const QUALIFIED_ID = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+
+function safeDecode(piece: string): string {
+  try {
+    return decodeURIComponent(piece);
+  } catch {
+    return piece; // a malformed escape is just an unknown path
+  }
+}
+
+/** TCK-0100: the canonical id `second` names in `code` when it is an
+ * id-shaped alias segment (`/TCK/TCK-91` -> `TCK-0091`; case-insensitive,
+ * any zero padding — the palette's TCK-0094 canonicalization), else null.
+ * Another project's code never aliases (ids are project-scoped). */
+function aliasId(code: string, second: string): string | null {
+  if (!QUALIFIED_ID.test(second)) return null;
+  return jumpIdFor(second, code);
+}
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.split("/").filter((piece) => piece.length > 0);
   if (parts.length === 0) return { name: "root" };
-  const code = decodeURIComponent(parts[0] as string);
+  const code = safeDecode(parts[0] as string);
   if (parts.length === 1) return { name: "board", code };
-  const second = parts[1] as string;
+  const second = safeDecode(parts[1] as string);
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "t" && parts.length === 3) {
-    return { name: "detail", code, id: decodeURIComponent(parts[2] as string) };
+    return { name: "detail", code, id: safeDecode(parts[2] as string) };
   }
-  return { name: "notfound", path: pathname };
+  if (parts.length === 2) {
+    const id = aliasId(code, second);
+    if (id !== null) return { name: "detail", code, id };
+  }
+  return { name: "notfound", path: pathname, code: SHORTCODE.test(code) ? code : null };
+}
+
+/** TCK-0100: the canonical pathname for an alias URL (`/:code/:id` ->
+ * `/:code/t/:id`), or null when `pathname` is already canonical (or not
+ * an alias at all). The router replaces the URL with it, so the address
+ * bar, copy-link, and history all carry the one canonical form. */
+export function canonicalPath(pathname: string): string | null {
+  const parts = pathname.split("/").filter((piece) => piece.length > 0);
+  if (parts.length !== 2) return null;
+  const code = safeDecode(parts[0] as string);
+  const id = aliasId(code, safeDecode(parts[1] as string));
+  return id === null ? null : `/${parts[0]}/t/${encodeURIComponent(id)}`;
+}
+
+/** TCK-0100: the shell nav's active tab for `route` — ONE place decides
+ * "where am I" (TCK-0099: a ticket detail lives under the board, so Board
+ * stays active there; root and a 404 activate nothing). */
+export function navSection(route: Route): "board" | "themes" | "questions" | null {
+  switch (route.name) {
+    case "board":
+    case "detail":
+      return "board";
+    case "themes":
+      return "themes";
+    case "questions":
+      return "questions";
+    default:
+      return null;
+  }
 }
 
 /**
@@ -50,8 +116,18 @@ export function isPlainClick(event: MouseEvent): boolean {
   );
 }
 
+/** Parse the CURRENT location, first replacing an alias URL with its
+ * canonical form (query + hash preserved). */
+function current(): Route {
+  const canonical = canonicalPath(location.pathname);
+  if (canonical !== null) {
+    history.replaceState(history.state, "", canonical + location.search + location.hash);
+  }
+  return parseRoute(location.pathname);
+}
+
 class Router {
-  route = $state<Route>(parseRoute(location.pathname));
+  route = $state<Route>(current());
 
   // A dirty-editor leave guard (TCK-0025): consulted on programmatic
   // navigation only (beforeunload covers reload/close). Returning false
@@ -61,7 +137,7 @@ class Router {
 
   constructor() {
     window.addEventListener("popstate", () => {
-      this.route = parseRoute(location.pathname);
+      this.route = current();
     });
   }
 
@@ -74,13 +150,13 @@ class Router {
   go(path: string): void {
     if (this.leaveGuard !== null && !this.leaveGuard()) return;
     history.pushState(null, "", path);
-    this.route = parseRoute(location.pathname);
+    this.route = current();
   }
 
   /** Replace without history (the root -> primary redirect). */
   replace(path: string): void {
     history.replaceState(null, "", path);
-    this.route = parseRoute(location.pathname);
+    this.route = current();
   }
 }
 

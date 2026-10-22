@@ -4,14 +4,37 @@
   // in place with approve / answer / resolve so the loop closes without
   // leaving the inbox; each row still deep-links into its ticket's tab
   // with a focus pulse (`?tab=questions&focus=<qid>`) for full context.
-  // The nav's "Q N" badge rides this same route's open-status count; SSE
-  // question events keep both live across tabs and CLI subprocesses.
-  import { untrack } from "svelte";
+  // The nav's open-count badge rides this same route's open-status count;
+  // SSE question events keep both live across tabs and CLI subprocesses.
+  //
+  // TCK-0100 (the answering pass):
+  // - OPEN questions start EXPANDED — every one, not just the first: the
+  //   page exists to answer them, an open queue is short by nature (the
+  //   badge counts it), and a collapsed row hid the very suggestions the
+  //   human came to pick. Each row still folds; answered rows (history)
+  //   start folded.
+  // - Each approvable suggestion carries its own one-click Approve — the
+  //   TCK-0099 detail pattern (the text itself stays inert, so a stray
+  //   click on the words never commits). Question + suggestion text render
+  //   inline markdown through the tracked renderer (`code`, **bold**).
+  // - Keyboard (lib/inboxKeys.ts): j/k move the focused question, 1–9 PICK
+  //   a suggestion and Enter approves the pick (digits alone never commit
+  //   — an approve is irreversible), Enter/o open the ticket, Esc unwinds.
+  // - Each row shows its ticket's status and theme.
+  import { tick, untrack } from "svelte";
   import { questionAnswer, questionApprove, questionResolve, questionsInbox } from "../api/questions.ts";
+  import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
   import { ageAgo, ageOf, detailFocusLink } from "../lib/questions.ts";
-  import type { QuestionInboxData, QuestionInboxRow } from "../api/types.ts";
+  import { inboxKey, type InboxKeyRow } from "../lib/inboxKeys.ts";
+  import { help } from "../lib/help.svelte.ts";
+  import { palette } from "../lib/palette.svelte.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import MarkdownView from "../components/MarkdownView.svelte";
+  import StatusBadge from "../components/StatusBadge.svelte";
+  import ThemeChip from "../components/ThemeChip.svelte";
+  import type { QuestionInboxData, QuestionInboxRow, ThemeRow } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
 
@@ -20,23 +43,158 @@
     projectKey(projectCode, "/api/questions?status=open&status=answered"),
     () => questionsInbox(["open", "answered"]),
   );
+  // The theme chips' colors + names: the SAME cache entry the board and
+  // the theme manager mount (no extra fetch when either was visited).
+  const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
 
   $effect(() => {
     inbox.mounted = true;
+    themes.mounted = true;
     return () => {
       inbox.mounted = false;
+      themes.mounted = false;
     };
   });
 
+  const themeBySlug = $derived(
+    new Map((Array.isArray(themes.data) ? themes.data : []).map((row) => [row.slug, row])),
+  );
+
   // Q1 (TCK-0035): opens first-class; answered one click away.
-  // TCK-0042: approving is select..submit — a bare click on a suggestion
-  // selects it; ONE Approve button (disabled until a selection) commits.
   let view = $state<"open" | "answered">("open");
+  /** TCK-0100: open rows are expanded unless folded; answered rows are
+   * folded unless expanded — one id set per default. */
+  let foldedIds = $state<Set<string>>(new Set());
   let expandedIds = $state<Set<string>>(new Set());
   let drafts = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
   let errors = $state<Record<string, string>>({});
-  let selections = $state<Record<string, number>>({});
+
+  const rows = $derived(inbox.data?.rows ?? []);
+  const visible = $derived(rows.filter((row) => row.status === view));
+
+  function isExpanded(row: QuestionInboxRow): boolean {
+    return row.status === "open" ? !foldedIds.has(row.id) : expandedIds.has(row.id);
+  }
+
+  function setExpanded(row: QuestionInboxRow, open: boolean): void {
+    if (row.status === "open") {
+      const next = new Set(foldedIds);
+      if (open) next.delete(row.id);
+      else next.add(row.id);
+      foldedIds = next;
+    } else {
+      const next = new Set(expandedIds);
+      if (open) next.add(row.id);
+      else next.delete(row.id);
+      expandedIds = next;
+    }
+  }
+
+  function toggle(row: QuestionInboxRow): void {
+    setExpanded(row, !isExpanded(row));
+  }
+
+  function approvable(row: QuestionInboxRow): number[] {
+    if (row.status !== "open") return [];
+    return row.suggestions.flatMap((suggestion, index) => (suggestion.approved ? [] : [index]));
+  }
+
+  // --- keyboard focus (TCK-0100) ------------------------------------------------------
+
+  let focusId = $state<string | null>(null);
+  /** The picked suggestion (0-based) of the FOCUSED question. */
+  let pick = $state<number | null>(null);
+  // Plain memory (not state): where the focus sat, so a row that leaves
+  // the view (approved → answered) hands the focus to its successor.
+  let focusIndex = 0;
+  let seeded = false;
+
+  $effect(() => {
+    const ids = visible.map((row) => row.id);
+    const loaded = inbox.data !== undefined;
+    untrack(() => {
+      if (!seeded) {
+        if (!loaded) return;
+        seeded = true;
+        focusId = ids[0] ?? null; // the first open question is where work starts
+        return;
+      }
+      if (focusId !== null && !ids.includes(focusId)) {
+        focusId = ids.length > 0 ? ids[Math.min(focusIndex, ids.length - 1)]! : null;
+        pick = null;
+      }
+      if (focusId !== null) focusIndex = ids.indexOf(focusId);
+    });
+  });
+
+  function setView(next: "open" | "answered"): void {
+    view = next;
+    focusId = rows.find((row) => row.status === next)?.id ?? null;
+    focusIndex = 0;
+    pick = null;
+  }
+
+  function focusRow(id: string, scroll: boolean): void {
+    if (focusId !== id) pick = null;
+    focusId = id;
+    if (!scroll) return;
+    void tick().then(() => {
+      const el = document.querySelector(`[data-testid="inbox-row"][data-qid="${CSS.escape(id)}"]`);
+      if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function openTicket(row: QuestionInboxRow): void {
+    router.go(detailFocusLink(projectCode, row.ticket, row.id));
+  }
+
+  function typingInto(event: KeyboardEvent): boolean {
+    const el = event.target as Element | null;
+    return !!el?.closest("input, textarea, select, [contenteditable]");
+  }
+
+  function onInboxKeydown(event: KeyboardEvent): void {
+    if (typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (help.open || palette.open) return; // a modal owns the keyboard
+    // A focused link/button owns its own Enter (the row link, Approve, …).
+    if (event.key === "Enter" && (event.target as Element | null)?.closest?.("a, button")) return;
+    const keyRows: InboxKeyRow[] = visible.map((row) => ({ id: row.id, approvable: approvable(row) }));
+    const action = inboxKey(event.key, keyRows, { focus: focusId, pick });
+    const rowOf = (id: string) => visible.find((row) => row.id === id);
+    switch (action.kind) {
+      case "none":
+        return;
+      case "focus":
+        focusRow(action.id, true);
+        break;
+      case "pick": {
+        pick = action.index;
+        const row = rowOf(action.id);
+        if (row && !isExpanded(row)) setExpanded(row, true);
+        break;
+      }
+      case "approve": {
+        const row = rowOf(action.id);
+        if (row) void approve(row, action.index);
+        break;
+      }
+      case "open": {
+        const row = rowOf(action.id);
+        if (row) openTicket(row);
+        break;
+      }
+      case "unpick":
+        pick = null;
+        break;
+      case "blur":
+        focusId = null;
+        break;
+    }
+    event.preventDefault();
+  }
+
+  // --- mutations ----------------------------------------------------------------------
 
   function refresh(): void {
     invalidate("/api/questions");
@@ -52,49 +210,21 @@
     }
   }
 
+  /** One-click approve of suggestion `index` (0-based) — the row's own
+   * labelled button, or Enter on a keyboard pick. */
   async function approve(row: QuestionInboxRow, index: number): Promise<void> {
     if (busy[row.id]) return;
     busy = { ...busy, [row.id]: true };
     errors = { ...errors, [row.id]: "" };
     try {
       await questionApprove(row.ticket, row.id, index + 1);
-      delete selections[row.id]; // the ✓ state supersedes the selection
-      expandedIds = new Set(expandedIds).add(row.id); // ✓ stays visible
-      refresh();
+      if (focusId === row.id) pick = null;
+      refresh(); // the row moves to Answered on the refetch
     } catch (cause) {
       noteError(row, cause);
     } finally {
       busy = { ...busy, [row.id]: false };
     }
-  }
-
-  /** The select-then-submit commit (TCK-0042). */
-  function approveSelection(row: QuestionInboxRow): void {
-    const index = selections[row.id];
-    if (index === undefined) return;
-    void approve(row, index);
-  }
-
-  /** Radio semantics for the suggestion list: arrows move the selection
-   * (and the focus, like native radios) among the still-open rows. */
-  function suggestionKeys(row: QuestionInboxRow, event: KeyboardEvent): void {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const options = row.suggestions
-      .map((suggestion, index) => (suggestion.approved || row.status !== "open" ? -1 : index))
-      .filter((index) => index >= 0);
-    if (options.length === 0) return;
-    event.preventDefault();
-    const current = options.indexOf(selections[row.id] ?? -1);
-    let next: number;
-    if (current === -1) {
-      next = event.key === "ArrowDown" ? options[0]! : options[options.length - 1]!;
-    } else {
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      next = options[(current + delta + options.length) % options.length]!;
-    }
-    selections = { ...selections, [row.id]: next };
-    const group = event.currentTarget as HTMLElement;
-    group.querySelector<HTMLButtonElement>(`[data-idx="${next}"]`)?.focus({ preventScroll: true });
   }
 
   async function answer(row: QuestionInboxRow): Promise<void> {
@@ -130,18 +260,19 @@
       busy = { ...busy, [row.id]: false };
     }
   }
-
-  function toggle(id: string): void {
-    const next = new Set(expandedIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    expandedIds = next;
-  }
 </script>
+
+<svelte:window onkeydown={onInboxKeydown} />
 
 <section class="inbox" data-testid="questions-inbox">
   <h1 class="tk-page-title">{projectCode} questions</h1>
-  <p class="note">The agent's decisions land here — approve, answer, and the loop closes itself</p>
+  <p class="note">
+    The agent's decisions land here — approve, answer, and the loop closes itself.
+    <span class="keys">
+      <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>1</kbd>–<kbd>9</kbd> pick · <kbd>↵</kbd> approve or
+      open · <kbd>o</kbd> open
+    </span>
+  </p>
 
   <div class="views" role="tablist" aria-label="question state" data-testid="inbox-views">
     <button
@@ -150,9 +281,9 @@
       class:active={view === "open"}
       aria-selected={view === "open"}
       data-testid="inbox-view-open"
-      onclick={() => (view = "open")}
+      onclick={() => setView("open")}
     >
-      Open {(inbox.data?.rows ?? []).filter((row) => row.status === "open").length}
+      Open {rows.filter((row) => row.status === "open").length}
     </button>
     <button
       type="button"
@@ -160,9 +291,9 @@
       class:active={view === "answered"}
       aria-selected={view === "answered"}
       data-testid="inbox-view-answered"
-      onclick={() => (view = "answered")}
+      onclick={() => setView("answered")}
     >
-      Answered {(inbox.data?.rows ?? []).filter((row) => row.status === "answered").length}
+      Answered {rows.filter((row) => row.status === "answered").length}
     </button>
   </div>
 
@@ -178,7 +309,7 @@
         </div>
       {/each}
     </div>
-  {:else if (inbox.data?.rows ?? []).length === 0}
+  {:else if rows.length === 0}
     <div class="empty" data-testid="inbox-empty">
       <!-- The spec's empty state, VERBATIM — it teaches the loop. -->
       <p>
@@ -190,9 +321,20 @@
     </div>
   {:else}
     <ul data-testid="inbox-list">
-      {#each (inbox.data?.rows ?? []).filter((row) => row.status === view) as row (row.id)}
-        {@const isOpen = expandedIds.has(row.id)}
-        <li data-testid="inbox-row" data-qid={row.id} data-status={row.status}>
+      {#each visible as row (row.id)}
+        {@const isOpen = isExpanded(row)}
+        {@const focused = focusId === row.id}
+        {@const themeRow = row.ticket_theme ? themeBySlug.get(row.ticket_theme) : undefined}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <li
+          data-testid="inbox-row"
+          data-qid={row.id}
+          data-status={row.status}
+          data-focused={focused ? "true" : undefined}
+          class:focused
+          onclick={() => focusRow(row.id, false)}
+        >
             <!-- TCK-0054: the whole row body toggles (the ~14px arrow was
                  the only hit target); the link and the arrow button keep
                  their own semantics — the guard skips them. -->
@@ -202,7 +344,7 @@
               class="line"
               onclick={(event) => {
                 if ((event.target as Element).closest("a, button")) return;
-                toggle(row.id);
+                toggle(row);
               }}
             >
               <button
@@ -210,7 +352,7 @@
                 class="tk-btn tk-btn-secondary tk-btn-sm expand"
                 aria-expanded={isOpen}
                 aria-label="toggle question"
-                onclick={() => toggle(row.id)}
+                onclick={() => toggle(row)}
               >
                 {isOpen ? "▾" : "▸"}
               </button>
@@ -219,10 +361,24 @@
               class="ticket mono"
               data-testid="inbox-row-link"
               href={detailFocusLink(projectCode, row.ticket, row.id)}
+              onclick={(event) => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                openTicket(row);
+              }}
             >
               {row.ticket}
             </a>
             <span class="title">{row.ticket_title}</span>
+            <!-- TCK-0100: the ticket's own state beside its title. -->
+            {#if row.ticket_status}
+              <span class="tstatus" data-testid="inbox-ticket-status"><StatusBadge status={row.ticket_status} /></span>
+            {/if}
+            {#if row.ticket_theme}
+              <span class="ttheme" data-testid="inbox-ticket-theme">
+                <ThemeChip slug={row.ticket_theme} label={themeRow?.name} color={themeRow?.color ?? null} />
+              </span>
+            {/if}
             {#if row.ticket_deleted}
               <span class="deleted-chip" data-testid="inbox-deleted-chip">deleted</span>
             {/if}
@@ -233,53 +389,47 @@
           {#if !isOpen}
             <p class="excerpt" data-testid="inbox-excerpt">{row.question}</p>
           {:else}
-            <p class="qtext">{row.question}</p>
-            <!-- TCK-0042: select..submit — rows are radios, ONE Approve
-                 button (disabled until a selection) commits. -->
-            <div
-              class="suggest"
-              role="radiogroup"
-              tabindex="-1"
-              aria-label="suggestions"
-              onkeydown={(event) => suggestionKeys(row, event)}
-            >
-              {#each row.suggestions as suggestion, index (index)}
-                <div class="suggestion" class:approved={suggestion.approved}>
-                  {#if suggestion.approved}
-                    <span class="mark">{suggestion.approved ? "✓" : "○"}</span>
-                    <span class="stext">{suggestion.text}</span>
-                    <span class="tag">approved</span>
-                  {:else if row.status === "open"}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selections[row.id] === index}
-                      class="pick"
-                      class:sel={selections[row.id] === index}
-                      data-testid="inbox-suggestion"
-                      data-idx={index}
-                      disabled={busy[row.id] === true}
-                      onclick={() => (selections = { ...selections, [row.id]: index })}
-                    >
-                      <span class="mark" aria-hidden="true">{selections[row.id] === index ? "◉" : "○"}</span>
-                      <span class="stext">{suggestion.text}</span>
-                    </button>
-                  {/if}
-                </div>
-              {/each}
-            </div>
-            {#if row.status === "open" && row.suggestions.some((suggestion) => !suggestion.approved)}
-              <div class="pickbar">
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-secondary"
-                  data-testid="inbox-approve"
-                  disabled={busy[row.id] === true || selections[row.id] === undefined}
-                  onclick={() => approveSelection(row)}
-                >
-                  Approve
-                </button>
-              </div>
+            <div class="qtext" data-testid="inbox-question-text"><MarkdownView source={row.question} inline /></div>
+            {#if row.suggestions.length > 0}
+              <!-- TCK-0100: the TCK-0099 detail pattern — each approvable
+                   row carries its own Approve; the text itself is inert.
+                   The [n] key hint is the keyboard pick (1–9 + Enter). -->
+              <ul class="suggest" aria-label="suggestions">
+                {#each row.suggestions as suggestion, index (index)}
+                  {@const picked = focused && pick === index}
+                  <li
+                    class="suggestion"
+                    class:approved={suggestion.approved}
+                    class:picked
+                    data-testid="inbox-suggestion"
+                    data-idx={index}
+                    data-picked={picked ? "true" : undefined}
+                  >
+                    <span class="mark" aria-hidden="true">
+                      {#if suggestion.approved}✓{:else if row.status === "open" && index < 9}{index + 1}{:else}○{/if}
+                    </span>
+                    <span class="stext"><MarkdownView source={suggestion.text} inline /></span>
+                    {#if suggestion.approved}
+                      <span class="tag">approved</span>
+                    {:else if row.status === "open"}
+                      {#if picked}
+                        <span class="pickhint" data-testid="inbox-pick-hint">↵ to approve · esc to cancel</span>
+                      {/if}
+                      <button
+                        type="button"
+                        class="tk-btn tk-btn-secondary tk-btn-sm"
+                        data-testid="inbox-suggestion-approve"
+                        data-idx={index}
+                        aria-label={`approve suggestion ${index + 1}`}
+                        disabled={busy[row.id] === true}
+                        onclick={() => void approve(row, index)}
+                      >
+                        Approve
+                      </button>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
             {/if}
 
             {#if row.status === "open"}
@@ -287,10 +437,11 @@
                 <textarea
                   rows="2"
                   placeholder="or answer directly…"
+                  data-testid="inbox-answer-text"
                   value={drafts[row.id] ?? ""}
                   oninput={(event) => (drafts = { ...drafts, [row.id]: event.currentTarget.value })}
                 ></textarea>
-                <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
+                <button type="button" class="tk-btn tk-btn-secondary" data-testid="inbox-answer" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
                   Answer
                 </button>
               </div>
@@ -330,6 +481,28 @@
     font-size: var(--tk-font-size-sm);
     margin: 0 0 var(--tk-space-3);
   }
+  .keys {
+    margin-left: var(--tk-space-2);
+    white-space: nowrap;
+  }
+  /* At phone width there is no keyboard to teach. */
+  @media (pointer: coarse) {
+    .keys {
+      display: none;
+    }
+  }
+  kbd {
+    border: 1px solid var(--tk-border);
+    border-radius: 4px;
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-xs);
+    padding: 0 3px;
+  }
+  .tstatus,
+  .ttheme {
+    display: inline-flex;
+    flex: none;
+  }
   .views {
     display: flex;
     gap: var(--tk-space-2);
@@ -358,7 +531,9 @@
     margin: 0;
     padding: 0;
   }
-  li {
+  /* The inbox rows (the suggestion list nests its own ul/li — scoped to
+     the direct children so its rows stay plain lines). */
+  ul[data-testid="inbox-list"] > li {
     background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
@@ -367,8 +542,13 @@
     gap: var(--tk-space-1);
     padding: var(--tk-space-2) var(--tk-space-3);
   }
+  /* TCK-0100: the keyboard focus (j/k) — an accent edge, not a box. */
+  ul[data-testid="inbox-list"] > li.focused {
+    border-color: color-mix(in srgb, var(--tk-accent) 60%, var(--tk-border));
+    box-shadow: inset 3px 0 0 var(--tk-accent);
+  }
   .line {
-    align-items: baseline;
+    align-items: center;
     cursor: pointer; /* the row body toggles (TCK-0054); the arrow button stays the keyboard path */
     display: flex;
     font-size: var(--tk-font-size-sm);
@@ -438,18 +618,25 @@
   .suggest {
     display: flex;
     flex-direction: column;
-    gap: var(--tk-space-2);
-    margin-left: var(--tk-space-4);
+    gap: var(--tk-space-1);
+    list-style: none;
+    margin: 0 0 0 var(--tk-space-4);
+    padding: 0;
   }
   .suggestion {
     align-items: center;
     display: flex;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
+    padding: 2px var(--tk-space-1);
   }
+  /* The mark column doubles as the 1–9 key hint on open questions. */
   .suggestion .mark {
     color: var(--tk-text-muted);
     font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-xs);
+    text-align: center;
+    width: 1.25em;
   }
   .suggestion.approved .mark {
     color: var(--tk-status-done);
@@ -484,38 +671,17 @@
     resize: vertical;
   }
   /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary
-     (tokens.css); the radio rows keep their own list-row skin. */
-  .suggestion .pick:disabled {
-    cursor: default;
-    opacity: 0.55;
-  }
-  /* TCK-0042: the selectable row — it IS the list row, so it reads as a
-     radio, not a button. */
-  .suggestion .pick {
-    align-items: center;
-    background: none;
-    border: none;
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    display: flex;
-    flex: 1;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-2);
-    padding: 0;
-    text-align: left;
-  }
-  .suggestion .pick:hover:not(:disabled),
-  .suggestion .pick.sel {
+     (tokens.css). TCK-0100: a keyboard pick tints its row and shows the
+     Enter hint — nothing is sent until Enter (or the row's Approve). */
+  .suggestion.picked {
     background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
+    border-radius: var(--tk-radius);
+    outline: 1px solid color-mix(in srgb, var(--tk-accent) 55%, transparent);
   }
-  .suggestion .pick:focus-visible {
-    outline: 1px solid var(--tk-accent);
-  }
-  .pickbar {
-    display: flex;
-    gap: var(--tk-space-2);
-    margin-left: var(--tk-space-4);
+  .pickhint {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    white-space: nowrap;
   }
   .answer {
     border-left: 3px solid var(--tk-accent);

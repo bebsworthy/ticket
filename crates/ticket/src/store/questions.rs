@@ -80,6 +80,10 @@ pub struct ProjectQuestion {
     pub title: String,
     /// The owning ticket's soft-delete state (`deleted_at IS NOT NULL`).
     pub ticket_deleted: bool,
+    /// TCK-0100: the owning ticket's status and theme slug (the inbox row
+    /// shows both beside the ticket link).
+    pub ticket_status: String,
+    pub ticket_theme: Option<String>,
 }
 
 /// `q-%06d` — six zero-padded digits (SPEC §4.3's `q-000045`; padding is a
@@ -228,9 +232,10 @@ impl Store {
     ) -> Result<Vec<ProjectQuestion>, TicketError> {
         let conn = &self.conn;
         let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
-                    q.answer_text, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END \
+                    q.answer_text, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
+                    t.status AS ticket_status, t.theme AS ticket_theme \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
-        let mut rows: Vec<(Question, String, bool)> = if statuses.is_empty() {
+        let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.id"))?;
             let rows = stmt
                 .query_map((), map_question_with_title)?
@@ -254,23 +259,21 @@ impl Store {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let questions: Vec<Question> = rows
-            .iter()
-            .map(|(question, _, _)| question)
-            .cloned()
-            .collect();
+        let questions: Vec<Question> = rows.iter().map(|parts| &parts.question).cloned().collect();
         let mut by_question = suggestions_by_question(conn, &questions)?;
         Ok(rows
             .drain(..)
-            .map(|(question, title, ticket_deleted)| {
-                let suggestions = by_question.remove(&question.id).unwrap_or_default();
+            .map(|parts| {
+                let suggestions = by_question.remove(&parts.question.id).unwrap_or_default();
                 ProjectQuestion {
                     view: QuestionView {
-                        question,
+                        question: parts.question,
                         suggestions,
                     },
-                    title,
-                    ticket_deleted,
+                    title: parts.title,
+                    ticket_deleted: parts.ticket_deleted,
+                    ticket_status: parts.ticket_status,
+                    ticket_theme: parts.ticket_theme,
                 }
             })
             .collect())
@@ -516,15 +519,26 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
     })
 }
 
-/// [`map_question`] plus the joined ticket title and soft-delete flag
-/// (the project-wide list's SELECT shape; the flag is the SELECT's last
-/// column — an expression, so it is read positionally).
-fn map_question_with_title(row: &Row<'_>) -> rusqlite::Result<(Question, String, bool)> {
-    Ok((
-        map_question(row)?,
-        row.get("title")?,
-        row.get::<_, i64>(8)? != 0,
-    ))
+/// One project-inbox SELECT row before its suggestions are attached.
+struct ProjectRowParts {
+    question: Question,
+    title: String,
+    ticket_deleted: bool,
+    ticket_status: String,
+    ticket_theme: Option<String>,
+}
+
+/// [`map_question`] plus the joined ticket title, soft-delete flag, and
+/// (TCK-0100) status + theme — the project-wide list's SELECT shape; the
+/// flag is an expression, so it is read positionally (column 8).
+fn map_question_with_title(row: &Row<'_>) -> rusqlite::Result<ProjectRowParts> {
+    Ok(ProjectRowParts {
+        question: map_question(row)?,
+        title: row.get("title")?,
+        ticket_deleted: row.get::<_, i64>(8)? != 0,
+        ticket_status: row.get("ticket_status")?,
+        ticket_theme: row.get("ticket_theme")?,
+    })
 }
 
 /// Map a `suggestions` row onto [`Suggestion`].
