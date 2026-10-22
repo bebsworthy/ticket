@@ -618,7 +618,7 @@ describe("the detail editor route", () => {
     });
     const panel = target.querySelector('[data-testid="similar-panel"]')!;
     // TCK-0082: the heading counts the rows (the relations h4 idiom).
-    expect(panel.querySelector("h2")?.textContent).toBe("similar 1");
+    expect(panel.querySelector("h2")?.textContent).toBe("Similar 1");
     const row = panel.querySelector('[data-testid="similar-row"]');
     expect(row?.getAttribute("data-id")).toBe("EDT-0002");
     expect(row?.getAttribute("data-engine")).toBe("fts");
@@ -780,7 +780,7 @@ describe("fresh-ticket empty states (TCK-0052)", () => {
     const target = await readView();
     const empty = target.querySelector('[data-testid="editor-empty"]');
     expect(empty).toBeTruthy();
-    expect(empty?.textContent).toContain("no description yet — what does done look like?");
+    expect(empty?.textContent).toContain("No description yet — what does done look like?");
     expect(empty?.textContent).toContain("ticket task EDT-0001 desc set");
     expect(target.querySelector('[data-testid="editor-empty-edit"]')).toBeTruthy();
     expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();

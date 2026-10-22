@@ -340,7 +340,7 @@ describe("App route smoke (jsdom)", () => {
     expect(doing?.querySelector('[data-testid="ticket-card"] [data-testid="theme-chip"]')).toBeTruthy();
     // The Closed group is collapsed by default with its counts.
     const toggle = target.querySelector('[data-testid="closed-toggle"]');
-    expect(toggle?.textContent).toContain("closed (2)");
+    expect(toggle?.textContent).toContain("Closed (2)");
     expect(target.querySelectorAll('[data-status="done"]')).toHaveLength(0);
     toggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await waitForNode('[data-status="done"]');
@@ -382,7 +382,7 @@ describe("App route smoke (jsdom)", () => {
     const target = mountApp();
     await waitForNode('[data-testid="detail-title"]');
     const probe = [...target.querySelectorAll("button")].find(
-      (button) => button.textContent === "check sync",
+      (button) => button.textContent === "Check sync",
     );
     expect(probe).toBeTruthy();
     probe!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -715,11 +715,11 @@ describe("command palette full-text fallback (TCK-0055)", () => {
     // The empty state renders immediately (no command matches either);
     // the pin is the search traffic: exactly one title call, no fallback.
     const empty = await waitForNode('[data-testid="palette-empty"]');
-    expect(empty.textContent).toContain("no tickets match");
+    expect(empty.textContent).toContain("No tickets match");
     await vi.waitFor(() => {
       expect(searchCalls).toEqual([{ q: "zz", scope: "title" }]);
     }, { timeout: 2000 });
-    expect(empty.textContent).toContain("no tickets match");
+    expect(empty.textContent).toContain("No tickets match");
   });
 });
 
@@ -769,7 +769,7 @@ describe("command palette id jumps (TCK-0094)", () => {
     await openAndType("TCK-0042");
     await vi.waitFor(() => expect(showCalls).toEqual(["TCK-0042"]), { timeout: 2000 });
     const empty = await waitForNode('[data-testid="palette-empty"]');
-    expect(empty.textContent).toContain("no tickets match");
+    expect(empty.textContent).toContain("No tickets match");
     expect(document.querySelector('[data-match="id"]')).toBeNull();
 
     closePalette();

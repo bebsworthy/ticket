@@ -26,8 +26,8 @@
   }
 </script>
 
-<label class="switcher">
-  <span class="label">project</span>
+<label class="switcher tk-field-label">
+  <span class="label">Project</span>
   <select data-testid="project-switcher" value={code} onchange={change}>
     {#if projects.loading && !projects.data}
       <option value={code}>{code}</option>
@@ -43,9 +43,7 @@
 <style>
   .switcher {
     align-items: center;
-    color: var(--tk-text-muted);
     display: flex;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
   }
   select {

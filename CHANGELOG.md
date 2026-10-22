@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0101 — one visual system for the web UI.** Buttons came in four
+  ad-hoc skins and copy mixed `metadata`/`close` with `Copy brief`/
+  `Cancel`. `tokens.css` now defines the shared vocabulary once —
+  `.tk-btn` + `primary`/`secondary`/`ghost`/`danger` (+ `sm`), three
+  heading levels (`.tk-page-title` on a new `--tk-font-size-xl`,
+  `.tk-section-label`, `.tk-field-label`) — and every screen uses it;
+  destructive actions (theme delete, asset remove, comment remove) read
+  red. All UI copy is sentence case (status names and slugs stay data).
+  The doing amber no longer reads brown: a golden fill for dots/bands
+  plus an AA text ink (`--tk-status-doing-ink`, 5.96:1 on the light
+  surface). The dead `--tk-priority-*` tokens are gone.
+
 - **TCK-0096 — no more "2026-08-27 ago".** The anchored-comment popover
   header (and the questions inbox's answer quote) appended " ago" to an
   age that switches to a bare date past a week (and to "just now" under a

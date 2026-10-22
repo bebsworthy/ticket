@@ -242,12 +242,12 @@ describe("RelationsPanel", () => {
         throw new Error("cap not applied");
       }
     });
-    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("show all 8");
+    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("Show all 8");
     expect(group().querySelector('[data-testid="relations-chip"][data-id="TCK-0010"]')).toBeNull();
     target.querySelector<HTMLButtonElement>('[data-testid="relations-toggle"]')!.click();
     flushSync();
     expect(group().querySelectorAll('[data-testid="relations-chip"]').length).toBe(8);
-    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("show less");
+    expect(group().querySelector('[data-testid="relations-toggle"]')?.textContent).toBe("Show less");
     expect(group().querySelector('[data-testid="relations-chip"][data-id="TCK-0010"]')).toBeTruthy();
     target.querySelector<HTMLButtonElement>('[data-testid="relations-toggle"]')!.click();
     flushSync();
@@ -299,15 +299,15 @@ describe("RelationsPanel", () => {
     const { target } = mountInto(RelationsPanel, { id: "TCK-0001", links: LINKS });
     const add = () => target.querySelector<HTMLButtonElement>('[data-testid="relations-add"]')!;
     expect(add().getAttribute("aria-expanded")).toBe("false");
-    expect(add().textContent?.trim()).toBe("+ add");
+    expect(add().textContent?.trim()).toBe("+ Add");
     add().click();
     flushSync();
     expect(add().getAttribute("aria-expanded")).toBe("true");
-    expect(add().textContent?.trim()).toBe("close");
+    expect(add().textContent?.trim()).toBe("Close");
     add().click();
     flushSync();
     expect(add().getAttribute("aria-expanded")).toBe("false");
-    expect(add().textContent?.trim()).toBe("+ add");
+    expect(add().textContent?.trim()).toBe("+ Add");
   });
 
   it("an all-empty panel invites instead of `none` lines; empty groups stay home (TCK-0083)", async () => {
@@ -316,7 +316,7 @@ describe("RelationsPanel", () => {
       links: { blocks: [], blocked_by: [], related: [] },
     });
     expect(target.querySelector('[data-testid="relations-empty"]')?.textContent).toContain(
-      "no links yet",
+      "No links yet",
     );
     expect(target.querySelector(".group")).toBeNull();
     // One link anywhere: the invitation yields, and only the non-empty

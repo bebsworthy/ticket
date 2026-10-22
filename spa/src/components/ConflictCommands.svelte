@@ -29,8 +29,8 @@
     {#each commands as command, index (command)}
       <li>
         <code data-testid="conflict-command">{command}</code>
-        <button type="button" onclick={() => void copy(index, command)}>
-          {copied === index ? "copied" : "copy"}
+        <button type="button" class="tk-btn tk-btn-secondary tk-btn-sm" onclick={() => void copy(index, command)}>
+          {copied === index ? "Copied" : "Copy"}
         </button>
       </li>
     {/each}
@@ -67,15 +67,5 @@
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-sm);
     overflow-wrap: anywhere;
-  }
-  button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px 8px;
   }
 </style>

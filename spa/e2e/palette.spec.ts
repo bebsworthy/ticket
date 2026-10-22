@@ -188,7 +188,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     const probe = page.waitForResponse((response) => response.url().endsWith("/api/tasks/PAL-0099"));
     await page.getByTestId("palette-input").fill("PAL-0099");
     expect((await probe).status()).toBe(404); // the exact-id probe ran and missed
-    await expect(page.getByTestId("palette-empty")).toHaveText("no tickets match");
+    await expect(page.getByTestId("palette-empty")).toHaveText("No tickets match");
     await expect(page.locator('[data-match="id"]')).toHaveCount(0);
   });
 

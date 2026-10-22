@@ -153,8 +153,8 @@
     <!-- TCK-0082: the row count rides the heading (the relations h4 idiom).
          The space is an EXPRESSION — Svelte's whitespace collapsing eats a
          literal one at a block boundary, and the textContent pins want
-         `similar N`. -->
-    <h2>similar{#if views.length > 0}<span class="count">{" "}{views.length}</span>{/if}</h2>
+         `Similar N` (TCK-0101: sentence case under .tk-section-label). -->
+    <h2 class="tk-section-label">Similar{#if views.length > 0}<span class="count">{" "}{views.length}</span>{/if}</h2>
 
     {#if error}
       <p class="error" data-testid="similar-error">{error}</p>
@@ -162,15 +162,15 @@
 
     {#if staleIndex}
       <p class="stale" data-testid="similar-stale">
-        ⚠ index stale — run <code>ticket index build</code>
+        ⚠ Index stale — run <code>ticket index build</code>
       </p>
     {/if}
 
     {#if views.length === 0}
       <div class="empty" data-testid="similar-empty">
-        <p class="headline">nothing shares this ticket's title words</p>
+        <p class="headline">Nothing shares this ticket's title words</p>
         <p class="dim">
-          from the CLI: <code>ticket search "{title}" --scope title</code>
+          From the CLI: <code>ticket search "{title}" --scope title</code>
         </p>
       </div>
     {:else}
@@ -222,14 +222,14 @@
               {#if !row.linked}
                 <button
                   type="button"
-                  class="addbtn"
+                  class="tk-btn tk-btn-secondary tk-btn-sm addbtn"
                   data-testid="similar-link"
                   data-id={row.id}
                   disabled={linking !== null}
                   title="link this ticket as related"
                   onclick={() => void linkAsRelated(row.id)}
                 >
-                  {linking === row.id ? "…" : "+ related"}
+                  {linking === row.id ? "…" : "+ Related"}
                 </button>
               {/if}
             </div>
@@ -246,14 +246,8 @@
     flex-direction: column;
     gap: var(--tk-space-2);
   }
-  h2 {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-    text-transform: lowercase;
-  }
   .stale {
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     font-size: var(--tk-font-size-sm);
     margin: 0;
   }
@@ -323,24 +317,10 @@
     min-width: 0;
     width: auto;
   }
+  /* TCK-0101: a small secondary button (tokens.css); only the flex
+     sizing stays local. */
   .addbtn {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
     flex: 0 0 auto;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 0 var(--tk-space-2);
-  }
-  .addbtn:hover:not(:disabled) {
-    border-color: var(--tk-accent);
-    color: var(--tk-accent);
-  }
-  .addbtn:disabled {
-    cursor: default;
-    opacity: 0.55;
   }
   .scoretext {
     align-self: center;

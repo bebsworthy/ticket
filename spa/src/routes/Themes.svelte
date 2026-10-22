@@ -220,7 +220,7 @@
 </script>
 
 <section class="themes" data-testid="themes">
-  <h1>{code} themes</h1>
+  <h1 class="tk-page-title">{code} themes</h1>
 
   {#snippet themeRow(row: ThemeRow, unused: boolean)}
     <tr data-testid="themes-row" data-slug={row.slug} class:unused>
@@ -251,11 +251,11 @@
         </a>
       </td>
       <td class="actions">
-        <button type="button" data-testid="theme-edit" data-slug={row.slug} onclick={() => openEdit(row)}>
-          edit
+        <button type="button" class="tk-btn tk-btn-secondary" data-testid="theme-edit" data-slug={row.slug} onclick={() => openEdit(row)}>
+          Edit
         </button>
-        <button type="button" data-testid="theme-delete" data-slug={row.slug} onclick={() => void openDelete(row)}>
-          delete
+        <button type="button" class="tk-btn tk-btn-danger" data-testid="theme-delete" data-slug={row.slug} onclick={() => void openDelete(row)}>
+          Delete
         </button>
       </td>
     </tr>
@@ -264,7 +264,7 @@
   {#if themes.error}
     <p class="error" data-testid="themes-error">{(themes.error as Error).message}</p>
   {:else if themes.loading && !themes.data}
-    <p data-testid="themes-loading">loading…</p>
+    <p data-testid="themes-loading">Loading…</p>
   {:else}
     <!-- TCK-0078 (F11): overflow guard — long slugs/names scroll the
          wrapper instead of blowing the page out on narrow screens. -->
@@ -272,9 +272,9 @@
       <table data-testid="themes-table">
       <thead>
         <tr>
-          <th>color</th>
-          <th>theme</th>
-          <th>in use</th>
+          <th>Color</th>
+          <th>Theme</th>
+          <th>In use</th>
           <th></th>
         </tr>
       </thead>
@@ -290,7 +290,7 @@
                 data-testid="themes-unused-toggle"
                 onclick={() => (showUnused = !showUnused)}
               >
-                unused ({unusedRows.length}) {showUnused ? "▾" : "▸"}
+                Unused ({unusedRows.length}) {showUnused ? "▾" : "▸"}
               </button>
             </td>
           </tr>
@@ -306,9 +306,9 @@
   {/if}
 
   <form class="create" data-testid="theme-create" onsubmit={(event) => { event.preventDefault(); void submitCreate(); }}>
-    <h2>new theme</h2>
-    <label>
-      name
+    <h2 class="tk-section-label">New theme</h2>
+    <label class="tk-field-label">
+      Name
       <input
         data-testid="theme-create-name"
         type="text"
@@ -322,23 +322,23 @@
       {#if createHint !== null}
         <span class="error">{createHint}</span>
       {:else if newName.trim().length > 0}
-        slug: <code class="slug">{preview.slug}</code>
+        Slug: <code class="slug">{preview.slug}</code>
       {:else}
-        <span class="dim">slug derives from the name as you type</span>
+        <span class="dim">Slug derives from the name as you type</span>
       {/if}
     </p>
-    <label>
-      description
+    <label class="tk-field-label">
+      Description
       <input
         data-testid="theme-create-description"
         type="text"
-        placeholder="optional"
+        placeholder="Optional"
         value={newDescription}
         oninput={(event) => (newDescription = event.currentTarget.value)}
       />
     </label>
-    <label class="colorline">
-      color
+    <label class="colorline tk-field-label">
+      Color
       <input
         data-testid="theme-create-color-picker"
         type="color"
@@ -348,7 +348,7 @@
       <input
         data-testid="theme-create-color"
         type="text"
-        placeholder="hex (optional)"
+        placeholder="Hex (optional)"
         value={newColor}
         oninput={(event) => (newColor = event.currentTarget.value)}
       />
@@ -367,7 +367,7 @@
     </div>
     {#if newName.trim().length > 0}
       <p class="chipline" data-testid="theme-chip-preview">
-        chip preview:
+        Chip preview:
         <span
           class="chip-demo"
           style={/^#[0-9a-fA-F]{6}$/.test(newColor) ? `--c:${newColor}` : ""}
@@ -379,10 +379,11 @@
     {/if}
     <button
       type="submit"
+      class="tk-btn tk-btn-primary"
       data-testid="theme-create-submit"
       disabled={creating || newName.trim().length === 0 || preview.error !== null}
     >
-      {creating ? "creating…" : "create"}
+      {creating ? "Creating…" : "Create"}
     </button>
   </form>
 
@@ -403,16 +404,16 @@
           class="modal"
           onsubmit={(event) => { event.preventDefault(); void submitEdit(); }}
         >
-        <h2>edit {editing.slug}</h2>
+        <h2>Edit {editing.slug}</h2>
         <p class="slugline">
-          slug
+          Slug
           <code class="slug" data-testid="theme-edit-slug" title="stable identity — references keep working across renames">
             {editing.slug}
           </code>
           <span class="dim">(read-only — stable identity, references keep working across renames)</span>
         </p>
-        <label>
-          name
+        <label class="tk-field-label">
+          Name
           <input
             data-testid="theme-edit-name"
             type="text"
@@ -421,8 +422,8 @@
             oninput={(event) => (editName = event.currentTarget.value)}
           />
         </label>
-        <label>
-          description
+        <label class="tk-field-label">
+          Description
           <input
             data-testid="theme-edit-description"
             type="text"
@@ -430,8 +431,8 @@
             oninput={(event) => (editDescription = event.currentTarget.value)}
           />
         </label>
-        <label class="colorline">
-          color
+        <label class="colorline tk-field-label">
+          Color
           <input
             data-testid="theme-edit-color-picker"
             type="color"
@@ -460,9 +461,9 @@
           <p class="error" data-testid="theme-edit-error">{editError}</p>
         {/if}
         <footer class="modalbar">
-          <button type="button" data-testid="theme-edit-cancel" onclick={closeEdit}>cancel</button>
-          <button type="submit" data-testid="theme-edit-save" disabled={savingEdit || editName.trim().length === 0}>
-            {savingEdit ? "saving…" : "save"}
+          <button type="button" class="tk-btn tk-btn-secondary" data-testid="theme-edit-cancel" onclick={closeEdit}>Cancel</button>
+          <button type="submit" class="tk-btn tk-btn-primary" data-testid="theme-edit-save" disabled={savingEdit || editName.trim().length === 0}>
+            {savingEdit ? "Saving…" : "Save"}
           </button>
         </footer>
         </form>
@@ -484,10 +485,10 @@
         onclick={(event) => { if (event.target === event.currentTarget) closeDelete(); }}
       >
         <div class="modal">
-        <h2>delete {deleting.slug}?</h2>
+        <h2>Delete {deleting.slug}?</h2>
         {#if refused !== null}
           <div class="refused" data-testid="theme-delete-refused">
-            <p class="error">the store refused: this theme is still referenced — remove references first or reassign via ticket edits.</p>
+            <p class="error">The store refused: this theme is still referenced — remove references first or reassign via ticket edits.</p>
             {#if referrerRows !== null && referrerRows.length > 0}
               <ul data-testid="theme-referrers">
                 {#each referrerRows as row (row.id)}
@@ -501,7 +502,7 @@
             {/if}
           </div>
         {:else if referrersLoading}
-          <p class="dim" data-testid="theme-delete-checking">checking references…</p>
+          <p class="dim" data-testid="theme-delete-checking">Checking references…</p>
         {:else if referrerRows !== null && referrerRows.length > 0}
           <p data-testid="theme-delete-confirm-list">
             {referrerRows.length} ticket(s) reference this theme:
@@ -515,23 +516,24 @@
               </li>
             {/each}
           </ul>
-          <p class="dim">deletion will be refused until these are reassigned — the confirm below probes the store's guard.</p>
+          <p class="dim">Deletion will be refused until these are reassigned — the confirm below probes the store's guard.</p>
         {:else}
-          <p data-testid="theme-delete-confirm-empty">no live tickets reference this theme.</p>
+          <p data-testid="theme-delete-confirm-empty">No live tickets reference this theme.</p>
         {/if}
         {#if deleteError}
           <p class="error">{deleteError}</p>
         {/if}
         <footer class="modalbar">
-          <button type="button" data-testid="theme-delete-cancel" onclick={closeDelete}>cancel</button>
+          <button type="button" class="tk-btn tk-btn-secondary" data-testid="theme-delete-cancel" onclick={closeDelete}>Cancel</button>
           {#if refused === null}
             <button
               type="button"
+              class="tk-btn tk-btn-danger"
               data-testid="theme-delete-confirm"
               disabled={deletingBusy}
               onclick={() => void submitDelete()}
             >
-              {deletingBusy ? "deleting…" : "delete"}
+              {deletingBusy ? "Deleting…" : "Delete"}
             </button>
           {/if}
         </footer>
@@ -542,8 +544,8 @@
 </section>
 
 <style>
+  /* TCK-0101: type from .tk-page-title (tokens.css). */
   h1 {
-    font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-4);
   }
   .tablescroll {
@@ -563,7 +565,7 @@
   }
   th {
     color: var(--tk-text-muted);
-    text-transform: lowercase;
+    font-weight: 600;
   }
   .swatch {
     border: 1px solid var(--tk-border);
@@ -592,7 +594,6 @@
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: 0;
-    text-transform: lowercase;
   }
   .unused-toggle button:hover {
     color: var(--tk-text);
@@ -621,25 +622,8 @@
     gap: var(--tk-space-1);
     white-space: nowrap;
   }
-  .actions button,
-  .modalbar button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  .actions button:hover,
-  .modalbar button:hover:not(:disabled) {
-    border-color: var(--tk-accent);
-  }
-  .actions button[data-testid="theme-delete"]:hover {
-    border-color: var(--tk-danger);
-    color: var(--tk-danger);
-  }
+  /* TCK-0101: row + modal actions are .tk-btn variants (tokens.css) —
+     Delete and its confirm wear .tk-btn-danger. */
   .create {
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
@@ -650,17 +634,9 @@
     max-width: 26rem;
     padding: var(--tk-space-3);
   }
-  .create h2 {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-    text-transform: lowercase;
-  }
   .create label {
-    color: var(--tk-text-muted);
     display: flex;
     flex-direction: column;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
   .create input,
@@ -718,16 +694,8 @@
     padding: 1px var(--tk-space-2);
     white-space: nowrap;
   }
-  .create button[type="submit"],
-  .modalbar button[data-testid="theme-edit-save"],
-  .modalbar button[data-testid="theme-delete-confirm"] {
-    border-color: var(--tk-accent);
-    width: max-content;
-  }
-  .create button:disabled,
-  .modalbar button:disabled {
-    cursor: default;
-    opacity: 0.55;
+  .create button[type="submit"] {
+    align-self: flex-start;
   }
   .error {
     color: var(--tk-danger);
@@ -764,13 +732,12 @@
   }
   .modal h2 {
     font-size: var(--tk-font-size-lg);
+    font-weight: 600;
     margin: 0;
   }
   .modal label {
-    color: var(--tk-text-muted);
     display: flex;
     flex-direction: column;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
   .modalbar {

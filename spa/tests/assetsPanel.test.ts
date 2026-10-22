@@ -62,7 +62,7 @@ describe("AssetsPanel", () => {
   it("renders an empty-state invitation and an add affordance", () => {
     const host = mount([]);
     expect(host.querySelector('[data-testid="assets-panel"]')).not.toBeNull();
-    expect(host.textContent).toContain("no assets yet");
+    expect(host.textContent).toContain("No assets yet");
     expect(host.querySelector('[data-testid="asset-add"]')).not.toBeNull();
   });
 
@@ -123,7 +123,7 @@ describe("AssetsPanel", () => {
     const host = mount([asset()]);
     // The captioned row exposes the caption edit affordance.
     const captionButton = Array.from(host.querySelectorAll("button")).find((button) =>
-      button.textContent === "caption",
+      button.textContent === "Caption",
     );
     captionButton?.click();
     flushSync();

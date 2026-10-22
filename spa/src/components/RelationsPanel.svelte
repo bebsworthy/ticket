@@ -71,9 +71,10 @@
   } = $props();
 
   const LISTS: Array<{ key: keyof LinkIds; label: string; kind: LinkKindName }> = [
-    { key: "blocks", label: "blocks", kind: "blocks" },
-    { key: "blocked_by", label: "blocked-by", kind: "blocked-by" },
-    { key: "related", label: "related", kind: "related" },
+    // TCK-0101: sentence-case headings; `kind` stays the CLI's spelling.
+    { key: "blocks", label: "Blocks", kind: "blocks" },
+    { key: "blocked_by", label: "Blocked by", kind: "blocked-by" },
+    { key: "related", label: "Related", kind: "related" },
   ];
 
   // TCK-0081: a list longer than CAP folds — the first five chips lead and
@@ -338,15 +339,16 @@
 </script>
 
 <div class="relations" data-testid="relations-panel">
-  <h3>
-    links
+  <h3 class="tk-section-label">
+    Links
     <button
       type="button"
+      class="tk-btn tk-btn-secondary tk-btn-sm"
       data-testid="relations-add"
       aria-expanded={pickerOpen}
       onclick={pickerOpen ? closePicker : openPicker}
     >
-      {pickerOpen ? "close" : "+ add"}
+      {pickerOpen ? "Close" : "+ Add"}
     </button>
   </h3>
 
@@ -374,7 +376,7 @@
          (the TCK-0052 zero-chip precedent) — empty groups stay home, and
          an all-empty panel invites instead. -->
     <p class="empty" data-testid="relations-empty">
-      no links yet — + add to link this ticket as blocks, blocked-by, or related
+      No links yet — + Add to link this ticket as blocks, blocked-by, or related
     </p>
   {/if}
 
@@ -383,7 +385,7 @@
          (blocked-by only) the transitive chain line. -->
     {#if links[list.key].length > 0 || (list.key === "blocked_by" && chain.length > 0)}
       <section class="group" data-testid="relations-{list.key}">
-        <h4>
+        <h4 class="tk-field-label">
           {list.label}{#if links[list.key].length > 0}<span class="count">{links[list.key].length}</span>{/if}
         </h4>
         <ul>
@@ -435,11 +437,11 @@
         {#if links[list.key].length > CAP}
           <button
             type="button"
-            class="more"
+            class="tk-btn tk-btn-ghost tk-btn-sm more"
             data-testid="relations-toggle"
             onclick={() => toggleList(list.key)}
           >
-            {expandedLists[list.key] ? "show less" : `show all ${links[list.key].length}`}
+            {expandedLists[list.key] ? "Show less" : `Show all ${links[list.key].length}`}
           </button>
         {/if}
         {#if list.key === "blocked_by" && chain.length > 0}
@@ -461,20 +463,20 @@
 
   {#if pickerOpen}
     <div class="picker" data-testid="relations-picker">
-      <label>
-        kind
+      <label class="tk-field-label">
+        Kind
         <select data-testid="relations-picker-kind" bind:value={pickerKind}>
-          <option value="blocks">blocks</option>
-          <option value="blocked-by">blocked-by</option>
-          <option value="related">related</option>
+          <option value="blocks">Blocks</option>
+          <option value="blocked-by">Blocked by</option>
+          <option value="related">Related</option>
         </select>
       </label>
-      <label>
-        find
+      <label class="tk-field-label">
+        Find
         <input
           data-testid="relations-picker-search"
           type="search"
-          placeholder="id or title (↑↓ · enter)"
+          placeholder="ID or title (↑↓ · Enter)"
           value={query}
           oninput={(event) => onQueryInput(event.currentTarget.value)}
           onkeydown={onSearchKeydown}
@@ -482,9 +484,9 @@
       </label>
       <ul class="results" data-testid="relations-picker-results">
         {#if searching && results.length === 0 && query.trim().length > 0}
-          <li class="none">searching…</li>
+          <li class="none">Searching…</li>
         {:else if entries.length === 0}
-          <li class="none">{suggestionsLoading ? "loading suggestions…" : "no candidates"}</li>
+          <li class="none">{suggestionsLoading ? "Loading suggestions…" : "No candidates"}</li>
         {/if}
         {#each entries as entry, index (entry.ticket.id)}
           {@const state = entryState(entry.ticket)}
@@ -515,34 +517,16 @@
     flex-direction: column;
     gap: var(--tk-space-2);
   }
+  /* TCK-0101: heading type is .tk-section-label (the panel) over
+     .tk-field-label (each kind group); the + Add is a small secondary. */
   h3 {
     align-items: center;
-    color: var(--tk-text-muted);
     display: flex;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
     justify-content: space-between;
-    margin: 0;
-    text-transform: lowercase;
-  }
-  h3 button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  h3 button:hover {
-    color: var(--tk-text);
   }
   h4 {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
     margin: 0;
-    text-transform: lowercase;
   }
   .count {
     color: var(--tk-text-muted);
@@ -628,20 +612,8 @@
     cursor: default;
     opacity: 0.55;
   }
-  /* The `show all N` / `show less` fold (TCK-0081) — quiet text button. */
-  .more {
-    background: none;
-    border: none;
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 0;
-    text-align: left;
-  }
-  .more:hover {
-    color: var(--tk-text);
-  }
+  /* The `Show all N` / `Show less` fold (TCK-0081) is a small ghost
+     button now (TCK-0101) — no local skin. */
   .none {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
@@ -669,7 +641,7 @@
     background: color-mix(in srgb, var(--tk-status-doing) 12%, transparent);
     border: 1px solid var(--tk-status-doing);
     border-radius: var(--tk-radius);
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     display: flex;
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-sm);
@@ -702,10 +674,8 @@
     padding: var(--tk-space-2);
   }
   .picker label {
-    color: var(--tk-text-muted);
     display: flex;
     flex-direction: column;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
   .picker select,

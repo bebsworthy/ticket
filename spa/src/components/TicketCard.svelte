@@ -301,7 +301,7 @@
     background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);
     border: 1px solid color-mix(in srgb, var(--tk-status-doing) 45%, transparent);
     border-radius: 999px;
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     line-height: 1;
     padding: 2px 7px;
     white-space: nowrap;

@@ -42,7 +42,7 @@
     background: color-mix(in srgb, var(--tk-status-doing) 18%, transparent);
     border: 1px solid var(--tk-status-doing);
     border-radius: 999px;
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-sm);
     margin-left: var(--tk-space-1);

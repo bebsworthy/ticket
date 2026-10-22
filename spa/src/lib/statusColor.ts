@@ -60,6 +60,17 @@ export function statusColor(status: string): string {
   return `var(${statusToken(status)})`;
 }
 
+/**
+ * TCK-0101: the status color for TEXT. Five tokens are their own ink;
+ * doing's fill amber is a graphic-only 3:1 in the light theme, so its
+ * text rides the AA-safe `--tk-status-doing-ink` twin (tokens.css).
+ * Same mapping (hash fallback included) as statusColor.
+ */
+export function statusInk(status: string): string {
+  const token = statusToken(status);
+  return token === "--tk-status-doing" ? "var(--tk-status-doing-ink)" : `var(${token})`;
+}
+
 /** Is this one of the canonical six? (Board column layout, filters.) */
 export function isKnownStatus(status: string): boolean {
   return status in KNOWN;

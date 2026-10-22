@@ -85,7 +85,7 @@
       bind:this={titleEl}
       data-testid="composer-title"
       type="text"
-      placeholder="new ticket — short and imperative, Enter to create"
+      placeholder="New ticket — short and imperative, Enter to create"
       aria-label="title"
       bind:value={title}
       onkeydown={(event) => {
@@ -100,22 +100,22 @@
         if (event.key === "Escape") onCancel();
       }}
     />
-    <button type="submit" class="primary" data-testid="composer-submit" disabled={!title.trim() || busy}>
-      {busy ? "creating…" : "Create"}
+    <button type="submit" class="tk-btn tk-btn-primary" data-testid="composer-submit" disabled={!title.trim() || busy}>
+      {busy ? "Creating…" : "Create"}
     </button>
-    <button type="button" class="ghost" data-testid="composer-cancel" onclick={onCancel}>Cancel</button>
+    <button type="button" class="tk-btn tk-btn-secondary" data-testid="composer-cancel" onclick={onCancel}>Cancel</button>
   </div>
   <div class="row meta">
-    <label>
-      status
+    <label class="tk-field-label">
+      Status
       <select data-testid="composer-status" bind:value={status}>
         {#each STATUS_ORDER as option (option)}
           <option value={option}>{option}</option>
         {/each}
       </select>
     </label>
-    <label>
-      theme
+    <label class="tk-field-label">
+      Theme
       <select data-testid="composer-theme" bind:value={theme}>
         <option value="">— none —</option>
         {#each themes.data ?? [] as row (row.slug)}
@@ -123,8 +123,8 @@
         {/each}
       </select>
     </label>
-    <label>
-      release
+    <label class="tk-field-label">
+      Release
       <!-- TCK-0054: "3" or "R3" both parse; the wire format stays numeric. -->
       <input
         data-testid="composer-release"
@@ -173,36 +173,12 @@
     flex: 1;
     font-size: var(--tk-font-size);
   }
+  /* TCK-0101: label type comes from .tk-field-label, buttons from the
+     .tk-btn variants (tokens.css); only the row layout stays local. */
   label {
     align-items: center;
-    color: var(--tk-text-muted);
     display: flex;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
-  }
-  button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-3);
-  }
-  button.primary:not(:disabled) {
-    background: var(--tk-accent);
-    border-color: var(--tk-accent);
-    color: var(--tk-on-accent);
-  }
-  button.primary:not(:disabled):hover {
-    filter: brightness(1.08);
-  }
-  button:disabled {
-    cursor: default;
-    opacity: 0.55;
-  }
-  button.ghost:hover {
-    border-color: var(--tk-accent);
   }
   .error {
     color: var(--tk-danger);

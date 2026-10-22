@@ -285,7 +285,7 @@ describe("Board (jsdom)", () => {
   it("closed group: collapsed by default, toggle persists in localStorage across remounts", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
-    expect(target.querySelector('[data-testid="closed-toggle"]')?.textContent).toContain("closed (2)");
+    expect(target.querySelector('[data-testid="closed-toggle"]')?.textContent).toContain("Closed (2)");
     expect(target.querySelectorAll('[data-status="done"], [data-status="canceled"]')).toHaveLength(0);
 
     (target.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
@@ -387,11 +387,11 @@ describe("Board (jsdom)", () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
     const hint = (await settled(() => target.querySelector('[data-testid="open-truncation"]'))) as HTMLElement;
-    expect(hint.textContent).toContain("showing 2 of 58");
+    expect(hint.textContent).toContain("Showing 2 of 58");
     // TCK-0092: a working "show more", not the old "narrow the filters".
     expect(hint.textContent).not.toContain("narrow the filters");
     expect(target.querySelector('[data-testid="open-show-more"]')?.textContent).toContain("show 50 more");
-    expect(target.querySelector('[data-testid="closed-truncation"]')?.textContent).toContain("showing 2 of 58");
+    expect(target.querySelector('[data-testid="closed-truncation"]')?.textContent).toContain("Showing 2 of 58");
     // The collapsed closed group states the cut but offers no show-more.
     expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
 
@@ -420,7 +420,7 @@ describe("Board (jsdom)", () => {
     const cards = () => target.querySelectorAll('[data-status="done"] [data-testid="ticket-card"]').length;
     await until(() => expect(cards()).toBe(50));
     const hint = target.querySelector('[data-testid="closed-truncation"]') as HTMLElement;
-    expect(hint.textContent).toContain("showing 50 of 70");
+    expect(hint.textContent).toContain("Showing 50 of 70");
     expect(hint.textContent).not.toContain("narrow the filters");
     // The newest closes are the ones on the board.
     expect(target.querySelector('[data-id="TCK-0100"]')).not.toBeNull();
@@ -563,7 +563,7 @@ describe("Board (jsdom)", () => {
     await cardIn(target, "TCK-0001"); // fixture releases: 3 (open) + 2 (closed)
     const select = target.querySelector('[data-testid="filter-release"]') as HTMLSelectElement;
     const options = [...select.querySelectorAll("option")];
-    expect(options.map((option) => option.textContent)).toEqual(["all", "R3", "R2"]);
+    expect(options.map((option) => option.textContent)).toEqual(["All", "R3", "R2"]);
     expect(options.map((option) => option.value)).toEqual(["", "3", "2"]); // wire value stays numeric
   });
 
@@ -634,7 +634,7 @@ describe("board grouping + card age (TCK-0059)", () => {
     expect(sections.map((section) => section.getAttribute("data-group"))).toEqual(["web-ui", ""]);
     expect(sections[0]?.querySelector(".gname")?.textContent).toBe("Web UI"); // registry display name
     expect(sections[0]?.querySelector(".count")?.textContent).toBe("1");
-    expect(sections[1]?.querySelector(".gname")?.textContent).toBe("no theme");
+    expect(sections[1]?.querySelector(".gname")?.textContent).toBe("No theme");
     // Render order follows the groups: themed TCK-0002 above ungrouped
     // TCK-0001 despite the num order — the flat list is the concat.
     const ids = [...todo.querySelectorAll('[data-testid="ticket-card"]')].map((el) => el.getAttribute("data-id"));

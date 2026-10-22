@@ -137,15 +137,18 @@
   ondragleave={() => (dropTarget = false)}
   ondrop={onDrop}
 >
-  <h2>
-    assets
+  <!-- TCK-0101: the section label (tokens.css) — the same heading as
+       Metadata / Links / Similar, no longer a bigger, bolder outlier. -->
+  <h2 class="tk-section-label">
+    Assets
     <button
-      class="add"
+      type="button"
+      class="tk-btn tk-btn-secondary tk-btn-sm"
       data-testid="asset-add"
       disabled={uploading}
       onclick={() => fileInput?.click()}
     >
-      {uploading ? "uploading…" : "+ add"}
+      {uploading ? "Uploading…" : "+ Add"}
     </button>
     <input
       bind:this={fileInput}
@@ -162,7 +165,7 @@
   </h2>
 
   {#if assets.length === 0}
-    <p class="invite">no assets yet — + add, drop a file here, or paste a screenshot</p>
+    <p class="invite">No assets yet — + Add, drop a file here, or paste a screenshot</p>
   {:else}
     <ul class="grid" data-testid="asset-grid">
       {#each assets as asset (asset.id)}
@@ -206,43 +209,44 @@
                   if (event.key === "Escape") captionFor = null;
                 }}
               />
-              <button type="submit">save</button>
+              <button type="submit" class="tk-btn tk-btn-secondary tk-btn-sm">Save</button>
             </form>
           {:else}
             <p class="caption" data-testid={`asset-caption-${asset.id}`}>
               {#if asset.caption}
                 {asset.caption}
               {:else}
-                <button class="ghost" onclick={() => { captionFor = asset.id; captionDraft = ""; }}>
-                  add caption
+                <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" onclick={() => { captionFor = asset.id; captionDraft = ""; }}>
+                  Add caption
                 </button>
               {/if}
             </p>
           {/if}
           <p class="actions">
             {#if asset.caption}
-              <button class="ghost" onclick={() => { captionFor = asset.id; captionDraft = asset.caption ?? ""; }}>
-                caption
+              <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" onclick={() => { captionFor = asset.id; captionDraft = asset.caption ?? ""; }}>
+                Caption
               </button>
             {/if}
-            <button class="ghost" data-testid={`asset-copy-${asset.id}`} onclick={() => void copyMarkdown(asset)}>
-              copy md
+            <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid={`asset-copy-${asset.id}`} onclick={() => void copyMarkdown(asset)}>
+              Copy md
             </button>
             {#if confirmRemoveId === asset.id}
               <span class="confirm">
-                remove?
+                Remove?
                 <button
-                  class="danger"
+                  type="button"
+                  class="tk-btn tk-btn-danger tk-btn-sm"
                   data-testid={`asset-remove-confirm-${asset.id}`}
                   onclick={() => void doRemove(asset)}
                 >
-                  yes
+                  Yes
                 </button>
-                <button class="ghost" onclick={() => (confirmRemoveId = null)}>no</button>
+                <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" onclick={() => (confirmRemoveId = null)}>No</button>
               </span>
             {:else}
-              <button class="ghost" data-testid={`asset-remove-${asset.id}`} onclick={() => (confirmRemoveId = asset.id)}>
-                remove
+              <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid={`asset-remove-${asset.id}`} onclick={() => (confirmRemoveId = asset.id)}>
+                Remove
               </button>
             {/if}
           </p>
@@ -269,7 +273,7 @@
   >
     <img src={assetBytesUrl(id, lightbox.id)} alt={lightbox.caption ?? lightbox.filename} />
     <p class="lb-meta mono">{lightbox.filename} · {lightbox.mime} · {humanSize(lightbox.size)}</p>
-    <a class="lb-open" href={assetBytesUrl(id, lightbox.id)} target="_blank" rel="noopener">open in new tab</a>
+    <a class="lb-open" href={assetBytesUrl(id, lightbox.id)} target="_blank" rel="noopener">Open in new tab</a>
   </div>
 {/if}
 
@@ -283,21 +287,18 @@
     outline: 2px dashed var(--tk-accent, #888);
     outline-offset: 4px;
   }
+  /* TCK-0101: heading type is .tk-section-label; the + Add rides the
+     row (justify like the Links heading). */
   h2 {
-    display: flex;
     align-items: center;
-    gap: 0.5rem;
-    font-size: 0.85rem;
-    text-transform: lowercase;
-    letter-spacing: 0.04em;
-  }
-  .add {
-    font-size: 0.78rem;
-    cursor: pointer;
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: space-between;
   }
   .invite {
-    font-size: 0.8rem;
-    opacity: 0.65;
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-2) 0 0;
   }
   .grid {
     list-style: none;
@@ -308,7 +309,7 @@
     gap: 0.6rem;
   }
   li {
-    font-size: 0.78rem;
+    font-size: var(--tk-font-size-sm);
   }
   .thumb {
     display: block;
@@ -345,30 +346,22 @@
   .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: var(--tk-space-1);
     margin: 0.15rem 0 0;
   }
-  .ghost {
-    border: 0;
-    background: none;
-    padding: 0;
-    font-size: 0.72rem;
-    opacity: 0.7;
-    cursor: pointer;
-    text-decoration: underline;
-  }
-  .danger {
-    color: #c33;
-    cursor: pointer;
-  }
+  /* TCK-0101: the per-asset actions are .tk-btn-ghost/.tk-btn-danger
+     small buttons (tokens.css); the ghost's own padding replaces the old
+     underlined bare-text skin. */
   .confirm {
+    align-items: center;
     display: inline-flex;
-    gap: 0.3rem;
-    align-items: baseline;
+    font-size: var(--tk-font-size-xs);
+    gap: var(--tk-space-1);
   }
   .mono {
-    font-family: var(--tk-mono, ui-monospace, monospace);
-    font-size: 0.7rem;
+    /* TCK-0101: was the undefined --tk-mono (always the fallback). */
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-xs);
   }
   .lightbox {
     position: fixed;

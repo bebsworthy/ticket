@@ -186,7 +186,7 @@ describe("SimilarPanel (TCK-0060)", () => {
       target.querySelector('[data-testid="similar-row"][data-id="SIM-0003"] [data-testid="similar-link"]'),
     ).toBeNull();
     const add = target.querySelector<HTMLButtonElement>('[data-testid="similar-link"][data-id="SIM-0002"]')!;
-    expect(add.textContent).toBe("+ related");
+    expect(add.textContent).toBe("+ Related");
     add.click();
     await settled(() => {
       if (changed !== 1) throw new Error("onChanged not fired");
@@ -294,7 +294,7 @@ describe("SimilarPanel (TCK-0060)", () => {
       if (!target.querySelector('[data-testid="similar-empty"]')) throw new Error("no invitation");
     });
     const empty = target.querySelector('[data-testid="similar-empty"]')!;
-    expect(empty.textContent).toContain("nothing shares this ticket's title words");
+    expect(empty.textContent).toContain("Nothing shares this ticket's title words");
     expect(empty.textContent).toContain(`ticket search "Import drops hand edits" --scope title`);
     expect(target.querySelector('[data-testid="similar-row"]')).toBeNull();
   });

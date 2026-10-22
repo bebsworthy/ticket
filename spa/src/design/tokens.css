@@ -31,7 +31,10 @@
   --tk-status-idea: #6e7781; /* gray */
   --tk-status-backlog: #57606a; /* slate */
   --tk-status-todo: #0969da; /* blue */
-  --tk-status-doing: #9a6700; /* amber */
+  /* TCK-0101: a clear golden amber for the dot/border/tint uses (the
+     old #9a6700 doubled as text ink and read brown); text rides the
+     -ink twin below. */
+  --tk-status-doing: #bf8700; /* amber */
   --tk-status-done: #1a7f37; /* green */
   --tk-status-canceled: #cf222e; /* red */
 
@@ -40,11 +43,14 @@
      components never hardcode the pairing. */
   --tk-comment: var(--tk-status-doing);
 
-  /* priority tokens (fixed semantic four, TCK-0041) */
-  --tk-priority-urgent: #cf222e; /* red — drop everything */
-  --tk-priority-high: #bc4c00; /* orange — soon */
-  --tk-priority-medium: #0969da; /* blue — scheduled intent */
-  --tk-priority-low: #57606a; /* slate — whenever */
+  /* TCK-0101: the doing amber as TEXT (warning banners, "Q N" badges,
+     open-question status, unsaved marks, StatusBadge via statusInk()).
+     The fill amber is a 3.1:1 graphic on white — fine for a dot, not for
+     words — so text darkens to an ink that holds AA on the plain
+     surfaces AND on the amber tints it sits on: 5.96:1 on --tk-surface,
+     5.56:1 on --tk-bg, >= 4.66:1 on an 18% amber tint over either. Dark
+     theme: the fill is already light enough to be its own ink. */
+  --tk-status-doing-ink: #975200;
 
   /* spacing / radius */
   --tk-space-1: 4px;
@@ -63,6 +69,9 @@
   --tk-font-size-sm: 12px;
   --tk-font-size-xs: 11px;
   --tk-font-size-lg: 16px;
+  /* TCK-0101: the page-title step (.tk-page-title) — one size above the
+     body scale so a page's h1 never ties a section heading. */
+  --tk-font-size-xl: 20px;
 }
 
 /* TCK-0043: form controls do NOT inherit `color` — the UA default is a
@@ -113,6 +122,123 @@ body {
   textarea {
     min-height: 2.25rem;
   }
+}
+
+/*
+ * TCK-0101: shared button variants — the ONE button vocabulary (the
+ * .tk-skel-* precedent: plain global classes, so scoped markup opts in
+ * with `class="tk-btn tk-btn-secondary"` and no :global dance).
+ *
+ *   .tk-btn            base: shape, type, disabled — always paired with
+ *                      exactly one variant below
+ *   .tk-btn-primary    filled accent — the one main action of a surface
+ *   .tk-btn-secondary  outlined — every ordinary action
+ *   .tk-btn-ghost      borderless text — nav, quiet per-item actions
+ *   .tk-btn-danger     danger outline — destructive actions and confirms
+ *   .tk-btn-sm         modifier: dense rows (asset actions, inline adds)
+ *
+ * Scoped component rules out-specify these on purpose (a scoped
+ * `.foo.svelte-x` is 0-2-0), so call sites keep LAYOUT locally (margin,
+ * align-self, width) and leave color/border/padding to the variant. The
+ * base never sets outline (the :focus-visible ring above stays) nor
+ * min-height (the coarse-pointer floor above stays); text-transform /
+ * letter-spacing reset so a button inside a .tk-section-label heading
+ * keeps sentence case.
+ */
+.tk-btn {
+  align-items: center;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--tk-radius);
+  color: var(--tk-text);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: var(--tk-font-size-sm);
+  font-weight: 400;
+  gap: var(--tk-space-1);
+  justify-content: center;
+  letter-spacing: normal;
+  line-height: 1.4;
+  padding: 2px var(--tk-space-3);
+  text-transform: none;
+  white-space: nowrap;
+}
+.tk-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.tk-btn-primary {
+  background: var(--tk-accent);
+  border-color: var(--tk-accent);
+  color: var(--tk-on-accent);
+}
+.tk-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.tk-btn-secondary {
+  background: var(--tk-surface);
+  border-color: var(--tk-border);
+}
+.tk-btn-secondary:hover:not(:disabled) {
+  border-color: var(--tk-accent);
+}
+.tk-btn-ghost {
+  color: var(--tk-text-muted);
+}
+.tk-btn-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tk-text) 6%, transparent);
+  color: var(--tk-text);
+}
+.tk-btn-danger {
+  background: var(--tk-surface);
+  border-color: color-mix(in srgb, var(--tk-danger) 55%, var(--tk-border));
+  color: var(--tk-danger);
+}
+.tk-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tk-danger) 10%, var(--tk-surface));
+  border-color: var(--tk-danger);
+}
+.tk-btn-sm {
+  font-size: var(--tk-font-size-xs);
+  padding: 0 var(--tk-space-2);
+}
+
+/*
+ * TCK-0101: the heading hierarchy — three levels, defined once.
+ *
+ *   .tk-page-title     a route's h1 (and the ticket title): xl, semibold
+ *   .tk-section-label  a section heading inside a page or panel (detail
+ *                      sidebar sections, the themes form, the shortcut
+ *                      sheet): xs, semibold, uppercase, letter-spaced,
+ *                      muted — distinct from field labels at a glance
+ *   .tk-field-label    the label of one control (board filters, sidebar
+ *                      fields, forms): sm, muted, regular weight; layout
+ *                      (row vs. stacked) stays with the call site
+ *
+ * Copy is sentence case in the SOURCE ("Metadata"); the uppercase is
+ * presentation only, so textContent-based tests and screen readers see
+ * the authored words.
+ */
+.tk-page-title {
+  font-size: var(--tk-font-size-xl);
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 0;
+}
+.tk-section-label {
+  color: var(--tk-text-muted);
+  font-size: var(--tk-font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.4;
+  margin: 0;
+  text-transform: uppercase;
+}
+.tk-field-label {
+  color: var(--tk-text-muted);
+  font-size: var(--tk-font-size-sm);
+  font-weight: 400;
 }
 
 /* P4: calm by default — every decorative transition/animation collapses
@@ -185,9 +311,7 @@ body {
 
   /* TCK-0061: comment presence — same alias as the light theme. */
   --tk-comment: var(--tk-status-doing);
-
-  --tk-priority-urgent: #f85149;
-  --tk-priority-high: #f0883e;
-  --tk-priority-medium: #539bf5;
-  --tk-priority-low: #8b949e;
+  /* TCK-0101: the light fill clears AA as text here (7.32:1 on the
+     surface, >= 4.75:1 on an 18% tint over the raised surface). */
+  --tk-status-doing-ink: var(--tk-status-doing);
 }

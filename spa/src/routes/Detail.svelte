@@ -220,7 +220,7 @@
     if (
       tab !== "questions" &&
       panes[tab].dirty &&
-      !confirm(`the ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
+      !confirm(`The ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
     ) {
       return;
     }
@@ -472,7 +472,7 @@
   $effect(() => {
     router.setLeaveGuard(() => {
       if (!panes.desc.dirty && !panes.spec.dirty) return true;
-      return confirm("this ticket has unsaved edits — leave? (kept as a draft)");
+      return confirm("This ticket has unsaved edits — leave? (kept as a draft)");
     });
     return () => router.setLeaveGuard(null);
   });
@@ -643,7 +643,7 @@
     }
     if (shouldConfirmAnswerOverwrite(view.answer?.text ?? null, text)) {
       const overwrite = confirm(
-        `question ${view.id} already has an answer — overwrite it? (v1 keeps a single answer slot; the previous text is lost)`,
+        `Question ${view.id} already has an answer — overwrite it? (v1 keeps a single answer slot; the previous text is lost)`,
       );
       if (!overwrite) return;
     }
@@ -663,7 +663,7 @@
 
   async function forceResolve(view: QuestionView): Promise<void> {
     if (busy[view.id]) return;
-    const sure = confirm(`resolve ${view.id}? agent action — force close (resolved is final in v1)`);
+    const sure = confirm(`Resolve ${view.id}? agent action — force close (resolved is final in v1)`);
     if (!sure) return;
     busy[view.id] = true;
     errors[view.id] = "";
@@ -797,7 +797,7 @@
             />
           {:else}
             <div class="title-line">
-              <h1 data-testid="detail-title">
+              <h1 class="tk-page-title" data-testid="detail-title">
                 <button
                   type="button"
                   class="title-btn"
@@ -876,9 +876,9 @@
         {#if activePane}
           {#if activePane.stale}
             <div class="external" data-testid="external-change">
-              <span>ticket changed externally — your draft is untouched; reload to see</span>
-              <button type="button" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
-                reload sources
+              <span>Ticket changed externally — your draft is untouched; reload to see</span>
+              <button type="button" class="tk-btn tk-btn-secondary" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
+                Reload sources
               </button>
             </div>
           {/if}
@@ -893,16 +893,16 @@
                      the real id. Whitespace-only counts as empty; a restored
                      draft forces the editor open before this can hide it. -->
                 <div class="doc-empty" data-testid="editor-empty">
-                  <p class="headline">no {emptyNoun} yet — what does done look like?</p>
+                  <p class="headline">No {emptyNoun} yet — what does done look like?</p>
                   <button
                     type="button"
-                    class="primary"
+                    class="tk-btn tk-btn-primary"
                     data-testid="editor-empty-edit"
                     onclick={() => (editing = true)}
                   >
                     Edit
                   </button>
-                  <p class="dim">from the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                  <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
                 </div>
               {:else}
                 <!-- bind:this: the read view's thread chip jumps through
@@ -924,13 +924,14 @@
             </div>
 
             <footer class="bar">
-              <button type="button" class="accent" data-testid="editor-edit" onclick={() => (editing = true)}>
+              <button type="button" class="tk-btn tk-btn-primary" data-testid="editor-edit" onclick={() => (editing = true)}>
                 Edit
               </button>
               <!-- TCK-0064: the paste-ready agent briefing — disabled until
                    the query lands (the clipboard gets the exact bytes). -->
               <button
                 type="button"
+                class="tk-btn tk-btn-secondary"
                 data-testid="copy-brief"
                 disabled={brief.data === undefined}
                 title="copy the agent briefing for this ticket"
@@ -964,7 +965,7 @@
                   checked={showRemoved}
                   onchange={(event) => (showRemoved = event.currentTarget.checked)}
                 />
-                show removed
+                Show removed
               </label>
             </footer>
           {:else}
@@ -997,6 +998,7 @@
           <footer class="bar">
             <button
               type="button"
+              class="tk-btn tk-btn-secondary"
               data-testid="editor-revert"
               disabled={!activePane.dirty}
               onclick={() => activePane.revert()}
@@ -1005,19 +1007,21 @@
             </button>
             <button
               type="button"
+              class="tk-btn tk-btn-primary"
               data-testid="editor-save"
               disabled={!activePane.dirty || saving}
               onclick={() => void save(activePane)}
             >
-              {saving ? "saving…" : "Save ⌘S"}
+              {saving ? "Saving…" : "Save ⌘S"}
             </button>
             <button
               type="button"
+              class="tk-btn tk-btn-secondary"
               data-testid="editor-done"
               onclick={() => {
                 if (
                   !activePane.dirty ||
-                  confirm("discard unsaved edits? (kept as a draft in localStorage until then)")
+                  confirm("Discard unsaved edits? (kept as a draft in localStorage until then)")
                 ) {
                   if (activePane.dirty) activePane.revert();
                   editing = false;
@@ -1035,7 +1039,7 @@
                 checked={showRemoved}
                 onchange={(event) => (showRemoved = event.currentTarget.checked)}
               />
-              show removed
+              Show removed
             </label>
           </footer>
           {/if}
@@ -1130,6 +1134,7 @@
                     <div class="pickbar">
                       <button
                         type="button"
+                        class="tk-btn tk-btn-secondary"
                         data-testid="question-approve"
                         data-qid={view.id}
                         disabled={busy[view.id] === true || selections[view.id] === undefined}
@@ -1152,6 +1157,7 @@
                   ></textarea>
                   <button
                     type="button"
+                    class="tk-btn tk-btn-secondary"
                     data-testid="question-answer-save"
                     data-qid={view.id}
                     disabled={busy[view.id] === true}
@@ -1172,6 +1178,7 @@
                   <div class="resolve">
                     <button
                       type="button"
+                      class="tk-btn tk-btn-secondary"
                       data-testid="question-resolve"
                       data-qid={view.id}
                       disabled={busy[view.id] === true}
@@ -1191,14 +1198,14 @@
           {/snippet}
 
           <section class="questions" data-testid="questions-tab">
-            <h2 class="qheading">Questions · {ticketId}</h2>
+            <h2 class="qheading tk-section-label">Questions · {ticketId}</h2>
 
             {#if qOpen.error || qAnswered.error || qResolved.error}
               <p class="error" data-testid="questions-error">
                 {((qOpen.error ?? qAnswered.error ?? qResolved.error) as Error).message}
               </p>
             {:else if !questionsSettled}
-              <p data-testid="questions-loading">loading questions…</p>
+              <p data-testid="questions-loading">Loading questions…</p>
             {:else if groups.open.length === 0 && groups.answered.length === 0 && groups.resolved.length === 0}
               <p class="empty" data-testid="questions-empty">
                 No questions — your agent lands them here with
@@ -1213,7 +1220,7 @@
               {/each}
               {#if groups.resolved.length > 0}
                 <p class="resolved" data-testid="questions-resolved">
-                  resolved:
+                  Resolved:
                   {#each groups.resolved as view (view.id)}
                     <span class="chip mono" data-testid="resolved-chip" data-qid={view.id}>{view.id}</span>
                   {/each}
@@ -1225,9 +1232,9 @@
       </div>
 
       <aside class="side" data-testid="detail-sidebar">
-        <h2>metadata</h2>
-        <label>
-          theme
+        <h2 class="tk-section-label">Metadata</h2>
+        <label class="tk-field-label">
+          Theme
           <select
             data-testid="meta-theme"
             value={ticket.theme ?? ""}
@@ -1242,8 +1249,8 @@
             {/each}
           </select>
         </label>
-        <label>
-          release
+        <label class="tk-field-label">
+          Release
           <!-- TCK-0054: the wire value is a bare number, humans read "R3" —
                text input with the shared format/parse twins. Empty clears
                (every sidebar field resets from the UI); a non-empty value
@@ -1278,11 +1285,11 @@
                (revision/hashes/sync probe) fold into one quiet sync
                disclosure — loud only when a conflict actually exists. -->
           <div>
-            <dt>created</dt>
+            <dt>Created</dt>
             <dd title={ticket.created_at}>{ageOf(ticket.created_at)}</dd>
           </div>
           <div>
-            <dt>modified</dt>
+            <dt>Modified</dt>
             <dd title={ticket.modified_at}>{ageOf(ticket.modified_at)}</dd>
           </div>
         </dl>
@@ -1318,32 +1325,32 @@
 
         <details class="syncbox" data-testid="sync-details">
           <summary data-testid="sync-summary">
-            sync <span class="mono" data-testid="meta-revision">{ticket.revision.slice(0, 8)}</span>
+            Sync <span class="mono" data-testid="meta-revision">{ticket.revision.slice(0, 8)}</span>
           </summary>
           <dl class="dates hashes">
             <div>
-              <dt>revision</dt>
+              <dt>Revision</dt>
               <dd class="mono" title={ticket.revision}>{ticket.revision.slice(0, 8)}</dd>
             </div>
             <div>
-              <dt>desc hash</dt>
+              <dt>Desc hash</dt>
               <dd class="mono" data-testid="meta-desc-hash" title={ticket.desc_hash}>
                 {ticket.desc_hash.slice(0, 8)}
               </dd>
             </div>
             <div>
-              <dt>spec hash</dt>
+              <dt>Spec hash</dt>
               <dd class="mono" data-testid="meta-spec-hash" title={ticket.spec_hash}>
                 {ticket.spec_hash.slice(0, 8)}
               </dd>
             </div>
           </dl>
           <section class="sync" data-testid="sync-probe">
-            <button type="button" onclick={() => void checkSync()} disabled={syncState === "checking"}>
-              {syncState === "checking" ? "checking…" : "check sync"}
+            <button type="button" class="tk-btn tk-btn-secondary" onclick={() => void checkSync()} disabled={syncState === "checking"}>
+              {syncState === "checking" ? "Checking…" : "Check sync"}
             </button>
             {#if syncState === "clean"}
-              <p class="clean">clean — no conflicts</p>
+              <p class="clean">Clean — no conflicts</p>
             {/if}
             {#if syncState === "error"}
               <p class="error">{syncError}</p>
@@ -1358,7 +1365,7 @@
   {:else}
     <!-- G5 (TCK-0036): bones while the ticket lands. -->
     <div class="loadinggrid" data-testid="detail-loading" role="status">
-      <p class="sr">loading {ticketId}…</p>
+      <p class="sr">Loading {ticketId}…</p>
       <div class="main">
         <span class="tk-skel-line" style="width:10rem"></span>
         <span class="tk-skel-line" style="width:42%"></span>
@@ -1445,8 +1452,8 @@
     font-weight: 500;
     padding-left: 20px;
   }
+  /* TCK-0101: the ticket title is the page title (.tk-page-title). */
   h1 {
-    font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-2);
   }
   /* TCK-0077: the rename affordances — the title itself is a button
@@ -1492,7 +1499,8 @@
     border-radius: var(--tk-radius);
     color: var(--tk-text);
     font: inherit;
-    font-size: var(--tk-font-size-lg);
+    font-size: var(--tk-font-size-xl); /* the h1's scale (TCK-0101) — no jump on swap */
+    font-weight: 600;
     margin: 0 0 var(--tk-space-2);
     max-width: 42rem;
     padding: var(--tk-space-1) var(--tk-space-2);
@@ -1569,7 +1577,7 @@
     margin-left: var(--tk-space-1);
   }
   .mark.dirty {
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     margin-left: var(--tk-space-1);
   }
   .external {
@@ -1584,16 +1592,6 @@
     justify-content: space-between;
     margin-bottom: var(--tk-space-3);
     padding: var(--tk-space-2) var(--tk-space-3);
-  }
-  .external button {
-    background: none;
-    border: 1px solid var(--tk-danger);
-    border-radius: var(--tk-radius);
-    color: var(--tk-danger);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
   }
   .split {
     border: 1px solid var(--tk-border);
@@ -1651,27 +1649,7 @@
     gap: var(--tk-space-3);
     margin-top: var(--tk-space-2);
   }
-  .bar button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-3);
-  }
-  .bar button[data-testid="editor-save"]:not(:disabled) {
-    border-color: var(--tk-accent);
-  }
-  .bar button:disabled {
-    cursor: default;
-    opacity: 0.55;
-  }
-  .bar .accent:not(:disabled) {
-    background: var(--tk-accent);
-    border-color: var(--tk-accent);
-    color: var(--tk-on-accent);
-  }
+  /* TCK-0101: the bar's actions are .tk-btn variants (tokens.css). */
   /* TCK-0061: the read view's per-pane thread chip — the house chip idiom
      (border + radius + sm font) on a button, hover accent like .fact. */
   .bar .chipbtn {
@@ -1719,24 +1697,11 @@
     overflow-wrap: anywhere;
   }
   .doc-empty button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    justify-content: center;
     margin: 0 auto;
     padding: var(--tk-space-1) var(--tk-space-3);
   }
-  .doc-empty button.primary {
-    background: var(--tk-accent);
-    border-color: var(--tk-accent);
-    color: var(--tk-on-accent);
-  }
   .unsaved {
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
   }
   .toggle {
     color: var(--tk-text-muted);
@@ -1752,12 +1717,7 @@
     gap: var(--tk-space-3);
     margin-top: var(--tk-space-2);
   }
-  .qheading {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-    text-transform: lowercase;
-  }
+
   .qcard {
     background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
     border: 1px solid var(--tk-border);
@@ -1790,7 +1750,7 @@
     color: var(--tk-text);
   }
   .qstatus[data-status="open"] {
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
     font-size: var(--tk-font-size-sm);
   }
   .qstatus[data-status="answered"],
@@ -1850,34 +1810,10 @@
     color: var(--tk-status-done);
     font-size: var(--tk-font-size-sm);
   }
-  .suggestion button,
-  .pickbar button,
-  .composer button,
-  .resolve button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  .suggestion button:hover:not(:disabled),
-  .pickbar button:hover:not(:disabled),
-  .composer button:hover:not(:disabled),
-  .resolve button:hover:not(:disabled) {
-    border-color: var(--tk-accent);
-  }
-  .suggestion button:disabled,
-  .pickbar button:disabled,
-  .composer button:disabled,
-  .resolve button:disabled {
-    cursor: default;
-    opacity: 0.55;
-  }
-  /* TCK-0042: the selectable row beats the generic button pill (0-2-0 vs
-     0-1-1) — it IS the list row, so it reads as a radio, not a button. */
+  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary; the
+     radio rows below keep their own list-row skin. */
+  /* TCK-0042: the selectable row — it IS the list row, so it reads as a
+     radio, not a button. */
   .suggestion .pick {
     align-items: center;
     background: none;
@@ -1966,17 +1902,11 @@
       padding-left: 0;
     }
   }
-  .side h2 {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-    text-transform: lowercase;
-  }
+  /* TCK-0101: the sidebar heading is .tk-section-label, each field's
+     label .tk-field-label (tokens.css); only the stacking is local. */
   .side label {
-    color: var(--tk-text-muted);
     display: flex;
     flex-direction: column;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
   .dates {
@@ -2008,15 +1938,7 @@
     padding-top: var(--tk-space-3);
   }
   .sync button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-    width: max-content;
+    align-self: flex-start;
   }
   .clean {
     color: var(--tk-status-done);

@@ -61,3 +61,133 @@ describe("component styles never hardcode the accent foreground (TCK-0043)", () 
     expect(offenders).toEqual([]);
   });
 });
+
+// --- TCK-0101: the visual system pass ---------------------------------------
+
+/** Every .svelte file under src/, recursively (the TCK-0043 scan's twin). */
+function sources(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) files.push(...sources(full));
+    else if (entry.endsWith(".svelte")) files.push(full);
+  }
+  return files;
+}
+
+/** One `--name: value;` declaration from a token block. */
+function token(body: string, name: string): string {
+  const value = body.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1]?.trim();
+  if (value === undefined) throw new Error(`token ${name} not declared`);
+  return value;
+}
+
+type Rgb = [number, number, number];
+const rgb = (hex: string): Rgb => {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) throw new Error(`not a #rrggbb literal: ${hex}`);
+  const n = parseInt(match[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+/** WCAG 2.x relative luminance + contrast ratio. */
+const luminance = ([r, g, b]: Rgb): number => {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+};
+const contrast = (a: Rgb, b: Rgb): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+};
+/** color-mix(in srgb, fg p%, bg) over an opaque backdrop. */
+const tint = (fg: Rgb, bg: Rgb, p: number): Rgb =>
+  fg.map((c, i) => c * p + bg[i]! * (1 - p)) as Rgb;
+
+describe("tokens.css: dead tokens stay gone (TCK-0101)", () => {
+  it("drops the --tk-priority-* family (priority left in 0.5, TCK-0080)", () => {
+    expect(tokens).not.toMatch(/--tk-priority-/);
+  });
+
+  it("no component references an undefined token", () => {
+    const defined = new Set([...tokens.matchAll(/(--tk-[a-z0-9-]+):/g)].map((m) => m[1]));
+    const used = new Set<string>();
+    for (const file of sources(resolve(process.cwd(), "src"))) {
+      for (const m of readFileSync(file, "utf8").matchAll(/var\((--tk-[a-z0-9-]+)/g)) used.add(m[1]!);
+    }
+    // --tk-status-* reach the DOM through lib/statusColor.ts (inline var()).
+    expect([...used].filter((name) => !defined.has(name))).toEqual([]);
+  });
+});
+
+describe("tokens.css: the doing amber holds AA as text (TCK-0101)", () => {
+  const light = block(":root");
+  const dark = block('[data-theme="dark"]');
+
+  it("light: the ink clears 4.5:1 on both surfaces and on an 18% amber tint", () => {
+    const ink = rgb(token(light, "--tk-status-doing-ink"));
+    const fill = rgb(token(light, "--tk-status-doing"));
+    for (const name of ["--tk-surface", "--tk-bg"]) {
+      const surface = rgb(token(light, name));
+      expect(contrast(ink, surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(ink, tint(fill, surface, 0.18))).toBeGreaterThanOrEqual(4.5);
+    }
+    // The fill is a graphic (dots, borders, comment bands): 3:1 on the card surface.
+    expect(contrast(fill, rgb(token(light, "--tk-surface")))).toBeGreaterThanOrEqual(3);
+  });
+
+  it("dark: the fill is its own ink and clears 4.5:1 on every surface and tint", () => {
+    expect(token(dark, "--tk-status-doing-ink")).toBe("var(--tk-status-doing)");
+    const ink = rgb(token(dark, "--tk-status-doing"));
+    for (const name of ["--tk-surface", "--tk-bg", "--tk-surface-raised"]) {
+      const surface = rgb(token(dark, name));
+      expect(contrast(ink, surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(ink, tint(ink, surface, 0.18))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("components color TEXT with the ink twin, never the fill", () => {
+    const offenders = sources(resolve(process.cwd(), "src")).filter((file) =>
+      /(^|[^-])color:\s*var\(--tk-status-doing\)/m.test(readFileSync(file, "utf8")),
+    );
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe("tokens.css: shared button variants + heading levels (TCK-0101)", () => {
+  const VARIANTS = ["tk-btn-primary", "tk-btn-secondary", "tk-btn-ghost", "tk-btn-danger"];
+
+  it("defines the base, the four variants, the small size, and three heading levels", () => {
+    for (const cls of ["tk-btn", ...VARIANTS, "tk-btn-sm", "tk-page-title", "tk-section-label", "tk-field-label"]) {
+      expect(tokens).toMatch(new RegExp(`\\.${cls}\\s*\\{`));
+    }
+    expect(block(".tk-section-label")).toMatch(/text-transform:\s*uppercase/);
+    expect(block(".tk-page-title")).toMatch(/font-size:\s*var\(--tk-font-size-xl\)/);
+  });
+
+  it("the base keeps the shared focus ring and the coarse-pointer tap floor", () => {
+    // outline / min-height on .tk-btn would shadow the :focus-visible ring
+    // and the @media (pointer: coarse) floor above it.
+    expect(block(".tk-btn")).not.toMatch(/outline|min-height/);
+    expect(flat).toMatch(/:focus-visible \{ outline: 2px solid var\(--tk-accent\)/);
+  });
+
+  it("every .tk-btn call site picks exactly one variant", () => {
+    const offenders: string[] = [];
+    for (const file of sources(resolve(process.cwd(), "src"))) {
+      for (const m of readFileSync(file, "utf8").matchAll(/class="([^"]*\btk-btn\b[^"]*)"/g)) {
+        const classes = m[1]!.split(/\s+/);
+        if (classes.filter((c) => VARIANTS.includes(c)).length !== 1) offenders.push(`${file}: ${m[1]}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("copy is authored in sentence case — no component re-cases text to lowercase", () => {
+    const offenders = sources(resolve(process.cwd(), "src")).filter((file) =>
+      /text-transform:\s*lowercase/.test(readFileSync(file, "utf8")),
+    );
+    expect(offenders).toEqual([]);
+  });
+});

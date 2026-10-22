@@ -35,11 +35,11 @@
 </script>
 
 <section class="root" data-testid="root">
-  <h1>ticket</h1>
-  <p class="tagline" data-testid="root-tagline">pick a project</p>
+  <h1 class="tk-page-title">ticket</h1>
+  <p class="tagline" data-testid="root-tagline">Pick a project</p>
   {#if status.data}
     <p class="primary-note" data-testid="root-primary">
-      serving <strong>{status.data.project}</strong> · {status.data.tickets} tickets ·{" "}
+      Serving <strong>{status.data.project}</strong> · {status.data.tickets} tickets ·{" "}
       {status.data.themes} themes
     </p>
   {:else if status.error}
@@ -59,18 +59,18 @@
   </ul>
   {#if (projects.data ?? []).length === 0 && !projects.loading}
     <p class="hint">
-      none yet — create one with
+      None yet — create one with
       <code>ticket init CODE --path ./your-repo</code>
     </p>
   {/if}
 </section>
 
 <style>
+  /* TCK-0101: type from .tk-page-title; "ticket" is the product's
+     lowercase wordmark (authored that way — no text-transform). */
   h1 {
-    font-size: var(--tk-font-size-lg);
     letter-spacing: 0.02em;
     margin: var(--tk-space-4) 0 0;
-    text-transform: lowercase;
   }
   .tagline,
   .hint {

@@ -151,7 +151,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   test("closed group: collapsed by default, expands, persists across reload", async ({ page }) => {
     await page.goto(`${base}/BRD`);
     const toggle = page.getByTestId("closed-toggle");
-    await expect(toggle).toHaveText(/closed \(2\)/);
+    await expect(toggle).toHaveText(/Closed \(2\)/);
     await expect(page.locator('[data-status="done"]')).toHaveCount(0);
     await toggle.click();
     await expect(page.locator('[data-status="done"] [data-id="BRD-0004"]')).toBeVisible();
@@ -576,7 +576,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     const todo = page.locator('[data-status="todo"]');
     await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
     // Deep link groups on first paint: todo is all-ungrouped here.
-    await expect(todo.locator('[data-group=""] .gname')).toHaveText("no theme");
+    await expect(todo.locator('[data-group=""] .gname')).toHaveText("No theme");
     await expect(todo.locator('[data-group=""] .count')).toHaveText("2");
     await expect(todo.locator('[data-group="web-ui"]')).toHaveCount(0);
     // doing: one themed card beside one unthemed one — themed first.

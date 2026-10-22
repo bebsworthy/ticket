@@ -15,21 +15,21 @@
   import { help } from "../lib/help.svelte.ts";
 
   const board = [
-    ["j / k", "move the card cursor down / up"],
-    ["x", "toggle the cursor card in the bulk selection"],
-    ["shift j / k", "extend the bulk selection while walking the cursor"],
-    ["⌘/ctrl-click", "toggle a card in the bulk selection; shift-click selects a range"],
-    ["1 … 6", "move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled"],
-    ["↵", "open the selected ticket"],
-    ["esc", "clear the bulk selection, then the cursor"],
-    ["/", "jump to the find field"],
-    ["+ New", "create a ticket from anywhere"],
+    ["j / k", "Move the card cursor down / up"],
+    ["x", "Toggle the cursor card in the bulk selection"],
+    ["shift j / k", "Extend the bulk selection while walking the cursor"],
+    ["⌘/ctrl-click", "Toggle a card in the bulk selection; shift-click selects a range"],
+    ["1 … 6", "Move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled"],
+    ["↵", "Open the selected ticket"],
+    ["esc", "Clear the bulk selection, then the cursor"],
+    ["/", "Jump to the Find field"],
+    ["+ New", "Create a ticket from anywhere"],
   ];
   const global = [
-    ["⌘K / ctrl K", "command palette — jump or run"],
-    ["?", "this sheet"],
-    ["⌘S (detail)", "save the open editor pane"],
-    ["esc (detail)", "back to the board"],
+    ["⌘K / ctrl K", "Command palette — jump or run"],
+    ["?", "This sheet"],
+    ["⌘S (detail)", "Save the open editor pane"],
+    ["esc (detail)", "Back to the board"],
   ];
 </script>
 
@@ -51,20 +51,20 @@
         }}
       >
         <div class="sheet" data-testid="shortcut-help">
-          <h2>keyboard</h2>
+          <h2>Keyboard shortcuts</h2>
           <section>
-            <h3>board</h3>
+            <h3 class="tk-section-label">Board</h3>
             {#each board as [keys, description] (keys)}
               <p><kbd>{keys}</kbd><span>{description}</span></p>
             {/each}
           </section>
           <section>
-            <h3>everywhere</h3>
+            <h3 class="tk-section-label">Everywhere</h3>
             {#each global as [keys, description] (keys)}
               <p><kbd>{keys}</kbd><span>{description}</span></p>
             {/each}
           </section>
-          <button type="button" onclick={() => (help.open = false)}>close</button>
+          <button type="button" class="tk-btn tk-btn-secondary" onclick={() => (help.open = false)}>Close</button>
         </div>
       </Dialog.Content>
     </Dialog.Root>
@@ -96,17 +96,15 @@
     padding: var(--tk-space-4);
     width: min(92vw, 30rem);
   }
-  h2,
-  h3 {
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-  }
+  /* TCK-0101: the sheet's title is a dialog title (lg, the themes modal
+     scale); its sections wear .tk-section-label (tokens.css). */
   h2 {
-    text-transform: lowercase;
+    font-size: var(--tk-font-size-lg);
+    font-weight: 600;
+    margin: 0;
   }
   h3 {
     border-bottom: 1px solid var(--tk-border);
-    color: var(--tk-text-muted);
     padding-bottom: var(--tk-space-1);
   }
   p {
@@ -129,15 +127,5 @@
   }
   button {
     align-self: flex-end;
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-3);
-  }
-  button:hover {
-    border-color: var(--tk-accent);
   }
 </style>

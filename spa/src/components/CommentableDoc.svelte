@@ -393,7 +393,7 @@
   {/if}
   {#if locked}
     <p class="locked" data-testid="comments-locked">
-      save (or revert) to comment — highlights return once the preview matches the stored document
+      Save (or revert) to comment — highlights return once the preview matches the stored document
     </p>
   {/if}
   <!-- The host is a SELECTION surface (floating 💬 action on text
@@ -446,24 +446,24 @@
         <p class="cdoc-range" data-testid="comment-composer-range">{composer.span.from}→{composer.span.to}</p>
         <textarea
           data-testid="comment-composer-text"
-          placeholder="comment (markdown)"
+          placeholder="Comment (markdown)"
           value={composer.text}
           oninput={(event) => {
             composer!.text = event.currentTarget.value;
           }}
         ></textarea>
         <div class="cdoc-row">
-          <button type="button" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
+          <button type="button" class="tk-btn tk-btn-secondary" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
             Cancel
           </button>
           <button
             type="button"
-            class="primary"
+            class="tk-btn tk-btn-primary"
             data-testid="comment-composer-save"
             disabled={composer.saving || composer.text.trim().length === 0}
             onclick={() => void saveComposer()}
           >
-            {composer.saving ? "saving…" : "Save"}
+            {composer.saving ? "Saving…" : "Save"}
           </button>
         </div>
       </Popover.Content>
@@ -527,12 +527,12 @@
           }}
         ></textarea>
         <div class="cdoc-row">
-          <button type="button" data-testid="thread-edit-cancel" onclick={() => (editing = false)}>
+          <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-edit-cancel" onclick={() => (editing = false)}>
             Cancel
           </button>
           <button
             type="button"
-            class="primary"
+            class="tk-btn tk-btn-primary"
             data-testid="thread-edit-save"
             disabled={busy || editText.trim().length === 0}
             onclick={saveEdit}
@@ -547,19 +547,19 @@
         {#if !threadRow.deleted_at}
           <div class="cdoc-row">
             {#if threadRow.status === "open"}
-              <button type="button" data-testid="thread-close" disabled={busy} onclick={closeThread}>
-                close
+              <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-close" disabled={busy} onclick={closeThread}>
+                Close
               </button>
             {:else}
-              <button type="button" data-testid="thread-reopen" disabled={busy} onclick={reopenThread}>
-                reopen
+              <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-reopen" disabled={busy} onclick={reopenThread}>
+                Reopen
               </button>
             {/if}
-            <button type="button" data-testid="thread-edit" disabled={busy} onclick={startEdit}>
-              edit
+            <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-edit" disabled={busy} onclick={startEdit}>
+              Edit
             </button>
-            <button type="button" data-testid="thread-remove" disabled={busy} onclick={removeThread}>
-              remove
+            <button type="button" class="tk-btn tk-btn-danger" data-testid="thread-remove" disabled={busy} onclick={removeThread}>
+              Remove
             </button>
           </div>
         {/if}
@@ -766,23 +766,7 @@
     gap: var(--tk-space-2);
     justify-content: flex-end;
   }
-  .cdoc-row button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  .cdoc-row button.primary {
-    border-color: var(--tk-accent);
-  }
-  .cdoc-row button:disabled {
-    cursor: default;
-    opacity: 0.55;
-  }
+  /* TCK-0101: the row's buttons are .tk-btn variants (tokens.css). */
   .cdoc-head {
     align-items: baseline;
     display: flex;

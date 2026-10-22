@@ -258,7 +258,7 @@
         aria-controls={LIST_ID}
         aria-activedescendant={activeDescendant}
         aria-label="command palette"
-        placeholder="jump to a ticket, or type a command…"
+        placeholder="Jump to a ticket, or type a command…"
         value={query}
         oninput={(event) => onInput(event.currentTarget.value)}
         onkeydown={(event) => {
@@ -334,7 +334,7 @@
         {/each}
         {#if total === 0 && !busy}
           <li class="none" data-testid="palette-empty">
-            {query.trim().length >= 2 ? "no tickets match" : "type to jump — ⌘K closes"}
+            {query.trim().length >= 2 ? "No tickets match" : "Type to jump — ⌘K closes"}
           </li>
         {/if}
       </ul>
@@ -348,7 +348,7 @@
             help.open = true;
           }}
         >
-          all shortcuts ?
+          All shortcuts ?
         </button>
       </footer>
     </div>

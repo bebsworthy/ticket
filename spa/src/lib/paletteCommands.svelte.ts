@@ -91,7 +91,7 @@ export function buildPaletteCommands(
   for (const project of projects) {
     commands.push({
       id: `cmd-project-${project.shortcode}`,
-      label: `switch project → ${project.shortcode}`,
+      label: `Switch project → ${project.shortcode}`,
       scope: "global",
       run: () => router.go(`/${project.shortcode}`),
     });
@@ -101,7 +101,7 @@ export function buildPaletteCommands(
     const { code, id } = detail;
     commands.push({
       id: "cmd-copy-link",
-      label: "copy link to this ticket",
+      label: "Copy link to this ticket",
       scope: "detail",
       // The card menu's copy recipe minus its toast: the palette closes on
       // execute, and clipboard failure here degrades to a silent no-op.
@@ -114,7 +114,7 @@ export function buildPaletteCommands(
 
   commands.push({
     id: "cmd-dark-mode",
-    label: "toggle dark mode",
+    label: "Toggle dark mode",
     scope: "global",
     run: toggleTheme,
   });
@@ -123,7 +123,7 @@ export function buildPaletteCommands(
     commands.push(
       {
         id: "cmd-clear-filters",
-        label: "clear filters",
+        label: "Clear filters",
         hint: "board",
         scope: "board",
         run: () => requestBoardCommand({ kind: "clear-filters" }),
@@ -132,7 +132,7 @@ export function buildPaletteCommands(
     for (const t of themes) {
       commands.push({
         id: `cmd-filter-theme-${t.slug}`,
-        label: `theme filter: ${t.slug}`,
+        label: `Theme filter: ${t.slug}`,
         hint: "board",
         scope: "board",
         run: () => requestBoardCommand({ kind: "set-filter", theme: t.slug }),

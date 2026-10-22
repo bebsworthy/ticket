@@ -182,7 +182,7 @@
             onSelect={() => flip("root")}
             data-testid="card-menu-back"
           >
-            ‹ back
+            ‹ Back
           </DropdownMenu.Item>
           {#each STATUS_ORDER as status (status)}
             <DropdownMenu.Item

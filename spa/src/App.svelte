@@ -76,7 +76,7 @@
              composer. -->
         <button
           type="button"
-          class="new"
+          class="tk-btn tk-btn-primary"
           data-testid="nav-new-ticket"
           onclick={() => {
             if (route.name !== "board") router.go(`/${code}`);
@@ -90,30 +90,30 @@
                group — nav semantics stay view-only) -->
         <button
           type="button"
-          class="link"
+          class="tk-btn tk-btn-ghost link"
           class:active={route.name === "board"}
           data-testid="nav-board"
           onclick={() => nav(`/${code}`)}
         >
-          board
+          Board
         </button>
         <button
           type="button"
-          class="link"
+          class="tk-btn tk-btn-ghost link"
           class:active={route.name === "themes"}
           data-testid="nav-themes"
           onclick={() => nav(`/${code}/themes`)}
         >
-          themes
+          Themes
         </button>
         <button
           type="button"
-          class="link"
+          class="tk-btn tk-btn-ghost link"
           class:active={route.name === "questions"}
           data-testid="nav-questions"
           onclick={() => nav(`/${code}/q`)}
         >
-          questions
+          Questions
           {#if code}
             {#key code}
               <QuestionsBadge {code} />
@@ -128,16 +128,16 @@
              keyboard-first chrome (the buttons are display:none there). -->
         <button
           type="button"
-          class="link coarse"
+          class="tk-btn tk-btn-ghost coarse"
           data-testid="nav-palette"
           aria-label="command palette"
           onclick={togglePalette}
         >
-          jump
+          Jump
         </button>
         <button
           type="button"
-          class="link coarse"
+          class="tk-btn tk-btn-ghost coarse"
           data-testid="nav-help"
           aria-label="keyboard shortcuts"
           onclick={() => (help.open = true)}
@@ -150,12 +150,12 @@
 
   {#if feed.paused}
     <p class="banner warn" data-testid="feed-paused">
-      live updates paused — refetching on a timer until the stream reconnects
+      Live updates paused — refetching on a timer until the stream reconnects
     </p>
   {/if}
   {#if feed.syncNotice}
     <p class="banner sync" data-testid="sync-notice">
-      sync: {feed.syncNotice.conflicts} conflict(s) · {feed.syncNotice.missing} missing ·
+      Sync: {feed.syncNotice.conflicts} conflict(s) · {feed.syncNotice.missing} missing ·
       {feed.syncNotice.extra} extra — check a ticket's sync probe or run `ticket sync`
     </p>
   {/if}
@@ -174,7 +174,7 @@
         <Questions {code} />
       {:else}
         <section data-testid="notfound">
-          <h1>not found</h1>
+          <h1 class="tk-page-title">Not found</h1>
           <p>{route.path}</p>
         </section>
       {/if}
@@ -229,7 +229,7 @@
   }
   @media (pointer: coarse) {
     .coarse {
-      display: inline-block;
+      display: inline-flex; /* the .tk-btn box (TCK-0101) */
     }
   }
   .nav {
@@ -241,35 +241,18 @@
     display: flex;
     gap: var(--tk-space-3);
   }
-  .new {
-    background: var(--tk-accent);
-    border: 1px solid var(--tk-accent);
-    border-radius: var(--tk-radius);
-    color: var(--tk-on-accent);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
+  /* TCK-0101: the header's buttons are .tk-btn variants (tokens.css) at
+     the shell's tighter 8px inline padding — the phone-width header keeps
+     its two-row wrap (TCK-0078 F2). */
+  .right .tk-btn {
+    padding-left: var(--tk-space-2);
+    padding-right: var(--tk-space-2);
   }
-  .new:hover {
-    filter: brightness(1.08);
-  }
-  .link {
-    background: none;
-    border: none;
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  .link:hover {
-    color: var(--tk-text);
-  }
+  /* The nav links are ghost buttons; the active view wears the secondary
+     skin so "where am I" stays legible. */
   .link.active {
     background: var(--tk-surface);
-    border: 1px solid var(--tk-border);
+    border-color: var(--tk-border);
     color: var(--tk-text);
   }
   .banner {
@@ -280,7 +263,7 @@
   .banner.warn {
     background: color-mix(in srgb, var(--tk-status-doing) 12%, transparent);
     border-bottom: 1px solid var(--tk-status-doing);
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
   }
   .banner.sync {
     background: color-mix(in srgb, var(--tk-danger) 8%, transparent);

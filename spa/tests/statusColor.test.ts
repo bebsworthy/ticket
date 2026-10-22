@@ -8,6 +8,7 @@ import {
   isKnownStatus,
   STATUS_ORDER,
   statusColor,
+  statusInk,
   statusToken,
   type StatusToken,
 } from "../src/lib/statusColor.ts";
@@ -67,5 +68,22 @@ describe("statusToken", () => {
     for (const status of STATUS_ORDER) expect(isKnownStatus(status)).toBe(true);
     expect(isKnownStatus("shipping")).toBe(false);
     expect(isKnownStatus("TODO")).toBe(false);
+  });
+});
+
+describe("statusInk (TCK-0101)", () => {
+  it("routes doing's text to the AA ink twin; the other five are their own ink", () => {
+    expect(statusInk("doing")).toBe("var(--tk-status-doing-ink)");
+    for (const status of ["idea", "backlog", "todo", "done", "canceled"]) {
+      expect(statusInk(status)).toBe(statusColor(status));
+    }
+  });
+
+  it("follows the hash fallback: a free-form status landing on doing inks too", () => {
+    for (const status of ["review", "qa", "blocked", "shipping", "triage", "wip", "parked"]) {
+      const expected =
+        statusToken(status) === "--tk-status-doing" ? "var(--tk-status-doing-ink)" : statusColor(status);
+      expect(statusInk(status)).toBe(expected);
+    }
   });
 });

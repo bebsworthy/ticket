@@ -192,7 +192,7 @@ describe("the Themes manager route", () => {
       // TCK-0035 T2: a fresh theme starts UNUSed — the folded group
       // announces it instead of dropping a bare zero row inline.
       const toggle = target.querySelector('[data-testid="themes-unused-toggle"]');
-      if (!toggle?.textContent?.includes("unused (1)")) throw new Error("unused group not updated");
+      if (!toggle?.textContent?.includes("Unused (1)")) throw new Error("unused group not updated");
     });
     target.querySelector<HTMLButtonElement>('[data-testid="themes-unused-toggle"]')!.click();
     flushSync();

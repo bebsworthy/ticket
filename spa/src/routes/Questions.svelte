@@ -140,8 +140,8 @@
 </script>
 
 <section class="inbox" data-testid="questions-inbox">
-  <h1>{projectCode} questions</h1>
-  <p class="note">the agent's decisions land here — approve, answer, and the loop closes itself</p>
+  <h1 class="tk-page-title">{projectCode} questions</h1>
+  <p class="note">The agent's decisions land here — approve, answer, and the loop closes itself</p>
 
   <div class="views" role="tablist" aria-label="question state" data-testid="inbox-views">
     <button
@@ -152,7 +152,7 @@
       data-testid="inbox-view-open"
       onclick={() => (view = "open")}
     >
-      open {(inbox.data?.rows ?? []).filter((row) => row.status === "open").length}
+      Open {(inbox.data?.rows ?? []).filter((row) => row.status === "open").length}
     </button>
     <button
       type="button"
@@ -162,7 +162,7 @@
       data-testid="inbox-view-answered"
       onclick={() => (view = "answered")}
     >
-      answered {(inbox.data?.rows ?? []).filter((row) => row.status === "answered").length}
+      Answered {(inbox.data?.rows ?? []).filter((row) => row.status === "answered").length}
     </button>
   </div>
 
@@ -170,7 +170,7 @@
     <p class="error" data-testid="inbox-error">{(inbox.error as Error).message}</p>
   {:else if inbox.loading && !inbox.data}
     <div class="skelwrap" data-testid="inbox-loading" role="status">
-      <p class="sr">loading…</p>
+      <p class="sr">Loading…</p>
       {#each [0, 1, 2] as ghost (ghost)}
         <div class="tk-skel-card">
           <span class="tk-skel-line" style="width:30%"></span>
@@ -207,7 +207,7 @@
             >
               <button
                 type="button"
-                class="expand"
+                class="tk-btn tk-btn-secondary tk-btn-sm expand"
                 aria-expanded={isOpen}
                 aria-label="toggle question"
                 onclick={() => toggle(row.id)}
@@ -272,6 +272,7 @@
               <div class="pickbar">
                 <button
                   type="button"
+                  class="tk-btn tk-btn-secondary"
                   data-testid="inbox-approve"
                   disabled={busy[row.id] === true || selections[row.id] === undefined}
                   onclick={() => approveSelection(row)}
@@ -289,7 +290,7 @@
                   value={drafts[row.id] ?? ""}
                   oninput={(event) => (drafts = { ...drafts, [row.id]: event.currentTarget.value })}
                 ></textarea>
-                <button type="button" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
+                <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
                   Answer
                 </button>
               </div>
@@ -298,7 +299,7 @@
                 <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
               </blockquote>
               <div class="resolve">
-                <button type="button" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
+                <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
                   Resolve
                 </button>
                 <span class="agent-action">agent action — force close</span>
@@ -306,7 +307,7 @@
             {/if}
 
             <a class="context" href={detailFocusLink(projectCode, row.ticket, row.id)}>
-              open in {row.ticket} ↗
+              Open in {row.ticket} ↗
             </a>
           {/if}
 
@@ -320,8 +321,8 @@
 </section>
 
 <style>
+  /* TCK-0101: type from .tk-page-title (tokens.css). */
   h1 {
-    font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-2);
   }
   .note {
@@ -385,16 +386,11 @@
       white-space: normal;
     }
   }
+  /* TCK-0101: the expand arrow is a small secondary button — the bordered
+     look it always had (a leaked `li button[type]` pill, now explicit). */
   .expand {
-    background: none;
-    border: none;
     color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    padding: 0 var(--tk-space-1) 0 0;
-  }
-  .expand:hover {
-    color: var(--tk-text);
+    padding: 0 var(--tk-space-1);
   }
   .qid {
     color: var(--tk-text);
@@ -413,7 +409,7 @@
     white-space: nowrap;
   }
   .status[data-status="open"] {
-    color: var(--tk-status-doing);
+    color: var(--tk-status-doing-ink);
   }
   .status[data-status="answered"] {
     color: var(--tk-status-done);
@@ -487,31 +483,14 @@
     padding: var(--tk-space-1) var(--tk-space-2);
     resize: vertical;
   }
-  li button[type],
-  .suggestion button,
-  .pickbar button,
-  .composer button,
-  .resolve button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
-  }
-  .suggestion button:hover:not(:disabled),
-  .pickbar button:hover:not(:disabled),
-  .composer button:hover:not(:disabled),
-  .resolve button:hover:not(:disabled) {
-    border-color: var(--tk-accent);
-  }
-  li button:disabled {
+  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary
+     (tokens.css); the radio rows keep their own list-row skin. */
+  .suggestion .pick:disabled {
     cursor: default;
     opacity: 0.55;
   }
-  /* TCK-0042: the selectable row beats the generic pill (0-2-0 vs 0-1-2)
-     — it IS the list row, so it reads as a radio, not a button. */
+  /* TCK-0042: the selectable row — it IS the list row, so it reads as a
+     radio, not a button. */
   .suggestion .pick {
     align-items: center;
     background: none;

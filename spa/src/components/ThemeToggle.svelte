@@ -8,7 +8,7 @@
 
 <button
   type="button"
-  class="theme-toggle"
+  class="tk-btn tk-btn-secondary theme-toggle"
   data-testid="theme-toggle"
   onclick={toggleTheme}
   aria-label="toggle dark mode"
@@ -18,15 +18,9 @@
 </button>
 
 <style>
+  /* TCK-0101: a secondary button (tokens.css) squared down to its glyph. */
   .theme-toggle {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
     color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    line-height: 1;
     padding: 2px 7px;
   }
   .theme-toggle:hover {

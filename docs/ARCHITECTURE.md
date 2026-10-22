@@ -149,6 +149,7 @@ SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
 | `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` |
 | `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions, markdown, theme slug, status color, router |
 | `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
+| `src/design/tokens.css` | the visual system (TCK-0101): color/space/type tokens with a pure-override dark theme, plus the shared global classes — buttons `.tk-btn` + one of `-primary`/`-secondary`/`-ghost`/`-danger` (`-sm` modifier), headings `.tk-page-title` / `.tk-section-label` / `.tk-field-label`, skeletons `.tk-skel-*`. Copy is authored in sentence case; `tests/tokens.test.ts` pins the contrast math and the call-site rules |
 | `e2e/` | Playwright specs (state-agnostic against the live dogfood — see the smoke spec's header contract) |
 
 ## 3. Key flows

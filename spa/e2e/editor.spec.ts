@@ -374,11 +374,17 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-source")).toBeVisible();
 
-    // The footer sets --tk-text-muted; the buttons must inherit it
-    // (#97a1ac), never fall back to the fixed UA black.
-    for (const testId of ["editor-revert", "editor-save", "editor-done"]) {
+    // TCK-0101: the footer's buttons are shared .tk-btn variants now —
+    // the secondaries read in the theme's --tk-text (#e6ebf1) and the
+    // primary Save in --tk-on-accent (#12161c); never the fixed UA black.
+    const expected: Record<string, string> = {
+      "editor-revert": "rgb(230, 235, 241)",
+      "editor-save": "rgb(18, 22, 28)",
+      "editor-done": "rgb(230, 235, 241)",
+    };
+    for (const [testId, want] of Object.entries(expected)) {
       const color = await page.getByTestId(testId).evaluate((el) => getComputedStyle(el).color);
-      expect(color, testId).toBe("rgb(151, 161, 172)");
+      expect(color, testId).toBe(want);
     }
 
     // color-scheme rides the html element (UA internals follow the theme)…
@@ -407,7 +413,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.goto(`${base}/EDT/t/EDT-0003`);
     const empty = page.getByTestId("editor-empty");
     await expect(empty).toBeVisible();
-    await expect(empty).toContainText("no description yet — what does done look like?");
+    await expect(empty).toContainText("No description yet — what does done look like?");
     await expect(empty).toContainText("ticket task EDT-0003 desc set");
     await expect(page.getByTestId("editor-lines")).toHaveCount(0);
     await expect(page.getByTestId("open-comments-count")).toHaveCount(0);

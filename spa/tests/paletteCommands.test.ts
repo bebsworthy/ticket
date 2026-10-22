@@ -122,7 +122,7 @@ describe("palette command registry (TCK-0055)", () => {
   it("switch project rows: one per registry project, the switcher's navigation", () => {
     const commands = buildPaletteCommands("TCK", { projects: PROJECTS });
     const alp = commands.find((command) => command.id === "cmd-project-ALP");
-    expect(alp?.label).toBe("switch project → ALP");
+    expect(alp?.label).toBe("Switch project → ALP");
     expect(alp?.scope).toBe("global");
     alp!.run();
     expect(location.pathname).toBe("/ALP");
@@ -131,26 +131,26 @@ describe("palette command registry (TCK-0055)", () => {
   it("scope gating: board rows list only on the board route, copy link only on detail", () => {
     navigate("/TCK/themes");
     let labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
-    expect(labels.join("|")).not.toContain("clear filters");
-    expect(labels.join("|")).not.toContain("theme filter:");
+    expect(labels.join("|")).not.toContain("Clear filters");
+    expect(labels.join("|")).not.toContain("Theme filter:");
 
     navigate("/TCK");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
-    expect(labels).toContain("clear filters");
-    expect(labels).not.toContain("sort priority"); // removed with the sort feature (TCK-0080)
-    expect(labels).not.toContain("copy link to this ticket");
+    expect(labels).toContain("Clear filters");
+    expect(labels).not.toContain("Sort priority"); // removed with the sort feature (TCK-0080)
+    expect(labels).not.toContain("Copy link to this ticket");
 
     navigate("/TCK/t/TCK-0001");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
-    expect(labels).toContain("copy link to this ticket");
-    expect(labels.join("|")).not.toContain("clear filters");
+    expect(labels).toContain("Copy link to this ticket");
+    expect(labels.join("|")).not.toContain("Clear filters");
   });
 
   it("theme rows drive one board filter command each, through the board channel", () => {
     navigate("/TCK");
     const commands = buildPaletteCommands("TCK", { themes: THEMES });
     const ui = commands.find((command) => command.id === "cmd-filter-theme-web-ui");
-    expect(ui?.label).toBe("theme filter: web-ui");
+    expect(ui?.label).toBe("Theme filter: web-ui");
     expect(ui?.scope).toBe("board");
     expect(drainBoardCommands()).toEqual([]); // nothing until run
     ui!.run();
@@ -187,27 +187,27 @@ describe("CommandPalette over the registry (jsdom)", () => {
     navigate("/TCK/themes");
     const themesTarget = openPalette();
     await until(() => expect(commandLabels(themesTarget)).toContain("Go to themes"));
-    await until(() => expect(commandLabels(themesTarget)).toContain("switch project → ALP"));
-    expect(commandLabels(themesTarget).join("|")).not.toContain("clear filters");
-    expect(commandLabels(themesTarget).join("|")).not.toContain("theme filter:");
+    await until(() => expect(commandLabels(themesTarget)).toContain("Switch project → ALP"));
+    expect(commandLabels(themesTarget).join("|")).not.toContain("Clear filters");
+    expect(commandLabels(themesTarget).join("|")).not.toContain("Theme filter:");
 
     cleanup?.();
     cleanup = null;
     palette.open = false;
     navigate("/TCK");
     const boardTarget = openPalette();
-    await until(() => expect(commandLabels(boardTarget)).toContain("theme filter: web-ui"));
+    await until(() => expect(commandLabels(boardTarget)).toContain("Theme filter: web-ui"));
     const labels = commandLabels(boardTarget);
-    expect(labels).toContain("clear filters");
+    expect(labels).toContain("Clear filters");
     expect(labels).toEqual(
-      expect.arrayContaining(["theme filter: web-ui", "theme filter: storage"]),
+      expect.arrayContaining(["Theme filter: web-ui", "Theme filter: storage"]),
     );
   });
 
   it("the detail scope mounts the copy-link row on a ticket page only", async () => {
     navigate("/TCK/t/TCK-0001");
     const target = openPalette();
-    await until(() => expect(commandLabels(target)).toContain("copy link to this ticket"));
-    expect(commandLabels(target).join("|")).not.toContain("clear filters");
+    await until(() => expect(commandLabels(target)).toContain("Copy link to this ticket"));
+    expect(commandLabels(target).join("|")).not.toContain("Clear filters");
   });
 });

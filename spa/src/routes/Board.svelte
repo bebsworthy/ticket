@@ -837,7 +837,7 @@
 <svelte:window onkeydown={onBoardKeydown} />
 
 <section class="board" data-testid="board">
-  <h1>{code} board</h1>
+  <h1 class="tk-page-title">{code} board</h1>
 
   {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
@@ -887,7 +887,7 @@
                   onclick={() => toggleGroup(group.key)}
                 >
                   {#if group.key === ""}
-                    <span class="gname">no theme</span>
+                    <span class="gname">No theme</span>
                   {:else}
                     <span
                       class="hdot"
@@ -917,7 +917,7 @@
 
     {#snippet truncationView(group: "open" | "closed", cut: Truncation, offerMore: boolean = true)}
       <p class="truncated" data-testid={`${group}-truncation`}>
-        showing {cut.shown} of {cut.total}
+        Showing {cut.shown} of {cut.total}
         {#if offerMore}
           — <button
             type="button"
@@ -941,21 +941,21 @@
     {/if}
 
     <div class="filters" data-testid="board-filters">
-      <label>
-        theme
+      <label class="tk-field-label">
+        Theme
         <select
           data-testid="filter-theme"
           value={filters.theme ?? ""}
           onchange={(event) => setFilter("theme", event.currentTarget.value || null)}
         >
-          <option value="">all</option>
+          <option value="">All</option>
           {#each themes.data ?? [] as theme (theme.slug)}
             <option value={theme.slug}>{theme.slug}</option>
           {/each}
         </select>
       </label>
-      <label>
-        release
+      <label class="tk-field-label">
+        Release
         <select
           data-testid="filter-release"
           value={filters.release === null ? "" : String(filters.release)}
@@ -965,15 +965,15 @@
               event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
             )}
         >
-          <option value="">all</option>
+          <option value="">All</option>
           {#each releases as release (release)}
             <!-- TCK-0054: numeric wire value, R-prefixed display label. -->
             <option value={String(release)}>{`R${release}`}</option>
           {/each}
         </select>
       </label>
-      <label>
-        find
+      <label class="tk-field-label">
+        Find
         <!-- TCK-0054: human placeholder; the kbd / hint (the shortcut is
              real — onBoardKeydown) yields as soon as there's text. The
              3+ chars server-side rule lives in the tooltip. -->
@@ -994,26 +994,26 @@
            lens: setFilter rides the URL sync, the model consumes it, the
            fetches never do. Per-session (no localStorage): absence IS
            the default. -->
-      <label>
-        group
+      <label class="tk-field-label">
+        Group
         <select
           data-testid="group-select"
           value={filters.group}
           onchange={(event) => setFilter("group", event.currentTarget.value as GroupMode)}
         >
-          <option value="none">no grouping</option>
-          <option value="theme">by theme</option>
+          <option value="none">No grouping</option>
+          <option value="theme">By theme</option>
         </select>
       </label>
       {#if hasActiveFilters}
-        <button type="button" data-testid="filter-clear" onclick={clearFilters}>clear</button>
+        <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear</button>
       {/if}
     </div>
 
     {#if !openQuery?.data && !closedQuery?.data}
       <!-- G5 (TCK-0036): bones first, words for AT/tests. -->
       <div class="loading" data-testid="board-loading" role="status">
-        <p class="sr">loading…</p>
+        <p class="sr">Loading…</p>
         <div class="columns open-grid">
           {#each ["idea", "backlog", "todo", "doing"] as skelCol (skelCol)}
             <section class="column">
@@ -1039,22 +1039,22 @@
       <!-- B3 (TCK-0035): a genuinely EMPTY project teaches the loop —
            create right here, or learn the CLI twin. -->
       <div class="empty-state" data-testid="board-empty-new">
-        <p class="headline">no tickets yet — create the first one</p>
-        <button type="button" class="primary" data-testid="board-empty-create" onclick={() => (composerOpen = true)}>
+        <p class="headline">No tickets yet — create the first one</p>
+        <button type="button" class="tk-btn tk-btn-primary" data-testid="board-empty-create" onclick={() => (composerOpen = true)}>
           + New ticket
         </button>
-        <p class="dim">from the CLI: <code>ticket task new "…"</code></p>
+        <p class="dim">From the CLI: <code>ticket task new "…"</code></p>
       </div>
     {:else if boardEmpty}
       <!-- B3: filters active — say what is active, offer the way out. -->
       <div class="empty-state" data-testid="board-empty">
         <p class="headline" data-testid="board-empty-text">
-          no tickets match
+          No tickets match
           {#if filters.theme}theme “{filters.theme}”{/if}
           {#if filters.release}release {`R${filters.release}`}{/if}
           {#if filters.q}“{filters.q}”{/if}
         </p>
-        <button type="button" data-testid="filter-clear" onclick={clearFilters}>clear filters</button>
+        <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear filters</button>
       </div>
     {:else}
       <div class="workspace">
@@ -1080,7 +1080,7 @@
         aria-expanded={closedExpanded}
         onclick={toggleClosed}
       >
-        closed ({model.closedCount}) {closedExpanded ? "▾" : "▸"}
+        Closed ({model.closedCount}) {closedExpanded ? "▾" : "▸"}
       </button>
       {#if closedExpanded}
         <!-- B3: zero-count closed sub-columns are noise; only non-empty ones render. -->
@@ -1100,7 +1100,7 @@
 
     {#if conflict}
       <div class="conflict" data-testid="board-conflict">
-        <p class="note">move committed — sync conflicts remain:</p>
+        <p class="note">Move committed — sync conflicts remain:</p>
         <ConflictCommands commands={conflict.commands} reason={conflict.reason} />
       </div>
     {/if}
@@ -1116,8 +1116,8 @@
         {#if bulkRunning}
           <span class="bulk-progress" data-testid="bulk-progress">{bulkDone} / {bulkTotal}…</span>
         {/if}
-        <label>
-          status
+        <label class="tk-field-label">
+          Status
           <select
             data-testid="bulk-status"
             disabled={bulkRunning}
@@ -1134,8 +1134,8 @@
             {/each}
           </select>
         </label>
-        <label>
-          theme
+        <label class="tk-field-label">
+          Theme
           <select
             data-testid="bulk-theme"
             disabled={bulkRunning}
@@ -1150,14 +1150,14 @@
             <option value="" hidden>—</option>
             <!-- the "clear" option: null is unwireable in a select, so the
                  sentinel routes to bulkTheme(null) -->
-            <option value="__clear__">no theme</option>
+            <option value="__clear__">No theme</option>
             {#each themes.data ?? [] as theme (theme.slug)}
               <option value={theme.slug}>{theme.slug}</option>
             {/each}
           </select>
         </label>
-        <label>
-          release
+        <label class="tk-field-label">
+          Release
           <select
             data-testid="bulk-release"
             disabled={bulkRunning}
@@ -1170,14 +1170,14 @@
             }}
           >
             <option value="" hidden>—</option>
-            <option value="__clear__">no release</option>
+            <option value="__clear__">No release</option>
             {#each releases as release (release)}
               <option value={String(release)}>{`R${release}`}</option>
             {/each}
           </select>
         </label>
-        <button type="button" data-testid="bulk-clear" disabled={bulkRunning} onclick={clearSelection}>
-          clear
+        <button type="button" class="tk-btn tk-btn-secondary" data-testid="bulk-clear" disabled={bulkRunning} onclick={clearSelection}>
+          Clear
         </button>
       </div>
     {/if}
@@ -1196,8 +1196,8 @@
 </section>
 
 <style>
+  /* TCK-0101: type from .tk-page-title (tokens.css); spacing is local. */
   h1 {
-    font-size: var(--tk-font-size-lg);
     margin: 0 0 var(--tk-space-4);
   }
   h2 {
@@ -1207,7 +1207,8 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
     margin: 0 0 var(--tk-space-2);
-    text-transform: lowercase;
+    /* TCK-0101: no text-transform — a column header IS the status name
+       (data), shown as stored, never re-cased. */
   }
   .hdot {
     border-radius: 50%;
@@ -1275,10 +1276,8 @@
     margin-bottom: var(--tk-space-4);
   }
   .filters label {
-    color: var(--tk-text-muted);
     display: flex;
     flex-direction: column;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
   .filters select,
@@ -1312,15 +1311,9 @@
     top: 50%;
     transform: translateY(-50%);
   }
+  /* TCK-0101: Clear matches the controls' height beside it. */
   .filters button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
+    padding: var(--tk-space-1) var(--tk-space-3);
   }
   .columns {
     align-items: start;
@@ -1385,7 +1378,6 @@
     gap: var(--tk-space-1);
     padding: 0;
     text-align: left;
-    text-transform: lowercase;
   }
   .group-head:hover {
     color: var(--tk-text);
@@ -1423,20 +1415,8 @@
     overflow-wrap: anywhere;
   }
   .empty-state button {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    justify-content: center;
     margin: 0 auto;
     padding: var(--tk-space-1) var(--tk-space-3);
-  }
-  .empty-state button.primary {
-    background: var(--tk-accent);
-    border-color: var(--tk-accent);
-    color: var(--tk-on-accent);
   }
   .truncated {
     color: var(--tk-text-muted);
@@ -1470,7 +1450,6 @@
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: 0;
-    text-transform: lowercase;
   }
   .closed-toggle:hover {
     color: var(--tk-text);
@@ -1524,13 +1503,10 @@
   }
   .bulkbar label {
     align-items: center;
-    color: var(--tk-text-muted);
     display: flex;
-    font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
   }
-  .bulkbar select,
-  .bulkbar button {
+  .bulkbar select {
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
@@ -1539,14 +1515,12 @@
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
   }
+  /* TCK-0101: Clear is a .tk-btn-secondary — height-matched to the
+     selects beside it. */
   .bulkbar button {
-    cursor: pointer;
+    padding: var(--tk-space-1) var(--tk-space-3);
   }
-  .bulkbar button:hover:not(:disabled) {
-    border-color: var(--tk-accent);
-  }
-  .bulkbar select:disabled,
-  .bulkbar button:disabled {
+  .bulkbar select:disabled {
     color: var(--tk-text-muted);
     cursor: default;
     opacity: 0.6;
