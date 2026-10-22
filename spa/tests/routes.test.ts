@@ -437,6 +437,12 @@ describe("App route smoke (jsdom)", () => {
     rows = list.querySelectorAll('[data-testid="inbox-row"]');
     expect(rows.length).toBe(1);
     expect(rows[0]?.getAttribute("data-status")).toBe("answered");
+    // TCK-0096: expanded, a past-a-week answer date stands unsuffixed
+    // (the answer quote used to read "(2026-08-24 ago)").
+    rows[0]!.querySelector<HTMLButtonElement>("button.expand")!.click();
+    const answer = await waitForNode('[data-testid="inbox-row"][data-qid="q-000002"] blockquote.answer');
+    expect(answer.textContent).toContain("Answer (2026-08-24): yes");
+    expect(answer.textContent).not.toContain(" ago");
     // The nav badge rides the same route's open-status count.
     const badge = target.querySelector('[data-testid="nav-questions-badge"]');
     expect(badge?.textContent).toContain("Q 1");

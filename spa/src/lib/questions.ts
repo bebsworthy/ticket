@@ -74,19 +74,35 @@ export function inboxExcerpt(text: string, width = 96): string {
   return flat.length <= width ? flat : `${flat.slice(0, width)}…`;
 }
 
-/** The inbox row's age: "just now" under a minute, then m/h/d, falling
- * back to the date once a question is older than a week. */
-export function ageOf(dateIso: string, now = Date.now()): string {
+/** An age and its form: `relative` for the m/h/d spans (the ones an
+ * " ago" suffix reads right on), false for "just now", the date
+ * fallback, and unparseable input. */
+function age(dateIso: string, now: number): { text: string; relative: boolean } {
   const then = Date.parse(dateIso);
-  if (Number.isNaN(then)) return dateIso;
+  if (Number.isNaN(then)) return { text: dateIso, relative: false };
   const minutes = Math.max(0, Math.floor((now - then) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1) return { text: "just now", relative: false };
+  if (minutes < 60) return { text: `${minutes}m`, relative: true };
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
+  if (hours < 24) return { text: `${hours}h`, relative: true };
   const days = Math.floor(hours / 24);
-  if (days <= 7) return `${days}d`;
-  return dateIso.slice(0, 10);
+  if (days <= 7) return { text: `${days}d`, relative: true };
+  return { text: dateIso.slice(0, 10), relative: false };
+}
+
+/** The inbox row's age: "just now" under a minute, then m/h/d, falling
+ * back to the date once a question is older than a week. Bare form —
+ * never append " ago" to it (the date form would read "2026-08-27 ago");
+ * prose call sites use {@link ageAgo}. */
+export function ageOf(dateIso: string, now = Date.now()): string {
+  return age(dateIso, now).text;
+}
+
+/** TCK-0096: the prose form of {@link ageOf} — "3d ago" for the relative
+ * spans, while "just now" and the past-a-week date stay unsuffixed. */
+export function ageAgo(dateIso: string, now = Date.now()): string {
+  const { text, relative } = age(dateIso, now);
+  return relative ? `${text} ago` : text;
 }
 
 /** The confirm-on-overwrite decision (v1 keeps ONE answer slot): confirm

@@ -10,7 +10,7 @@
   import { questionAnswer, questionApprove, questionResolve, questionsInbox } from "../api/questions.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import { ageOf, detailFocusLink } from "../lib/questions.ts";
+  import { ageAgo, ageOf, detailFocusLink } from "../lib/questions.ts";
   import type { QuestionInboxData, QuestionInboxRow } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
@@ -295,7 +295,7 @@
               </div>
             {:else if row.answer}
               <blockquote class="answer">
-                <strong>Answer</strong> ({ageOf(row.answer.date)} ago): {row.answer.text}
+                <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
               </blockquote>
               <div class="resolve">
                 <button type="button" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>

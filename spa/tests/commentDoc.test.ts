@@ -521,6 +521,34 @@ describe("CommentableDoc component", () => {
     destroy();
   });
 
+  it("the thread header reads '3d ago' recently and a bare date past a week (TCK-0096)", async () => {
+    const day = 24 * 60 * 60_000;
+    const recent = new Date(Date.now() - 3 * day - 60_000).toISOString();
+    const { target, instance, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: rows(
+        comment({ id: "c-old", date: "2026-08-27T10:00:00Z", from: "L3-C5", to: "L3-C8" }),
+        comment({ id: "c-new", date: recent, from: "L3-C5", to: "L3-C8" }),
+      ),
+    });
+    const meta = async (id: string): Promise<string> => {
+      instance.openThreadFor(id);
+      let text = "";
+      await vi.waitFor(() => {
+        const thread = target.querySelector(`[data-testid="comment-thread"][data-comment-id="${id}"]`);
+        expect(thread).not.toBeNull();
+        text = thread!.querySelector('[data-testid="thread-meta"]')!.textContent!.replace(/\s+/g, " ").trim();
+      });
+      return text;
+    };
+    expect(await meta("c-old")).toBe("2026-08-27 · desc");
+    (target.querySelector('[data-testid="thread-dismiss"]') as HTMLElement).click();
+    expect(await meta("c-new")).toBe("3d ago · desc");
+    destroy();
+  });
+
   it("a drifted comment renders its marker and the (drifted) chip — never hidden", async () => {
     const { target, instance, destroy } = mountInto(CommentableDoc, {
       id: "TST-0001",

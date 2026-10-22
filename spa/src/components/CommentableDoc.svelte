@@ -24,7 +24,7 @@
   import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
   import { RenderContext } from "../lib/markdown/anchor.ts";
-  import { ageOf } from "../lib/questions.ts";
+  import { ageAgo } from "../lib/questions.ts";
   import {
     applyOverlays,
     buildCommentBody,
@@ -492,14 +492,15 @@
         aria-label="comment thread"
       >
       <header class="cdoc-head">
-        <!-- D5 (TCK-0036): humans read "1h · description"; the anchor
-             coordinates + ISO stamp ride the tooltip for CLI round-trips. -->
+        <!-- D5 (TCK-0036): humans read "1h ago · description"; the anchor
+             coordinates + ISO stamp ride the tooltip for CLI round-trips.
+             TCK-0096: ageAgo — past a week the date stands unsuffixed. -->
         <span
           class="cdoc-meta"
           data-testid="thread-meta"
           title="{threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}"
         >
-          {ageOf(threadRow.date)} ago · {threadRow.target}
+          {ageAgo(threadRow.date)} · {threadRow.target}
         </span>
         <button
           type="button"

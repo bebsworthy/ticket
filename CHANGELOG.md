@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0096 — no more "2026-08-27 ago".** The anchored-comment popover
+  header (and the questions inbox's answer quote) appended " ago" to an
+  age that switches to a bare date past a week (and to "just now" under a
+  minute). A suffixed helper, `ageAgo`, now owns the suffix — "3d ago"
+  for relative ages, the date and "just now" unsuffixed — and both call
+  sites use it.
+
 - **TCK-0094 — the command palette jumps by ticket id.** The palette
   advertised "a ticket ID" but `KITE-0003`, `kite-3`, `0003`, and `3` all
   matched nothing (FTS doesn't index ids). An id-shaped query now

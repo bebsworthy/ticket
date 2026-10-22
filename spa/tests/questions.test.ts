@@ -15,6 +15,7 @@ import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { QuestionView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 import {
+  ageAgo,
   ageOf,
   detailFocusLink,
   groupQuestions,
@@ -130,6 +131,18 @@ describe("badge + inbox row math", () => {
     expect(ageOf("2026-08-22T18:00:00Z", now)).toBe("2d");
     expect(ageOf("2026-08-01T18:00:00Z", now)).toBe("2026-08-01");
     expect(ageOf("not-a-date", now)).toBe("not-a-date");
+  });
+
+  it("ageAgo suffixes only the relative form (TCK-0096)", () => {
+    const now = Date.parse("2026-08-24T18:00:00Z");
+    expect(ageAgo("2026-08-24T17:45:00Z", now)).toBe("15m ago");
+    expect(ageAgo("2026-08-24T15:00:00Z", now)).toBe("3h ago");
+    expect(ageAgo("2026-08-21T18:00:00Z", now)).toBe("3d ago");
+    expect(ageAgo("2026-08-17T18:00:00Z", now)).toBe("7d ago"); // the last relative day
+    // Past a week the date stands alone — never "2026-08-01 ago".
+    expect(ageAgo("2026-08-01T18:00:00Z", now)).toBe("2026-08-01");
+    expect(ageAgo("2026-08-24T17:59:30Z", now)).toBe("just now");
+    expect(ageAgo("not-a-date", now)).toBe("not-a-date");
   });
 });
 
