@@ -11,7 +11,8 @@
 //
 // Covers: pointer drag -> persisted status (reload keeps the column),
 // mocked-422 revert + toast, the keyboard menu move, badge rendering
-// (from the list rows — no per-card fetch, TCK-0097),
+// (from the list rows — no per-card fetch, TCK-0097; a closed blocker
+// clears the blocked badge, TCK-0093),
 // closed-group collapse + localStorage persistence, the two-tab SSE
 // test (two real browser contexts; a CLI subprocess `move` flips a card
 // in both within the ~1s SSE budget), the new-ticket composer's
@@ -132,6 +133,19 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator('[data-id="BRD-0003"] [data-testid="blocked-indicator"]')).toHaveCount(0);
     await expect(page.locator('[data-id="BRD-0003"] [data-testid="open-questions-badge"]')).toHaveCount(0);
     expect(perCard).toEqual([]);
+  });
+
+  test("a closed blocker clears the blocked badge; reopening restores it (TCK-0093, SSE)", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const indicator = page.locator('[data-id="BRD-0001"] [data-testid="blocked-indicator"]');
+    await expect(indicator).toBeVisible();
+    // BRD-0003 (BRD-0001's only blocker) closes from the CLI: the edge
+    // stays, but nothing OPEN blocks BRD-0001 any more.
+    cli(["task", "BRD-0003", "move", "done"]);
+    await expect(indicator).toHaveCount(0, { timeout: 4000 });
+    // Back to doing (restores the fixture for the specs below).
+    cli(["task", "BRD-0003", "move", "doing"]);
+    await expect(indicator).toBeVisible({ timeout: 4000 });
   });
 
   test("closed group: collapsed by default, expands, persists across reload", async ({ page }) => {

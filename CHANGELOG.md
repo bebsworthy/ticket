@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0093 — the blocked badge respects blocker status.** Board cards
+  showed `⛓ blocked` for any blocked-by link, even when every blocker was
+  done (TCK-0079, blocked by the closed TCK-0078, read as blocked). The
+  badge now renders only while an Open blocker remains (the list row's
+  `open_blockers`), its tooltip counting them; the detail sidebar dims
+  and strikes satisfied (closed or deleted) blocker chips and dims the
+  chain line once nothing open blocks.
+
 - **TCK-0097 — board badges ride the list rows (no N+1).** Every board
   card used to fetch its full ticket (`GET /api/tasks/{id}`, description
   and spec included) just to read two badge inputs — 78 requests on a

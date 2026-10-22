@@ -5,7 +5,8 @@
   // {id, links, theme?, chain?, code?, onChanged}. TCK-0081: chips navigate
   // palette-style (needs `code`), lists longer than five fold behind a
   // `show all N` toggle, and the remove `×` carries a per-id accessible
-  // name on a ~24px target.
+  // name on a ~24px target. TCK-0093: closed/tombstoned blockers render
+  // as satisfied (dimmed + struck), matching the board's open-blocker badge.
   //
   // Wire reality (TCK-0020): link lists are not a wire resource — they
   // ride `task show` as PLAIN ID ARRAYS, and the {id,title} rows exist
@@ -37,6 +38,7 @@
   import {
     buildSuggestions,
     combinePickerEntries,
+    isSatisfiedBlocker,
     isTombstone,
     moveActive,
     pickerExcluded,
@@ -80,6 +82,19 @@
   // keeps reporting the full length.
   const CAP = 5;
   let expandedLists = $state<Record<string, boolean>>({});
+
+  // TCK-0093: a blocked-by chip whose blocker is closed or tombstoned is
+  // SATISFIED — it renders dimmed + struck (still navigable, still
+  // removable) so the list reads as history, not a live block. Unresolved
+  // rows stay neutral. When every direct blocker is satisfied the chain
+  // line dims too: the path is topology, not a current block.
+  function satisfied(key: keyof LinkIds, entry: string): boolean {
+    const row = known[entry];
+    return key === "blocked_by" && row !== undefined && row !== null && isSatisfiedBlocker(row);
+  }
+  let chainSatisfied = $derived(
+    links.blocked_by.length > 0 && links.blocked_by.every((entry) => satisfied("blocked_by", entry)),
+  );
 
   function toggleList(key: keyof LinkIds): void {
     expandedLists = { ...expandedLists, [key]: !expandedLists[key] };
@@ -381,9 +396,12 @@
               <button
                 type="button"
                 class="chip"
+                class:satisfied={satisfied(list.key, entry)}
                 data-testid="relations-chip"
                 data-id={entry}
-                title={known[entry]?.title ? `${entry} · ${known[entry].title}` : entry}
+                data-satisfied={satisfied(list.key, entry) ? "" : undefined}
+                title={(known[entry]?.title ? `${entry} · ${known[entry].title}` : entry) +
+                  (satisfied(list.key, entry) ? ` — ${known[entry]?.deleted_at ? "deleted" : known[entry]?.status}, no longer blocking` : "")}
                 onclick={() => {
                   if (code) router.go(`/${code}/t/${entry}`);
                 }}
@@ -425,7 +443,15 @@
           </button>
         {/if}
         {#if list.key === "blocked_by" && chain.length > 0}
-          <p class="chain" data-testid="chain-line" title="the transitive blocked-by path (first found)">
+          <p
+            class="chain"
+            class:satisfied={chainSatisfied}
+            data-testid="chain-line"
+            data-satisfied={chainSatisfied ? "" : undefined}
+            title={chainSatisfied
+              ? "the transitive blocked-by path (first found) — every direct blocker is closed, nothing blocks now"
+              : "the transitive blocked-by path (first found)"}
+          >
             blocked by {chain.join(" ← ")}
           </p>
         {/if}
@@ -571,6 +597,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* TCK-0093: a satisfied blocker (closed/tombstoned) — dimmed + struck,
+     the similar panel's "already linked" dim, still a live control. */
+  .chip.satisfied {
+    color: var(--tk-text-muted);
+    opacity: 0.7;
+  }
+  .chip.satisfied .chip-text {
+    text-decoration: line-through;
+  }
   /* The remove `×`: a ~24px square (touch floor) with a per-id accessible
      name; the danger hover stays the only red in the group. */
   .remove {
@@ -625,6 +660,9 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  .chain.satisfied {
+    opacity: 0.6;
   }
   .cycle {
     align-items: baseline;

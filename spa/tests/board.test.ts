@@ -48,6 +48,8 @@ const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005",
 const BADGES: Record<string, BadgeCounts> = {
   "TCK-0001": { open_questions: 2, total_blockers: 0, open_blockers: 0 },
   "TCK-0002": { open_questions: 0, total_blockers: 1, open_blockers: 1 },
+  // TCK-0093: blocked-by edges exist, but every blocker is closed.
+  "TCK-0003": { open_questions: 0, total_blockers: 2, open_blockers: 0 },
 };
 const NO_BADGES: BadgeCounts = { open_questions: 0, total_blockers: 0, open_blockers: 0 };
 
@@ -241,6 +243,16 @@ describe("Board (jsdom)", () => {
     const blocked = target.querySelector('[data-id="TCK-0002"] [data-testid="blocked-indicator"]');
     expect(blocked?.textContent).toContain("blocked");
     expect(target.querySelector('[data-id="TCK-0002"] [data-testid="open-questions-badge"]')).toBeNull();
+    expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
+  });
+
+  it("the blocked badge counts OPEN blockers only — all-closed blockers show none (TCK-0093)", async () => {
+    const target = mountBoard();
+    const blocked = await settled(() =>
+      target.querySelector('[data-id="TCK-0002"] [data-testid="blocked-indicator"]'),
+    );
+    expect(blocked?.getAttribute("title")).toBe("blocked by 1 open ticket");
+    // TCK-0003 has two blocked-by edges, both satisfied: no badge.
     expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
   });
 

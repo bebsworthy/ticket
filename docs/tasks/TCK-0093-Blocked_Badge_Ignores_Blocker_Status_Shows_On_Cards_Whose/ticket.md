@@ -1,13 +1,13 @@
 ---
 id: TCK-0093
 title: 'Blocked badge ignores blocker status — shows on cards whose blockers are all done'
-status: todo
+status: done
 theme: web-ui
 release:
 created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T19:21:59Z
-closed:
-revision: f1c0b25de7188710
+modified: 2026-10-22T20:22:56Z
+closed: 2026-10-22T20:22:56Z
+revision: 48ae57ef89a120e3
 blocks: []
 related: [TCK-0097]
 ---

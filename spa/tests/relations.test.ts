@@ -46,6 +46,13 @@ const LINKS = {
   related: ["TCK-0003"],
 };
 
+/** TCK-0093: ids the show mock answers as satisfied blockers. */
+const SATISFIED: Record<string, { status: string; deleted_at: string | null }> = {
+  "TCK-0020": { status: "done", deleted_at: null },
+  "TCK-0021": { status: "canceled", deleted_at: null },
+  "TCK-0022": { status: "todo", deleted_at: "2026-08-25T00:00:00Z" },
+};
+
 let changed = 0;
 const mutations: Array<{ method: string; path: string; body: string }> = [];
 let addMode: "ok" | "cycle" | "duplicate" = "ok";
@@ -78,7 +85,9 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         ? ticketRow("TCK-0003", "Serve loop")
         : show[1] === "TCK-0004"
           ? ticketRow("TCK-0004", "Registry hardening")
-          : ticketRow(show[1]!, `Resolved ${show[1]}`); // TCK-0081: the fold test links ids beyond the named two
+          : SATISFIED[show[1]!] // TCK-0093: closed / tombstoned blockers
+            ? { ...ticketRow(show[1]!, `Resolved ${show[1]}`, SATISFIED[show[1]!]!.status), deleted_at: SATISFIED[show[1]!]!.deleted_at }
+            : ticketRow(show[1]!, `Resolved ${show[1]}`); // TCK-0081: the fold test links ids beyond the named two
     if (row) {
       return Promise.resolve(
         ok({
@@ -159,6 +168,57 @@ describe("RelationsPanel", () => {
       if (!resolved?.textContent?.includes("Serve loop")) throw new Error("title not resolved");
     });
     expect(target.querySelector('[data-testid="cycle-warning"]')).toBeNull();
+  });
+
+  it("satisfied blockers (done/canceled/tombstoned) dim + strike; an open one stays live (TCK-0093)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: ["TCK-0004", "TCK-0020", "TCK-0021", "TCK-0022"], related: [] },
+      chain: ["TCK-0004"],
+    });
+    const chip = (id: string) =>
+      target.querySelector(`[data-testid="relations-blocked_by"] [data-testid="relations-chip"][data-id="${id}"]`);
+    await waitFor(() => {
+      if (!chip("TCK-0022")?.hasAttribute("data-satisfied")) throw new Error("not resolved yet");
+    });
+    for (const id of ["TCK-0020", "TCK-0021", "TCK-0022"]) {
+      expect(chip(id)?.hasAttribute("data-satisfied"), id).toBe(true);
+      expect(chip(id)?.classList.contains("satisfied"), id).toBe(true);
+    }
+    expect(chip("TCK-0020")?.getAttribute("title")).toBe("TCK-0020 · Resolved TCK-0020 — done, no longer blocking");
+    expect(chip("TCK-0022")?.getAttribute("title")).toContain("— deleted, no longer blocking");
+    // The open blocker stays a live block — and so does the chain line.
+    expect(chip("TCK-0004")?.hasAttribute("data-satisfied")).toBe(false);
+    expect(target.querySelector('[data-testid="chain-line"]')?.hasAttribute("data-satisfied")).toBe(false);
+  });
+
+  it("the chain line dims when every direct blocker is satisfied (TCK-0093)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: ["TCK-0020"], related: [] },
+      chain: ["TCK-0020", "TCK-0021"],
+    });
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="chain-line"]')?.hasAttribute("data-satisfied")) {
+        throw new Error("chain not dimmed yet");
+      }
+    });
+    // The topology still reads verbatim — only the styling says "history".
+    expect(target.querySelector('[data-testid="chain-line"]')?.textContent?.trim()).toBe(
+      "blocked by TCK-0020 ← TCK-0021",
+    );
+  });
+
+  it("satisfaction is a blocked-by notion: a done ticket in blocks/related renders plain (TCK-0093)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: ["TCK-0020"], blocked_by: [], related: ["TCK-0021"] },
+    });
+    await waitFor(() => {
+      const resolved = target.querySelector('[data-testid="relations-chip"][data-id="TCK-0021"]');
+      if (!resolved?.textContent?.includes("Resolved")) throw new Error("not resolved yet");
+    });
+    expect(target.querySelectorAll("[data-satisfied]")).toHaveLength(0);
   });
 
   it("folds long lists: five chips lead, `show all N` reveals, `show less` refolds (TCK-0081)", async () => {

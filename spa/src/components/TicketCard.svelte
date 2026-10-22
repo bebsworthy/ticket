@@ -61,7 +61,10 @@
   } = $props();
 
   let openQuestions = $derived(ticket.open_questions ?? 0);
-  let blocked = $derived((ticket.total_blockers ?? 0) > 0);
+  // TCK-0093: blocked means an OPEN blocker remains — a ticket whose
+  // blockers are all done/canceled (or tombstoned) is free to start, so
+  // the badge counts `open_blockers`, never the raw blocked-by edges.
+  let openBlockers = $derived(ticket.open_blockers ?? 0);
 
   let root: HTMLElement | undefined;
   let press: (DragGrab & { active: boolean }) | null = null;
@@ -200,8 +203,12 @@
           {openQuestions}Q
         </span>
       {/if}
-      {#if blocked}
-        <span class="badge blocked" data-testid="blocked-indicator" title="blocked by another ticket">
+      {#if openBlockers > 0}
+        <span
+          class="badge blocked"
+          data-testid="blocked-indicator"
+          title="blocked by {openBlockers} open ticket{openBlockers === 1 ? '' : 's'}"
+        >
           ⛓ blocked
         </span>
       {/if}
