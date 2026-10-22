@@ -125,6 +125,9 @@ pub fn add_with(
         )
     })?;
 
+    // TCK-0103: the bytes need ONE directory — never pick between two
+    // directories carrying this id.
+    mirror::ensure_unique_dir(resolved, id)?;
     // Single-op import pass: hand edits to this ticket's files (including
     // hand-replaced asset bytes) absorb before this command acts.
     let pre_report = mirror::import_pass(resolved, id)?;
@@ -294,6 +297,7 @@ pub fn get_with(
     };
     crate::task::require(resolved, id)?;
     let asset = resolved.store.get_asset(id, asset_id)?;
+    mirror::ensure_unique_dir(resolved, id)?; // TCK-0103: no silent pick
     let mirror = mirror::locate_ticket(resolved, id)?;
     let Some(rel_dir) = mirror.rel_dir else {
         return Err(missing_file_error(id, &asset));
@@ -362,6 +366,9 @@ pub fn remove_with(
     id: &str,
     asset_id: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0103: refuse before the tombstone — the file to delete lives in
+    // one of two directories carrying this id, and neither is picked.
+    mirror::ensure_unique_dir(resolved, id)?;
     let pre_report = mirror::import_pass(resolved, id)?;
     let asset = resolved.store.get_asset(id, asset_id)?;
     let removed = resolved.store.remove_asset(id, asset_id)?;

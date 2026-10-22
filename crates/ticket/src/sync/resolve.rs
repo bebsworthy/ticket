@@ -145,6 +145,44 @@ pub fn resolve_conflict_paths(
     }
 }
 
+/// Refuse a `--keep-file`/`--keep-db` argument that names a duplicate-id
+/// directory (TCK-0103) — the directory itself, any path inside it, or an
+/// `<ID>:…` form of a duplicated id. Two directories sharing an id are two
+/// tickets, not a file side and a DB side: neither flag can settle it, so
+/// the error carries the manual fix instead of doing something half-right.
+pub fn refuse_duplicate_spec(
+    flag: &str,
+    spec: &str,
+    duplicates: &[mirror::DuplicateId],
+) -> Result<(), TicketError> {
+    let path = spec.trim_end_matches('/');
+    for duplicate in duplicates {
+        let named_dir = duplicate
+            .dirs
+            .iter()
+            .find(|dir| path == dir.as_str() || path.starts_with(&format!("{dir}/")));
+        let named_id = spec
+            .split_once(':')
+            .is_some_and(|(id, _)| id == duplicate.id);
+        if named_dir.is_none() && !named_id {
+            continue;
+        }
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{flag} {spec}: {} is carried by {} directories ({}) — that is two tickets, not a \
+                 file/database conflict, so {flag} cannot settle it; {}",
+                duplicate.id,
+                duplicate.dirs.len(),
+                duplicate.dirs.join(", "),
+                duplicate.hint()
+            ),
+        )
+        .with_details(duplicate.json()));
+    }
+    Ok(())
+}
+
 /// The two copy-pasteable resolution commands for one conflicted path —
 /// the byte-pinned non-TTY listing and `--json` suggestion strings
 /// (machine-actionable; the skill relays them verbatim). The keep-file
@@ -342,6 +380,8 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         ));
     }
     let ticket = resolved.store.get_ticket(&id)?.ok_or_else(invalid_path)?;
+    // TCK-0103: never import from one of two directories sharing the id.
+    mirror::ensure_unique_dir(resolved, &id)?;
     let Some(rel_dir) = locate_ticket(resolved, &id)?.rel_dir else {
         return Err(TicketError::new(
             ErrorKind::NotFound,

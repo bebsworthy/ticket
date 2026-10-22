@@ -41,6 +41,9 @@ use crate::project::resolution::ResolvedProject;
 /// form (mutation pre-write passes); the sync engine uses
 /// [`reconcile_one`] over batched reads — the TCK-0031 lesson, again:
 /// per-ticket store queries over 10k tickets are the minutes trap.
+/// Callers guarantee the id is not duplicated across directories
+/// (TCK-0103): [`super::import_pass`] returns before reaching here, and
+/// adoption never runs for a duplicated id.
 pub fn reconcile_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
     let mirror = locate_ticket(resolved, id)?;
     let ticket = match resolved.store.get_ticket(id)? {
@@ -129,6 +132,7 @@ pub fn reconcile_one(
                          (git checkout -- {}) or run `ticket task {id} asset remove {}`",
                         row.id, rel_path, row.id
                     ),
+                    duplicate: None,
                 });
             }
             // Tombstoned row, file still on disk: the removal's crash
@@ -155,6 +159,7 @@ pub fn reconcile_one(
                                  the new bytes) or --keep-db (keep it removed; the file is \
                                  archived)"
                             .to_string(),
+                        duplicate: None,
                     });
                 }
             }

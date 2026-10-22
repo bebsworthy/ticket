@@ -1577,6 +1577,7 @@ async fn asset_bytes(
     let loaded = run_core(&state, &headers, move |resolved| {
         asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
         let asset = resolved.store.get_asset(&id, &aid)?;
+        crate::mirror::ensure_unique_dir(resolved, &id)?; // TCK-0103: no silent pick
         let mirror = crate::mirror::locate_ticket(resolved, &id)?;
         let rel_dir = mirror.rel_dir.ok_or_else(|| {
             TicketError::new(

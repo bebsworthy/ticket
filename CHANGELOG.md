@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0103 — a merged duplicate id is a conflict, never a silent pick.**
+  Two branches can allocate the same id; git merges `KITE-0004-FromA/`
+  and `KITE-0004-FromB/` cleanly, and `ticket sync` used to adopt one,
+  print a stderr warning, and report exit 0 — the other ticket simply
+  vanished. Now sync exits 2 with a conflict naming both directories and
+  touches neither; mutations on that id warn (exit 2) without renaming or
+  overwriting either; asset ops, purge and `--keep-file`/`--keep-db` on
+  them refuse. The report prints the fix: `mv` one directory to the next
+  free id, set its `id:` line, re-run `ticket sync`.
+
 - **TCK-0102 — a fresh database no longer hijacks committed tickets.**
   The DB is gitignored, so a new git worktree (or fresh clone) started
   with an empty one beside the full `docs/tasks/`: the first `task new`

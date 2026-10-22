@@ -329,6 +329,7 @@ pub(crate) fn resolve_board_drift(
                     file_hash: disk_hash,
                     db_rev: fingerprint,
                     reason: err.message,
+                    duplicate: None,
                 });
                 return Ok(Vec::new());
             }
@@ -344,6 +345,7 @@ pub(crate) fn resolve_board_drift(
                             file_hash: disk_hash,
                             db_rev: fingerprint,
                             reason: err.message,
+                            duplicate: None,
                         });
                         return Ok(Vec::new());
                     }
@@ -471,6 +473,7 @@ pub(crate) fn preview_drift(
             file_hash: disk_hash,
             db_rev: fingerprint,
             reason: err.message,
+            duplicate: None,
         }));
     }
     Ok(None) // rules 6/7: sync imports or regenerates — never a conflict

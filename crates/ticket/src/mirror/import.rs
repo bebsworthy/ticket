@@ -166,17 +166,25 @@ pub struct ConflictRecord {
     pub db_rev: String,
     /// Why the file was not imported (self-describing, one line).
     pub reason: String,
+    /// TCK-0103: set on a duplicate-id record — `path` is then a whole
+    /// directory sharing its id with another, and the resolution is the
+    /// manual move to a free id (never `--keep-file`/`--keep-db`).
+    pub duplicate: Option<super::duplicates::DuplicateId>,
 }
 
 impl ConflictRecord {
     /// The `--json` object of this record.
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "path": self.path,
             "file_hash": self.file_hash,
             "db_rev": self.db_rev,
             "reason": self.reason,
-        })
+        });
+        if let Some(duplicate) = &self.duplicate {
+            value["duplicate"] = duplicate.json();
+        }
+        value
     }
 }
 
@@ -184,6 +192,14 @@ impl ConflictRecord {
 /// stderr/`data.warnings`/exit-2 channel the TCK-0011 drift warning used).
 /// Since TCK-0018 shipped the resolution flags, the pointer names them.
 pub fn conflict_warning(record: &ConflictRecord) -> String {
+    if let Some(duplicate) = &record.duplicate {
+        return format!(
+            "mirror conflict: {} · {} · directory preserved, not written — {}",
+            record.path,
+            record.reason,
+            duplicate.hint()
+        );
+    }
     format!(
         "mirror conflict: {} · {} · file preserved, not imported — resolve with ticket sync \
          --keep-file or --keep-db",
@@ -455,6 +471,7 @@ pub(crate) fn decide_drifted_file(
             file_hash: hash_now.clone(),
             db_rev: ticket.revision.clone(),
             reason,
+            duplicate: None,
         })
     };
 
@@ -673,6 +690,7 @@ fn apply_ticket_md(
             file_hash: hash_now.clone(),
             db_rev: ticket.revision.clone(),
             reason,
+            duplicate: None,
         })
     };
 
@@ -764,6 +782,7 @@ fn apply_spec_md(
             file_hash: hash_now.clone(),
             db_rev: ticket.revision.clone(),
             reason,
+            duplicate: None,
         })
     };
     let mut note = ImportNote {
@@ -847,6 +866,7 @@ pub(crate) fn static_conflicts(
                 reason: "deleted while its generated hash is recorded — never resurrected; \
                          --keep-db regenerates it"
                     .to_string(),
+                duplicate: None,
             });
             continue;
         }
@@ -867,6 +887,7 @@ pub(crate) fn static_conflicts(
             db_rev: ticket.revision.clone(),
             reason: "questions.md is a generated read-only view — edits are never imported (Q-034)"
                 .to_string(),
+            duplicate: None,
         });
     }
     Ok(records)
@@ -917,6 +938,7 @@ pub(crate) fn adopt_dir(
             file_hash: hash_now.clone(),
             db_rev: String::new(),
             reason,
+            duplicate: None,
         })
     };
 

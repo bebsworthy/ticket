@@ -658,6 +658,9 @@ pub fn delete_with(
     read_line: &mut dyn FnMut() -> std::io::Result<String>,
 ) -> Result<Output, TicketError> {
     if purge {
+        // TCK-0103: purge removes every `<ID>-*` directory — with two
+        // directories carrying the id that would destroy another ticket.
+        mirror::ensure_unique_dir(resolved, id)?;
         if !yes_purge {
             if !stdin_tty {
                 return Err(TicketError::new(

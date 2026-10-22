@@ -93,6 +93,7 @@ fn conflict(path: &str, reason: &str) -> ConflictRecord {
         file_hash: "ab".to_string(),
         db_rev: "cd".to_string(),
         reason: reason.to_string(),
+        duplicate: None,
     }
 }
 

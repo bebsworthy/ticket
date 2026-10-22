@@ -28,6 +28,16 @@
 //!    (Q-034), deleted-with-recorded-hash), and **extra** directories
 //!    whose id matches no ticket row at all.
 //!
+//! **Duplicate ids** (TCK-0103): two or more `<ID>-*` directories carrying
+//! one id (two branches allocated it independently; git merged both) are
+//! a conflict — one record per directory, one count per id, with or
+//! without a ticket row. Neither directory is classified, imported,
+//! adopted, repaired or reconciled while it stands; `--keep-file` /
+//! `--keep-db` aimed at one refuse (two tickets, not a file-vs-DB
+//! conflict) and the picker skips them. The listing prints the manual
+//! fix instead: move the directory to the next free id and set its
+//! frontmatter `id:` — the next run adopts it.
+//!
 //! Exit codes: `0` when the world is consistent (imports, adoptions and
 //! resolutions are successes) · `2` while conflicts/missing/extra remain ·
 //! `1` operational error (a failed resolution, an unknown path). The
@@ -118,6 +128,11 @@ struct TicketAudit {
     /// the attention comes from the conflict record the reconcile raises,
     /// never from a repairable gap.
     assets: Vec<(String, FileAudit)>,
+    /// TCK-0103: two or more directories carry this ticket's id — state
+    /// is `conflict`, `files`/`assets` are empty (no directory is
+    /// classified, imported, repaired or reconciled while it stands), and
+    /// the records come from [`Audit::duplicates`].
+    duplicate: bool,
 }
 
 /// The full audit result over one project.
@@ -138,6 +153,10 @@ struct Audit {
     /// CURRENT ticket revision — the healed crash window. Not attention;
     /// the next ordinary write refreshes them.
     stale: usize,
+    /// TCK-0103: ids carried by two or more task-dir directories — one
+    /// conflict each (whether or not the id has a ticket row); their
+    /// directories are never extra, adopted, imported or repaired.
+    duplicates: Vec<mirror::DuplicateId>,
 }
 
 impl Audit {
@@ -166,6 +185,14 @@ impl Audit {
         {
             missing += 1;
         }
+        // A duplicated id with an in-scope ticket row already counted as
+        // that ticket's conflict; one without (no row, or out of scope)
+        // counts here.
+        conflicts += self
+            .duplicates
+            .iter()
+            .filter(|dup| !self.tickets.iter().any(|t| t.ticket.id == dup.id))
+            .count();
         (conflicts, missing, self.extra.len(), clean)
     }
 }
@@ -194,8 +221,11 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
     let audit = run_audit(resolved, all)?;
     let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
     let located = mirror::locate_tickets(resolved, &ids)?;
-    let mut conflicts: Vec<ConflictRecord> = Vec::new();
+    let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, &audit)?;
     for entry in &audit.tickets {
+        if entry.duplicate {
+            continue; // TCK-0103: reported above, never classified
+        }
         let mirror = match located.get(&entry.ticket.id) {
             Some(mirror) => mirror.clone(),
             None => locate_ticket(resolved, &entry.ticket.id)?, // unreachable; no-panic path
@@ -251,6 +281,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                         reason: "hand edit not imported yet — a mutating pass (ticket sync, or \
                                  POST /api/sync) imports it"
                             .to_string(),
+                        duplicate: None,
                     });
                 }
             }
@@ -344,6 +375,13 @@ pub fn sync_full(
     let mut kept_file_paths: Vec<String> = Vec::new();
     let mut keep_file_paths: Vec<String> = Vec::new();
     let mut keep_db_paths: Vec<String> = Vec::new();
+    // TCK-0103: a duplicate-id directory is not a file-vs-DB conflict —
+    // neither side can "win"; refuse with the manual fix up front.
+    for (flag, spec) in [("--keep-file", keep_file), ("--keep-db", keep_db)] {
+        if let Some(spec) = spec {
+            resolve::refuse_duplicate_spec(flag, spec, &audit.duplicates)?;
+        }
+    }
     if let Some(spec) = keep_file {
         keep_file_paths = resolve::resolve_conflict_paths(spec, &conflicts)?;
     }
@@ -383,6 +421,9 @@ pub fn sync_full(
     // for the listing below.
     if interactive {
         for record in conflicts.clone() {
+            if record.duplicate.is_some() {
+                continue; // TCK-0103: manual move only — the listing says how
+            }
             if let Some(choice) = resolve::pick_one(resolved, &record)? {
                 match choice {
                     resolve::Resolution::KeepFile => {
@@ -460,6 +501,7 @@ fn build_report(
                 db_rev: ticket.ticket.revision.clone(),
                 reason: "file changed on disk with no matching import attempt in this pass"
                     .to_string(),
+                duplicate: None,
             });
         }
     }
@@ -473,10 +515,14 @@ fn build_report(
                 db_rev: String::new(),
                 reason: "file changed on disk with no matching import attempt in this pass"
                     .to_string(),
+                duplicate: None,
             });
         }
     }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    // TCK-0103: a duplicate directory's record can arrive twice (the
+    // audit's own set plus a board-import regeneration of the same id).
+    conflicts.dedup_by(|a, b| a.duplicate.is_some() && b.duplicate.is_some() && a.path == b.path);
 
     // Markdown report — the TCK-0011 block shape, grown by the import,
     // adoption and keep-db lines, the per-conflict resolve commands
@@ -507,7 +553,11 @@ fn build_report(
             record.path,
             record.reason
         ));
-        for line in resolve::resolve_lines(&record.path) {
+        let resolve_lines = match &record.duplicate {
+            Some(duplicate) => duplicate.resolve_lines(&record.path),
+            None => resolve::resolve_lines(&record.path),
+        };
+        for line in resolve_lines {
             lines.push(line);
         }
     }
@@ -640,8 +690,13 @@ fn build_report(
 /// commands (identical strings to the markdown listing — agents relay
 /// them verbatim).
 fn conflict_json(record: &ConflictRecord) -> Value {
-    let (keep_file, keep_db) = resolve::suggested_commands(&record.path);
     let mut value = record.json();
+    if let Some(duplicate) = &record.duplicate {
+        // TCK-0103: the manual move to a free id (no keep-file/keep-db).
+        value["commands"] = duplicate.commands_json(&record.path);
+        return value;
+    }
+    let (keep_file, keep_db) = resolve::suggested_commands(&record.path);
     value["commands"] = json!({
         "keep_file": keep_file,
         "keep_db": keep_db,
@@ -676,7 +731,7 @@ fn run_imports_and_adoptions(
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
 ) -> Result<(Vec<ConflictRecord>, bool), TicketError> {
-    let mut conflicts: Vec<ConflictRecord> = Vec::new();
+    let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, audit)?;
     let mut changed = false;
     let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
     let located = mirror::locate_tickets(resolved, &ids)?;
@@ -692,6 +747,9 @@ fn run_imports_and_adoptions(
             .push(asset);
     }
     for entry in &audit.tickets {
+        if entry.duplicate {
+            continue; // TCK-0103: neither directory imports or reconciles
+        }
         let mirror = match located.get(&entry.ticket.id) {
             Some(mirror) => mirror.clone(),
             None => locate_ticket(resolved, &entry.ticket.id)?, // unreachable; no-panic path
@@ -777,7 +835,13 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         },
         ..TicketFilter::default()
     };
-    let mut audit = Audit::default();
+    let mut audit = Audit {
+        // TCK-0103: one readdir finds every id two directories share.
+        duplicates: mirror::duplicate_ids(resolved)?,
+        ..Audit::default()
+    };
+    let duplicated: std::collections::HashSet<String> =
+        audit.duplicates.iter().map(|dup| dup.id.clone()).collect();
     let tickets = resolved.store.list_tickets(&scope)?;
     let ids: Vec<String> = tickets.iter().map(|ticket| ticket.id.clone()).collect();
     // TCK-0086: one whole-table asset read, grouped by ticket — the
@@ -825,10 +889,17 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         let mut handles = Vec::new();
         for chunk in pairs.chunks(chunk_size) {
             let root = &root;
+            let duplicated = &duplicated;
             handles.push(scope.spawn(move || {
                 chunk
                     .iter()
-                    .map(|(ticket, mirror, assets)| audit_one_ticket(root, mirror, ticket, assets))
+                    .map(|(ticket, mirror, assets)| {
+                        if duplicated.contains(&ticket.id) {
+                            Ok((duplicate_ticket_audit(mirror, ticket), 0))
+                        } else {
+                            audit_one_ticket(root, mirror, ticket, assets)
+                        }
+                    })
                     .collect::<Vec<_>>()
             }));
         }
@@ -867,8 +938,15 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         .collect();
     for dir in subdirectories(&resolved.task_dir)? {
         if let Some(id) = ticket_dir_id(&dir) {
-            if !known_ids.contains(&id) {
-                audit.extra.push(format!("{rel_task}/{dir}"));
+            let rel_dir = format!("{rel_task}/{dir}");
+            // A duplicate-id directory is a conflict, never extra (and so
+            // never adopted — the adoption scan walks the extras).
+            let duplicate = audit
+                .duplicates
+                .iter()
+                .any(|dup| dup.dirs.contains(&rel_dir));
+            if !known_ids.contains(&id) && !duplicate {
+                audit.extra.push(rel_dir);
             }
         }
         let abs_dir = resolved.task_dir.join(&dir);
@@ -879,6 +957,45 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         }
     }
     Ok(audit)
+}
+
+/// The audit entry of a ticket whose id two or more directories carry
+/// (TCK-0103): `conflict`, nothing classified — reading either
+/// directory's files as "the" mirror would be the silent pick.
+fn duplicate_ticket_audit(mirror: &crate::mirror::TicketMirror, ticket: &Ticket) -> TicketAudit {
+    TicketAudit {
+        ticket: ticket.clone(),
+        rel_dir: mirror
+            .rel_dir
+            .clone()
+            .unwrap_or_else(|| format!("{}/{}", mirror.rel_task, expected_dir_name(ticket))),
+        dir_gone: false,
+        state: "conflict",
+        files: Vec::new(),
+        assets: Vec::new(),
+        duplicate: true,
+    }
+}
+
+/// The conflict records of every duplicated id (TCK-0103): one per
+/// directory, `db_rev` from the id's ticket row when there is one.
+fn duplicate_records(
+    resolved: &ResolvedProject,
+    audit: &Audit,
+) -> Result<Vec<ConflictRecord>, TicketError> {
+    let mut records = Vec::new();
+    for duplicate in &audit.duplicates {
+        let db_rev = match audit.tickets.iter().find(|t| t.ticket.id == duplicate.id) {
+            Some(entry) => entry.ticket.revision.clone(),
+            None => resolved
+                .store
+                .get_ticket(&duplicate.id)?
+                .map(|ticket| ticket.revision)
+                .unwrap_or_default(),
+        };
+        records.extend(duplicate.records(resolved, &db_rev));
+    }
+    Ok(records)
 }
 
 /// The informational `stale` count (TCK-0011 forward note, spec-silent):
@@ -932,6 +1049,7 @@ fn audit_one_ticket(
                 ticket: ticket.clone(),
                 rel_dir,
                 dir_gone,
+                duplicate: false,
             },
             stale,
         ));
@@ -1032,6 +1150,7 @@ fn audit_one_ticket(
             ticket: ticket.clone(),
             rel_dir,
             dir_gone,
+            duplicate: false,
         },
         stale,
     ))

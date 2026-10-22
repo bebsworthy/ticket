@@ -107,6 +107,7 @@ fn conflict_warning_text_is_one_line_and_names_the_resolution_flags() {
         file_hash: "ab".to_string(),
         db_rev: "cd".to_string(),
         reason: "both sides changed since the last generation (database revision cd)".to_string(),
+        duplicate: None,
     };
     assert_eq!(
         conflict_warning(&record),
@@ -291,12 +292,14 @@ fn link_add_reports_conflicts_from_both_endpoints() {
         file_hash: String::new(),
         db_rev: String::new(),
         reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
+        duplicate: None,
     })));
     assert!(out.warnings.contains(&conflict_warning(&ConflictRecord {
         path: "docs/tasks/TCK-0002-Endpoint_B/ticket.md".to_string(),
         file_hash: String::new(),
         db_rev: String::new(),
         reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
+        duplicate: None,
     })));
     // The edge committed anyway.
     let links = resolved.store.ticket_links(&a).unwrap();

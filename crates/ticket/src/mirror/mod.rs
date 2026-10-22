@@ -63,9 +63,18 @@
 //! *content*; the directory name is bookkeeping — journal decision), the
 //! conflicted file simply moves along un-overwritten and its record is
 //! reported under the final path.
+//!
+//! ## Duplicate ids (TCK-0103)
+//!
+//! Two or more `<ID>-*` directories for one id (independent allocation on
+//! two branches, merged by git) are never resolved by picking one: every
+//! regeneration scans for them first and, when found, writes, renames and
+//! records nothing — each directory comes back as a conflict record (the
+//! mutation's exit-2 warning). See [`duplicates`] for the manual fix.
 
 pub mod assets;
 pub mod board;
+pub mod duplicates;
 pub mod import;
 
 use std::collections::HashMap;
@@ -84,6 +93,7 @@ use crate::render;
 use crate::store::{QuestionFilter, QuestionView};
 
 pub use board::{board_rel_path, parse_board_md, render_board_md, BOARD_FILE, BOARD_HEADER};
+pub use duplicates::{duplicate_ids, duplicate_of, ensure_unique_dir, DuplicateId};
 pub use import::{conflict_warning, AdoptionNote, ConflictRecord, ImportNote};
 
 /// Line 1 of every generated `questions.md` (spec-exact, Q-034).
@@ -141,7 +151,10 @@ pub struct TicketMirror {
 
 /// Locate one ticket's mirror directory and state rows, silently (no
 /// discovery warnings — the audit classifies; regeneration prints its own
-/// richer warnings during its discovery).
+/// richer warnings during its discovery). Read-side only when the id may
+/// be duplicated: every writer guards with [`duplicates`] first
+/// (TCK-0103) — this locator alone never decides between two directories
+/// carrying one id.
 pub fn locate_ticket(resolved: &ResolvedProject, id: &str) -> Result<TicketMirror, TicketError> {
     let rel_task = relative_task_dir(resolved)?;
     let owned_prefix = format!("{rel_task}/{id}-");
@@ -715,6 +728,19 @@ pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenRe
 /// import). Returns the report for the command's notes/warnings channels.
 pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
     let mut report = RegenReport::default();
+    // TCK-0103: two directories carrying this id are two tickets the
+    // engine cannot tell apart — import from neither, reconcile neither's
+    // assets; the duplicate records ride the command's conflict channel.
+    if let Some(duplicate) = duplicates::duplicate_of(resolved, id)? {
+        let db_rev = resolved
+            .store
+            .get_ticket(id)?
+            .map(|ticket| ticket.revision)
+            .unwrap_or_default();
+        report.conflicts = duplicate.records(resolved, &db_rev);
+        report.merge(&board::board_pass(resolved)?);
+        return Ok(report);
+    }
     let mirror = locate_ticket(resolved, id)?;
     if let Some(rel_dir) = &mirror.rel_dir {
         let importable = ["ticket.md", "spec.md"].iter().any(|name| {
@@ -773,6 +799,7 @@ pub fn regenerate_file_forced(
         .store
         .get_ticket(id)?
         .ok_or_else(|| not_found(resolved, id))?;
+    duplicates::ensure_unique_dir(resolved, id)?;
     let mirror = locate_ticket(resolved, id)?;
     let Some(rel_dir) = mirror.rel_dir.clone() else {
         return Err(TicketError::new(
@@ -827,52 +854,65 @@ fn regenerate_ticket_impl(
     // Where the ticket's files live today: mirror_state rows first (the
     // authoritative record of what we generated), then a filesystem scan
     // (adopting hand-era directories the dogfood cutover starts from).
+    //
+    // TCK-0103: the scan always runs — a second `<ID>-*` directory must
+    // be seen even when mirror_state names a perfectly good first one.
+    // Two or more directories carrying this id are two tickets: nothing
+    // is renamed, written or recorded; each directory is reported as a
+    // conflict (the mutation's exit-2 channel) until a human moves one to
+    // a free id. Forced mode (adoption) refuses the same way.
+    let found = scan_owned_dirs(resolved, &rel_task, id)?;
+    if let Some(duplicate) = duplicates::from_owned_dirs(resolved, &rel_task, id, found.clone())? {
+        return Ok(RegenReport {
+            conflicts: duplicate.records(resolved, &ticket.revision),
+            ..RegenReport::default()
+        });
+    }
     let owned_prefix = format!("{rel_task}/{id}-");
     let states = resolved.store.mirror_states_with_prefix(&owned_prefix)?;
     let mut current = state_dir_of(&states).filter(|dir| resolved.root.join(dir).is_dir());
     if current.is_none() {
-        let found = scan_owned_dirs(resolved, &rel_task, id)?;
         let registered = || {
             states
                 .first()
                 .map(|state| dir_name_of(&state.path).to_string())
                 .unwrap_or_else(|| "?".to_string())
         };
-        match found.as_slice() {
-            // Registered but nowhere on disk: the directory is truly gone.
-            [] => {
-                if !states.is_empty() {
-                    eprintln!(
-                        "warning: mirror directory for {id} is gone ({} registered in \
-                         mirror_state) — regenerating it",
-                        registered()
-                    );
-                }
-            }
+        // No duplicate here (returned above), but bare `<ID>-*` directories
+        // (no ticket.md) may sit beside the ticket's own: the one holding a
+        // ticket.md is the ticket's; a lone directory is it regardless;
+        // several bare ones are nobody's — none is picked, the desired
+        // directory is created fresh beside them.
+        let with_md: Vec<&String> = found
+            .iter()
+            .filter(|name| duplicates::has_ticket_md(resolved, &format!("{rel_task}/{name}")))
+            .collect();
+        let only = match (with_md.as_slice(), found.as_slice()) {
+            ([one], _) => Some(*one),
+            ([], [one]) => Some(one),
+            _ => None,
+        };
+        if let Some(only) = only {
             // Registered under a directory that does not exist while the
             // ticket's real directory IS on disk: stale bookkeeping (the
             // crash-artifact class), not a missing mirror — warn about the
             // rows, not the directory.
-            [only] => {
-                if !states.is_empty() {
-                    eprintln!(
-                        "warning: stale mirror_state rows for {id} (registered under {}, which \
-                         does not exist) — the ticket's directory {only} was found on disk; \
-                         regenerating there",
-                        registered()
-                    );
-                }
-                current = Some(PathBuf::from(format!("{rel_task}/{only}")));
-            }
-            _ => {
+            if !states.is_empty() {
                 eprintln!(
-                    "warning: multiple mirror directories for {id} found ({}); using {} — \
-                     remove the stale one",
-                    found.join(", "),
-                    found[0]
+                    "warning: stale mirror_state rows for {id} (registered under {}, which \
+                     does not exist) — the ticket's directory {only} was found on disk; \
+                     regenerating there",
+                    registered()
                 );
-                current = Some(PathBuf::from(format!("{rel_task}/{}", found[0])));
             }
+            current = Some(PathBuf::from(format!("{rel_task}/{only}")));
+        } else if !states.is_empty() {
+            // Registered but nowhere on disk: the directory is truly gone.
+            eprintln!(
+                "warning: mirror directory for {id} is gone ({} registered in mirror_state) — \
+                 regenerating it",
+                registered()
+            );
         }
     }
 
@@ -912,6 +952,7 @@ fn regenerate_ticket_impl(
                     reason: "deleted while its generated hash is recorded — never resurrected; \
                              --keep-db regenerates it"
                         .to_string(),
+                    duplicate: None,
                 });
                 blocked.push(name);
                 continue;
@@ -930,6 +971,7 @@ fn regenerate_ticket_impl(
                     reason: "questions.md is a generated read-only view — edits are never \
                              imported (Q-034)"
                         .to_string(),
+                    duplicate: None,
                 });
                 blocked.push(name);
                 continue;
@@ -1179,6 +1221,13 @@ pub fn regenerate_questions(
             ),
         )
     })?;
+    // TCK-0103: never pick between two directories carrying this id.
+    if let Some(duplicate) = duplicates::duplicate_of(resolved, id)? {
+        return Ok(RegenReport {
+            conflicts: duplicate.records(resolved, &ticket.revision),
+            ..RegenReport::default()
+        });
+    }
     let mirror = locate_ticket(resolved, id)?;
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(RegenReport::default());
@@ -1214,6 +1263,7 @@ pub fn regenerate_questions(
                 file_hash: file_hash_now,
                 db_rev: ticket.revision.clone(),
                 reason,
+                duplicate: None,
             }],
         });
     }
