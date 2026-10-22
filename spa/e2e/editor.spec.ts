@@ -21,6 +21,9 @@
 //  - the dirty guards (tab switch + route leave, native confirm).
 //  - esc (detail) — back to the board, dirty-guarded, picker deferred
 //    (TCK-0048).
+//  - TCK-0099: the breadcrumb + active Board nav, the sticky doc toolbar
+//    and sticky sidebar on a long spec, `e` to edit, the soft-wrapping
+//    source, the Details disclosure.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -416,20 +419,24 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(empty).toContainText("No description yet — what does done look like?");
     await expect(empty).toContainText("ticket task EDT-0003 desc set");
     await expect(page.getByTestId("editor-lines")).toHaveCount(0);
+    // TCK-0099: one Edit — the toolbar's; the invitation points at it.
+    await expect(page.getByTestId("editor-empty-edit")).toHaveCount(0);
+    await expect(page.getByTestId("editor-edit")).toHaveCount(1);
+    await expect(empty).toContainText("Press e or Edit above to write it.");
     await expect(page.getByTestId("open-comments-count")).toHaveCount(0);
     await expect(page.getByTestId("open-questions-count")).toHaveCount(0);
     await expect(page.getByTestId("tab-questions")).toHaveText("Questions");
 
-    // The invitation's Edit opens the session; a save round-trips out of
+    // The toolbar's Edit opens the session; a save round-trips out of
     // it — the invitation gives way to the real (one-line) document.
-    await page.getByTestId("editor-empty-edit").click();
+    await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     await source.fill("born from the invitation\n");
     await page.getByTestId("editor-save").click();
     await expect(page.getByTestId("editor-read")).toBeVisible();
     await expect(page.getByTestId("editor-empty")).toHaveCount(0);
-    await expect(page.getByTestId("editor-lines")).toHaveText("1 lines");
+    await expect(page.getByTestId("editor-lines")).toHaveCount(0); // TCK-0099: no lines counter
     expect((await descGet("EDT-0003")).content).toBe("born from the invitation\n");
   });
 
@@ -511,5 +518,66 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-toast").first()).toBeVisible();
     await input.press("Escape");
     await expect(input).toHaveCount(0);
+  });
+
+  test("TCK-0099: breadcrumb, sticky toolbar + sidebar on a long spec, `e` edits, the source soft-wraps", async ({
+    page,
+  }) => {
+    const id = cli(["task", "new", "Long spec host", "--status", "doing"]).trim().split("\n")[0]!.trim();
+    const spec = ["# Long spec", ...Array.from({ length: 60 }, (_, i) => `\nParagraph ${i} of a spec long enough to scroll well past the fold.`)].join("\n");
+    cli(["task", id, "spec", "set"], { input: `${spec}\n` });
+    cli(["task", id, "desc", "set"], {
+      input: `A deliberately long description line that must soft-wrap inside the source editor instead of running off its right edge — ${"wrap ".repeat(40)}\n`,
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`${base}/EDT/t/${id}`);
+
+    // The breadcrumb + the active Board nav.
+    await expect(page.getByTestId("breadcrumb")).toHaveText(new RegExp(`EDT\\s*/\\s*doing\\s*/\\s*${id}`));
+    await expect(page.getByTestId("nav-board")).toHaveClass(/active/);
+    await expect(page.getByTestId("nav-board")).toHaveAttribute("aria-current", "page");
+
+    // The long spec: the toolbar sits ABOVE the document and stays pinned
+    // to the viewport top while the page scrolls; so does the sidebar.
+    await page.getByTestId("tab-spec").click();
+    const toolbar = page.getByTestId("doc-toolbar");
+    const read = page.getByTestId("editor-read");
+    expect((await toolbar.boundingBox())!.y).toBeLessThan((await read.boundingBox())!.y);
+    await page.mouse.wheel(0, 2400);
+    await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
+    const pinned = (await toolbar.boundingBox())!;
+    expect(pinned.y).toBeGreaterThanOrEqual(-1);
+    expect(pinned.y).toBeLessThan(4);
+    await expect(page.getByTestId("editor-edit")).toBeInViewport();
+    await expect(page.getByTestId("copy-brief")).toBeInViewport();
+    expect((await page.getByTestId("detail-sidebar").boundingBox())!.y).toBeLessThan(4);
+    await expect(page.getByTestId("editor-lines")).toHaveCount(0);
+
+    // `e` opens the edit session on the ACTIVE document, caret in source.
+    await page.keyboard.press("e");
+    const source = page.getByTestId("editor-source");
+    await expect(source).toBeVisible();
+    await expect(source).toHaveAttribute("data-tab", "spec");
+    await expect(source).toBeFocused();
+    await expect(source).not.toHaveValue(/^e/); // the key never typed into it
+    await expect(page.getByTestId("editor-save")).toBeVisible();
+    await page.getByTestId("editor-done").click();
+
+    // The description source soft-wraps: no horizontal overflow.
+    await page.getByTestId("tab-desc").click();
+    await page.getByTestId("editor-edit").click();
+    await expect(source).toHaveCSS("white-space", "pre-wrap");
+    const overflow = await source.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.getByTestId("editor-done").click();
+
+    // The sync internals: a quiet "Details" disclosure, Check sync inside.
+    await expect(page.getByTestId("sync-summary")).toHaveText("Details");
+    await page.getByTestId("sync-summary").click();
+    await expect(page.getByRole("button", { name: "Check sync" })).toBeVisible();
+
+    // The breadcrumb's project segment is the board link.
+    await page.getByTestId("crumb-project").click();
+    await expect(page).toHaveURL(`${base}/EDT`);
   });
 });

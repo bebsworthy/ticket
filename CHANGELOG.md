@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0099 — detail page UX pass.** Edit and Copy brief sat below the
+  document (forty lines down on a long spec), there was no way back up
+  the hierarchy, and the comment surface spoke in coordinates. The page
+  now leads with a `KITE / doing / KITE-0003` breadcrumb (Board stays
+  highlighted), and the doc pane has one sticky toolbar at its top —
+  Edit · Copy brief · threads, or Save · Revert · Done while editing —
+  with `e` to edit. Gone: the "N lines" counter, the empty state's second
+  Edit, the always-visible `Sync <hash>` (now a quiet Details disclosure).
+  The sidebar is sticky, `similar` says "No similar tickets", and the
+  chain line appears only for transitive chains. The source editor soft-
+  wraps. Comments: selections snap to whole words, the 💬 marker no
+  longer overlaps the next glyph and its tooltip is the comment's first
+  line, the Comment button follows the theme, the popover says Resolve,
+  one filter (open → + resolved → + removed) replaces "Show removed", and
+  a Comments (n) tab lists every thread. Questions render `code` and
+  **bold**, and each suggestion approves in one click. Comments stay
+  author-blind (SPEC §4.2) — no author shown. Scroll sync: not built.
+
 - **TCK-0098 — board UX pass.** At 1440px an empty `doing 0` lane took
   as much room as a full one, the closed tickets sat below the fold, ids
   wrapped (`TCK-` / `0067`) beside long theme chips, cards were buttons

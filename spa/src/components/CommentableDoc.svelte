@@ -10,7 +10,8 @@
   // src_text,text}), and the overlays from lib/commentDoc.ts (highlight
   // marks → thread popover with close/reopen/edit/remove; closed = dimmed
   // + struck marker; drifted = marker without a span — never hidden;
-  // soft-removed visible only under the show-removed toggle), and the
+  // soft-removed visible only under the show-removed toggle; TCK-0099:
+  // resolved rows only under the filter's resolved level), and the
   // reading-view presence layer (TCK-0061): the cmt-band block band, the
   // open-thread emphasis, and the exported openThreadFor jump the detail
   // read view's thread chip calls.
@@ -42,6 +43,7 @@
     comments = [],
     tombstones = [],
     showRemoved = false,
+    showResolved = true,
     locked = false,
     assetUrls,
     onToast = (_text: string) => {},
@@ -58,6 +60,8 @@
     /** This session's removal tombstones (visible only under the toggle). */
     tombstones?: CommentView[];
     showRemoved?: boolean;
+    /** TCK-0099: the comments filter's resolved level (closed rows). */
+    showResolved?: boolean;
     /** Dirty editor pane: suspend overlays + commenting (see header note). */
     locked?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
@@ -82,6 +86,7 @@
           comments.filter((row) => row.target === target),
           tombstones.filter((row) => row.target === target),
           showRemoved,
+          showResolved,
         );
     const result = renderDocument(content, document, { assetUrls });
     const context = new RenderContext(result.doc, result.leaves);
@@ -110,6 +115,7 @@
     void comments;
     void tombstones;
     void showRemoved;
+    void showResolved;
     void locked;
     if (!hostEl) return;
     for (const el of hostEl.querySelectorAll(".cmt-band-active")) el.classList.remove("cmt-band-active");
@@ -145,7 +151,9 @@
       }
       let span: AnchorSpan;
       try {
-        span = context.selectionToAnchor(range);
+        // TCK-0099: a NEW selection snaps to word boundaries (a drag
+        // that starts inside "notes" anchors "notes", never "not").
+        span = context.selectionToAnchor(range, { snapWords: true });
       } catch {
         action = null;
         return;
@@ -235,13 +243,14 @@
    * named thread's popover AND bring its anchor into view. Works for both
    * renderings — the `mark` and a drifted `sup` carry the same
    * `data-comment-id`. Exported on the component instance (Detail's
-   * `bind:this` handle).
+   * `bind:this` handle). TCK-0099: reports whether the anchor was found
+   * (the Comments tab toasts when a locked pane has no overlays).
    */
-  export function openThreadFor(commentId: string): void {
+  export function openThreadFor(commentId: string): boolean {
     const hostEl = host;
-    if (!hostEl) return;
+    if (!hostEl) return false;
     const hit = hostEl.querySelector(`[data-comment-id="${CSS.escape(commentId)}"]`);
-    if (!hit) return;
+    if (!hit) return false;
     // jsdom degrade, same shape as the selection action's Range guard.
     const rect =
       typeof hit.getBoundingClientRect === "function"
@@ -249,6 +258,7 @@
         : { left: 0, bottom: 0 };
     hit.scrollIntoView?.({ block: "center" }); // jsdom: not implemented — optional
     openThread(commentId, { x: rect.left, y: rect.bottom + 8 });
+    return true;
   }
 
   function onHostClick(event: MouseEvent): void {
@@ -405,9 +415,11 @@
   <div class="cdoc-host" bind:this={host} onclick={onHostClick}></div>
 
   {#if action && !composer && !thread}
+    <!-- TCK-0099: the themed secondary button (it was an inverted
+         text-on-bg chip — a light slab in dark mode). -->
     <button
       type="button"
-      class="cdoc-action"
+      class="tk-btn tk-btn-secondary cdoc-action"
       data-testid="comment-action"
       style="left:{clampX(action.x)}px; top:{clampY(action.y, 32)}px"
       onclick={openComposer}
@@ -500,20 +512,25 @@
           data-testid="thread-meta"
           title="{threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}"
         >
-          {ageAgo(threadRow.date)} · {threadRow.target}
+          {ageAgo(threadRow.date)} · {threadRow.target === "desc" ? "description" : threadRow.target}
         </span>
         <button
           type="button"
           class="cdoc-x"
           data-testid="thread-dismiss"
-          aria-label="close thread"
+          aria-label="dismiss"
+          title="dismiss"
           onclick={() => (thread = null)}
         >
           ✕
         </button>
       </header>
       <p class="cdoc-chips">
-        <span class="chip" data-testid="thread-status">{threadRow.status}</span>
+        <!-- TCK-0099: the stored `closed` reads as the action that made it.
+             No author chip: comments are author-blind (SPEC §4.2). -->
+        <span class="chip" data-testid="thread-status" data-status={threadRow.status}
+          >{threadRow.status === "closed" ? "resolved" : threadRow.status}</span
+        >
         {#if threadRow.drifted}<span class="chip drift" data-testid="thread-drifted">(drifted)</span>{/if}
         {#if threadRow.deleted_at}<span class="chip gone" data-testid="thread-removed">removed</span>{/if}
       </p>
@@ -547,8 +564,10 @@
         {#if !threadRow.deleted_at}
           <div class="cdoc-row">
             {#if threadRow.status === "open"}
+              <!-- TCK-0099: "Resolve" (the ✕ in the header only dismisses
+                   the popover); the testid keeps the CLI verb. -->
               <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-close" disabled={busy} onclick={closeThread}>
-                Close
+                Resolve
               </button>
             {:else}
               <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-reopen" disabled={busy} onclick={reopenThread}>
@@ -657,10 +676,17 @@
   /* TCK-0061: the ~10px bubble keeps its visual size but grows a ~24px
      pointer target via an ::after hit area (padding+negative-margin would
      shift the line boxes). user-select stays off — selections pass under. */
+  /* TCK-0099: the emoji's painted glyph overhangs its advance at this
+     size (the marker sat flush against — and over — the next glyph), so
+     the bubble gets an inline-block box of its own with breathing room on
+     BOTH sides; line-height 1 keeps the superscript from growing the line
+     box. */
   .cdoc-host :global(.cmt-marker) {
     cursor: pointer;
+    display: inline-block;
     font-size: 0.72em;
-    margin-left: 2px;
+    line-height: 1;
+    margin: 0 0.3em 0 0.15em;
     position: relative;
     user-select: none;
   }
@@ -689,15 +715,11 @@
     font-size: var(--tk-font-size-sm);
     font-style: italic;
   }
+  /* TCK-0099: skin from .tk-btn-secondary (themed); only the floating
+     layer is local — raised surface + the popover shadow. */
   .cdoc-action {
-    background: var(--tk-text);
-    border: none;
-    border-radius: var(--tk-radius);
-    color: var(--tk-bg);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 2px var(--tk-space-2);
+    background: var(--tk-surface-raised);
+    box-shadow: var(--tk-shadow-pop);
     position: fixed;
     z-index: 150;
   }

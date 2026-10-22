@@ -140,7 +140,7 @@ export function shouldConfirmAnswerOverwrite(
 
 /** The deep-link shape the inbox hands the detail route. */
 export interface QuestionsDeepLink {
-  tab: "questions" | null;
+  tab: "questions" | "comments" | null;
   focus: string | null;
 }
 
@@ -150,7 +150,8 @@ export function parseQuestionsParams(search: string): QuestionsDeepLink {
   const params = new URLSearchParams(search);
   const tab = params.get("tab");
   return {
-    tab: tab === "questions" ? "questions" : null,
+    // TCK-0099: the Comments tab deep-links the same way.
+    tab: tab === "questions" || tab === "comments" ? tab : null,
     focus: params.get("focus"),
   };
 }

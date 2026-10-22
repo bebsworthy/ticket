@@ -87,11 +87,13 @@
         </button>
         <nav class="nav" aria-label="views">
           <!-- board · themes · questions (ThemeToggle sits OUTSIDE this
-               group — nav semantics stay view-only) -->
+               group — nav semantics stay view-only). TCK-0099: a ticket
+               detail lives under the board, so Board stays active there. -->
         <button
           type="button"
           class="tk-btn tk-btn-ghost link"
-          class:active={route.name === "board"}
+          class:active={route.name === "board" || route.name === "detail"}
+          aria-current={route.name === "board" || route.name === "detail" ? "page" : undefined}
           data-testid="nav-board"
           onclick={() => nav(`/${code}`)}
         >

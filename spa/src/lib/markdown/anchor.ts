@@ -369,9 +369,18 @@ export class RenderContext {
 
   // Selection (a DOM Range) -> {from, to, src_text} in CLI semantics.
   // `to` is the exclusive end cursor, exactly like extract_anchor_text.
-  selectionToAnchor(range: Range): { from: string; to: string; src_text: string } {
-    const startChar = this.boundaryToCharOffset(range.startContainer, range.startOffset, -1);
-    const endChar = this.boundaryToCharOffset(range.endContainer, range.endOffset, +1);
+  // TCK-0099: `snapWords` (the composer's NEW selections only) widens a
+  // boundary that falls mid-word to the word's edge and trims edge
+  // whitespace — over the canonical SOURCE chars, after the boundary
+  // mapping, so the stored anchor stays a plain [from, to) span the Rust
+  // extraction agrees with (stored rows never re-snap).
+  selectionToAnchor(
+    range: Range,
+    options: { snapWords?: boolean } = {},
+  ): { from: string; to: string; src_text: string } {
+    let startChar = this.boundaryToCharOffset(range.startContainer, range.startOffset, -1);
+    let endChar = this.boundaryToCharOffset(range.endContainer, range.endOffset, +1);
+    if (options.snapWords) [startChar, endChar] = this.snapToWords(startChar, Math.max(endChar, startChar));
     const from = this.docMap.anchorAt(startChar);
     const to = this.docMap.anchorAt(Math.max(endChar, startChar));
     return {
@@ -379,6 +388,35 @@ export class RenderContext {
       to: formatAnchor(to),
       src_text: extractAnchorText(this.doc, from, to),
     };
+  }
+
+  // TCK-0099: the word snap over CHAR offsets [start, end) of the
+  // canonical doc. Edge whitespace trims first (a drag that grabbed the
+  // trailing space anchors the word, not the gap); then a start whose
+  // previous char continues the word walks back, and an end whose next
+  // char continues it walks forward. Word chars are letters, digits and
+  // combining marks; an apostrophe between two word chars joins
+  // ("don't"). Markup is never a word char (`*`, `_`, `` ` ``, `[`, `&`,
+  // `;`), so a snap cannot run into emphasis delimiters, link syntax or
+  // entity tails. An all-whitespace span collapses to empty (no action).
+  snapToWords(start: number, end: number): [number, number] {
+    const total = this.units.charCount;
+    const at = (i: number): string =>
+      String.fromCodePoint(this.doc.codePointAt(this.units.charToU16[i] as number) as number);
+    const word = (i: number): boolean => {
+      if (i < 0 || i >= total) return false;
+      const c = at(i);
+      if (WORD_CHAR.test(c)) return true;
+      return JOINER.test(c) && i > 0 && i + 1 < total && WORD_CHAR.test(at(i - 1)) && WORD_CHAR.test(at(i + 1));
+    };
+    let s = Math.max(0, Math.min(start, total));
+    let e = Math.max(s, Math.min(end, total));
+    while (s < e && /\s/u.test(at(s))) s += 1;
+    while (e > s && /\s/u.test(at(e - 1))) e -= 1;
+    if (s === e) return [s, s];
+    while (s > 0 && word(s - 1) && word(s)) s -= 1;
+    while (e < total && word(e - 1) && word(e)) e += 1;
+    return [s, e];
   }
 
   // Overlay support: a stored {from, to} (anchor strings) -> the rendered
@@ -408,6 +446,10 @@ export class RenderContext {
     return { pieces, sChar, eChar };
   }
 }
+
+// TCK-0099: the word-snap alphabet (see RenderContext.snapToWords).
+const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+const JOINER = /['’]/u;
 
 // A collapsed Range at (container, offset) for boundary comparisons.
 function pointRange(doc: Document, container: Node, offset: number): Range {

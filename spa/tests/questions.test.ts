@@ -382,11 +382,10 @@ describe("the Detail Questions tab", () => {
     const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
     expect(open?.getAttribute("data-status")).toBe("open");
     expect(open?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded
-    // TCK-0042: two selectable rows, ONE submit — disabled until picked.
-    expect(open?.querySelectorAll('[data-testid="question-suggestion-pick"]')).toHaveLength(2);
-    const submit = open?.querySelector<HTMLButtonElement>('[data-testid="question-approve"]');
-    expect(submit).toBeTruthy();
-    expect(submit?.disabled).toBe(true);
+    // TCK-0099: one Approve per approvable row (TCK-0042's radios + one
+    // submit are gone); the text is inert.
+    expect(open?.querySelectorAll('[data-testid="question-suggestion-approve"]')).toHaveLength(2);
+    expect(open?.querySelector('[data-testid="question-approve"]')).toBeNull();
 
     const answered = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000002"]',
@@ -446,22 +445,21 @@ describe("the Detail Questions tab", () => {
     expect(target.querySelector('[data-testid="questions-tab"]')?.textContent).not.toMatch(/20\d\d-/);
   });
 
-  it("approve is select..submit: a bare pick never commits (TCK-0042)", async () => {
+  it("approve is one click per suggestion row; clicking the text never commits (TCK-0099)", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
     });
-    // Picking is reversible — nothing POSTs, the submit just unlocks.
-    (target.querySelector('[data-testid="question-suggestion-pick"][data-idx="1"]') as HTMLButtonElement).click();
+    // The suggestion TEXT is inert (TCK-0042's guard survives): no POST.
+    (target.querySelector('[data-testid="question-suggestion"][data-idx="1"] .stext') as HTMLElement).click();
     flushSync();
     expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(0);
-    const submit = target.querySelector('[data-testid="question-approve"]') as HTMLButtonElement;
-    expect(submit.disabled).toBe(false);
-    expect(
-      target.querySelector('[data-testid="question-suggestion-pick"][data-idx="1"]')?.getAttribute("aria-checked"),
-    ).toBe("true");
 
-    submit.click();
+    const approve = target.querySelector(
+      '[data-testid="question-suggestion-approve"][data-qid="q-000001"][data-idx="1"]',
+    ) as HTMLButtonElement;
+    expect(approve.getAttribute("aria-label")).toBe("approve suggestion 2");
+    approve.click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/approve")).length !== 1) throw new Error("no POST");
     });
@@ -487,11 +485,9 @@ describe("the Detail Questions tab", () => {
       "suggestion 1 of question q-000001 is already approved (multi-select is legal — pick another, 1..=2)";
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
     });
-    (target.querySelector('[data-testid="question-suggestion-pick"]') as HTMLButtonElement).click();
-    flushSync(); // unlock the submit before clicking it
-    (target.querySelector('[data-testid="question-approve"]') as HTMLButtonElement).click();
+    (target.querySelector('[data-testid="question-suggestion-approve"]') as HTMLButtonElement).click();
     await waitFor(() => {
       const error = target.querySelector('[data-testid="question-error"]');
       if (!error?.textContent?.includes("already approved")) throw new Error("no error");
@@ -504,35 +500,55 @@ describe("the Detail Questions tab", () => {
   it("multi-approve: a second, DIFFERENT suggestion stays legal", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
     });
     // First approve moves it to answered; the card stays expanded (the
     // local-mutation rule), so the second, DIFFERENT row is right there.
-    const pick = (idx: string): HTMLButtonElement =>
-      target.querySelector(`[data-testid="question-suggestion-pick"][data-idx="${idx}"]`)!;
-    const approve = (qid: string): HTMLButtonElement =>
-      target.querySelector(`[data-testid="question-approve"][data-qid="${qid}"]`)!;
-    pick("0").click();
-    flushSync(); // unlock the submit before clicking it
-    approve("q-000001").click();
+    const approve = (idx: string): HTMLButtonElement =>
+      target.querySelector(
+        `[data-testid="question-suggestion-approve"][data-qid="q-000001"][data-idx="${idx}"]`,
+      )!;
+    approve("0").click();
     await waitFor(() => {
       const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
       if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
     });
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-suggestion-pick"][data-qid="q-000001"][data-idx="1"]')) {
-        throw new Error("second pick missing");
-      }
+      if (!approve("1")) throw new Error("second approve missing");
     });
-    pick("1").click();
-    flushSync(); // unlock the submit before clicking it
-    approve("q-000001").click();
+    approve("1").click();
     await waitFor(() => {
       const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
       const marks = card?.querySelectorAll('[data-testid="suggestion-approved"]');
       if (marks?.length !== 2) throw new Error("both not approved");
     });
     expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(2);
+  });
+
+  it("question text and suggestions render inline markdown — code spans, bold — as DOM, never raw (TCK-0099)", async () => {
+    world.open[0]!.question = "Should the `open` status count as **active** <b>work</b>?";
+    world.open[0]!.suggestions = [
+      { text: "Yes — `open` covers todo and doing", approved: false },
+      { text: "No", approved: false },
+    ];
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-qid="q-000001"] [data-testid="question-text"] code')) {
+        throw new Error("not rendered");
+      }
+    });
+    const text = target.querySelector('[data-qid="q-000001"] [data-testid="question-text"]') as HTMLElement;
+    expect(text.querySelector("code")?.textContent).toBe("open");
+    expect(text.querySelector("strong")?.textContent).toBe("active");
+    expect(text.textContent).not.toContain("`");
+    // Raw HTML stays TEXT (the renderer's by-construction rule) — no <b>.
+    expect(text.querySelector("b")).toBeNull();
+    expect(text.textContent).toContain("<b>work</b>");
+    // Inline: the lone paragraph is unwrapped, no block <p> in the line.
+    expect(text.querySelector("p")).toBeNull();
+    const row = target.querySelector('[data-testid="question-suggestion"][data-qid="q-000001"][data-idx="0"]')!;
+    expect(row.querySelector("code")?.textContent).toBe("open");
+    expect(row.textContent).not.toContain("`");
   });
 
   it("answer composer is prefilled and overwrites only behind the confirm", async () => {

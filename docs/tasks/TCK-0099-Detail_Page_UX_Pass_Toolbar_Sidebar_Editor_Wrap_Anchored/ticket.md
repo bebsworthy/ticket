@@ -1,13 +1,13 @@
 ---
 id: TCK-0099
 title: 'Detail page UX pass — toolbar, sidebar, editor wrap, anchored comments, Q&A'
-status: backlog
+status: done
 theme: web-ui
 release:
 created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T19:21:59Z
-closed:
-revision: 49e8a432d66ebca8
+modified: 2026-10-22T22:01:45Z
+closed: 2026-10-22T22:01:45Z
+revision: 13cb6ab72237b4ac
 blocks: []
 related: [TCK-0096, TCK-0101]
 ---

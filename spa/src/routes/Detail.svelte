@@ -10,7 +10,16 @@
   // The relations panel is the shared RelationsPanel (TCK-0028 embeds the
   // same component); the Questions tab is the human's answering surface
   // (TCK-0027): status-grouped questions with approve/answer/resolve.
-  import { untrack } from "svelte";
+  //
+  // TCK-0099 (detail UX pass): a `CODE / status / ID` breadcrumb leads the
+  // header; the doc pane's actions live in ONE sticky toolbar at its top
+  // (read: Edit · Copy brief · threads chip; edit: Save · Revert · Done)
+  // with the comments filter at its right edge, and `e` starts an edit
+  // session on the active document; a Comments tab lists every thread
+  // beside Questions; question text and suggestions render inline
+  // markdown; each suggestion approves in one click; the sync internals
+  // sit behind a quiet Details disclosure at the sidebar's foot.
+  import { tick, untrack } from "svelte";
   import { contentGet, contentSet, taskBrief, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
   import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
@@ -32,6 +41,7 @@
   import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
   import {
+    ageAgo,
     ageOf,
     groupQuestions,
     isApprovable,
@@ -58,7 +68,16 @@
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
-  import { firstThread, openCommentCount, visibleComments } from "../lib/commentDoc.ts";
+  import MarkdownView from "../components/MarkdownView.svelte";
+  import {
+    COMMENT_FILTERS,
+    commentThreads,
+    filterFlags,
+    firstThread,
+    openCommentCount,
+    visibleComments,
+    type CommentFilter,
+  } from "../lib/commentDoc.ts";
   import type { CommentView } from "../api/types.ts";
 
   let {
@@ -175,8 +194,18 @@
   // route twin): the DELETE response is kept as a session tombstone,
   // visible only under the `show removed` toggle (deep-linkable via
   // `?all=1`).
+  //
+  // TCK-0099: the toggle folded into ONE comments filter with cumulative
+  // levels — open (the default: resolved threads step out of the reading
+  // view) → + resolved → + removed (`?all=1` still lands on the top
+  // level). The doc overlays, the threads chip, and the Comments tab all
+  // read the same filter.
 
-  let showRemoved = $state(new URLSearchParams(location.search).get("all") === "1");
+  let commentFilter = $state<CommentFilter>(
+    new URLSearchParams(location.search).get("all") === "1" ? "all" : "open",
+  );
+  const showRemoved = $derived(filterFlags(commentFilter).showRemoved);
+  const showResolved = $derived(filterFlags(commentFilter).showResolved);
   let removedComments = $state<CommentView[]>([]);
 
   function noteRemoved(comment: CommentView): void {
@@ -196,7 +225,9 @@
     if (content !== undefined) panes.spec.onServerContent(content);
   });
 
-  type Tab = "desc" | "spec" | "questions";
+  type Tab = "desc" | "spec" | "comments" | "questions";
+  /** The two editor-backed tabs (Comments/Questions have no pane). */
+  const isDocTab = (value: Tab): value is "desc" | "spec" => value === "desc" || value === "spec";
   // The Questions deep link (`?tab=questions&focus=q-000045`, the inbox's
   // row target): read ONCE at mount — the shell remounts per navigation.
   const deepLink = untrack(() => parseQuestionsParams(location.search));
@@ -210,7 +241,7 @@
   let editing = $state(untrack(() => new URLSearchParams(location.search).get("edit") === "1"));
 
   $effect(() => {
-    if (!editing && tab !== "questions" && panes[tab].dirty) editing = true;
+    if (!editing && isDocTab(tab) && panes[tab].dirty) editing = true;
   });
 
   const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
@@ -218,7 +249,7 @@
   function switchTab(next: Tab): void {
     if (next === tab) return;
     if (
-      tab !== "questions" &&
+      isDocTab(tab) &&
       panes[tab].dirty &&
       !confirm(`The ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
     ) {
@@ -383,10 +414,32 @@
     return el instanceof Element && el.closest("input, textarea, select, [contenteditable]") !== null;
   }
 
+  // Detail-local floating surfaces own their keys (Esc ladder, `e`).
+  const FLOATING =
+    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"]';
+
+  /** TCK-0099: open the edit session on the active document and put the
+   * caret in the source (the `e` key and the toolbar's Edit). */
+  async function startEditing(): Promise<void> {
+    if (!activePane) return;
+    editing = true;
+    await tick();
+    document.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')?.focus({ preventScroll: true });
+  }
+
   function onWindowKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
       if (activePane?.dirty && !saving) void save(activePane);
+      return;
+    }
+    // TCK-0099: `e` = edit the active document (the board's `c` rules:
+    // never while typing, never with a modifier, never under an overlay).
+    if (event.key === "e" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.defaultPrevented || typingInto(event) || palette.open || help.open) return;
+      if (!activePane || editing || document.querySelector(FLOATING)) return;
+      event.preventDefault();
+      void startEditing();
       return;
     }
     // TCK-0048: esc (detail) — back to the board, per the `?` sheet. One
@@ -397,13 +450,7 @@
     if (palette.open || help.open) return; // the global overlays close themselves on their own Esc
     if (saving) return; // never yank the route mid-PUT
     // detail-local floating surfaces keep v1 ownership of their own Esc — TCK-0069 rewraps these
-    if (
-      document.querySelector(
-        '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"]',
-      )
-    ) {
-      return;
-    }
+    if (document.querySelector(FLOATING)) return;
     event.preventDefault();
     router.go(`/${projectCode}`); // the leave guard prompts when a pane is dirty
   }
@@ -493,7 +540,7 @@
   // them), scoped to this pane instead of the whole ticket. The chip jumps
   // via the CommentableDoc handle's openThreadFor (first thread in
   // document order).
-  let docview: { openThreadFor: (commentId: string) => void } | undefined = $state();
+  let docview: { openThreadFor: (commentId: string) => boolean } | undefined = $state();
   const paneRows = $derived.by(() => {
     const paneTab = activePane?.tab;
     if (!show.data || !paneTab) return [];
@@ -501,8 +548,42 @@
       show.data.comments.filter((row) => row.target === paneTab),
       removedComments.filter((row) => row.target === paneTab),
       showRemoved,
+      showResolved,
     );
   });
+
+  // TCK-0099: the Comments tab — every visible thread on both documents
+  // (the filter's levels apply), description first, anchor order within.
+  const threadRows = $derived(
+    show.data
+      ? commentThreads(visibleComments(show.data.comments, removedComments, showRemoved, showResolved))
+      : [],
+  );
+
+  /** One excerpt line for a thread row's quoted anchor (whitespace runs
+   * collapse; long anchors cap at 120 chars). */
+  function excerpt(text: string): string {
+    const flat = text.replace(/\s+/g, " ").trim();
+    const chars = [...flat];
+    return chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : flat;
+  }
+
+  /** A Comments-tab row click: switch to the thread's document, then open
+   * its popover on the anchor (the threads chip's jump, TCK-0061). A
+   * dirty pane has no overlays (the lock), so it says so instead. */
+  async function jumpToComment(row: CommentView): Promise<void> {
+    const target = row.target === "spec" ? "spec" : "desc";
+    switchTab(target);
+    if (tab !== target) return; // the dirty-leave confirm said no
+    await tick();
+    if (!docview?.openThreadFor(row.id)) {
+      toast(
+        panes[target].dirty
+          ? "save or revert the draft to see its comments"
+          : `${row.id} has no anchor in the ${target === "desc" ? "description" : "spec"}`,
+      );
+    }
+  }
   const paneThreads = $derived(openCommentCount(paneRows));
   const firstThreadId = $derived(firstThread(paneRows));
   const threadsNoun = $derived(paneThreads === 1 ? "thread" : "threads");
@@ -553,14 +634,15 @@
 
   // Per-question UI state: answered cards collapse to their header until
   // expanded, answer drafts (prefilled when an answer exists), guard
-  // errors surfaced inline, an in-flight lock, and the SELECTED
-  // suggestion (TCK-0042: approving is select-then-submit — a bare click
-  // on a suggestion must never commit the decision the agent consumes).
+  // errors surfaced inline, and an in-flight lock. TCK-0099: approving is
+  // one click on the suggestion row's own Approve button (TCK-0042's
+  // select-then-submit radios are gone — the guard it bought, "a bare
+  // click on the TEXT never commits", holds: the text is inert, only the
+  // labelled button approves).
   let expanded = $state<Record<string, boolean>>({});
   let drafts = $state<Record<string, string>>({});
   let errors = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
-  let selections = $state<Record<string, number>>({});
 
   function toggleExpand(qid: string): void {
     expanded[qid] = !expanded[qid];
@@ -594,7 +676,6 @@
     errors[view.id] = "";
     try {
       await questionApprove(ticketId, view.id, suggestion);
-      delete selections[view.id]; // the ✓ state supersedes the selection
       expanded[view.id] = true; // the ✓ state stays visible across the regroup
       refreshQuestions();
     } catch (error) {
@@ -602,36 +683,6 @@
     } finally {
       busy[view.id] = false;
     }
-  }
-
-  /** The select-then-submit commit (TCK-0042): one button, disabled until
-   * a suggestion is selected — picking is reversible, submitting is not. */
-  function approveSelection(view: QuestionView): void {
-    const index = selections[view.id];
-    if (index === undefined) return;
-    void approveSuggestion(view, index + 1);
-  }
-
-  /** Radio semantics for the suggestion list: arrows move the selection
-   * (and the focus, like native radios) among the still-approvable rows. */
-  function suggestionKeys(view: QuestionView, event: KeyboardEvent): void {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const options = view.suggestions
-      .map((suggestion, index) => (isApprovable(view, index) ? index : -1))
-      .filter((index) => index >= 0);
-    if (options.length === 0) return;
-    event.preventDefault();
-    const current = options.indexOf(selections[view.id] ?? -1);
-    let next: number;
-    if (current === -1) {
-      next = event.key === "ArrowDown" ? options[0]! : options[options.length - 1]!;
-    } else {
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      next = options[(current + delta + options.length) % options.length]!;
-    }
-    selections = { ...selections, [view.id]: next };
-    const group = event.currentTarget as HTMLElement;
-    group.querySelector<HTMLButtonElement>(`[data-idx="${next}"]`)?.focus({ preventScroll: true });
   }
 
   async function submitAnswer(view: QuestionView): Promise<void> {
@@ -743,17 +794,36 @@
     <div class="grid">
       <div class="main">
         <header class="head">
-          <p class="ident">
-            <!-- TCK-0076: the id IS the copy affordance (the q-000010
-                 ruling) — one click puts the `<ID> — <title>` agent
-                 prompt header on the clipboard (q-000009's payload). -->
-            <button
-              type="button"
-              class="id"
-              data-testid="copy-id"
-              title={`copy ${ticketId} — ${ticket.title}`}
-              onclick={() => void copyIdLine()}
-            >{ticketId}</button>
+          <div class="ident">
+            <!-- TCK-0099: the breadcrumb — project (the board link: a
+                 plain click routes in-app, modified clicks open natively),
+                 the status (plain text: the board has no status filter),
+                 and the id. -->
+            <nav class="crumbs" aria-label="breadcrumb" data-testid="breadcrumb">
+              <a
+                href={`/${projectCode}`}
+                data-testid="crumb-project"
+                onclick={(event) => {
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  router.go(`/${projectCode}`);
+                }}
+              >{projectCode}</a>
+              <span class="sep" aria-hidden="true">/</span>
+              <span data-testid="crumb-status">{ticket.status}</span>
+              <span class="sep" aria-hidden="true">/</span>
+              <!-- TCK-0076: the id IS the copy affordance (the q-000010
+                   ruling) — one click puts the `<ID> — <title>` agent
+                   prompt header on the clipboard (q-000009's payload). -->
+              <button
+                type="button"
+                class="id"
+                data-testid="copy-id"
+                aria-current="page"
+                title={`copy ${ticketId} — ${ticket.title}`}
+                onclick={() => void copyIdLine()}
+              >{ticketId}</button>
+            </nav>
             <!-- D1 (TCK-0033): THE status control (the sidebar dupe is
                  gone). Color = the ticket's own status token, so the six
                  semantic colors finally appear outside column order. -->
@@ -773,7 +843,7 @@
                 {/each}
               </select>
             </span>
-          </p>
+          </div>
           {#if editingTitle}
             <!-- TCK-0077: the rename editor — Enter saves, Escape
                  cancels, blur saves (the composer's keyboard contract;
@@ -826,8 +896,8 @@
                 type="button"
                 class="fact"
                 data-testid="open-comments-count"
-                title="show the description with its comments"
-                onclick={() => switchTab("desc")}
+                title="list the comments"
+                onclick={() => switchTab("comments")}
               >
                 {openComments} open comment{openComments === 1 ? "" : "s"}
               </button>
@@ -863,6 +933,15 @@
           >
             Spec{#if panes.spec.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if panes.spec.stale}<span class="mark stale" title="changed externally">!</span>{/if}
           </button>
+          <!-- TCK-0099: every thread on both documents, beside Questions. -->
+          <button
+            type="button"
+            data-testid="tab-comments"
+            class:active={tab === "comments"}
+            onclick={() => switchTab("comments")}
+          >
+            {openComments > 0 ? `Comments (${openComments})` : "Comments"}
+          </button>
           <button
             type="button"
             data-testid="tab-questions"
@@ -873,77 +952,61 @@
           </button>
         </div>
 
+        {#snippet commentFilterControl()}
+          <!-- TCK-0099: the comments filter (was the ambiguous "Show
+               removed" checkbox — which only ever revealed this session's
+               removed tombstones): cumulative levels, one shared state. -->
+          <label class="filter tk-field-label">
+            <span class="sr">Comments</span>
+            <select
+              data-testid="comment-filter"
+              aria-label="comments filter"
+              value={commentFilter}
+              onchange={(event) => (commentFilter = event.currentTarget.value as CommentFilter)}
+            >
+              {#each COMMENT_FILTERS as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+          </label>
+        {/snippet}
+
         {#if activePane}
-          {#if activePane.stale}
-            <div class="external" data-testid="external-change">
-              <span>Ticket changed externally — your draft is untouched; reload to see</span>
-              <button type="button" class="tk-btn tk-btn-secondary" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
-                Reload sources
-              </button>
-            </div>
-          {/if}
-
-          {#if !editing}
-            <!-- read view (D4): the canonical document, full width -->
-            <div class="docview" data-testid="editor-read">
-              {#if paneEmpty}
-                <!-- TCK-0052: a fresh ticket's empty pane invites instead of
-                     an empty bordered box (the Board/Questions empty-state
-                     idiom) — edit right here, or learn the CLI twin with
-                     the real id. Whitespace-only counts as empty; a restored
-                     draft forces the editor open before this can hide it. -->
-                <div class="doc-empty" data-testid="editor-empty">
-                  <p class="headline">No {emptyNoun} yet — what does done look like?</p>
-                  <button
-                    type="button"
-                    class="tk-btn tk-btn-primary"
-                    data-testid="editor-empty-edit"
-                    onclick={() => (editing = true)}
-                  >
-                    Edit
-                  </button>
-                  <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
-                </div>
-              {:else}
-                <!-- bind:this: the read view's thread chip jumps through
-                     the handle's openThreadFor (TCK-0061). -->
-                <CommentableDoc
-                  bind:this={docview}
-                  id={ticketId}
-                  target={activePane.tab}
-                  content={activePane.canonical}
-                  comments={show.data.comments}
-                  tombstones={removedComments}
-                  showRemoved={showRemoved}
-                  locked={false}
-                  assetUrls={assetUrls}
-                  onToast={toast}
-                  onRemoved={noteRemoved}
-                />
-              {/if}
-            </div>
-
-            <footer class="bar">
-              <button type="button" class="tk-btn tk-btn-primary" data-testid="editor-edit" onclick={() => (editing = true)}>
-                Edit
-              </button>
-              <!-- TCK-0064: the paste-ready agent briefing — disabled until
-                   the query lands (the clipboard gets the exact bytes). -->
-              <button
-                type="button"
-                class="tk-btn tk-btn-secondary"
-                data-testid="copy-brief"
-                disabled={brief.data === undefined}
-                title="copy the agent briefing for this ticket"
-                onclick={() => void copyBrief()}
-              >
-                Copy brief
-              </button>
-              {#if !paneEmpty}
+          <!-- TCK-0099: the doc pane's ONE toolbar — at the top, sticky
+               while a long spec scrolls (it used to sit below the
+               document). Edit sessions swap its actions; at ≤45rem the
+               edit toolbar drops to the bottom as the sticky Save bar
+               (TCK-0078 F8 / TCK-0090), via flex `order`. -->
+          <div class="docpane" class:editing>
+            <div class="toolbar" class:editing data-testid="doc-toolbar">
+              {#if !editing}
+                <!-- The pane's ONE Edit (the empty state's duplicate is
+                     gone — its copy points here). -->
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-primary"
+                  data-testid="editor-edit"
+                  title="edit (e)"
+                  onclick={() => void startEditing()}
+                >
+                  Edit
+                </button>
+                <!-- TCK-0064: the paste-ready agent briefing — disabled until
+                     the query lands (the clipboard gets the exact bytes). -->
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-secondary"
+                  data-testid="copy-brief"
+                  disabled={brief.data === undefined}
+                  title="copy the agent briefing for this ticket"
+                  onclick={() => void copyBrief()}
+                >
+                  Copy brief
+                </button>
                 <!-- TCK-0061: the pane's open-thread count jumps to the
                      first thread (read view only — the edit session's
                      preview is locked while dirty, so no chip there). -->
-                {#if paneThreads > 0}
+                {#if !paneEmpty && paneThreads > 0}
                   <button
                     type="button"
                     class="chipbtn"
@@ -956,99 +1019,183 @@
                     {paneThreads} {threadsNoun}
                   </button>
                 {/if}
-                <span class="lines" data-testid="editor-lines">{activePane.lines} lines</span>
+              {:else}
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-primary"
+                  data-testid="editor-save"
+                  disabled={!activePane.dirty || saving}
+                  onclick={() => void save(activePane)}
+                >
+                  {saving ? "Saving…" : "Save ⌘S"}
+                </button>
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-secondary"
+                  data-testid="editor-revert"
+                  disabled={!activePane.dirty}
+                  onclick={() => activePane.revert()}
+                >
+                  Revert
+                </button>
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-secondary"
+                  data-testid="editor-done"
+                  onclick={() => {
+                    if (
+                      !activePane.dirty ||
+                      confirm("Discard unsaved edits? (kept as a draft in localStorage until then)")
+                    ) {
+                      if (activePane.dirty) activePane.revert();
+                      editing = false;
+                    }
+                  }}
+                >
+                  Done
+                </button>
+                {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
               {/if}
-              <label class="toggle">
-                <input
-                  type="checkbox"
-                  data-testid="show-removed"
-                  checked={showRemoved}
-                  onchange={(event) => (showRemoved = event.currentTarget.checked)}
-                />
-                Show removed
-              </label>
-            </footer>
-          {:else}
-          <div class="split" data-testid="editor-split">
-            <textarea
-              class="source"
-              data-testid="editor-source"
-              data-tab={activePane.tab}
-              spellcheck="false"
-              placeholder="markdown source"
-              value={activePane.draft}
-              oninput={(event) => activePane.setDraft(event.currentTarget.value)}
-              onkeydown={onSourceKeydown}
-            ></textarea>
-            <div class="preview" data-testid="editor-preview">
-              <CommentableDoc
-                id={ticketId}
-                target={activePane.tab}
-                content={activePane.canonical}
-                comments={show.data.comments}
-                tombstones={removedComments}
-                showRemoved={showRemoved}
-                locked={activePane.dirty}
-                onToast={toast}
-                onRemoved={noteRemoved}
-              />
+              {@render commentFilterControl()}
             </div>
-          </div>
 
-          <footer class="bar">
-            <button
-              type="button"
-              class="tk-btn tk-btn-secondary"
-              data-testid="editor-revert"
-              disabled={!activePane.dirty}
-              onclick={() => activePane.revert()}
-            >
-              Revert
-            </button>
-            <button
-              type="button"
-              class="tk-btn tk-btn-primary"
-              data-testid="editor-save"
-              disabled={!activePane.dirty || saving}
-              onclick={() => void save(activePane)}
-            >
-              {saving ? "Saving…" : "Save ⌘S"}
-            </button>
-            <button
-              type="button"
-              class="tk-btn tk-btn-secondary"
-              data-testid="editor-done"
-              onclick={() => {
-                if (
-                  !activePane.dirty ||
-                  confirm("Discard unsaved edits? (kept as a draft in localStorage until then)")
-                ) {
-                  if (activePane.dirty) activePane.revert();
-                  editing = false;
-                }
-              }}
-            >
-              Done
-            </button>
-            <span class="lines" data-testid="editor-lines-count">{activePane.lines} lines</span>
-            {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
-            <label class="toggle">
-              <input
-                type="checkbox"
-                data-testid="show-removed"
-                checked={showRemoved}
-                onchange={(event) => (showRemoved = event.currentTarget.checked)}
-              />
-              Show removed
-            </label>
-          </footer>
-          {/if}
+            {#if activePane.stale}
+              <div class="external" data-testid="external-change">
+                <span>Ticket changed externally — your draft is untouched; reload to see</span>
+                <button type="button" class="tk-btn tk-btn-secondary" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
+                  Reload sources
+                </button>
+              </div>
+            {/if}
+
+            {#if !editing}
+              <!-- read view (D4): the canonical document, full width -->
+              <div class="docview" data-testid="editor-read">
+                {#if paneEmpty}
+                  <!-- TCK-0052: a fresh ticket's empty pane invites instead of
+                       an empty bordered box (the Board/Questions empty-state
+                       idiom) — edit right here, or learn the CLI twin with
+                       the real id. Whitespace-only counts as empty; a restored
+                       draft forces the editor open before this can hide it.
+                       TCK-0099: no second Edit button here — the toolbar's
+                       Edit (or `e`) is the one CTA, and the copy says so. -->
+                  <div class="doc-empty" data-testid="editor-empty">
+                    <p class="headline">No {emptyNoun} yet — what does done look like?</p>
+                    <p class="dim">Press <kbd>e</kbd> or Edit above to write it.</p>
+                    <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                  </div>
+                {:else}
+                  <!-- bind:this: the read view's thread chip jumps through
+                       the handle's openThreadFor (TCK-0061). -->
+                  <CommentableDoc
+                    bind:this={docview}
+                    id={ticketId}
+                    target={activePane.tab}
+                    content={activePane.canonical}
+                    comments={show.data.comments}
+                    tombstones={removedComments}
+                    showRemoved={showRemoved}
+                    showResolved={showResolved}
+                    locked={false}
+                    assetUrls={assetUrls}
+                    onToast={toast}
+                    onRemoved={noteRemoved}
+                  />
+                {/if}
+              </div>
+            {:else}
+              <!-- TCK-0099: the source soft-wraps (pre-wrap — tabs and
+                   runs of spaces stay literal; long lines no longer cut
+                   off). -->
+              <div class="split" data-testid="editor-split">
+                <textarea
+                  class="source"
+                  data-testid="editor-source"
+                  data-tab={activePane.tab}
+                  spellcheck="false"
+                  placeholder="markdown source"
+                  value={activePane.draft}
+                  oninput={(event) => activePane.setDraft(event.currentTarget.value)}
+                  onkeydown={onSourceKeydown}
+                ></textarea>
+                <div class="preview" data-testid="editor-preview">
+                  <CommentableDoc
+                    bind:this={docview}
+                    id={ticketId}
+                    target={activePane.tab}
+                    content={activePane.canonical}
+                    comments={show.data.comments}
+                    tombstones={removedComments}
+                    showRemoved={showRemoved}
+                    showResolved={showResolved}
+                    locked={activePane.dirty}
+                    onToast={toast}
+                    onRemoved={noteRemoved}
+                  />
+                </div>
+              </div>
+            {/if}
+          </div>
           {#if desc.error && activePane.tab === "desc"}
             <p class="error">{(desc.error as Error).message}</p>
           {/if}
           {#if spec.error && activePane.tab === "spec"}
             <p class="error">{(spec.error as Error).message}</p>
           {/if}
+        {:else if tab === "comments"}
+          <!-- TCK-0099: the Comments tab — every thread, both documents.
+               A row opens its thread on the anchor (switching tabs); the
+               filter's levels decide whether resolved/removed rows list.
+               No author column: comments are author-blind (SPEC §4.2). -->
+          <section class="comments" data-testid="comments-tab">
+            <div class="toolbar">
+              <span class="tk-field-label">
+                {threadRows.length} {threadRows.length === 1 ? "thread" : "threads"}
+              </span>
+              {@render commentFilterControl()}
+            </div>
+            {#if threadRows.length === 0}
+              <p class="empty" data-testid="comments-empty">
+                {show.data.comments.length > 0 || removedComments.length > 0
+                  ? "No comments match the filter."
+                  : "No comments yet — select text in the description or spec to comment."}
+              </p>
+            {:else}
+              <ul class="threads">
+                {#each threadRows as row (row.id)}
+                  <!-- The quoted anchor IS the jump (a button — the body is
+                       rendered markdown, which may carry links, so the
+                       whole row can't be one). -->
+                  <li
+                    class="thread-row"
+                    class:closed={row.status === "closed"}
+                    class:removed={!!row.deleted_at}
+                    data-testid="comment-row"
+                    data-comment-id={row.id}
+                    data-status={row.status}
+                  >
+                    <p class="thread-meta">
+                      <span class="thread-doc">{row.target === "desc" ? "Description" : "Spec"}</span>
+                      <span class="thread-status" data-status={row.status}>{row.status === "closed" ? "resolved" : row.status}</span>
+                      {#if row.drifted}<span class="thread-flag">drifted</span>{/if}
+                      {#if row.deleted_at}<span class="thread-flag">removed</span>{/if}
+                      <span class="thread-age" title={row.date}>{ageAgo(row.date)}</span>
+                    </p>
+                    <button
+                      type="button"
+                      class="thread-quote"
+                      data-testid="comment-row-open"
+                      title="show this thread in the {row.target === 'desc' ? 'description' : 'spec'}"
+                      onclick={() => void jumpToComment(row)}
+                    >{excerpt(row.src_text)}</button>
+                    <div class="thread-body" data-testid="comment-row-text">
+                      <MarkdownView source={row.text} />
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </section>
         {:else}
           {#snippet questionCard(view: QuestionView, openCard: boolean)}
             {@const isOpen = openCard || expanded[view.id] === true}
@@ -1086,64 +1233,44 @@
               </header>
 
               {#if isOpen}
-                <p class="qtext" data-testid="question-text">{view.question}</p>
+                <!-- TCK-0099: question text and suggestions render inline
+                     markdown (`code`, **bold**, links) through the tracked
+                     renderer — by-construction DOM, no raw-HTML injection. -->
+                <div class="qtext" data-testid="question-text"><MarkdownView source={view.question} inline /></div>
 
                 {#if view.suggestions.length > 0}
-                  <!-- TCK-0042: select..submit — rows are radios, one
-                       disabled-until-selected Approve commits. -->
-                  <div
-                    class="suggest"
-                    role="radiogroup"
-                    tabindex="-1"
-                    aria-label="suggestions"
-                    onkeydown={(event) => suggestionKeys(view, event)}
-                  >
+                  <!-- TCK-0099: one click per row — the row's own Approve
+                       button commits; the text itself is inert. -->
+                  <ul class="suggest" aria-label="suggestions">
                     {#each view.suggestions as suggestion, index (index)}
-                      <div
+                      <li
                         class="suggestion"
                         class:approved={suggestion.approved}
                         data-testid="question-suggestion"
                         data-qid={view.id}
                         data-idx={index}
                       >
+                        <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
+                        <span class="stext"><MarkdownView source={suggestion.text} inline /></span>
                         {#if suggestion.approved}
-                          <span class="mark" aria-hidden="true">✓</span>
-                          <span class="stext">{suggestion.text}</span>
                           <span class="tag" data-testid="suggestion-approved">approved</span>
                         {:else if isApprovable(view, index)}
                           <button
                             type="button"
-                            role="radio"
-                            aria-checked={selections[view.id] === index}
-                            class="pick"
-                            class:sel={selections[view.id] === index}
-                            data-testid="question-suggestion-pick"
+                            class="tk-btn tk-btn-secondary tk-btn-sm"
+                            data-testid="question-suggestion-approve"
                             data-qid={view.id}
                             data-idx={index}
+                            aria-label={`approve suggestion ${index + 1}`}
                             disabled={busy[view.id] === true}
-                            onclick={() => (selections = { ...selections, [view.id]: index })}
+                            onclick={() => void approveSuggestion(view, index + 1)}
                           >
-                            <span class="mark" aria-hidden="true">{selections[view.id] === index ? "◉" : "○"}</span>
-                            <span class="stext">{suggestion.text}</span>
+                            Approve
                           </button>
                         {/if}
-                      </div>
+                      </li>
                     {/each}
-                  </div>
-                  {#if view.suggestions.some((_s, index) => isApprovable(view, index))}
-                    <div class="pickbar">
-                      <button
-                        type="button"
-                        class="tk-btn tk-btn-secondary"
-                        data-testid="question-approve"
-                        data-qid={view.id}
-                        disabled={busy[view.id] === true || selections[view.id] === undefined}
-                        onclick={() => approveSelection(view)}
-                      >
-                        Approve
-                      </button>
-                    </div>
-                  {/if}
+                  </ul>
                 {/if}
 
                 <div class="composer">
@@ -1198,8 +1325,9 @@
           {/snippet}
 
           <section class="questions" data-testid="questions-tab">
-            <h2 class="qheading tk-section-label">Questions · {ticketId}</h2>
-
+            <!-- TCK-0099: no "Questions · <id>" heading — the tab names
+                 the panel and the header names the ticket (the old line
+                 also case-mangled the id). -->
             {#if qOpen.error || qAnswered.error || qResolved.error}
               <p class="error" data-testid="questions-error">
                 {((qOpen.error ?? qAnswered.error ?? qResolved.error) as Error).message}
@@ -1323,14 +1451,16 @@
           />
         {/if}
 
+        <!-- TCK-0099: the machine internals (revision, hashes, the sync
+             probe) behind one quiet "Details" disclosure at the sidebar's
+             foot — the old `Sync <hash>` summary put a hash in the
+             always-visible chrome. -->
         <details class="syncbox" data-testid="sync-details">
-          <summary data-testid="sync-summary">
-            Sync <span class="mono" data-testid="meta-revision">{ticket.revision.slice(0, 8)}</span>
-          </summary>
+          <summary data-testid="sync-summary">Details</summary>
           <dl class="dates hashes">
             <div>
               <dt>Revision</dt>
-              <dd class="mono" title={ticket.revision}>{ticket.revision.slice(0, 8)}</dd>
+              <dd class="mono" data-testid="meta-revision" title={ticket.revision}>{ticket.revision.slice(0, 8)}</dd>
             </div>
             <div>
               <dt>Desc hash</dt>
@@ -1406,9 +1536,30 @@
     align-items: center;
     color: var(--tk-text-muted);
     display: flex;
+    flex-wrap: wrap;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-3);
     margin: 0 0 var(--tk-space-2);
+  }
+  /* TCK-0099: the breadcrumb — muted mono path, the project segment a
+     link (accent on hover), the id the copy button below. */
+  .crumbs {
+    align-items: baseline;
+    display: flex;
+    font-family: var(--tk-font-mono);
+    gap: var(--tk-space-1);
+  }
+  .crumbs a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .crumbs a:hover,
+  .crumbs a:focus-visible {
+    color: var(--tk-accent);
+    text-decoration: underline;
+  }
+  .crumbs .sep {
+    opacity: 0.6;
   }
   .id {
     /* TCK-0076: a real button styled back into the id text's skin —
@@ -1607,19 +1758,22 @@
     /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar —
        Save visible without scrolling — and a shorter source floor so the
        preview is reachable sooner. Full-bleed via the shell's 16px
-       padding; the bottom inset keeps the bar off the home indicator. */
+       padding; the bottom inset keeps the bar off the home indicator.
+       TCK-0099: the bar is the doc toolbar in its edit state, reordered
+       below the split (flex `order`) and stuck to the bottom instead of
+       the top. */
     .source {
       min-height: 16rem;
     }
-    .bar {
-      background: var(--tk-bg);
+    .toolbar.editing {
+      border-bottom: none;
       border-top: 1px solid var(--tk-border);
       bottom: 0;
       margin: var(--tk-space-2) calc(-1 * var(--tk-space-4)) 0;
+      order: 2;
       padding: var(--tk-space-2) var(--tk-space-4)
         calc(var(--tk-space-2) + env(safe-area-inset-bottom, 0px));
-      position: sticky;
-      z-index: 20;
+      top: auto;
     }
   }
   .source {
@@ -1633,7 +1787,9 @@
     min-height: 26rem;
     padding: var(--tk-space-3);
     resize: vertical;
-    white-space: pre;
+    /* TCK-0099: soft-wrap (was `pre` — long lines ran off the edge). */
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
   .preview {
     background: var(--tk-surface);
@@ -1641,18 +1797,36 @@
     padding: var(--tk-space-3);
     max-height: 40rem;
   }
-  .bar {
+  /* TCK-0099: the doc pane — toolbar first, then the document; a column
+     flex so the ≤45rem edit state can reorder the toolbar below. */
+  .docpane {
+    display: flex;
+    flex-direction: column;
+  }
+  /* TCK-0099: the doc toolbar — sticky at the top of the viewport while
+     a long document scrolls (the page is the scroller; the shell header
+     is not sticky), an opaque strip so text never shows through. */
+  .toolbar {
     align-items: center;
+    background: var(--tk-bg);
     color: var(--tk-text-muted);
     display: flex;
+    flex-wrap: wrap;
     font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-3);
-    margin-top: var(--tk-space-2);
+    gap: var(--tk-space-2) var(--tk-space-3);
+    margin-bottom: var(--tk-space-2);
+    padding: var(--tk-space-2) 0;
+    position: sticky;
+    top: 0;
+    z-index: 20;
   }
-  /* TCK-0101: the bar's actions are .tk-btn variants (tokens.css). */
+  .filter {
+    margin-left: auto;
+  }
+  /* TCK-0101: the toolbar's actions are .tk-btn variants (tokens.css). */
   /* TCK-0061: the read view's per-pane thread chip — the house chip idiom
      (border + radius + sm font) on a button, hover accent like .fact. */
-  .bar .chipbtn {
+  .toolbar .chipbtn {
     background: none;
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
@@ -1662,7 +1836,7 @@
     font-size: var(--tk-font-size-sm);
     padding: 0 var(--tk-space-2);
   }
-  .bar .chipbtn:hover {
+  .toolbar .chipbtn:hover {
     border-color: var(--tk-accent);
     color: var(--tk-accent);
   }
@@ -1696,19 +1870,93 @@
     font-family: var(--tk-font-mono);
     overflow-wrap: anywhere;
   }
-  .doc-empty button {
-    margin: 0 auto;
-    padding: var(--tk-space-1) var(--tk-space-3);
+  .doc-empty kbd {
+    border: 1px solid var(--tk-border);
+    border-radius: 3px;
+    font-family: var(--tk-font-mono);
+    padding: 0 0.3em;
   }
   .unsaved {
     color: var(--tk-status-doing-ink);
   }
-  .toggle {
+  /* --- the Comments tab (TCK-0099) --- */
+  .comments .empty {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+  }
+  .threads {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .thread-row {
+    background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
+    border: 1px solid var(--tk-border);
+    border-left: 3px solid var(--tk-comment);
+    border-radius: var(--tk-radius);
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-1);
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .thread-row.closed {
+    border-left-color: var(--tk-border);
+  }
+  .thread-row.closed .thread-body,
+  .thread-row.removed .thread-body {
+    color: var(--tk-text-muted);
+  }
+  .thread-row.removed .thread-quote {
+    text-decoration: line-through;
+  }
+  .thread-meta {
+    align-items: baseline;
     color: var(--tk-text-muted);
     display: flex;
     font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-1);
+    gap: var(--tk-space-2);
+    margin: 0;
+  }
+  .thread-doc {
+    color: var(--tk-text);
+  }
+  .thread-status[data-status="open"] {
+    color: var(--tk-status-doing-ink);
+  }
+  .thread-flag {
+    color: var(--tk-danger);
+  }
+  .thread-age {
     margin-left: auto;
+  }
+  .thread-quote {
+    background: none;
+    border: none;
+    border-left: 3px solid var(--tk-border);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    padding: 0 0 0 var(--tk-space-2);
+    text-align: left;
+  }
+  .thread-quote:hover,
+  .thread-quote:focus-visible {
+    border-left-color: var(--tk-accent);
+    color: var(--tk-accent);
+  }
+  .thread-body {
+    font-size: var(--tk-font-size-sm);
+  }
+  .thread-body :global(.md-render > :first-child) {
+    margin-top: 0;
+  }
+  .thread-body :global(.md-render > :last-child) {
+    margin-bottom: 0;
   }
   /* --- the Questions tab (TCK-0027) --- */
   .questions {
@@ -1777,11 +2025,15 @@
   }
   .qtext {
     margin: 0;
+    overflow-wrap: anywhere;
   }
   .suggest {
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
   .suggestion {
     align-items: center;
@@ -1810,35 +2062,8 @@
     color: var(--tk-status-done);
     font-size: var(--tk-font-size-sm);
   }
-  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary; the
-     radio rows below keep their own list-row skin. */
-  /* TCK-0042: the selectable row — it IS the list row, so it reads as a
-     radio, not a button. */
-  .suggestion .pick {
-    align-items: center;
-    background: none;
-    border: none;
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    display: flex;
-    flex: 1;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-2);
-    padding: 0;
-    text-align: left;
-  }
-  .suggestion .pick:hover:not(:disabled),
-  .suggestion .pick.sel {
-    background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
-  }
-  .suggestion .pick:focus-visible {
-    outline: 1px solid var(--tk-accent);
-  }
-  .pickbar {
-    display: flex;
-    gap: var(--tk-space-2);
-  }
+  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary
+     (TCK-0099: each suggestion row carries its own small Approve). */
   .composer {
     display: flex;
     gap: var(--tk-space-2);
@@ -1889,17 +2114,28 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
   }
+  /* TCK-0099: sticky on desktop — the sidebar stays in view while a
+     long spec scrolls; a sidebar taller than the viewport scrolls itself.
+     The stacked layout (≤60rem) keeps it in flow below the document. */
   .side {
     border-left: 1px solid var(--tk-border);
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-3);
+    max-height: 100vh;
+    max-height: 100dvh;
+    overflow-y: auto;
     padding-left: var(--tk-space-4);
+    position: sticky;
+    top: 0;
   }
   @media (max-width: 60rem) {
     .side {
       border-left: none;
+      max-height: none;
+      overflow-y: visible;
       padding-left: 0;
+      position: static;
     }
   }
   /* TCK-0101: the sidebar heading is .tk-section-label, each field's

@@ -61,7 +61,8 @@
     theme?: string | null;
     /** The transitive blocked-by path (TCK-0028's GET /chain), direct
      * blocker first — rendered as the `A ← B ← C` line under the
-     * blocked-by list; empty (the default) hides it. */
+     * blocked-by list; empty (the default) or one hop (TCK-0099: the
+     * chip already says it) hides it. */
     chain?: string[];
     /** The host project code (TCK-0081) — chips navigate palette-style
      * to `/:code/t/<id>`; hosts without it render inert chips. */
@@ -93,6 +94,9 @@
     const row = known[entry];
     return key === "blocked_by" && row !== undefined && row !== null && isSatisfiedBlocker(row);
   }
+  // TCK-0099: the chain line renders only for a TRANSITIVE path (length
+  // > 1) — a one-hop chain is exactly the direct chip above it.
+  let transitive = $derived(chain.length > 1);
   let chainSatisfied = $derived(
     links.blocked_by.length > 0 && links.blocked_by.every((entry) => satisfied("blocked_by", entry)),
   );
@@ -383,7 +387,7 @@
   {#each LISTS as list (list.key)}
     <!-- A group renders only when it has something to say — chips, or
          (blocked-by only) the transitive chain line. -->
-    {#if links[list.key].length > 0 || (list.key === "blocked_by" && chain.length > 0)}
+    {#if links[list.key].length > 0 || (list.key === "blocked_by" && transitive)}
       <section class="group" data-testid="relations-{list.key}">
         <h4 class="tk-field-label">
           {list.label}{#if links[list.key].length > 0}<span class="count">{links[list.key].length}</span>{/if}
@@ -444,7 +448,7 @@
             {expandedLists[list.key] ? "Show less" : `Show all ${links[list.key].length}`}
           </button>
         {/if}
-        {#if list.key === "blocked_by" && chain.length > 0}
+        {#if list.key === "blocked_by" && transitive}
           <p
             class="chain"
             class:satisfied={chainSatisfied}

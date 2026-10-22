@@ -167,12 +167,9 @@
     {/if}
 
     {#if views.length === 0}
-      <div class="empty" data-testid="similar-empty">
-        <p class="headline">Nothing shares this ticket's title words</p>
-        <p class="dim">
-          From the CLI: <code>ticket search "{title}" --scope title</code>
-        </p>
-      </div>
+      <!-- TCK-0099: a muted line — the old CLI `ticket search` hint was
+           not actionable from the web UI. -->
+      <p class="empty" data-testid="similar-empty">No similar tickets</p>
     {:else}
       <ul>
         {#each views as row (row.id)}
@@ -363,27 +360,11 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
+  /* TCK-0099: the empty state is one muted line (the relations/assets
+     empty-line idiom), not a dashed invitation box. */
   .empty {
-    border: 1px dashed var(--tk-border);
-    border-radius: var(--tk-radius);
     color: var(--tk-text-muted);
-    display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-2);
-    padding: var(--tk-space-3);
-    text-align: center;
-  }
-  .empty .headline {
-    color: var(--tk-text);
     font-size: var(--tk-font-size-sm);
     margin: 0;
-  }
-  .empty .dim {
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-  }
-  .empty code {
-    font-family: var(--tk-font-mono);
-    overflow-wrap: anywhere;
   }
 </style>

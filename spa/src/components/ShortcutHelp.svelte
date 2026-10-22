@@ -33,6 +33,8 @@
   const global = [
     ["⌘K / ctrl K", "Command palette — jump or run"],
     ["?", "This sheet"],
+    // TCK-0099: the detail page's edit key.
+    ["e (detail)", "Edit the open description or spec"],
     ["⌘S (detail)", "Save the open editor pane"],
     ["esc (detail)", "Back to the board"],
   ];

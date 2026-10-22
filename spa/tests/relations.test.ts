@@ -174,7 +174,7 @@ describe("RelationsPanel", () => {
     const { target } = mountInto(RelationsPanel, {
       id: "TCK-0001",
       links: { blocks: [], blocked_by: ["TCK-0004", "TCK-0020", "TCK-0021", "TCK-0022"], related: [] },
-      chain: ["TCK-0004"],
+      chain: ["TCK-0004", "TCK-0005"],
     });
     const chip = (id: string) =>
       target.querySelector(`[data-testid="relations-blocked_by"] [data-testid="relations-chip"][data-id="${id}"]`);
@@ -190,6 +190,30 @@ describe("RelationsPanel", () => {
     // The open blocker stays a live block — and so does the chain line.
     expect(chip("TCK-0004")?.hasAttribute("data-satisfied")).toBe(false);
     expect(target.querySelector('[data-testid="chain-line"]')?.hasAttribute("data-satisfied")).toBe(false);
+  });
+
+  it("a one-hop chain renders no chain line — the chip already says it (TCK-0099)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: [], blocked_by: ["TCK-0004"], related: [] },
+      chain: ["TCK-0004"],
+    });
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="relations-chip"][data-id="TCK-0004"]')) throw new Error("no chip");
+    });
+    expect(target.querySelector('[data-testid="chain-line"]')).toBeNull();
+  });
+
+  it("a one-hop chain with no direct chips renders no blocked-by group at all (TCK-0099)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: { blocks: ["TCK-0002"], blocked_by: [], related: [] },
+      chain: ["TCK-0003"],
+    });
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="relations-blocks"]')) throw new Error("not rendered");
+    });
+    expect(target.querySelector('[data-testid="relations-blocked_by"]')).toBeNull();
   });
 
   it("the chain line dims when every direct blocker is satisfied (TCK-0093)", async () => {

@@ -43,10 +43,72 @@ export function visibleComments(
   rows: CommentView[],
   tombstones: CommentView[],
   showRemoved: boolean,
+  showResolved = true,
 ): CommentView[] {
-  if (!showRemoved) return rows;
+  // TCK-0099: the comments filter's resolved level — a closed (resolved)
+  // row hides unless the filter reveals it; removed rows ride their own
+  // toggle (the filter's top level implies both).
+  const keep = (row: CommentView): boolean => showResolved || row.status !== "closed";
+  if (!showRemoved) return rows.filter(keep);
   const live = new Set(rows.map((row) => row.id));
-  return [...rows, ...tombstones.filter((row) => !live.has(row.id))];
+  return [...rows, ...tombstones.filter((row) => !live.has(row.id))].filter(keep);
+}
+
+/**
+ * TCK-0099: the detail toolbar's comments filter — one control, three
+ * cumulative levels (open → + resolved → + removed). `?all=1` deep-links
+ * the top level (the old show-removed toggle's link).
+ */
+export type CommentFilter = "open" | "resolved" | "all";
+
+export const COMMENT_FILTERS: ReadonlyArray<{ value: CommentFilter; label: string }> = [
+  { value: "open", label: "Open comments" },
+  { value: "resolved", label: "Open + resolved" },
+  { value: "all", label: "All, incl. removed" },
+];
+
+/** The filter's two visibility switches. */
+export function filterFlags(filter: CommentFilter): { showResolved: boolean; showRemoved: boolean } {
+  return { showResolved: filter !== "open", showRemoved: filter === "all" };
+}
+
+/**
+ * TCK-0099: the marker's tooltip — the comment's first non-blank line
+ * (trimmed, capped at 80 chars), never the anchor coordinates; a
+ * resolved / drifted / removed state rides as a suffix.
+ */
+export function commentTooltip(comment: CommentView): string {
+  const first = comment.text.split("\n").map((line) => line.trim()).find((line) => line.length > 0) ?? "";
+  const chars = [...first];
+  let tip = chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : first;
+  if (tip.length === 0) tip = "Comment";
+  const states: string[] = [];
+  if (comment.status === "closed") states.push("resolved");
+  if (comment.drifted) states.push("drifted");
+  if (comment.deleted_at) states.push("removed");
+  return states.length > 0 ? `${tip} (${states.join(", ")})` : tip;
+}
+
+/**
+ * TCK-0099: the Comments tab's rows — every thread on both documents,
+ * description first, each document in anchor order (open and resolved
+ * interleaved by position, like the page reads). Unparseable anchors
+ * sink to their document's end.
+ */
+export function commentThreads(rows: CommentView[]): CommentView[] {
+  const key = (raw: string): Anchor => {
+    try {
+      return parseAnchor(raw);
+    } catch {
+      return { line: Number.MAX_SAFE_INTEGER, char: Number.MAX_SAFE_INTEGER };
+    }
+  };
+  const rank = (target: string): number => (target === "desc" ? 0 : 1);
+  return [...rows].sort((a, b) => {
+    const aa = key(a.from);
+    const bb = key(b.from);
+    return rank(a.target) - rank(b.target) || aa.line - bb.line || aa.char - bb.char;
+  });
 }
 
 /**
@@ -213,7 +275,8 @@ function makeMarker(dom: Document, comment: CommentView): HTMLElement {
   marker.dataset.status = comment.status;
   if (comment.drifted) marker.dataset.drifted = "true";
   marker.setAttribute("data-testid", "comment-marker");
-  marker.title = `comment ${comment.id} ${comment.from}→${comment.to}`;
+  // TCK-0099: the tooltip reads the comment, not its coordinates.
+  marker.title = commentTooltip(comment);
   marker.textContent = "💬";
   return marker;
 }

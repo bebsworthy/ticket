@@ -18,6 +18,9 @@ import { RenderContext, parseAnchor } from "../src/lib/markdown/anchor.ts";
 import {
   applyOverlays,
   buildCommentBody,
+  commentThreads,
+  commentTooltip,
+  filterFlags,
   firstThread,
   openCommentCount,
   planOverlays,
@@ -424,6 +427,111 @@ describe("planOverlays / planSegments / applyOverlays", () => {
   });
 });
 
+// --- word snapping for NEW selections (TCK-0099) ---------------------------------------------
+
+describe("selectionToAnchor snapWords: new selections snap to word boundaries (TCK-0099)", () => {
+  /** Render `md`, select the rendered chars [s, e) of the leaf containing
+   * `needle` (offsets relative to the needle), and map with/without snap. */
+  function snapSelect(md: string, needle: string, s: number, e: number, snapWords = true) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const result = renderDocument(md, document);
+    host.appendChild(result.root);
+    const ctx = new RenderContext(result.doc, result.leaves);
+    const leaf = result.leaves.find((row) => row.node.data.includes(needle));
+    if (!leaf) throw new Error(`no leaf with ${needle}`);
+    const at = leaf.node.data.indexOf(needle);
+    const range = document.createRange();
+    range.setStart(leaf.node, at + s);
+    range.setEnd(leaf.node, at + e);
+    const span = ctx.selectionToAnchor(range, { snapWords });
+    host.remove();
+    return span;
+  }
+
+  it("a selection inside a word widens to the whole word ('not' in 'notes' anchors 'notes')", () => {
+    const md = "These notes describe the flow.\n";
+    expect(snapSelect(md, "notes", 0, 3)).toEqual({ from: "L1-C7", to: "L1-C12", src_text: "notes" });
+    expect(snapSelect(md, "notes", 2, 4).src_text).toBe("notes");
+    // Without the option the mapping is the raw selection (stored rows,
+    // the ADR fidelity harness) — unchanged.
+    expect(snapSelect(md, "notes", 0, 3, false).src_text).toBe("not");
+  });
+
+  it("both ends snap outward across a multi-word drag; edge whitespace trims", () => {
+    const md = "The cat jumps on the table.\n";
+    expect(snapSelect(md, "cat jumps", 1, 7).src_text).toBe("cat jumps");
+    expect(snapSelect(md, " jumps ", 0, 7).src_text).toBe("jumps");
+    // An all-whitespace drag collapses to empty (the action never shows).
+    expect(snapSelect(md, " jumps", 0, 1).src_text).toBe("");
+  });
+
+  it("never runs into markup: emphasis delimiters, code ticks, link syntax, entities", () => {
+    expect(snapSelect("Some **bold** text.\n", "bold", 1, 3).src_text).toBe("bold");
+    expect(snapSelect("Use `open` here.\n", "open", 1, 2).src_text).toBe("open");
+    expect(snapSelect("See [the docs](https://x.test/page) now.\n", "docs", 0, 2).src_text).toBe("docs");
+    const entity = snapSelect("Tom &amp; Jerry run.\n", "Jerry", 0, 2);
+    expect(entity.src_text).toBe("Jerry");
+  });
+
+  it("an apostrophe between letters joins the word; multibyte words snap by chars", () => {
+    expect(snapSelect("We don't stop.\n", "don't", 0, 2).src_text).toBe("don't");
+    expect(snapSelect("Le café ouvre.\n", "café", 1, 2)).toEqual({ from: "L1-C4", to: "L1-C8", src_text: "café" });
+    expect(snapSelect("CJK: 你好世界 end.\n", "你好世界", 1, 2).src_text).toBe("你好世界");
+  });
+
+  it("snapped spans round-trip: the anchor's own extraction IS the snapped text", () => {
+    const { ctx } = buildContext();
+    const leaf = ctx.leaves.find((row) => row.node.data.includes("Second sentence"))!;
+    const at = leaf.node.data.indexOf("Second sentence");
+    const range = document.createRange();
+    range.setStart(leaf.node, at + 2);
+    range.setEnd(leaf.node, at + 9);
+    const span = ctx.selectionToAnchor(range, { snapWords: true });
+    expect(span.src_text).toBe("Second sentence");
+    const pieces = ctx.anchorToPieces(span.from, span.to).pieces;
+    expect(pieces.map((p) => p.leaf.align.rChars.slice(p.rStart, p.rEnd).join("")).join("")).toBe("Second sentence");
+  });
+});
+
+// --- the filter, tooltip and thread list (TCK-0099) -------------------------------------------
+
+describe("the comments filter, marker tooltip and thread list (TCK-0099)", () => {
+  it("filterFlags: open → + resolved → + removed, cumulative", () => {
+    expect(filterFlags("open")).toEqual({ showResolved: false, showRemoved: false });
+    expect(filterFlags("resolved")).toEqual({ showResolved: true, showRemoved: false });
+    expect(filterFlags("all")).toEqual({ showResolved: true, showRemoved: true });
+  });
+
+  it("visibleComments hides resolved rows unless the resolved level shows them", () => {
+    const open = comment({ id: "c-1", status: "open" });
+    const closed = comment({ id: "c-2", status: "closed" });
+    const gone = comment({ id: "c-3", status: "closed", deleted_at: "2026-08-24T19:00:00Z" });
+    expect(visibleComments([open, closed], [gone], false, false).map((r) => r.id)).toEqual(["c-1"]);
+    expect(visibleComments([open, closed], [gone], false, true).map((r) => r.id)).toEqual(["c-1", "c-2"]);
+    expect(visibleComments([open, closed], [gone], true, true).map((r) => r.id)).toEqual(["c-1", "c-2", "c-3"]);
+  });
+
+  it("commentTooltip reads the first non-blank line, capped, with the state suffix — never coordinates", () => {
+    expect(commentTooltip(comment({ text: "\n  First line here  \nsecond" }))).toBe("First line here");
+    expect(commentTooltip(comment({ text: "x".repeat(100) }))).toBe(`${"x".repeat(79)}…`);
+    expect(commentTooltip(comment({ text: "done", status: "closed" }))).toBe("done (resolved)");
+    expect(commentTooltip(comment({ text: "lost", drifted: true }))).toBe("lost (drifted)");
+    expect(commentTooltip(comment({ text: "   " }))).toBe("Comment");
+    expect(commentTooltip(comment({ text: "hi" }))).not.toMatch(/L\d+-C\d+/);
+  });
+
+  it("commentThreads lists the description first, each document in anchor order", () => {
+    const rows = [
+      comment({ id: "s-1", target: "spec", from: "L1-C1" }),
+      comment({ id: "d-2", target: "desc", from: "L5-C1", status: "closed" }),
+      comment({ id: "d-1", target: "desc", from: "L2-C4" }),
+      comment({ id: "d-bad", target: "desc", from: "garbage" }),
+    ];
+    expect(commentThreads(rows).map((r) => r.id)).toEqual(["d-1", "d-2", "d-bad", "s-1"]);
+  });
+});
+
 // --- the toggle and the count ---------------------------------------------------------------
 
 describe("visibleComments / openCommentCount", () => {
@@ -543,9 +651,9 @@ describe("CommentableDoc component", () => {
       });
       return text;
     };
-    expect(await meta("c-old")).toBe("2026-08-27 · desc");
+    expect(await meta("c-old")).toBe("2026-08-27 · description");
     (target.querySelector('[data-testid="thread-dismiss"]') as HTMLElement).click();
-    expect(await meta("c-new")).toBe("3d ago · desc");
+    expect(await meta("c-new")).toBe("3d ago · description");
     destroy();
   });
 
@@ -974,6 +1082,86 @@ describe("CommentableDoc component", () => {
       expect(toasts.length).toBe(1);
     });
     expect(toasts[0]).toContain("extraction wins");
+    destroy();
+  });
+});
+
+describe("CommentableDoc TCK-0099 surfaces", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it("the marker tooltip is the comment's first line; resolved rows hide unless showResolved", () => {
+    const rows = [
+      comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat", text: "About the cat\nmore" }),
+      comment({ id: "c-2", from: "L3-C9", to: "L3-C14", src_text: "jumps", text: "old", status: "closed" }),
+    ];
+    const hidden = mountInto(CommentableDoc, { id: "TST-0001", target: "desc", content: FIXTURE, comments: rows, showResolved: false });
+    const marker = hidden.target.querySelector('[data-testid="comment-marker"][data-comment-id="c-1"]') as HTMLElement;
+    expect(marker.title).toBe("About the cat");
+    expect(hidden.target.querySelector('[data-comment-id="c-2"]')).toBeNull();
+    hidden.destroy();
+    const shown = mountInto(CommentableDoc, { id: "TST-0001", target: "desc", content: FIXTURE, comments: rows, showResolved: true });
+    expect(
+      (shown.target.querySelector('[data-testid="comment-marker"][data-comment-id="c-2"]') as HTMLElement).title,
+    ).toBe("old (resolved)");
+    shown.destroy();
+  });
+
+  it("the popover's resolve action reads Resolve; a resolved thread reads resolved + Reopen; ✕ dismisses", async () => {
+    const { target, instance, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: FIXTURE,
+      comments: [
+        comment({ id: "c-1", from: "L3-C5", to: "L3-C8", src_text: "cat" }),
+        comment({ id: "c-2", from: "L3-C9", to: "L3-C14", src_text: "jumps", status: "closed" }),
+      ],
+    });
+    expect(instance.openThreadFor("c-1")).toBe(true);
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="thread-close"]')?.textContent?.trim()).toBe("Resolve");
+    });
+    expect(target.querySelector('[data-testid="thread-dismiss"]')?.getAttribute("aria-label")).toBe("dismiss");
+    (target.querySelector('[data-testid="thread-dismiss"]') as HTMLElement).click();
+    expect(instance.openThreadFor("c-2")).toBe(true);
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="thread-status"]')?.textContent).toBe("resolved");
+    });
+    expect(target.querySelector('[data-testid="thread-reopen"]')?.textContent?.trim()).toBe("Reopen");
+    expect(instance.openThreadFor("c-missing")).toBe(false);
+    destroy();
+  });
+
+  it("a mid-word selection opens the composer on the snapped word", async () => {
+    const { target, destroy } = mountInto(CommentableDoc, { id: "TST-0001", target: "desc", content: FIXTURE, comments: [] });
+    const host = target.querySelector(".cdoc-host") as HTMLElement;
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    let node: Node | null = null;
+    while ((node = walker.nextNode())) {
+      if ((node as Text).data.includes("The cat jumps on the table.")) break;
+    }
+    const text = (node as Text).data;
+    const start = text.indexOf("jumps");
+    const range = document.createRange();
+    range.setStart(node as Text, start + 1); // "ump" inside "jumps"
+    range.setEnd(node as Text, start + 4);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-action"]')).not.toBeNull();
+    });
+    expect(target.querySelector('[data-testid="comment-action"]')?.classList.contains("tk-btn-secondary")).toBe(true);
+    (target.querySelector('[data-testid="comment-action"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="comment-composer-range"]')?.textContent).toBe("L3-C9→L3-C14");
+    });
+    expect(target.querySelector('[data-testid="comment-composer-quote"]')?.textContent).toContain("jumps");
     destroy();
   });
 });

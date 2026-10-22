@@ -287,15 +287,15 @@ describe("SimilarPanel (TCK-0060)", () => {
     expect(ids).toEqual(["SIM-0002"]);
   });
 
-  it("shows the invitation when nothing matches", async () => {
+  it("shows a muted 'No similar tickets' line when nothing matches (TCK-0099: no CLI hint)", async () => {
     payload = { engine: "fts", rows: [], shown: 0, total: 0 };
     const target = mountPanel();
     await settled(() => {
       if (!target.querySelector('[data-testid="similar-empty"]')) throw new Error("no invitation");
     });
     const empty = target.querySelector('[data-testid="similar-empty"]')!;
-    expect(empty.textContent).toContain("Nothing shares this ticket's title words");
-    expect(empty.textContent).toContain(`ticket search "Import drops hand edits" --scope title`);
+    expect(empty.textContent?.trim()).toBe("No similar tickets");
+    expect(empty.textContent).not.toContain("ticket search");
     expect(target.querySelector('[data-testid="similar-row"]')).toBeNull();
   });
 

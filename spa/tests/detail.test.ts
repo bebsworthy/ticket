@@ -782,17 +782,23 @@ describe("fresh-ticket empty states (TCK-0052)", () => {
     expect(empty).toBeTruthy();
     expect(empty?.textContent).toContain("No description yet — what does done look like?");
     expect(empty?.textContent).toContain("ticket task EDT-0001 desc set");
-    expect(target.querySelector('[data-testid="editor-empty-edit"]')).toBeTruthy();
+    // TCK-0099: the toolbar's Edit is the pane's ONE Edit (the empty
+    // state's duplicate is gone; its copy points at it), and the lines
+    // counter is gone everywhere.
+    expect(target.querySelector('[data-testid="editor-empty-edit"]')).toBeNull();
+    expect(empty?.textContent).toContain("Press e or Edit above to write it.");
+    expect(target.querySelectorAll('[data-testid="editor-edit"]')).toHaveLength(1);
+    expect(target.querySelector('[data-testid="copy-brief"]')).toBeTruthy();
     expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();
     expect(target.querySelector('[data-testid="open-comments-count"]')).toBeNull();
     expect(target.querySelector('[data-testid="open-questions-count"]')).toBeNull();
     expect(target.querySelector('[data-testid="tab-questions"]')?.textContent?.trim()).toBe("Questions");
   });
 
-  it("the invitation's Edit opens the editor and a save round-trips out of it", async () => {
+  it("the empty pane's Edit opens the editor and a save round-trips out of it", async () => {
     descContent = "";
     const target = await readView();
-    target.querySelector<HTMLButtonElement>('[data-testid="editor-empty-edit"]')!.click();
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
     await waitFor(() => {
       if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("editor did not open");
     });
@@ -802,21 +808,20 @@ describe("fresh-ticket empty states (TCK-0052)", () => {
       if (puts.length !== 1) throw new Error("no PUT yet");
     });
     expect(puts[0]!.body).toBe(JSON.stringify({ content: "# Born from the invitation\n" }));
-    // D4: the clean save lands back on the read view — invitation gone,
-    // the lines chip back for the now-real document.
+    // D4: the clean save lands back on the read view — invitation gone.
     await waitFor(() => {
       flushSync();
       if (!target.querySelector('[data-testid="editor-read"]')) throw new Error("not back to read");
     });
     expect(target.querySelector('[data-testid="editor-empty"]')).toBeNull();
-    expect(target.querySelector('[data-testid="editor-lines"]')?.textContent).toBe("1 lines");
+    expect(target.querySelector('[data-testid="editor-edit"]')).toBeTruthy();
   });
 
-  it("a non-empty ticket keeps the read doc, the lines chip, and the non-zero chips", async () => {
+  it("a non-empty ticket keeps the read doc and the non-zero chips (no lines counter — TCK-0099)", async () => {
     comments = [openComment];
     const target = await readView();
     expect(target.querySelector('[data-testid="editor-empty"]')).toBeNull();
-    expect(target.querySelector('[data-testid="editor-lines"]')?.textContent).toBe("3 lines");
+    expect(target.querySelector('[data-testid="editor-lines"]')).toBeNull();
     expect(target.querySelector('[data-testid="open-comments-count"]')?.textContent?.trim()).toBe(
       "1 open comment",
     );
@@ -894,5 +899,179 @@ describe("the read view's per-pane threads chip (TCK-0061)", () => {
     comments = [descComment({ id: "c-000005", drifted: true })];
     const target = await readView();
     expect(target.querySelector('[data-testid="threads-count"]')?.textContent?.trim()).toBe("1 thread");
+  });
+});
+
+describe("the detail UX pass (TCK-0099)", () => {
+  const row = (overrides: Partial<CommentView> = {}): CommentView => ({
+    id: "c-000001",
+    date: "2026-08-24T19:00:00Z",
+    target: "desc",
+    target_revision: "77bd0231e0f5aa42",
+    from: "L3-C1",
+    to: "L3-C5",
+    src_text: "body",
+    text: "words about the body",
+    status: "open",
+    drifted: false,
+    ...overrides,
+  });
+
+  async function readView(): Promise<HTMLElement> {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-read"] [data-testid="commentable-doc"]')) {
+        throw new Error("read view not loaded");
+      }
+    });
+    return target;
+  }
+
+  function pressKey(key: string, init: KeyboardEventInit = {}, on: EventTarget = window): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    on.dispatchEvent(event);
+    flushSync();
+    return event;
+  }
+
+  afterEach(() => {
+    palette.open = false;
+    help.open = false;
+  });
+
+  it("the breadcrumb reads CODE / status / ID; the project segment routes to the board", async () => {
+    const target = await readView();
+    const crumbs = target.querySelector('[data-testid="breadcrumb"]') as HTMLElement;
+    expect(crumbs.textContent?.replace(/\s+/g, " ").trim()).toBe("EDT / todo / EDT-0001");
+    const project = crumbs.querySelector('[data-testid="crumb-project"]') as HTMLAnchorElement;
+    expect(project.getAttribute("href")).toBe("/EDT");
+    project.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    flushSync();
+    expect(router.route).toEqual({ name: "board", code: "EDT" });
+    navigate("/EDT/t/EDT-0001");
+  });
+
+  it("the doc toolbar leads the pane (above the document); no lines counter", async () => {
+    const target = await readView();
+    const toolbar = target.querySelector('[data-testid="doc-toolbar"]') as HTMLElement;
+    const doc = target.querySelector('[data-testid="editor-read"]') as HTMLElement;
+    expect(toolbar.compareDocumentPosition(doc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const id of ["editor-edit", "copy-brief", "comment-filter"]) {
+      expect(toolbar.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    expect(target.textContent).not.toMatch(/\d+ lines/);
+  });
+
+  it("`e` opens the edit session on the active document; never while typing or with a modifier", async () => {
+    const target = await readView();
+    pressKey("e", { metaKey: true });
+    expect(target.querySelector('[data-testid="editor-source"]')).toBeNull();
+    const release = target.querySelector('[data-testid="meta-release"]') as HTMLInputElement;
+    pressKey("e", {}, release); // typing target wins
+    expect(target.querySelector('[data-testid="editor-source"]')).toBeNull();
+    help.open = true;
+    pressKey("e");
+    expect(target.querySelector('[data-testid="editor-source"]')).toBeNull();
+    help.open = false;
+
+    const event = pressKey("e");
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("editor did not open");
+    });
+    expect(target.querySelector('[data-testid="editor-source"]')?.getAttribute("data-tab")).toBe("desc");
+    // The edit toolbar swaps in (Save leads), still at the top.
+    const toolbar = target.querySelector('[data-testid="doc-toolbar"]') as HTMLElement;
+    expect(toolbar.querySelector('[data-testid="editor-save"]')).not.toBeNull();
+    expect(toolbar.querySelector('[data-testid="editor-edit"]')).toBeNull();
+  });
+
+  it("`e` on the Questions or Comments tab does nothing", async () => {
+    const target = await readView();
+    target.querySelector<HTMLButtonElement>('[data-testid="tab-comments"]')!.click();
+    flushSync();
+    pressKey("e");
+    expect(target.querySelector('[data-testid="editor-source"]')).toBeNull();
+    expect(target.querySelector('[data-testid="comments-tab"]')).not.toBeNull();
+  });
+
+  it("the comments filter defaults to open; resolved and removed are its higher levels", async () => {
+    comments = [row(), row({ id: "c-000002", from: "L1-C3", to: "L1-C11", src_text: "Original", status: "closed" })];
+    const target = await readView();
+    expect((target.querySelector('[data-testid="comment-filter"]') as HTMLSelectElement).value).toBe("open");
+    expect(target.querySelector('mark[data-comment-id="c-000001"]')).not.toBeNull();
+    expect(target.querySelector('mark[data-comment-id="c-000002"]')).toBeNull();
+    const filter = target.querySelector('[data-testid="comment-filter"]') as HTMLSelectElement;
+    filter.value = "resolved";
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    await waitFor(() => {
+      if (!target.querySelector('mark[data-comment-id="c-000002"]')) throw new Error("resolved not shown");
+    });
+  });
+
+  it("the Comments tab lists every thread with excerpt, body, status, age; a row opens its thread", async () => {
+    comments = [
+      row({ id: "c-000003", target: "spec", from: "L1-C3", to: "L1-C7", src_text: "Spec", text: "spec **note**" }),
+      row(),
+      row({ id: "c-000002", from: "L1-C3", to: "L1-C11", src_text: "Original", status: "closed", text: "done" }),
+    ];
+    const target = await readView();
+    expect(target.querySelector('[data-testid="tab-comments"]')?.textContent?.trim()).toBe("Comments (2)");
+    target.querySelector<HTMLButtonElement>('[data-testid="tab-comments"]')!.click();
+    flushSync();
+    const ids = (): string[] =>
+      [...target.querySelectorAll('[data-testid="comment-row"]')].map((el) => el.getAttribute("data-comment-id")!);
+    // Resolved hidden at the default level; description first.
+    expect(ids()).toEqual(["c-000001", "c-000003"]);
+    const first = target.querySelector('[data-testid="comment-row"]') as HTMLElement;
+    expect(first.querySelector('[data-testid="comment-row-open"]')?.textContent).toBe("body");
+    expect(first.querySelector('[data-testid="comment-row-text"]')?.textContent).toContain("words about the body");
+    expect(first.textContent).toContain("Description");
+    expect(first.textContent).toContain("open");
+    expect(first.querySelector(".thread-age")?.getAttribute("title")).toBe("2026-08-24T19:00:00Z");
+    // The body is rendered markdown.
+    const spec = target.querySelector('[data-testid="comment-row"][data-comment-id="c-000003"]') as HTMLElement;
+    expect(spec.querySelector("strong")?.textContent).toBe("note");
+
+    const filter = target.querySelector('[data-testid="comment-filter"]') as HTMLSelectElement;
+    filter.value = "resolved";
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(ids()).toEqual(["c-000002", "c-000001", "c-000003"]);
+    expect(
+      target.querySelector('[data-testid="comment-row"][data-comment-id="c-000002"] .thread-status')?.textContent,
+    ).toBe("resolved");
+
+    // Click → the spec tab, its thread popover open on the anchor.
+    spec.querySelector<HTMLButtonElement>('[data-testid="comment-row-open"]')!.click();
+    await waitFor(() => {
+      const thread = target.querySelector('[data-testid="comment-thread"]');
+      if (!thread) throw new Error("thread did not open");
+      expect(thread.getAttribute("data-comment-id")).toBe("c-000003");
+    });
+    expect(target.querySelector('[data-testid="tab-spec"]')?.classList.contains("active")).toBe(true);
+  });
+
+  it("?tab=comments deep-links the Comments tab; an empty ticket says so", async () => {
+    navigate("/EDT/t/EDT-0001?tab=comments");
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="comments-tab"]')) throw new Error("not on comments");
+    });
+    expect(target.querySelector('[data-testid="comments-empty"]')?.textContent).toContain("No comments yet");
+  });
+
+  it("the sync internals sit behind a quiet Details disclosure (Check sync kept)", async () => {
+    const target = await readView();
+    const details = target.querySelector('[data-testid="sync-details"]') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('[data-testid="sync-summary"]')?.textContent?.trim()).toBe("Details");
+    expect(details.querySelector('[data-testid="meta-revision"]')?.textContent).toBe("77bd0231");
+    expect(details.textContent).toContain("Check sync");
+    // The disclosure is the sidebar's last section.
+    const sidebar = target.querySelector('[data-testid="detail-sidebar"]') as HTMLElement;
+    expect(sidebar.lastElementChild).toBe(details);
   });
 });

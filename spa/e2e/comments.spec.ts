@@ -23,6 +23,11 @@
 //      paragraph, the read view's thread chip counts the pane's open
 //      threads and jumps to the first, and drifted rows count WITHOUT
 //      banding.
+//  (h) TCK-0099 — a mid-word drag snaps to the word before mapping (the
+//      stored row is the snapped span, byte-equal to the CLI extraction),
+//      the marker tooltip reads the comment's first line, the floating
+//      Comment button wears the theme, and the Comments tab lists the
+//      thread and jumps to it.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -175,6 +180,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     "",
   ].join("\n");
   const LOCK_DOC = "# Dirty lock host\n\nThe locked sentence lives here.\n";
+  const SNAP_DOC = "# Snap host\n\nThese notes describe the import flow.\n";
 
   test.beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "ticket-comments-e2e-home-"));
@@ -193,7 +199,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     cli(["task", "CMT-0003", "desc", "set"], { input: MOVE_DOC });
     cli(["task", "CMT-0004", "desc", "set"], { input: TWO_DOC });
     cli(["task", "CMT-0005", "desc", "set"], { input: FOLD_DOC });
+    cli(["task", "new", "Snap host", "--status", "todo"]); // CMT-0007
     cli(["task", "CMT-0006", "desc", "set"], { input: LOCK_DOC });
+    cli(["task", "CMT-0007", "desc", "set"], { input: SNAP_DOC });
 
     // GROUND TRUTH (built binary, once): the stored rows carry the Rust
     // extraction — the deliberately wrong --src-text only warns.
@@ -332,7 +340,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     }
   });
 
-  test("(b) lifecycle: close/reopen styling + count, edit, remove hidden until show-removed", async ({
+  test("(b) lifecycle: resolve/reopen styling + count, edit, remove hidden until the filter's removed level", async ({
     page,
   }) => {
     const [seeded] = await apiComments("CMT-0002");
@@ -342,13 +350,19 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(mark).toBeVisible();
     await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment");
 
-    // Close: dimmed mark, struck marker; the zero chip is GONE (TCK-0052:
-    // not rendered, never display:none).
+    // Resolve (TCK-0099: the action reads "Resolve"; the stored status is
+    // `closed`): the zero chip is GONE (TCK-0052: not rendered, never
+    // display:none), and at the filter's default "open" level the
+    // resolved mark steps out of the reading view…
     await mark.first().click();
     await expect(page.getByTestId("comment-thread")).toBeVisible();
+    await expect(page.getByTestId("thread-close")).toHaveText("Resolve");
     await page.getByTestId("thread-close").click();
     await expect(page.getByTestId("open-comments-count")).toHaveCount(0, { timeout: 5000 });
-    await expect(page.getByTestId("thread-status")).toHaveText("closed");
+    await expect(page.getByTestId("thread-status")).toHaveText("resolved");
+    await expect(mark).toHaveCount(0);
+    // …and the "Open + resolved" level brings it back dimmed.
+    await page.getByTestId("comment-filter").selectOption("resolved");
     await expect(mark.first()).toHaveAttribute("data-status", "closed");
     await expect(mark.first()).toHaveClass(/closed/);
 
@@ -369,7 +383,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await page.getByTestId("thread-remove").click();
     await expect(mark).toHaveCount(0, { timeout: 5000 });
     await expect(page.getByTestId("open-comments-count")).toHaveCount(0); // TCK-0052
-    await page.getByTestId("show-removed").check();
+    await page.getByTestId("comment-filter").selectOption("all");
     await expect(mark.first()).toBeVisible();
     await expect(mark.first()).toHaveClass(/removed/);
     // The popover shows the removed chip; no lifecycle actions anymore.
@@ -599,8 +613,10 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     ).toBeVisible();
     await expect(page.locator("p.cmt-band.cmt-band-active")).toHaveCount(1);
 
-    // Close both → the chip is GONE (TCK-0052: not rendered). The band
-    // STAYS — closed threads keep their paragraph presence, dimmed only.
+    // Close both → the chip is GONE (TCK-0052: not rendered). TCK-0099:
+    // at the filter's default "open" level the resolved pair steps out
+    // (no band); the "Open + resolved" level restores the paragraph
+    // presence, dimmed only.
     await page.getByTestId("thread-close").click();
     await expect(chip).toHaveText("1 thread", { timeout: 5000 });
     // Dismiss the popover so it can't intercept the inner mark's click.
@@ -609,6 +625,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(thread).toHaveAttribute("data-comment-id", inner!.id);
     await page.getByTestId("thread-close").click();
     await expect(page.getByTestId("threads-count")).toHaveCount(0, { timeout: 5000 });
+    await expect(band).toHaveCount(0);
+    await page.getByTestId("comment-filter").selectOption("resolved");
     await expect(band).toHaveCount(1);
     const closedShadow = await band.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(closedShadow).toContain("inset");
@@ -619,5 +637,67 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await page.goto(`${base}/CMT/t/CMT-0003`);
     await expect(page.locator('[data-testid="editor-read"] .cmt-band')).toHaveCount(0);
     await expect(page.getByTestId("threads-count")).toHaveText("1 thread");
+  });
+
+  test("(h) TCK-0099: mid-word selection snaps to the word; tooltip, themed action, Comments tab jump", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem("ticket.spa.theme", "dark"));
+    await page.goto(`${base}/CMT/t/CMT-0007`);
+    await expect(page.getByTestId("editor-read").locator(".md-render")).toBeVisible();
+    // "ote" — a drag that starts and ends INSIDE "notes".
+    await selectInPreview(page, "ote");
+    const action = page.getByTestId("comment-action");
+    await expect(action).toBeVisible();
+    // Dark mode: the action is the raised dark surface, not a light slab.
+    const bg = await action.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg).toBe("rgb(32, 40, 48)"); // --tk-surface-raised (dark)
+    await action.click();
+    const snapped = lineSpan(SNAP_DOC, 3, "notes");
+    await expect(page.getByTestId("comment-composer-quote")).toHaveText("> notes");
+    await expect(page.getByTestId("comment-composer-range")).toHaveText(`${snapped.from}→${snapped.to}`);
+    await page.getByTestId("comment-composer-text").fill("Snapped to the word\nsecond line");
+    await page.getByTestId("comment-composer-save").click();
+    await expect(page.getByTestId("comment-composer")).toHaveCount(0);
+
+    // The stored row IS the snapped span (the server's extraction agrees).
+    await expect.poll(async () => (await apiComments("CMT-0007")).length, { timeout: 5000 }).toBe(1);
+    const [stored] = await apiComments("CMT-0007");
+    expect(stored).toMatchObject({ from: snapped.from, to: snapped.to, src_text: "notes" });
+
+    // The marker's tooltip is the comment's first line, not coordinates.
+    const marker = page.locator(`[data-testid="comment-marker"][data-comment-id="${stored!.id}"]`);
+    await expect(marker).toHaveAttribute("title", "Snapped to the word");
+
+    // The marker no longer overlaps the glyph after it.
+    const gap = await marker.evaluate((el) => {
+      const next = el.parentElement?.nextSibling;
+      if (!next) return null;
+      const range = document.createRange();
+      range.setStart(next, 0);
+      range.setEnd(next, 1);
+      return range.getBoundingClientRect().left - el.getBoundingClientRect().right;
+    });
+    expect(gap).not.toBeNull();
+    expect(gap!).toBeGreaterThanOrEqual(2);
+
+    // The Comments tab lists it; the row jumps back to the anchor.
+    await page.getByTestId("tab-comments").click();
+    await expect(page.getByTestId("tab-comments")).toHaveText("Comments (1)");
+    const row = page.locator(`[data-testid="comment-row"][data-comment-id="${stored!.id}"]`);
+    await expect(row.getByTestId("comment-row-open")).toHaveText("notes");
+    await expect(row.getByTestId("comment-row-text")).toContainText("Snapped to the word");
+    await row.getByTestId("comment-row-open").click();
+    await expect(page.getByTestId("tab-desc")).toHaveClass(/active/);
+    await expect(page.getByTestId("comment-thread")).toHaveAttribute("data-comment-id", stored!.id);
+    // The popover's resolve action reads Resolve; resolving drops the row
+    // from the tab's default (open) level.
+    await page.getByTestId("thread-close").click();
+    await expect(page.getByTestId("thread-status")).toHaveText("resolved", { timeout: 5000 });
+    await page.getByTestId("thread-dismiss").click();
+    await page.getByTestId("tab-comments").click();
+    await expect(page.getByTestId("comments-empty")).toHaveText("No comments match the filter.");
+    await page.getByTestId("comment-filter").selectOption("resolved");
+    await expect(row).toHaveAttribute("data-status", "closed");
   });
 });
