@@ -11,7 +11,7 @@ import App from "../src/App.svelte";
 import { router } from "../src/lib/router.svelte.ts";
 import { closePalette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
+import { envelopeError, jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
 
 // --- the mocked world -------------------------------------------------------------
 
@@ -95,6 +95,8 @@ let healthFails = false;
 // TCK-0055: every /api/search call the palette makes, in order — the
 // full-text fallback contract (title first; "all" only on a 3+-char miss).
 const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
+// TCK-0094: every exact-id show the palette probes (GET /api/tasks/{id}).
+const showCalls: string[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://spa.local");
@@ -202,7 +204,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     if (url.searchParams.get("scope") === "title") {
       // "foundation" is a TITLE hit; everything else misses titles.
       return respond(
-        q === "foundation"
+        q === "foundation" || q === "TCK-0001" // TCK-0094: an id that is ALSO a hit
           ? [{ id: "TCK-0001", score: 1, hits: [{ source: "title", snippet: "Founda…tion" }] }]
           : q === "backoff"
             ? // TCK-0095: a real FTS5 snippet — `«…»` around each hit.
@@ -218,6 +220,19 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     );
   }
   if (path === "/api/sync") return Promise.resolve(jsonResponse(SEEDED_409, 409));
+  // TCK-0094: the palette's exact-id probes beyond the detail fixture —
+  // a closed ticket, a tombstone, and the server's 404 for anything else.
+  const show = /^\/api\/tasks\/([^/]+)$/.exec(path);
+  if (show) {
+    const id = decodeURIComponent(show[1]!);
+    showCalls.push(id);
+    const base = { links: { id, blocks: [], blocked_by: [], related: [] }, open_comments: 0, open_questions: 0, open_question_ids: [], open_comment_ids: [], comments: [] };
+    if (id === "TCK-0005") return respond({ ...base, ticket: CLOSED.rows[0], deleted: false });
+    if (id === "TCK-0008") {
+      return respond({ ...base, ticket: { ...ticket("TCK-0008", "Gone", "todo"), deleted_at: "2026-08-25T00:00:00Z" }, deleted: true });
+    }
+    return Promise.resolve(envelopeError(404, "not_found", `ticket ${id} not found in project TCK`, null));
+  }
   return respond({ unexpected: path, init });
 }
 
@@ -267,6 +282,7 @@ beforeEach(() => {
   navigate("/");
   healthFails = false;
   searchCalls.length = 0;
+  showCalls.length = 0;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
 
@@ -696,5 +712,87 @@ describe("command palette full-text fallback (TCK-0055)", () => {
       expect(searchCalls).toEqual([{ q: "zz", scope: "title" }]);
     }, { timeout: 2000 });
     expect(empty.textContent).toContain("no tickets match");
+  });
+});
+
+// --- the command palette's id jumps (TCK-0094) ---------------------------------------
+
+describe("command palette id jumps (TCK-0094)", () => {
+  async function openAndType(query: string): Promise<HTMLInputElement> {
+    togglePalette();
+    flushSync();
+    const input = (await waitForNode('[data-testid="palette-input"]')) as HTMLInputElement;
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return input;
+  }
+
+  for (const query of ["TCK-0005", "tck-5", "0005", "5"]) {
+    it(`"${query}" resolves the closed TCK-0005 as the first row; Enter jumps`, async () => {
+      await goto("/TCK");
+      mountApp();
+      const input = await openAndType(query);
+      const row = await waitForNode('[data-testid="palette-result"][data-match="id"]');
+      expect(row.getAttribute("data-id")).toBe("TCK-0005");
+      expect(row.textContent).toContain("Registry");
+      expect(row.querySelector('[data-testid="status-badge"]')?.textContent?.trim()).toBe("done");
+      // First row of the whole list (ahead of any command), and active.
+      const first = document.querySelector('[data-testid="palette-list"] [role="option"]')!;
+      expect(first.querySelector('[data-match="id"]')).not.toBeNull();
+      expect(first.getAttribute("aria-selected")).toBe("true");
+      expect(showCalls).toEqual(["TCK-0005"]);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      flushSync();
+      expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0005" });
+    });
+  }
+
+  it("a 1-digit number resolves below the search threshold (no search call)", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("5");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0005"]');
+    expect(searchCalls).toEqual([]);
+  });
+
+  it("an unknown or deleted id yields no id row and no error surface", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("TCK-0042");
+    await vi.waitFor(() => expect(showCalls).toEqual(["TCK-0042"]), { timeout: 2000 });
+    const empty = await waitForNode('[data-testid="palette-empty"]');
+    expect(empty.textContent).toContain("no tickets match");
+    expect(document.querySelector('[data-match="id"]')).toBeNull();
+
+    closePalette();
+    flushSync();
+    showCalls.length = 0;
+    await openAndType("8");
+    await vi.waitFor(() => expect(showCalls).toEqual(["TCK-0008"]), { timeout: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    flushSync();
+    expect(document.querySelector('[data-match="id"]')).toBeNull();
+  });
+
+  it("another project's code and non-id text never probe an id", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("ALP-0001");
+    await vi.waitFor(() => expect(searchCalls.length).toBeGreaterThan(0), { timeout: 2000 });
+    closePalette();
+    flushSync();
+    await openAndType("foundation");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
+    expect(showCalls).toEqual([]);
+  });
+
+  it("an id that is also a search hit renders once, as the id row", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("TCK-0001");
+    const row = await waitForNode('[data-testid="palette-result"][data-match="id"]');
+    expect(row.getAttribute("data-id")).toBe("TCK-0001");
+    expect(searchCalls).toEqual([{ q: "TCK-0001", scope: "title" }]);
+    expect(document.querySelectorAll('[data-testid="palette-result"][data-id="TCK-0001"]').length).toBe(1);
   });
 });

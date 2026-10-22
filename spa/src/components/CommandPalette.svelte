@@ -13,15 +13,25 @@
   // tickets are reachable too. A title miss at the server's 3-char
   // threshold falls back to a full-text pass (`scope=all`) — body/spec
   // hits jump as well, labelled "body match" (TCK-0055, audit J9).
+  //
+  // TCK-0094: FTS never indexes ids, so an id-shaped query (`KITE-0003`,
+  // `kite-3`, `0003`, `3` — lib/paletteJump.ts) is looked up exactly via
+  // GET /api/tasks/{id} beside the search, below the 2-char search
+  // threshold too. A hit becomes the FIRST row (ahead of commands, so
+  // Enter jumps), carrying its title and status; closed tickets resolve
+  // like any other, tombstones and 404s yield no row.
   import { untrack } from "svelte";
   import { projectsList, search, themesList } from "../api/registry.ts";
+  import { taskShow } from "../api/tasks.ts";
   import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
   import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
   import { help } from "../lib/help.svelte.ts";
   import { buildPaletteCommands } from "../lib/paletteCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
+  import { jumpIdFor } from "../lib/paletteJump.ts";
   import SnippetText from "./SnippetText.svelte";
+  import StatusBadge from "./StatusBadge.svelte";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
 
   let { code }: { code: string } = $props();
@@ -32,6 +42,9 @@
 
   let query = $state("");
   let rows = $state<SearchRow[]>([]);
+  // TCK-0094: the exact-id row (null = the query isn't an id, or no such
+  // live ticket in this project).
+  let idHit = $state<{ id: string; title: string; status: string } | null>(null);
   let active = $state(0);
   let busy = $state(false);
   let inputEl: HTMLInputElement | undefined = $state();
@@ -56,6 +69,9 @@
     else {
       query = "";
       rows = [];
+      idHit = null;
+      flight += 1; // an in-flight search must not repopulate a closed palette
+      busy = false;
       active = 0;
       bodyFallback = false;
     }
@@ -80,28 +96,49 @@
   // them did — the flag rides the search that produced them).
   let bodyFallback = $state(false);
 
-  async function runSearch(text: string): Promise<void> {
-    const trimmed = text.trim();
-    if (trimmed.length < 2) {
-      rows = [];
-      bodyFallback = false;
-      return;
-    }
-    busy = true;
+  // The freshness token: only the latest query's answers land (the id
+  // lookup and the search race each other and the next keystroke).
+  let flight = 0;
+
+  /** TCK-0094: the exact-id probe — a miss (404, tombstone, any error) is
+   * simply no row; the palette never shows an error surface. */
+  async function lookupId(id: string): Promise<typeof idHit> {
     try {
-      rows = await search(trimmed, "title", 8);
-      if (rows.length === 0 && trimmed.length >= SERVER_Q_MIN) {
-        rows = await search(trimmed, "all", 8);
-        bodyFallback = true;
-      } else {
-        bodyFallback = false;
-      }
+      const data = await taskShow(id);
+      if (data.deleted) return null;
+      return { id: data.ticket.id, title: data.ticket.title, status: data.ticket.status };
     } catch {
-      rows = []; // palette jumps degrade silently — never an error surface
-      bodyFallback = false;
-    } finally {
-      busy = false;
+      return null;
     }
+  }
+
+  async function runSearch(text: string): Promise<void> {
+    const mine = ++flight;
+    const trimmed = text.trim();
+    const jumpId = jumpIdFor(trimmed, projectCode);
+    const idLookup = jumpId ? lookupId(jumpId) : Promise.resolve(null);
+    let found: SearchRow[] = [];
+    let fallback = false;
+    busy = jumpId !== null || trimmed.length >= 2;
+    if (trimmed.length >= 2) {
+      try {
+        found = await search(trimmed, "title", 8);
+        if (found.length === 0 && trimmed.length >= SERVER_Q_MIN) {
+          found = await search(trimmed, "all", 8);
+          fallback = true;
+        }
+      } catch {
+        found = []; // palette jumps degrade silently — never an error surface
+        fallback = false;
+      }
+    }
+    const hit = await idLookup;
+    if (mine !== flight) return; // a newer query (or a close) owns the list
+    idHit = hit;
+    // The id row already names that ticket — no duplicate search row.
+    rows = hit ? found.filter((row) => row.id !== hit.id) : found;
+    bodyFallback = fallback && rows.length > 0;
+    busy = false;
   }
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,21 +149,30 @@
     searchTimer = setTimeout(() => void runSearch(value), 160);
   }
 
-  let total = $derived(filteredCommands.length + rows.length);
+  // Row layout: [id hit?] [commands…] [search rows…].
+  let idCount = $derived(idHit ? 1 : 0);
+  let rowOffset = $derived(idCount + filteredCommands.length);
+  let total = $derived(rowOffset + rows.length);
 
   function move(delta: 1 | -1): void {
     if (total === 0) return;
     active = (active + delta + total) % total;
   }
 
+  function jump(id: string): void {
+    router.go(`/${id.split("-")[0]!}/t/${encodeURIComponent(id)}`);
+  }
+
   function execute(index: number): void {
-    if (index < filteredCommands.length) {
-      filteredCommands[index]?.run();
+    if (index < idCount) {
+      if (!idHit) return;
+      jump(idHit.id);
+    } else if (index < rowOffset) {
+      filteredCommands[index - idCount]?.run();
     } else {
-      const row = rows[index - filteredCommands.length];
+      const row = rows[index - rowOffset];
       if (!row) return;
-      const id = row.id;
-      router.go(`/${id.split("-")[0]!}/t/${encodeURIComponent(id)}`);
+      jump(row.id);
     }
     closePalette();
   }
@@ -142,9 +188,10 @@
   const LIST_ID = "palette-listbox";
   let activeDescendant = $derived.by(() => {
     if (total === 0) return undefined;
-    return active < filteredCommands.length
-      ? `palette-command-${active}`
-      : `palette-result-${active - filteredCommands.length}`;
+    if (active < idCount) return "palette-id-hit";
+    return active < rowOffset
+      ? `palette-command-${active - idCount}`
+      : `palette-result-${active - rowOffset}`;
   });
 </script>
 
@@ -188,18 +235,34 @@
         }}
       />
       <ul role="listbox" id={LIST_ID} data-testid="palette-list">
+        {#if idHit}
+          <li role="option" id="palette-id-hit" class:active={active === 0} aria-selected={active === 0}>
+            <button
+              type="button"
+              data-testid="palette-result"
+              data-id={idHit.id}
+              data-match="id"
+              onpointerenter={() => (active = 0)}
+              onclick={() => execute(0)}
+            >
+              <span class="mono">{idHit.id}</span>
+              <span class="snippet">{idHit.title}</span>
+              <StatusBadge status={idHit.status} />
+            </button>
+          </li>
+        {/if}
         {#each filteredCommands as command, index (command.id)}
           <li
             role="option"
             id={`palette-command-${index}`}
-            class:active={active === index}
-            aria-selected={active === index}
+            class:active={active === idCount + index}
+            aria-selected={active === idCount + index}
           >
             <button
               type="button"
               data-testid="palette-command"
-              onpointerenter={() => (active = index)}
-              onclick={() => execute(index)}
+              onpointerenter={() => (active = idCount + index)}
+              onclick={() => execute(idCount + index)}
             >
               <span class="label">{command.label}</span>
               {#if command.hint}<span class="hint">{command.hint}</span>{/if}
@@ -210,15 +273,15 @@
           <li
             role="option"
             id={`palette-result-${index}`}
-            class:active={active === filteredCommands.length + index}
-            aria-selected={active === filteredCommands.length + index}
+            class:active={active === rowOffset + index}
+            aria-selected={active === rowOffset + index}
           >
             <button
               type="button"
               data-testid="palette-result"
               data-id={row.id}
-              onpointerenter={() => (active = filteredCommands.length + index)}
-              onclick={() => execute(filteredCommands.length + index)}
+              onpointerenter={() => (active = rowOffset + index)}
+              onclick={() => execute(rowOffset + index)}
             >
               <span class="mono">{row.id}</span>
               <span class="snippet"><SnippetText text={snippet(row)} /></span>

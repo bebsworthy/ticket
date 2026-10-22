@@ -11,6 +11,8 @@
 // jump fallback: a word seeded ONLY in a ticket body (CLI `desc set`)
 // jumps to the ticket, labelled "body match". TCK-0095: the server's
 // real `«…»`-marked snippet renders its hit as <mark>, no raw markers.
+// TCK-0094: id-shaped queries (`pal-4`, a bare `4`) resolve the CLOSED
+// PAL-0004 as the first row and Enter jumps; an unknown id shows no row.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -58,6 +60,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Palette foundation", "--status", "todo", "--theme", "web-ui", "--release", "3"]); // PAL-0001
     cli(["task", "new", "Smurf herder", "--status", "idea"]); // PAL-0002
     cli(["task", "new", "Body word carrier", "--status", "todo"]); // PAL-0003
+    cli(["task", "new", "Closed carrier", "--status", "done"]); // PAL-0004 (TCK-0094)
     cli(["task", "PAL-0003", "desc", "set"], {
       input: `A seeded description.\n\nThe word ${BODY_WORD} appears nowhere in any title.\n`,
     });
@@ -144,6 +147,35 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await expect(row).toContainText("Palette foundation");
     await expect(row).not.toContainText("«");
     await expect(row).not.toContainText("»");
+  });
+
+  for (const query of ["pal-4", "4"]) {
+    test(`id jump: "${query}" resolves the closed PAL-0004 first; Enter jumps (TCK-0094)`, async ({ page }) => {
+      await page.goto(`${base}/PAL`);
+      await openPalette(page);
+      await page.getByTestId("palette-input").fill(query);
+      const row = page.locator('[data-testid="palette-result"][data-match="id"]');
+      await expect(row).toHaveAttribute("data-id", "PAL-0004");
+      await expect(row).toContainText("Closed carrier");
+      await expect(row.getByTestId("status-badge")).toHaveText("done");
+      await expect(page.locator('[data-testid="palette-list"] [role="option"]').first()).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/\/PAL\/t\/PAL-0004$/);
+      await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
+    });
+  }
+
+  test("id jump: an unknown id yields no row and no error (TCK-0094)", async ({ page }) => {
+    await page.goto(`${base}/PAL`);
+    await openPalette(page);
+    const probe = page.waitForResponse((response) => response.url().endsWith("/api/tasks/PAL-0099"));
+    await page.getByTestId("palette-input").fill("PAL-0099");
+    expect((await probe).status()).toBe(404); // the exact-id probe ran and missed
+    await expect(page.getByTestId("palette-empty")).toHaveText("no tickets match");
+    await expect(page.locator('[data-match="id"]')).toHaveCount(0);
   });
 
   test("body fallback: a body-only word jumps to the ticket, labelled body match", async ({ page }) => {

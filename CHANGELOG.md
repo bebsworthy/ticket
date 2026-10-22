@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0094 — the command palette jumps by ticket id.** The palette
+  advertised "a ticket ID" but `KITE-0003`, `kite-3`, `0003`, and `3` all
+  matched nothing (FTS doesn't index ids). An id-shaped query now
+  resolves the current project's ticket exactly via `GET /api/tasks/{id}`
+  — even a one-digit number, below the search threshold — and shows it
+  as the first row (title + status badge, closed tickets included);
+  Enter jumps. An unknown id just adds no row.
+
 - **TCK-0095 — search snippets highlight instead of printing «».** The
   command palette's jump rows (and the similar panel's FTS rows) printed
   the FTS5 snippet markers literally — `Exponential backoff for «sync»
