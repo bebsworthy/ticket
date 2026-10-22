@@ -278,6 +278,8 @@ Direction: **DB → files** on every write; **files → DB** on detected hand-ed
 
 Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, and `spec.md` body. Everything else (comments, questions, ids, counters) is DB-owned.
 
+**Fresh database over a populated task dir (TCK-0102).** `.ticket/ticket.db` is not committed, so a git worktree or a fresh clone starts with an empty DB beside a full task dir. Nothing adopts automatically: while the DB holds no ticket row at all and the task dir contains adoption-shaped directories (`<SHORTCODE>-<NNNN>-<slug>/` with a `ticket.md`), every CLI command except `ticket sync` prints one stderr line — `` warning: N ticket directories in <task_dir> are not in the database — run `ticket sync` to adopt them `` — and stdout, `--json` and the exit code are unchanged. `ticket sync` adopts them (floors the counter, as any adoption does). Independently, `task new` (CLI and API) never claims an existing directory: its allocation is floored at the highest `<SHORTCODE>-<number>-*` directory number on disk, and if the allocated id's `<ID>-*` directory exists anyway at creation time the create fails with a Conflict (exit 1) and rolls back — it never renames that directory.
+
 **Assets (§4.6) ride the same engine with file-authoritative rules** — every pass (mutation pre-write and `ticket sync`) reconciles each ticket's `assets/` directory: an orphan file (no row — a hand drop, a fresh clone, or `asset add`'s file-before-row crash window) **adopts** as a new row; a file whose bytes differ from its live row's `sha256` **imports** (the file wins; filename and caption are kept — the edits touch disjoint fields); a live row whose file is MISSING is a **conflict** (the engine never fabricates bytes — restore from git history or `asset remove`); a tombstoned row whose file remains untouched finishes its removal, while a REPLACED file behind a tombstone is a genuine conflict (`--keep-file` lifts the tombstone and imports the new bytes; `--keep-db` archives the file and stays removed).
 
 ### 5.3 Project registry
@@ -455,7 +457,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 - SQLite WAL; all writers (CLI processes, server) coordinate through the DB.
 - **Last-write-wins** in v1; optimistic locking (`expect_revision`) is a documented v2 candidate if multi-agent contention proves real.
-- ID counters allocated inside the insert transaction (no reuse even on crash).
+- ID counters allocated inside the insert transaction (no reuse even on crash); ticket allocation is floored at the highest `<ID>-*` directory in the task dir, so an empty DB over a committed mirror never re-issues an id (§5.2.1, TCK-0102).
 - Mirror integrity: per-file hashes in `mirror_state`, atomic writes, the sync engine (§5.2.1); `ticket sync` repairs a mirror interrupted by a crash.
 - Asset integrity (§4.6): every row carries the file's full sha256; `asset get` verifies bytes against it before handing them out, and the sync engine's reconcile is what heals every asset crash window (adoption for file-before-row, removal-finish for row-before-file) — a missing asset file is attention (exit 2), never a fabricated file.
 
@@ -479,6 +481,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.6.12 (2026-10-23, TCK-0102):** §5.2.1 / §10: fresh-DB safety — `task new` allocates `max(counter, highest <ID>-* directory number in the task dir) + 1` and fails with a Conflict (rolled back) instead of adopting/renaming an existing `<ID>-*` directory; an empty DB over adoption-shaped ticket directories prints a one-line stderr hint pointing at `ticket sync` on every CLI command except `sync` (no auto-adoption). No stdout, JSON, golden, CLI-tree, or storage change.
 
 - **0.6.11 (2026-10-22, TCK-0100):** §7 app shell / project switcher / routes / Questions inbox / theme CRUD: the shell & navigation UX pass — one tab style with a single active view, a visible `Search ⌘K` palette entry and `?` on desktop, System / Light / Dark theme (System follows the OS live; palette `Toggle dark mode` kept, `Appearance: …` commands added), the badge as a bare count, a one-row phone header with a menu panel; the switcher always lists the served project; `/:code/<CODE>-<n>` aliases (URL replaced with) `/:code/t/<id>`, and the 404 renders in the shell with a way back; the inbox expands open questions, approves per suggestion in one click (replacing its select-then-submit), adds `j/k · 1–9 · Enter · o · Esc`, and shows ticket status + theme (inbox rows gain additive `ticket_status` / `ticket_theme`); the themes page gets swatches + `Custom…`, auto least-used color on create, an explicit `Assign colors`, in-use links to the filtered board, and a side-by-side layout. Additive JSON on an API-only route; no CLI, markdown, golden, or storage change.
 

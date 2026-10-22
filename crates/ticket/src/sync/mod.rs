@@ -57,7 +57,7 @@ use crate::mirror::import::{
 };
 use crate::mirror::{self, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
 use crate::model::Ticket;
-use crate::project::resolution::{resolve, ResolvedProject};
+use crate::project::resolution::{resolve_quiet, ResolvedProject};
 use crate::server::events;
 use crate::store::{DeletedFilter, TicketFilter};
 use crate::tty;
@@ -79,7 +79,8 @@ pub fn cmd_sync(
     reindex: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let resolved = resolve(ctx)?;
+    // No bootstrap hint here: sync is the command it points at (TCK-0102).
+    let resolved = resolve_quiet(ctx)?;
     // The picker engages only for an interactive human: `--json` output
     // must stay parseable (prompts never interleave with the envelope),
     // and both stdin and stdout must be terminals (an answer has to be
@@ -1110,6 +1111,48 @@ pub fn ticket_dir_id(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The bootstrap hint (TCK-0102): a fresh or empty `.ticket/ticket.db`
+/// (gitignored — every git worktree and fresh clone starts without one)
+/// over a task dir that already holds adoption-shaped directories
+/// (`<SHORTCODE>-<NNNN>-<slug>` with a `ticket.md` — what this module's
+/// adoption scan would take). Those tickets are invisible until
+/// `ticket sync` adopts them; nothing adopts automatically. Cheap: one
+/// `EXISTS` query, and the readdir only runs when the database has no
+/// ticket row at all. `None` = nothing to say. The CLI's
+/// [`crate::project::resolution::resolve`] prints it on stderr.
+pub fn adoption_hint(resolved: &ResolvedProject) -> Result<Option<String>, TicketError> {
+    if resolved.store.has_any_ticket()? {
+        return Ok(None);
+    }
+    let Ok(entries) = std::fs::read_dir(&resolved.task_dir) else {
+        return Ok(None);
+    };
+    let count = entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            ticket_dir_id(&name).is_some()
+                && mirror::dir_ticket_number(&name, &resolved.shortcode).is_some()
+                && entry.path().join("ticket.md").is_file()
+        })
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let task_dir = mirror::relative_task_dir(resolved)
+        .unwrap_or_else(|_| resolved.task_dir.display().to_string());
+    let (noun, verb, pronoun) = if count == 1 {
+        ("directory", "is", "it")
+    } else {
+        ("directories", "are", "them")
+    };
+    Ok(Some(format!(
+        "warning: {count} ticket {noun} in {task_dir} {verb} not in the database — run \
+         `ticket sync` to adopt {pronoun}"
+    )))
 }
 
 /// The repair pass (TCK-0011 `--repair`): create ONLY what is missing —

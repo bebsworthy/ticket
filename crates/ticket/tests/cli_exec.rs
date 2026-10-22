@@ -122,8 +122,16 @@ fn version_json_envelope_is_exact() {
 fn root_json_flag_reaches_the_envelope() {
     // `task <ID>` is live since TCK-0004: outside a project the failure is
     // resolution NotFound — still proof the root `--json` flag shapes the
-    // output (stdout envelope, not a markdown stderr line).
+    // output (stdout envelope, not a markdown stderr line). Hermetic
+    // (TCK-0102): run from a temp dir with a temp HOME/registry — from the
+    // crate dir the walk-up resolved the repo's own dogfood project (and,
+    // in a git worktree, silently created an empty DB there).
+    let world = tempfile::tempdir().expect("tempdir");
     ticket()
+        .current_dir(world.path())
+        .env("HOME", world.path())
+        .env("TICKET_REGISTRY", world.path().join("projects.toml"))
+        .env("TICKET_EMBED_MODELS_DIR", world.path().join("models"))
         .env_remove("TICKET_PROJECT")
         .arg("--json")
         .arg("task")

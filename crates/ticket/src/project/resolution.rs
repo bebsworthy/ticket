@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::json;
@@ -64,7 +65,24 @@ fn cache() -> &'static Mutex<HashMap<String, Arc<ProjectIdentity>>> {
 
 /// Resolve a project against the process environment (CWD, default
 /// registry), caching the identity per selector for the process lifetime.
+/// Also prints the TCK-0102 bootstrap hint (stderr, once per process) when
+/// the database is empty but the task dir holds adoption-shaped ticket
+/// directories — see [`crate::sync::adoption_hint`]. CLI-side only: the
+/// server's per-request resolution (`resolve_with`) never runs it.
 pub fn resolve(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
+    let resolved = resolve_quiet(ctx)?;
+    if let Some(hint) = crate::sync::adoption_hint(&resolved)? {
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            eprintln!("{hint}");
+        }
+    }
+    Ok(resolved)
+}
+
+/// [`resolve`] without the bootstrap hint — for `ticket sync`, the command
+/// the hint points at (it adopts the directories itself).
+pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
     let key = ProjectIdentity::cache_key(ctx.project.as_deref());
     let cached = {
         let lock = cache()

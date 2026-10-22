@@ -127,7 +127,19 @@ pub fn new_with(
         theme: theme.map(str::to_string),
         release: release.map(i64::from),
     };
-    let ticket = resolved.store.create_ticket(&resolved.shortcode, input)?;
+    // TCK-0102: allocation is floored at the highest `<ID>-*` directory on
+    // disk (a fresh DB over a populated task dir must not re-issue a
+    // committed id), and a new ticket never adopts an existing directory —
+    // the in-transaction guard turns that into a Conflict, not a rename.
+    let floor = mirror::highest_dir_number(resolved)?;
+    let ticket = {
+        let project: &ResolvedProject = resolved;
+        project
+            .store
+            .create_ticket_floored(&project.shortcode, input, floor, &|id| {
+                mirror::ensure_no_owned_dir(project, id)
+            })?
+    };
     events::emit(resolved, events::Change::task("created", &ticket));
     let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
     let links = resolved.store.ticket_link_entries(&ticket.id)?;

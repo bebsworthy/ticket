@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0102 — a fresh database no longer hijacks committed tickets.**
+  The DB is gitignored, so a new git worktree (or fresh clone) started
+  with an empty one beside the full `docs/tasks/`: the first `task new`
+  got `KITE-0001` again and `git mv`ed `KITE-0001-Alpha/` to
+  `KITE-0001-Delta/`. Now `task new` numbers above the highest ticket
+  directory on disk and refuses (Conflict) rather than take over an
+  existing `<ID>-*` directory, and while the DB is empty every command
+  but `sync` prints a one-line stderr warning pointing at `ticket sync`
+  to adopt them (nothing is adopted automatically).
+
 - **TCK-0100 — shell & navigation UX pass.** The header mixed pill
   buttons with text links, said `Questions Q 2`, hid search behind ⌘K on
   desktop, and wrapped to three rows (~145px) on a phone; the theme

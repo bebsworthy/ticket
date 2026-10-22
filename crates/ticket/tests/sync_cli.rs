@@ -398,8 +398,6 @@ fn repair_fixes_missing_but_leaves_drift_standing() {
 fn extra_dirs_are_flagged_and_user_files_ignored() {
     let (registry, project) = sandbox();
     new_ticket(&registry, &project, "Live ticket");
-    // Fake orphan: an ID-shaped directory with no ticket behind it.
-    std::fs::create_dir_all(task_dir(&project).join("TCK-9999-Fake")).expect("fake dir");
     // Purge-orphan simulation: stash a to-be-purged ticket's dir outside
     // the task dir, purge, put it back (the crash/manual class).
     let doomed = new_ticket(&registry, &project, "Purge me");
@@ -412,6 +410,11 @@ fn extra_dirs_are_flagged_and_user_files_ignored() {
         .assert()
         .code(0);
     std::fs::rename(&stash, &dir).expect("put back");
+    // Fake orphan: an ID-shaped directory with no ticket behind it —
+    // created AFTER the allocations above: since TCK-0102 any `<ID>-*`
+    // directory floors `task new`, so an earlier fake would push the
+    // doomed ticket to TCK-10000.
+    std::fs::create_dir_all(task_dir(&project).join("TCK-9999-Fake")).expect("fake dir");
     // User files: ignored, never touched.
     std::fs::write(task_dir(&project).join("README.md"), b"user notes\n").expect("readme");
     std::fs::create_dir_all(task_dir(&project).join("my-notes")).expect("user dir");

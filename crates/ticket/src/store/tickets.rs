@@ -288,12 +288,44 @@ impl Store {
     /// the rollback semantics). `created_at = modified_at = now`;
     /// `closed_at = now` when the initial status is Closed.
     pub fn create_ticket(&self, shortcode: &str, input: NewTicket) -> Result<Ticket, TicketError> {
+        self.create_ticket_floored(shortcode, input, 0, &|_| Ok(()))
+    }
+
+    /// [`Store::create_ticket`] with the two TCK-0102 mirror-safety inputs
+    /// the caller derives from the task dir (the store stays SQL-only):
+    ///
+    /// - `floor` — the highest ticket number any `<ID>-*` directory on disk
+    ///   already carries. The allocation is `max(counter, floor) + 1`, so a
+    ///   fresh/empty database over a populated task dir (git worktree,
+    ///   fresh clone: the DB is gitignored) never re-issues a committed id.
+    ///   The gap below the floor is permanent, exactly like purge gaps.
+    /// - `vacant` — called with the allocated id INSIDE the transaction,
+    ///   before the INSERT; an `Err` (the caller's "a `<ID>-*` directory
+    ///   already exists" Conflict) rolls the whole allocation back, so a
+    ///   new ticket can never adopt — and rename — someone else's
+    ///   directory through the mirror's filesystem-scan fallback.
+    pub fn create_ticket_floored(
+        &self,
+        shortcode: &str,
+        input: NewTicket,
+        floor: i64,
+        vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+    ) -> Result<Ticket, TicketError> {
         validate_title(&input.title)?;
         let now = now_utc();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = create_ticket_tx(conn, shortcode, input, &now);
+        let result = create_ticket_tx(conn, shortcode, input, &now, floor, vacant);
         finish_tx(conn, result)
+    }
+
+    /// Whether the database holds any ticket row at all (tombstones
+    /// included) — the cheap first half of the TCK-0102 bootstrap hint
+    /// (an empty DB over a populated task dir).
+    pub fn has_any_ticket(&self) -> Result<bool, TicketError> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM tickets)", (), |row| row.get(0))?)
     }
 
     /// Adopt a ticket from a hand-authored mirror directory (TCK-0017):
@@ -807,22 +839,27 @@ fn create_ticket_tx(
     shortcode: &str,
     input: NewTicket,
     now: &str,
+    floor: i64,
+    vacant: &dyn Fn(&str) -> Result<(), TicketError>,
 ) -> Result<Ticket, TicketError> {
     if let Some(theme) = &input.theme {
         validate_theme(conn, theme)?;
     }
     // TCK-0002 forward note, verbatim shape: ensure-seed, then read-increment
-    // via RETURNING, then INSERT — all inside this one transaction.
+    // via RETURNING, then INSERT — all inside this one transaction. The
+    // increment starts from the task-dir floor when that is higher
+    // (TCK-0102: never hand out an id whose directory already exists).
     conn.execute(
         "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
         (),
     )?;
     let num: i64 = conn.query_row(
-        "UPDATE counters SET value = value + 1 WHERE name = 'ticket' RETURNING value",
-        (),
+        "UPDATE counters SET value = MAX(value, ?1) + 1 WHERE name = 'ticket' RETURNING value",
+        params![floor],
         |row| row.get(0),
     )?;
     let id = format_ticket_id(shortcode, num);
+    vacant(&id)?;
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1)",
         params![id],

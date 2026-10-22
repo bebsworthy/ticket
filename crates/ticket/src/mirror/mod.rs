@@ -1373,6 +1373,74 @@ fn scan_owned_dirs(
     Ok(names)
 }
 
+// --- fresh-DB safety (TCK-0102) ----------------------------------------------------
+
+/// `KITE-0004-Some_Slug` → `Some(4)` for shortcode `KITE`: the ticket
+/// number a task-dir entry name claims — `<SHORTCODE>-<digits>-…`, the
+/// exact shape [`scan_owned_dirs`] matches as `<ID>-` (any digit width,
+/// so ids at/above 10000 count too). Anything else is `None`.
+pub fn dir_ticket_number(name: &str, shortcode: &str) -> Option<i64> {
+    let rest = name.strip_prefix(shortcode)?.strip_prefix('-')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || rest.as_bytes().get(digits) != Some(&b'-') {
+        return None;
+    }
+    rest[..digits].parse().ok()
+}
+
+/// The highest ticket number any `<SHORTCODE>-<NNNN>-*` directory in the
+/// task dir carries (0 when none, or when the task dir does not exist
+/// yet) — the allocation floor of `task new` (TCK-0102). One readdir; the
+/// `is_dir` stat runs only for names that would raise the maximum.
+pub fn highest_dir_number(resolved: &ResolvedProject) -> Result<i64, TicketError> {
+    let mut highest = 0;
+    match std::fs::read_dir(&resolved.task_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(num) = dir_ticket_number(&name.to_string_lossy(), &resolved.shortcode)
+                else {
+                    continue;
+                };
+                if num > highest && entry.path().is_dir() {
+                    highest = num;
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!(
+                    "cannot list the task directory {}: {err}",
+                    resolved.task_dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(highest)
+}
+
+/// The creation-time guard (TCK-0102): a brand-new ticket must never
+/// adopt an existing `<ID>-*` directory — the regeneration's
+/// filesystem-scan fallback would claim it and rename it to the new
+/// title's slug, hijacking a committed ticket. Conflict when one exists.
+pub fn ensure_no_owned_dir(resolved: &ResolvedProject, id: &str) -> Result<(), TicketError> {
+    let rel_task = relative_task_dir(resolved)?;
+    let found = scan_owned_dirs(resolved, &rel_task, id)?;
+    match found.first() {
+        None => Ok(()),
+        Some(name) => Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "cannot create {id}: the directory {rel_task}/{name} already exists but is not \
+                 in the database — run `ticket sync` to adopt it, then retry"
+            ),
+        )
+        .with_details(serde_json::json!({ "id": id, "dir": format!("{rel_task}/{name}") }))),
+    }
+}
+
 /// Move a mirror directory: `git mv` when `<root>/.git` exists (file or
 /// directory — worktrees use a file), so git records a rename instead of
 /// delete+add. The spec sketches `git mv -q`, but stock git (Apple Git
