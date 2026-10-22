@@ -12,7 +12,9 @@
 // jumps to the ticket, labelled "body match". TCK-0095: the server's
 // real `«…»`-marked snippet renders its hit as <mark>, no raw markers.
 // TCK-0094: id-shaped queries (`pal-4`, a bare `4`) resolve the CLOSED
-// PAL-0004 as the first row and Enter jumps; an unknown id shows no row.
+// PAL-0004 as the first row and Enter jumps; an unknown id shows no row;
+// and Enter pressed right after typing acts on the NEW query, never the
+// previous query's still-listed rows.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -167,6 +169,18 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
       await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
     });
   }
+
+  test("Enter right after typing acts on the new query, not the stale rows (TCK-0094)", async ({ page }) => {
+    await page.goto(`${base}/PAL`);
+    await openPalette(page);
+    const input = page.getByTestId("palette-input");
+    await input.fill("foundation");
+    await expect(page.locator('[data-testid="palette-result"][data-id="PAL-0001"]')).toBeVisible();
+    await input.fill("4");
+    await page.keyboard.press("Enter"); // inside the debounce — PAL-0001 is still listed
+    await expect(page).toHaveURL(/\/PAL\/t\/PAL-0004$/);
+    await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
+  });
 
   test("id jump: an unknown id yields no row and no error (TCK-0094)", async ({ page }) => {
     await page.goto(`${base}/PAL`);

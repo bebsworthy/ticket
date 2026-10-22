@@ -9,7 +9,8 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
 import { router } from "../src/lib/router.svelte.ts";
-import { closePalette, togglePalette } from "../src/lib/palette.svelte.ts";
+import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
+import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { envelopeError, jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
 
@@ -228,6 +229,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     showCalls.push(id);
     const base = { links: { id, blocks: [], blocked_by: [], related: [] }, open_comments: 0, open_questions: 0, open_question_ids: [], open_comment_ids: [], comments: [] };
     if (id === "TCK-0005") return respond({ ...base, ticket: CLOSED.rows[0], deleted: false });
+    if (id === "TCK-0007") return respond({ ...base, ticket: ticket("TCK-0007", "Seventh", "todo"), deleted: false });
     if (id === "TCK-0008") {
       return respond({ ...base, ticket: { ...ticket("TCK-0008", "Gone", "todo"), deleted_at: "2026-08-25T00:00:00Z" }, deleted: true });
     }
@@ -800,5 +802,69 @@ describe("command palette id jumps (TCK-0094)", () => {
     expect(row.getAttribute("data-id")).toBe("TCK-0001");
     expect(searchCalls).toEqual([{ q: "TCK-0001", scope: "title" }]);
     expect(document.querySelectorAll('[data-testid="palette-result"][data-id="TCK-0001"]').length).toBe(1);
+  });
+});
+
+// --- Enter acts on the CURRENT query (TCK-0094 follow-up) -----------------------------
+
+describe("command palette Enter waits for the pending query (TCK-0094)", () => {
+  /** Type into the open palette (opening it first when closed). */
+  async function type(query: string): Promise<HTMLInputElement> {
+    if (!palette.open) {
+      togglePalette();
+      flushSync();
+    }
+    const input = (await waitForNode('[data-testid="palette-input"]')) as HTMLInputElement;
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return input;
+  }
+  const enter = (input: HTMLInputElement) =>
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+  it("results for query A, then B + Enter inside the debounce, jumps to B's row — not A's stale one", async () => {
+    await goto("/TCK");
+    mountApp();
+    let input = await type("foundation");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
+    input = await type("7");
+    enter(input); // well inside the 160 ms debounce: TCK-0001 is still listed
+    flushSync();
+    expect(router.route).toEqual({ name: "board", code: "TCK" }); // never the stale jump
+    await vi.waitFor(() => expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0007" }), {
+      timeout: 2000,
+    });
+    expect(palette.open).toBe(false);
+    expect(showCalls[0]).toBe("TCK-0007"); // the palette's probe (the detail view fetches after)
+  });
+
+  it("a stale Enter whose fresh query matches nothing does nothing", async () => {
+    await goto("/TCK");
+    mountApp();
+    let input = await type("foundation");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
+    input = await type("zz");
+    enter(input);
+    await vi.waitFor(() => expect(searchCalls.at(-1)).toEqual({ q: "zz", scope: "title" }), { timeout: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    flushSync();
+    expect(router.route).toEqual({ name: "board", code: "TCK" });
+    expect(palette.open).toBe(true);
+  });
+
+  it("a highlighted command still runs instantly while the search is pending", async () => {
+    await goto("/TCK");
+    mountApp();
+    let input = await type("foundation");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
+    const calls = searchCalls.length;
+    input = await type("shortcuts");
+    flushSync();
+    enter(input);
+    flushSync();
+    expect(palette.open).toBe(false); // synchronous — no wait on the search
+    expect(help.open).toBe(true);
+    expect(searchCalls.length).toBe(calls); // the debounce never even fired
+    help.open = false;
   });
 });

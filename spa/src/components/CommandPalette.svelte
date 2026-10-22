@@ -71,6 +71,10 @@
       rows = [];
       idHit = null;
       flight += 1; // an in-flight search must not repopulate a closed palette
+      if (searchTimer) clearTimeout(searchTimer); // …nor a debounce that fires after close
+      searchTimer = null;
+      inflight = null;
+      settledQuery = "";
       busy = false;
       active = 0;
       bodyFallback = false;
@@ -99,6 +103,11 @@
   // The freshness token: only the latest query's answers land (the id
   // lookup and the search race each other and the next keystroke).
   let flight = 0;
+  // TCK-0094 follow-up: the trimmed query the listed id/search rows answer
+  // (set only when a flight LANDS), and the latest flight's promise — Enter
+  // on a query the rows don't answer yet waits on it (submit, below).
+  let settledQuery = "";
+  let inflight: Promise<void> | null = null;
 
   /** TCK-0094: the exact-id probe — a miss (404, tombstone, any error) is
    * simply no row; the palette never shows an error surface. */
@@ -134,6 +143,7 @@
     }
     const hit = await idLookup;
     if (mine !== flight) return; // a newer query (or a close) owns the list
+    settledQuery = trimmed;
     idHit = hit;
     // The id row already names that ticket — no duplicate search row.
     rows = hit ? found.filter((row) => row.id !== hit.id) : found;
@@ -146,7 +156,10 @@
     query = value;
     active = 0;
     if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => void runSearch(value), 160);
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      inflight = runSearch(value);
+    }, 160);
   }
 
   // Row layout: [id hit?] [commands…] [search rows…].
@@ -161,6 +174,36 @@
 
   function jump(id: string): void {
     router.go(`/${id.split("-")[0]!}/t/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Enter acts on the CURRENT query (TCK-0094 follow-up). The rows may
+   * still answer the previous one — "number 1" listed KITE-0001, then
+   * "7⏎" inside the debounce jumped to KITE-0001. When they are stale:
+   * a command highlighted under a query that can't produce an id row runs
+   * at once (commands filter synchronously and precede search rows);
+   * otherwise the pending debounce is flushed, its flight awaited, and the
+   * FIRST row of the fresh layout runs — nothing when there is none, or
+   * when the query changed / the palette closed meanwhile.
+   */
+  async function submit(): Promise<void> {
+    const current = query.trim();
+    if (current === settledQuery) {
+      execute(active);
+      return;
+    }
+    if (jumpIdFor(current, projectCode) === null && active >= idCount && active < rowOffset) {
+      execute(active);
+      return;
+    }
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      inflight = runSearch(query);
+    }
+    await inflight;
+    if (!palette.open || query.trim() !== current || settledQuery !== current) return;
+    execute(0);
   }
 
   function execute(index: number): void {
@@ -227,7 +270,7 @@
             move(-1);
           } else if (event.key === "Enter") {
             event.preventDefault();
-            execute(active);
+            void submit();
           } else if (event.key === "Escape") {
             event.preventDefault();
             closePalette();
