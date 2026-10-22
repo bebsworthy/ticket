@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0095 — search snippets highlight instead of printing «».** The
+  command palette's jump rows (and the similar panel's FTS rows) printed
+  the FTS5 snippet markers literally — `Exponential backoff for «sync»
+  retries`. A shared splitter (`lib/snippet.ts` + `SnippetText`) now
+  renders each hit as an accent-tinted `<mark>` from plain text nodes (no
+  `{@html}`); the server's marker format, which the CLI's markdown output
+  prints, is unchanged.
+
 - **TCK-0093 — the blocked badge respects blocker status.** Board cards
   showed `⛓ blocked` for any blocked-by link, even when every blocker was
   done (TCK-0079, blocked by the closed TCK-0078, read as blocked). The

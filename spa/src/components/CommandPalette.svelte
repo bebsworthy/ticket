@@ -21,6 +21,7 @@
   import { buildPaletteCommands } from "../lib/paletteCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
+  import SnippetText from "./SnippetText.svelte";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
 
   let { code }: { code: string } = $props();
@@ -130,6 +131,7 @@
     closePalette();
   }
 
+  // TCK-0095: the raw `«…»`-marked snippet — SnippetText renders the hits.
   function snippet(row: SearchRow): string {
     const titleHit = row.hits.find((hit) => hit.source === "title");
     return (titleHit ?? row.hits[0])?.snippet ?? "";
@@ -219,7 +221,7 @@
               onclick={() => execute(filteredCommands.length + index)}
             >
               <span class="mono">{row.id}</span>
-              <span class="snippet">{snippet(row)}</span>
+              <span class="snippet"><SnippetText text={snippet(row)} /></span>
               {#if bodyFallback}<span class="hint">body match</span>{/if}
             </button>
           </li>

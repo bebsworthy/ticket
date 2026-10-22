@@ -1,13 +1,13 @@
 ---
 id: TCK-0095
 title: 'Palette search rows print raw «» highlight markers'
-status: todo
+status: done
 theme: web-ui
 release:
 created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T19:21:59Z
-closed:
-revision: 26ee64318d0214e8
+modified: 2026-10-22T20:28:17Z
+closed: 2026-10-22T20:28:17Z
+revision: feb2d908efc16212
 blocks: []
 related: [TCK-0094]
 ---

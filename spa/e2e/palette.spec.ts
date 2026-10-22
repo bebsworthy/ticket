@@ -9,7 +9,8 @@
 // ?theme= URL (param stripped, select reset), "Keyboard shortcuts" →
 // the help sheet, and the full-text
 // jump fallback: a word seeded ONLY in a ticket body (CLI `desc set`)
-// jumps to the ticket, labelled "body match".
+// jumps to the ticket, labelled "body match". TCK-0095: the server's
+// real `«…»`-marked snippet renders its hit as <mark>, no raw markers.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -131,6 +132,18 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("shortcut-help")).toBeVisible();
     await page.keyboard.press("Escape"); // close the sheet (state-neutral)
     await expect(page.getByTestId("shortcut-help")).toHaveCount(0);
+  });
+
+  test("snippet hits render as <mark>, never raw «» markers (TCK-0095)", async ({ page }) => {
+    await page.goto(`${base}/PAL`);
+    await openPalette(page);
+    await page.getByTestId("palette-input").fill("foundation");
+    const row = page.locator('[data-testid="palette-result"][data-id="PAL-0001"]');
+    await expect(row).toBeVisible();
+    await expect(row.locator("mark")).toHaveText("foundation");
+    await expect(row).toContainText("Palette foundation");
+    await expect(row).not.toContainText("«");
+    await expect(row).not.toContainText("»");
   });
 
   test("body fallback: a body-only word jumps to the ticket, labelled body match", async ({ page }) => {

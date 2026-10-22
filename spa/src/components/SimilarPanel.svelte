@@ -13,6 +13,8 @@
   // is filtered out defensively (the server excludes it structurally).
   // TCK-0082: rows the host already links carry an `already <kind>` marker
   // and dim (the `links` prop), and the heading counts the rows.
+  // TCK-0095: the snippet's `«…»` hits render as <mark> (SnippetText);
+  // the row tooltip gets the marker-free plain text.
   // Empty → the TCK-0052 invitation idiom; a plain error → the panel is
   // not rendered at all; a 409 needs-attention (stale embeddings index —
   // the CLI's exit-2 shape) still renders its rows with a
@@ -22,8 +24,10 @@
   import { taskSimilar } from "../api/tasks.ts";
   import type { LinkIds, SimilarData, SimilarEmbeddingsRow, SimilarFtsRow } from "../api/types.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { snippetPlain } from "../lib/snippet.ts";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
   import { untrack } from "svelte";
+  import SnippetText from "./SnippetText.svelte";
 
   let {
     code,
@@ -188,7 +192,7 @@
                 data-linked={row.linked ?? undefined}
                 title={row.kind === "embeddings"
                   ? `cosine ${row.score.toFixed(2)}${row.shares !== "-" ? ` · ${row.shares}` : ""}`
-                  : row.snippet}
+                  : snippetPlain(row.snippet)}
                 onclick={() => open(row.id)}
               >
                 <span class="id">{row.id}</span>
@@ -212,7 +216,7 @@
                     <span class="extra">{row.shares}</span>
                   {/if}
                 {:else}
-                  <span class="extra">{row.snippet}</span>
+                  <span class="extra"><SnippetText text={row.snippet} /></span>
                 {/if}
               </button>
               {#if !row.linked}

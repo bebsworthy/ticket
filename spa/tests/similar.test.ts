@@ -98,7 +98,12 @@ describe("SimilarPanel (TCK-0060)", () => {
     expect(row.getAttribute("data-id")).toBe("SIM-0002");
     expect(row.textContent).toContain("SIM-0002");
     expect(row.textContent).toContain("Import drops hand edits quietly");
-    expect(row.textContent).toContain("title: «Import» drops…");
+    // TCK-0095: the `«…»` hit renders as <mark>, never as raw markers;
+    // the tooltip carries the marker-free text.
+    expect(row.textContent).toContain("title: Import drops…");
+    expect(row.textContent).not.toMatch(/[«»]/);
+    expect([...row.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["Import"]);
+    expect(row.getAttribute("title")).toBe("title: Import drops…");
     // FTS rows never carry a cosine bar (the scales never mix).
     expect(target.querySelector('[data-testid="similar-score"]')).toBeNull();
     expect(document.querySelector(".scorebar")).toBeNull();

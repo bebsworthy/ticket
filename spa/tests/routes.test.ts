@@ -204,7 +204,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       return respond(
         q === "foundation"
           ? [{ id: "TCK-0001", score: 1, hits: [{ source: "title", snippet: "Founda…tion" }] }]
-          : [],
+          : q === "backoff"
+            ? // TCK-0095: a real FTS5 snippet — `«…»` around each hit.
+              [{ id: "TCK-0009", score: 1, hits: [{ source: "title", snippet: "Exponential «backoff» for «sync» retries" }] }]
+            : [],
       );
     }
     // scope "all": one ticket matches ONLY in its body.
@@ -669,6 +672,16 @@ describe("command palette full-text fallback (TCK-0055)", () => {
       { q: "xylophone", scope: "title" },
       { q: "xylophone", scope: "all" },
     ]);
+  });
+
+  it("snippet hits render as <mark>, never as raw «» markers (TCK-0095)", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("backoff");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="TCK-0009"]');
+    expect(row.textContent).toContain("Exponential backoff for sync retries");
+    expect(row.textContent).not.toMatch(/[«»]/);
+    expect([...row.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["backoff", "sync"]);
   });
 
   it("a sub-threshold miss never falls back", async () => {

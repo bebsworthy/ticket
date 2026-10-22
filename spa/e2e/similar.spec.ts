@@ -88,6 +88,9 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     await expect(panelRow).toHaveCount(1);
     await expect(panelRow).toHaveAttribute("data-engine", "fts");
     await expect(panelRow).toHaveAttribute("data-id", sibling.id);
+    // TCK-0095: the snippet's hit renders as <mark>, never raw «» markers.
+    await expect(panelRow.locator("mark")).toHaveText("match");
+    await expect(panelRow).not.toContainText("«");
     await panelRow.click();
     // The navigation landed on the sibling's REAL detail page.
     await expect(page.getByTestId("detail-title")).toHaveText(sibling.title);
