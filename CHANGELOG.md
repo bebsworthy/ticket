@@ -17,7 +17,7 @@ lives in `docs/SPEC.md`; this file tracks the product.
   chain line appears only for transitive chains. The source editor soft-
   wraps. Comments: selections snap to whole words, the 💬 marker no
   longer overlaps the next glyph and its tooltip is the comment's first
-  line, the Comment button follows the theme, the popover says Resolve,
+  line, the composer no longer prints the `L3-C6→L3-C21` range, the Comment button follows the theme, the popover says Resolve,
   one filter (open → + resolved → + removed) replaces "Show removed", and
   a Comments (n) tab lists every thread. Questions render `code` and
   **bold**, and each suggestion approves in one click. Comments stay

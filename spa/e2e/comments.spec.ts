@@ -319,7 +319,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await expect(composer).toBeVisible();
       // The quote always shows the SOURCE form (entity spans included).
       await expect(page.getByTestId("comment-composer-quote")).toContainText(expected.src_text);
-      await expect(page.getByTestId("comment-composer-range")).toHaveText(
+      // TCK-0099: the range rides the quote's data-range/tooltip only.
+      await expect(page.getByTestId("comment-composer-quote")).toHaveAttribute(
+        "data-range",
         `${expected.from}→${expected.to}`,
       );
       await page.getByTestId("comment-composer-text").fill(`browser ${needle}`);
@@ -655,7 +657,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await action.click();
     const snapped = lineSpan(SNAP_DOC, 3, "notes");
     await expect(page.getByTestId("comment-composer-quote")).toHaveText("> notes");
-    await expect(page.getByTestId("comment-composer-range")).toHaveText(`${snapped.from}→${snapped.to}`);
+    await expect(page.getByTestId("comment-composer-quote")).toHaveAttribute("data-range", `${snapped.from}→${snapped.to}`);
+    await expect(page.getByTestId("comment-composer")).not.toContainText(/L\d+-C\d+/);
     await page.getByTestId("comment-composer-text").fill("Snapped to the word\nsecond line");
     await page.getByTestId("comment-composer-save").click();
     await expect(page.getByTestId("comment-composer")).toHaveCount(0);

@@ -785,7 +785,10 @@ describe("CommentableDoc component", () => {
     });
     const composer = target.querySelector('[data-testid="comment-composer"]') as HTMLElement;
     expect(composer.querySelector('[data-testid="comment-composer-quote"]')?.textContent).toContain("jumps");
-    expect(composer.querySelector('[data-testid="comment-composer-range"]')?.textContent).toBe("L3-C9→L3-C14");
+    // TCK-0099: the range is the quote's tooltip/data-range, never visible copy.
+    expect(composer.querySelector('[data-testid="comment-composer-range"]')).toBeNull();
+    expect(composer.querySelector('[data-testid="comment-composer-quote"]')?.getAttribute("data-range")).toBe("L3-C9→L3-C14");
+    expect(composer.textContent).not.toMatch(/L\d+-C\d+/);
 
     fetchMock.mockResolvedValueOnce(ok(comment({ id: "c-7", from: "L3-C9", to: "L3-C14", src_text: "jumps" })));
     const input = composer.querySelector('[data-testid="comment-composer-text"]') as HTMLTextAreaElement;
@@ -1159,7 +1162,9 @@ describe("CommentableDoc TCK-0099 surfaces", () => {
     expect(target.querySelector('[data-testid="comment-action"]')?.classList.contains("tk-btn-secondary")).toBe(true);
     (target.querySelector('[data-testid="comment-action"]') as HTMLElement).click();
     await vi.waitFor(() => {
-      expect(target.querySelector('[data-testid="comment-composer-range"]')?.textContent).toBe("L3-C9→L3-C14");
+      expect(
+        target.querySelector('[data-testid="comment-composer-quote"]')?.getAttribute("data-range"),
+      ).toBe("L3-C9→L3-C14");
     });
     expect(target.querySelector('[data-testid="comment-composer-quote"]')?.textContent).toContain("jumps");
     destroy();

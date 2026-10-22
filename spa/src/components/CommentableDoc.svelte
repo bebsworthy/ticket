@@ -6,7 +6,8 @@
   // UI range preview is advisory; server validation is the authority and
   // a server-corrected range lands via the post-save refetch), the
   // floating [💬 Comment] action on a non-empty selection, the composer
-  // (quoted src_text + L3-C1→L6-C270 range preview → POST {target,from,to,
+  // (quoted src_text — TCK-0099: the L3-C1→L6-C270 range rides the quote's
+  // tooltip, never visible copy → POST {target,from,to,
   // src_text,text}), and the overlays from lib/commentDoc.ts (highlight
   // marks → thread popover with close/reopen/edit/remove; closed = dimmed
   // + struck marker; drifted = marker without a span — never hidden;
@@ -450,12 +451,19 @@
         role="dialog"
         aria-label="new comment"
       >
-        <blockquote class="cdoc-quote" data-testid="comment-composer-quote">
+        <!-- TCK-0099: the source range is dev-speak — it rides the quote's
+             tooltip (and data-range, the anchor-equivalence tests' read)
+             instead of a visible `L3-C1→L6-C270` line. -->
+        <blockquote
+          class="cdoc-quote"
+          data-testid="comment-composer-quote"
+          data-range="{composer.span.from}→{composer.span.to}"
+          title="source {composer.span.from}→{composer.span.to}"
+        >
           {#each composer.span.src_text.split("\n") as line, i (i)}
             <span>&gt; {line}</span>
           {/each}
         </blockquote>
-        <p class="cdoc-range" data-testid="comment-composer-range">{composer.span.from}→{composer.span.to}</p>
         <textarea
           data-testid="comment-composer-text"
           placeholder="Comment (markdown)"
@@ -765,12 +773,6 @@
     overflow-y: auto;
     padding-left: var(--tk-space-2);
     white-space: pre-wrap;
-  }
-  .cdoc-range {
-    color: var(--tk-text-muted);
-    font-family: var(--tk-font-mono);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
   }
   .cdoc :global(.cdoc-panel textarea) {
     background: var(--tk-bg);
