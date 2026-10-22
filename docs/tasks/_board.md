@@ -16,8 +16,18 @@
 - TCK-0066
 - TCK-0068
 - TCK-0089
+- TCK-0098
+- TCK-0099
+- TCK-0100
+- TCK-0101
 
 ## todo
 - TCK-0075
+- TCK-0092
+- TCK-0093
+- TCK-0094
+- TCK-0095
+- TCK-0096
+- TCK-0097
 
 ## doing
