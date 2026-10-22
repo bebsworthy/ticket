@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  LIST_WINDOW,
   SERVER_Q_MIN,
   boardFiltersSearch,
   boardListKey,
@@ -116,6 +117,16 @@ describe("list params + keys", () => {
       "/api/tasks?status=closed&theme=web-ui&release=3",
     );
     expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open");
+  });
+
+  it("the default window omits limit (plain key); a widened one asks explicitly (TCK-0092)", () => {
+    expect(boardListQuery(noFilters(), "closed").limit).toBeUndefined();
+    expect(boardListQuery(noFilters(), "closed", LIST_WINDOW).limit).toBeUndefined();
+    expect(boardListQuery(noFilters(), "closed", LIST_WINDOW * 2).limit).toBe(100);
+    expect(boardListKey(noFilters(), "closed", 100)).toBe("/api/tasks?status=closed&limit=100");
+    expect(boardListKey({ ...noFilters(), theme: "web-ui" }, "open", 150)).toBe(
+      "/api/tasks?status=open&theme=web-ui&limit=150",
+    );
   });
 
   it("a server-side q changes the key (refetch); a short one does not", () => {

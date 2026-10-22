@@ -461,6 +461,101 @@ fn tasks_q_filter_runs_before_the_limit_window() {
     assert_eq!(none["truncated"], json!(false));
 }
 
+/// TCK-0092: a Closed-only status scope orders most recently closed
+/// first (`closed_at` DESC, `num` DESC on ties) — the board's closed-column
+/// order — so the default 50-row window keeps the NEWEST closes (the bug:
+/// `num` ASC kept the oldest 50 and the board never showed recent work).
+/// Open scopes and the CLI's `ticket list --closed` stay `num` ASC.
+#[test]
+fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
+    let server = api_server("TCK");
+    let port = server.port;
+    for title in ["c1", "c2", "c3", "c4", "c5 needle", "open one", "open two"] {
+        create(port, title);
+    }
+    for (id, status) in [
+        ("TCK-0001", "done"),
+        ("TCK-0002", "done"),
+        ("TCK-0003", "done"),
+        ("TCK-0004", "done"),
+        ("TCK-0005", "canceled"),
+    ] {
+        ok(
+            port,
+            "PATCH",
+            &format!("/api/tasks/{id}"),
+            Some(&format!(r#"{{"status":"{status}"}}"#)),
+        );
+    }
+    // Pin distinct close times out of `num` order (a foreign write — the
+    // close stamps are second-precision `now`, all equal in a fast test).
+    // TCK-0003/0004 tie: `num` DESC breaks it.
+    let conn = rusqlite::Connection::open(server.root.join(".ticket/ticket.db")).expect("db");
+    for (id, closed_at) in [
+        ("TCK-0001", "2026-01-05T00:00:00Z"),
+        ("TCK-0002", "2026-01-01T00:00:00Z"),
+        ("TCK-0003", "2026-01-04T00:00:00Z"),
+        ("TCK-0004", "2026-01-04T00:00:00Z"),
+        ("TCK-0005", "2026-01-03T00:00:00Z"),
+    ] {
+        conn.execute(
+            "UPDATE tickets SET closed_at = ?1 WHERE id = ?2",
+            [closed_at, id],
+        )
+        .expect("pin closed_at");
+    }
+    drop(conn);
+
+    let ids = |data: &Value| -> Vec<String> {
+        data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_string())
+            .collect()
+    };
+
+    let full = ok(port, "GET", "/api/tasks?status=closed", None);
+    assert_eq!(
+        ids(&full),
+        ["TCK-0001", "TCK-0004", "TCK-0003", "TCK-0005", "TCK-0002"]
+    );
+    // The window keeps the head of THAT order — the newest closes.
+    let page = ok(port, "GET", "/api/tasks?status=closed&limit=2", None);
+    assert_eq!(ids(&page), ["TCK-0001", "TCK-0004"]);
+    assert_eq!(page["total"], json!(5));
+    assert_eq!(page["shown"], json!(2));
+    assert_eq!(page["truncated"], json!(true));
+    // A raised limit is the board's "show more": a superset, same order.
+    let more = ok(port, "GET", "/api/tasks?status=closed&limit=4", None);
+    assert_eq!(ids(&more), ["TCK-0001", "TCK-0004", "TCK-0003", "TCK-0005"]);
+    // A single closed status is Closed-only too.
+    let done = ok(port, "GET", "/api/tasks?status=done", None);
+    assert_eq!(ids(&done), ["TCK-0001", "TCK-0004", "TCK-0003", "TCK-0002"]);
+    // `q` filters first and keeps the closed order.
+    let needle = ok(port, "GET", "/api/tasks?status=closed&q=c&limit=3", None);
+    assert_eq!(ids(&needle), ["TCK-0001", "TCK-0004", "TCK-0003"]);
+    assert_eq!(needle["total"], json!(5));
+    // Open scopes are untouched: `num` ASC.
+    let open = ok(port, "GET", "/api/tasks?status=open", None);
+    assert_eq!(ids(&open), ["TCK-0006", "TCK-0007"]);
+
+    // The CLI twin's contract does not move: `ticket list --closed` is
+    // still creation order.
+    let cli = run_cli(
+        &server.registry_file,
+        &server.root,
+        ["--json", "list", "--closed"],
+        None,
+    );
+    assert_eq!(cli.status.code(), Some(0));
+    let envelope: Value = serde_json::from_slice(&cli.stdout).expect("cli list envelope");
+    assert_eq!(
+        ids(&envelope["data"]),
+        ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005"]
+    );
+}
+
 // --- strict bodies / error mapping ---------------------------------------------------
 
 #[test]

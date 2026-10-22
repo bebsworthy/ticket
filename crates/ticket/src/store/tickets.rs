@@ -180,6 +180,31 @@ pub struct TicketFilter {
     pub deleted: DeletedFilter,
     /// Maximum rows (applied in SQL).
     pub limit: Option<usize>,
+    /// Row order (TCK-0092) — the limit window keeps the FIRST rows of
+    /// this order, so it decides which tickets a capped list shows.
+    pub order: TicketOrder,
+}
+
+/// Row order for [`Store::list_tickets`] / [`Store::list_tickets_with_counts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TicketOrder {
+    /// Creation order, `num` ascending — `ticket list`'s order.
+    #[default]
+    Num,
+    /// Most recently closed first: `closed_at` descending (SQLite sorts a
+    /// NULL last under DESC), `num` descending breaking ties — the board's
+    /// closed-column order (SPEC §7, q-000019). TCK-0092: the API's
+    /// closed-scoped lists use it so the window keeps the NEWEST closes.
+    ClosedRecent,
+}
+
+impl TicketOrder {
+    fn sql(self) -> &'static str {
+        match self {
+            TicketOrder::Num => " ORDER BY num",
+            TicketOrder::ClosedRecent => " ORDER BY closed_at DESC, num DESC",
+        }
+    }
 }
 
 /// What a purge removed — printed so agents can verify the cascade.
@@ -555,10 +580,12 @@ impl Store {
         })
     }
 
-    /// List tickets matching `filter`, in creation order (`num` — the only
-    /// ordering since TCK-0080 removed the priority sort; the board's
-    /// per-column order is `card_rank`, consumed by the SPA and the mirror's
-    /// board file, never by `ticket list`). The default deleted-visibility
+    /// List tickets matching `filter`, in `filter.order` — creation order
+    /// (`num`) by default, the only order `ticket list` uses since TCK-0080
+    /// removed the priority sort (the board's per-column order is
+    /// `card_rank`, consumed by the SPA and the mirror's board file; the
+    /// API's closed-scoped lists ask for [`TicketOrder::ClosedRecent`],
+    /// TCK-0092). The default deleted-visibility
     /// excludes tombstones — the surface TCK-0009's `list [--all]` consumes.
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
@@ -571,7 +598,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(" ORDER BY num");
+        sql.push_str(filter.order.sql());
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));
@@ -609,7 +636,7 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(" ORDER BY num");
+        sql.push_str(filter.order.sql());
         if let Some(limit) = filter.limit {
             values.push(SqlValue::from(limit as i64));
             sql.push_str(&format!(" LIMIT ?{}", values.len()));

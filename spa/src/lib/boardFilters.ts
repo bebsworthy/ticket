@@ -68,24 +68,40 @@ export function isServerSideText(q: string): boolean {
   return q.trim().length >= SERVER_Q_MIN;
 }
 
-/** The list-query params for one status group under `filters`. Fields are
- * picked explicitly: `group` (TCK-0059) is a view-only lens and must
- * never leak into the wire params (or, via the spread below, the cache
- * key). */
-export function boardListQuery(filters: BoardFilters, group: "open" | "closed"): TaskListQuery {
+/** The API's default list window (the CLI's 50) — and the step a
+ * truncated group's "show more" widens by (TCK-0092). */
+export const LIST_WINDOW = 50;
+
+/** The list-query params for one status group under `filters`, fetching
+ * `window` rows. Fields are picked explicitly: `group` (TCK-0059) is a
+ * view-only lens and must never leak into the wire params (or, via the
+ * spread below, the cache key). */
+export function boardListQuery(
+  filters: BoardFilters,
+  group: "open" | "closed",
+  window: number = LIST_WINDOW,
+): TaskListQuery {
   return {
     status: [group],
     theme: filters.theme ? [filters.theme] : undefined,
     release: filters.release ?? undefined,
     q: isServerSideText(filters.q) ? filters.q.trim() : undefined,
-    // No `limit`: the API's default window (50 rows) applies — unlimited
-    // is not expressible over the API (`limit=0` means "absent").
+    // The default window rides the API's own default (no `limit` param —
+    // the key stays the plain filter key); a "show more" widened window
+    // (TCK-0092) asks explicitly. Unlimited is not expressible over the
+    // API (`limit=0` means "absent").
+    limit: window > LIST_WINDOW ? window : undefined,
   };
 }
 
-/** The cache/query key for one group's list under `filters`. */
-export function boardListKey(filters: BoardFilters, group: "open" | "closed"): string {
-  return withQuery("/api/tasks", { ...boardListQuery(filters, group) });
+/** The cache/query key for one group's list under `filters` (at the
+ * default window unless `window` widens it). */
+export function boardListKey(
+  filters: BoardFilters,
+  group: "open" | "closed",
+  window: number = LIST_WINDOW,
+): string {
+  return withQuery("/api/tasks", { ...boardListQuery(filters, group, window) });
 }
 
 /** The client-side text predicate for sub-threshold filters. */

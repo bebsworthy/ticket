@@ -16,6 +16,7 @@
   import { ConflictError } from "../api/envelope.ts";
   import type { TaskListData, ThemeRow, Ticket } from "../api/types.ts";
   import {
+    LIST_WINDOW,
     boardFiltersSearch,
     boardListKey,
     boardListQuery,
@@ -98,17 +99,35 @@
   let openQuery = $state<QueryEntry<TaskListData> | null>(null);
   let closedQuery = $state<QueryEntry<TaskListData> | null>(null);
 
+  // TCK-0092: each group's list window — the API default (50) until a
+  // truncated group's "show more" widens it by another LIST_WINDOW (a
+  // wider `limit` = a new cache key; SSE invalidation refetches whichever
+  // window is mounted). Per board instance, never persisted. The closed
+  // window is the newest closes: the API orders Closed-only scopes by
+  // `closed_at` DESC, so widening reaches further back in time.
+  const windows = $state({ open: LIST_WINDOW, closed: LIST_WINDOW });
+  // The entry a widening swapped OUT, held (with its window-free filter
+  // key) so the columns keep rendering it until the wider fetch lands —
+  // no empty-column flash. Only consulted while the filters still match.
+  type HeldWindow = { base: string; entry: QueryEntry<TaskListData> };
+  let held = $state.raw<{ open: HeldWindow | null; closed: HeldWindow | null }>({
+    open: null,
+    closed: null,
+  });
+
   $effect(() => {
-    const openParams = boardListQuery(filters, "open");
-    const closedParams = boardListQuery(filters, "closed");
+    const openWindow = windows.open;
+    const closedWindow = windows.closed;
+    const openParams = boardListQuery(filters, "open", openWindow);
+    const closedParams = boardListQuery(filters, "closed", closedWindow);
     let cleanup = (): void => {};
     untrack(() => {
       const nextOpen = useQuery<TaskListData>(
-        projectKey(projectCode, boardListKey(filters, "open")),
+        projectKey(projectCode, boardListKey(filters, "open", openWindow)),
         () => tasksList(openParams),
       );
       const nextClosed = useQuery<TaskListData>(
-        projectKey(projectCode, boardListKey(filters, "closed")),
+        projectKey(projectCode, boardListKey(filters, "closed", closedWindow)),
         () => tasksList(closedParams),
       );
       openQuery = nextOpen;
@@ -130,8 +149,32 @@
     };
   });
 
-  let openRows = $derived(openQuery?.data?.rows ?? []);
-  let closedRows = $derived(closedQuery?.data?.rows ?? []);
+  /** A group's list data: the mounted window's, else (mid-widening) the
+   * held narrower window's while it still answers the same filters. */
+  function groupData(
+    query: QueryEntry<TaskListData> | null,
+    hold: HeldWindow | null,
+    group: "open" | "closed",
+  ): TaskListData | undefined {
+    if (query?.data) return query.data;
+    if (hold && hold.base === boardListKey(filters, group)) return hold.entry.data;
+    return undefined;
+  }
+  let openData = $derived(groupData(openQuery, held.open, "open"));
+  let closedData = $derived(groupData(closedQuery, held.closed, "closed"));
+  let openRows = $derived(openData?.rows ?? []);
+  let closedRows = $derived(closedData?.rows ?? []);
+
+  /** "show more" (TCK-0092): widen the group's window by LIST_WINDOW. */
+  function showMore(group: "open" | "closed"): void {
+    const current = group === "open" ? openQuery : closedQuery;
+    // Hold the window being swapped out — unless it is itself still
+    // loading (a quick double click), then keep the older hold.
+    if (current?.data) {
+      held = { ...held, [group]: { base: boardListKey(filters, group), entry: current } };
+    }
+    windows[group] += LIST_WINDOW;
+  }
   // Slug -> registry row: cards render the theme's display name + color
   // (rename-safe identity — the slug stays the ticket's stored value), so
   // a theme rename reflects on chips as soon as SSE refetches /api/themes.
@@ -148,16 +191,23 @@
     return [...seen].sort((a, b) => b - a);
   });
 
-  // Truncation hints (the list window is 50/group): when a group's
-  // response reports a cut, say so — the columns only ever see the window.
-  let openTruncation = $derived.by(() => {
-    const data = openQuery?.data;
-    return data?.truncated ? { shown: data.shown, total: data.total } : null;
-  });
-  let closedTruncation = $derived.by(() => {
-    const data = closedQuery?.data;
-    return data?.truncated ? { shown: data.shown, total: data.total } : null;
-  });
+  // Truncation hints (the list window is 50/group until widened): when a
+  // group's response reports a cut, say so and offer "show more"
+  // (TCK-0092) — the columns only ever see the window. `pending` = a
+  // wider window is in flight (the held narrower one is rendering).
+  type Truncation = { shown: number; total: number; more: number; pending: boolean };
+  function truncationOf(data: TaskListData | undefined, query: QueryEntry<TaskListData> | null): Truncation | null {
+    if (!data?.truncated) return null;
+    return {
+      shown: data.shown,
+      total: data.total,
+      more: Math.min(LIST_WINDOW, data.total - data.shown),
+      // In flight only — a failed wider fetch re-enables the control.
+      pending: !query?.data && query?.loading === true,
+    };
+  }
+  let openTruncation = $derived(truncationOf(openData, openQuery));
+  let closedTruncation = $derived(truncationOf(closedData, closedQuery));
 
   // --- optimistic moves ----------------------------------------------------------------
 
@@ -789,7 +839,7 @@
 <section class="board" data-testid="board">
   <h1>{code} board</h1>
 
-  {#if openQuery?.error && !openQuery?.data}
+  {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
     {#snippet columnView(col: Column, droppable: boolean)}
@@ -864,6 +914,23 @@
           {/if}
         </div>
       </section>
+    {/snippet}
+
+    {#snippet truncationView(group: "open" | "closed", cut: Truncation, offerMore: boolean = true)}
+      <p class="truncated" data-testid={`${group}-truncation`}>
+        showing {cut.shown} of {cut.total}
+        {#if offerMore}
+          — <button
+            type="button"
+            class="show-more"
+            data-testid={`${group}-show-more`}
+            disabled={cut.pending}
+            onclick={() => showMore(group)}
+          >
+            {cut.pending ? "loading…" : `show ${cut.more} more`}
+          </button>
+        {/if}
+      </p>
     {/snippet}
 
     {#if composerOpen}
@@ -1001,9 +1068,7 @@
           {/if}
         </div>
         {#if openTruncation}
-          <p class="truncated" data-testid="open-truncation">
-            showing {openTruncation.shown} of {openTruncation.total} — narrow the filters
-          </p>
+          {@render truncationView("open", openTruncation)}
         {/if}
       </div>
     {/if}
@@ -1027,9 +1092,10 @@
         </div>
       {/if}
       {#if closedTruncation}
-        <p class="truncated" data-testid="closed-truncation">
-          showing {closedTruncation.shown} of {closedTruncation.total} — narrow the filters
-        </p>
+        <!-- TCK-0092: the window holds the NEWEST closes (server order);
+             "show more" reaches further back — only while expanded, the
+             collapsed group shows the count alone. -->
+        {@render truncationView("closed", closedTruncation, closedExpanded)}
       {/if}
     </section>
 
@@ -1377,6 +1443,20 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
     margin: var(--tk-space-2) 0 0;
+  }
+  .show-more {
+    background: none;
+    border: none;
+    color: var(--tk-accent);
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+    text-decoration: underline;
+  }
+  .show-more:disabled {
+    color: var(--tk-text-muted);
+    cursor: progress;
+    text-decoration: none;
   }
   .closed {
     border-top: 1px dashed var(--tk-border);

@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0092 — the board shows the newest closed tickets.** The board's
+  closed group used to show the 50 OLDEST closed tickets (the API list
+  window was cut in `num` order, then sorted by `closed_at` client-side),
+  so recent work vanished once a project passed 50 closes.
+  `GET /api/tasks` now orders Closed-only status scopes by `closed_at`
+  DESC (`num` DESC on ties) before the window is cut; open scopes and
+  `ticket list` keep `num` order. The truncation hint's "narrow the
+  filters" becomes a working `show K more` (widens the group's `limit`
+  by 50, without blanking the columns while it loads), on both groups.
+
 - **TCK-0090 — stacked detail page leads with content.** On narrow
   viewports (≤ 60rem) the detail page renders the ticket header and the
   description/spec BEFORE the sidebar (metadata, links, assets, similar,

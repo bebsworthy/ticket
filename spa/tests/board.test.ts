@@ -115,7 +115,12 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         ok({ rows: rows.slice(0, shown), total: listWindow.total, shown, truncated: true, limit: 50 }),
       );
     }
-    return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length, truncated: false, limit: 50 }));
+    // The API's window (TCK-0092 show-more widens it via `limit`).
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const page = rows.slice(0, limit);
+    return Promise.resolve(
+      ok({ rows: page, total: rows.length, shown: page.length, truncated: page.length < rows.length, limit }),
+    );
   }
   const patchMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
   if (patchMatch && init?.method === "PATCH") {
@@ -359,8 +364,12 @@ describe("Board (jsdom)", () => {
     await cardIn(target, "TCK-0001");
     const hint = (await settled(() => target.querySelector('[data-testid="open-truncation"]'))) as HTMLElement;
     expect(hint.textContent).toContain("showing 2 of 58");
-    expect(hint.textContent).toContain("narrow the filters");
+    // TCK-0092: a working "show more", not the old "narrow the filters".
+    expect(hint.textContent).not.toContain("narrow the filters");
+    expect(target.querySelector('[data-testid="open-show-more"]')?.textContent).toContain("show 50 more");
     expect(target.querySelector('[data-testid="closed-truncation"]')?.textContent).toContain("showing 2 of 58");
+    // The collapsed closed group states the cut but offers no show-more.
+    expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
 
     // Without truncation ({truncated:false} responses) no hint anywhere.
     listWindow = null;
@@ -371,6 +380,44 @@ describe("Board (jsdom)", () => {
     await cardIn(second, "TCK-0001");
     expect(second.querySelector('[data-testid="open-truncation"]')).toBeNull();
     expect(second.querySelector('[data-testid="closed-truncation"]')).toBeNull();
+  });
+
+  it("closed show-more (TCK-0092) widens the window by 50 without flashing the columns", async () => {
+    // 70 closed tickets, served newest-closed first (the server's
+    // Closed-only order): the default window is the first 50.
+    const closed = Array.from({ length: 70 }, (_, index) => {
+      const ticket = row(`TCK-${String(100 + index).padStart(4, "0")}`, "done", `closed ${index}`, null, null);
+      const closedAt = new Date(Date.UTC(2026, 7, 24, 23, 59) - index * 60_000);
+      return { ...ticket, closed_at: closedAt.toISOString().replace(".000Z", "Z") };
+    });
+    listOverride = [...OPEN, ...closed];
+    localStorage.setItem("ticket.spa.board.TCK.closedExpanded", "1");
+    const target = mountBoard();
+    const cards = () => target.querySelectorAll('[data-status="done"] [data-testid="ticket-card"]').length;
+    await until(() => expect(cards()).toBe(50));
+    const hint = target.querySelector('[data-testid="closed-truncation"]') as HTMLElement;
+    expect(hint.textContent).toContain("showing 50 of 70");
+    expect(hint.textContent).not.toContain("narrow the filters");
+    // The newest closes are the ones on the board.
+    expect(target.querySelector('[data-id="TCK-0100"]')).not.toBeNull();
+    expect(target.querySelector('[data-id="TCK-0169"]')).toBeNull();
+
+    const more = target.querySelector('[data-testid="closed-show-more"]') as HTMLButtonElement;
+    expect(more.textContent).toContain("show 20 more");
+    more.click();
+    flushSync();
+    // Mid-fetch: the narrower window keeps rendering, the button waits.
+    expect(cards()).toBe(50);
+    expect((target.querySelector('[data-testid="closed-show-more"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(listCalls).toContain("?status=closed&limit=100");
+
+    await until(() => expect(cards()).toBe(70));
+    expect(target.querySelector('[data-id="TCK-0169"]')).not.toBeNull();
+    // Everything fits now: no hint, no button.
+    expect(target.querySelector('[data-testid="closed-truncation"]')).toBeNull();
+    expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
+    // The open group's window never moved.
+    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open"]);
   });
 
   it("failed PATCH (422): revert + toast with the ApiError message", async () => {

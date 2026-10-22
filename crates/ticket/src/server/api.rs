@@ -529,7 +529,11 @@ async fn projects_list(State(state): State<AppState>, headers: HeaderMap) -> Res
 /// no CLI twin — logged for adjudication), and `limit` (absent or 0 → the
 /// CLI's default 50). `q` runs BEFORE the limit window (filter, then
 /// paginate): `total` counts every match, not just the ones the window
-/// happened to show first.
+/// happened to show first. TCK-0092: a Closed-only status scope
+/// (`status=closed`, `status=done`, …) orders most recently closed first
+/// (`closed_at` DESC, `num` DESC) — the board's closed-column order — so
+/// the window keeps the newest closes; every other scope stays `num` ASC
+/// like the CLI.
 async fn tasks_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -572,6 +576,7 @@ async fn tasks_list(
         // limit would filter only the first `limit` rows. The window is
         // applied by [`filter_rows_by_title`] instead.
         limit: if needle.is_some() { Some(0) } else { limit },
+        recent_closed_first: true,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
     match run_core(&state, &headers, move |resolved| {

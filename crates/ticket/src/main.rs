@@ -95,6 +95,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 closed: *closed,
                 all: *all,
                 limit: *limit,
+                recent_closed_first: false,
             },
             ctx,
         ),

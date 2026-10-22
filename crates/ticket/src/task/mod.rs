@@ -39,7 +39,7 @@ use crate::render;
 use crate::server::events;
 use crate::store::{
     invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter, LinkEntries,
-    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketPatch,
+    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketOrder, TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
@@ -966,6 +966,12 @@ pub struct ListQuery {
     pub all: bool,
     /// `--limit N` (default 50, 0 = unlimited).
     pub limit: Option<usize>,
+    /// TCK-0092, API-only (no CLI flag — `ticket list` stays `num` ASC):
+    /// when the resolved status set is Closed-only, order most recently
+    /// closed first (the board's closed-column order) so the limit window
+    /// keeps the newest closes instead of the oldest. Open or mixed scopes
+    /// keep `num` order.
+    pub recent_closed_first: bool,
 }
 
 /// `ticket list …` (env wrapper).
@@ -975,8 +981,10 @@ pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketErr
 }
 
 /// The `ticket list` core: filter (default scope = open statuses AND
-/// non-deleted; `--all` disables both), order `num` ASC, `--limit`
-/// (default 50, 0 = unlimited), truncation hint when the limit cut rows.
+/// non-deleted; `--all` disables both), order `num` ASC (or, for the API's
+/// closed-only scopes, `closed_at` DESC — [`ListQuery::recent_closed_first`]),
+/// `--limit` (default 50, 0 = unlimited), truncation hint when the limit
+/// cut rows.
 /// The table shape is the frozen markdown contract
 /// ([`render::list_table`]); `--json` carries full [`Ticket`] rows.
 pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output, TicketError> {
@@ -1011,6 +1019,12 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
         };
         if let Some(set) = &status_set {
             filter.statuses = set.clone();
+            let closed_only = set
+                .iter()
+                .all(|status| TicketStatus::parse(status).is_some_and(|status| status.is_closed()));
+            if query.recent_closed_first && closed_only {
+                filter.order = TicketOrder::ClosedRecent;
+            }
         }
         filter.limit = (limit != 0).then_some(limit);
         let rows = resolved.store.list_tickets_with_counts(&filter)?;

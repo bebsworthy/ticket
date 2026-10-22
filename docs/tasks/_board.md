@@ -23,11 +23,13 @@
 
 ## todo
 - TCK-0075
-- TCK-0092
 - TCK-0093
 - TCK-0094
 - TCK-0095
 - TCK-0096
 - TCK-0097
+- TCK-0102
+- TCK-0103
+- TCK-0104
 
 ## doing
