@@ -1,13 +1,13 @@
 ---
 id: TCK-0098
 title: 'Board UX pass — column layout, card anatomy, grouping, filter bar, keyboard'
-status: backlog
+status: done
 theme: web-ui
 release:
 created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T19:21:59Z
-closed:
-revision: e7f0ea1053b6b39f
+modified: 2026-10-22T21:37:27Z
+closed: 2026-10-22T21:37:27Z
+revision: 15827dedd1d1f152
 blocks: []
 related: [TCK-0101]
 ---

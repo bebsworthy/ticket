@@ -24,24 +24,48 @@
   //   old dropdown, TCK-0045) instead of the scope's open-autofocus, which
   //   races the page flip and lands on the container. Items are divs
   //   (bits), so the enabled filter is [data-disabled].
+  //
+  // TCK-0098: the root page grew the rest of the card's verbs — Move to
+  // top / bottom (open statuses only: closed columns carry no rank),
+  // Set theme… (a third page, same flip mechanics as Move to…), Copy
+  // brief, and Delete… (danger-colored, behind Board's confirm). Each
+  // optional verb renders only when its handler is passed.
   import { DropdownMenu } from "bits-ui";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
 
   let {
     currentStatus,
+    currentTheme = null,
+    themes = [],
     onMove,
     onOpen,
     onCopyId,
+    onMoveTop,
+    onMoveBottom,
+    onSetTheme,
+    onCopyBrief,
+    onDelete,
   }: {
     /** The card's effective status (disabled entry in the move list). */
     currentStatus: string;
+    /** TCK-0098: the card's theme slug (disabled entry on the theme page). */
+    currentTheme?: string | null;
+    /** TCK-0098: the registry rows the Set theme page offers. */
+    themes?: { slug: string; name: string }[];
     onMove: (status: string) => void;
     onOpen: () => void;
     onCopyId: () => void;
+    /** TCK-0098: rank verbs — Board passes them for open statuses only. */
+    onMoveTop?: () => void;
+    onMoveBottom?: () => void;
+    /** TCK-0098: null clears the theme. */
+    onSetTheme?: (slug: string | null) => void;
+    onCopyBrief?: () => void;
+    onDelete?: () => void;
   } = $props();
 
   let open = $state(false);
-  let page = $state<"root" | "move">("root");
+  let page = $state<"root" | "move" | "theme">("root");
   let menuEl: HTMLElement | null = $state(null);
   let kebabEl: HTMLElement | null = $state(null);
   /** The placement side — flipped synchronously by our clamp below the
@@ -72,7 +96,10 @@
   // Any scroll closes the menu — see the header note (TCK-0045).
   $effect(() => {
     if (!open) return;
-    const onScroll = (): void => {
+    const onScroll = (event: Event): void => {
+      // TCK-0098: the menu's OWN scroll (a long Set theme page) is not a
+      // board scroll — the anchor did not move.
+      if (menuEl && event.target instanceof Node && menuEl.contains(event.target)) return;
       open = false;
       page = "root";
     };
@@ -116,7 +143,7 @@
     return () => window.removeEventListener("resize", clamp);
   });
 
-  function flip(next: "root" | "move"): void {
+  function flip(next: "root" | "move" | "theme"): void {
     page = next;
   }
 
@@ -124,6 +151,12 @@
     open = false;
     page = "root";
     onMove(status);
+  }
+
+  function pickTheme(slug: string | null): void {
+    open = false;
+    page = "root";
+    onSetTheme?.(slug);
   }
 </script>
 
@@ -169,12 +202,73 @@
           >
             Move to…
           </DropdownMenu.Item>
-          <DropdownMenu.Item data-menu-item onSelect={onOpen}>
+          {#if onMoveTop}
+            <DropdownMenu.Item data-menu-item onSelect={onMoveTop} data-testid="card-menu-top">
+              Move to top
+            </DropdownMenu.Item>
+          {/if}
+          {#if onMoveBottom}
+            <DropdownMenu.Item data-menu-item onSelect={onMoveBottom} data-testid="card-menu-bottom">
+              Move to bottom
+            </DropdownMenu.Item>
+          {/if}
+          {#if onSetTheme}
+            <DropdownMenu.Item
+              data-menu-item
+              closeOnSelect={false}
+              onSelect={() => flip("theme")}
+              data-testid="card-menu-theme"
+            >
+              Set theme…
+            </DropdownMenu.Item>
+          {/if}
+          <DropdownMenu.Separator class="sep" />
+          <DropdownMenu.Item data-menu-item onSelect={onOpen} data-testid="card-menu-open">
             Open
           </DropdownMenu.Item>
           <DropdownMenu.Item data-menu-item onSelect={onCopyId} data-testid="card-menu-copy">
             Copy ID
           </DropdownMenu.Item>
+          {#if onCopyBrief}
+            <DropdownMenu.Item data-menu-item onSelect={onCopyBrief} data-testid="card-menu-brief">
+              Copy brief
+            </DropdownMenu.Item>
+          {/if}
+          {#if onDelete}
+            <DropdownMenu.Separator class="sep" />
+            <DropdownMenu.Item data-menu-item data-danger onSelect={onDelete} data-testid="card-menu-delete">
+              Delete…
+            </DropdownMenu.Item>
+          {/if}
+        {:else if page === "theme"}
+          <DropdownMenu.Item
+            data-menu-item
+            closeOnSelect={false}
+            onSelect={() => flip("root")}
+            data-testid="card-menu-back"
+          >
+            ‹ Back
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            data-menu-item
+            data-theme=""
+            disabled={currentTheme === null}
+            onSelect={() => pickTheme(null)}
+            data-testid="card-menu-theme-option"
+          >
+            No theme
+          </DropdownMenu.Item>
+          {#each themes as row (row.slug)}
+            <DropdownMenu.Item
+              data-menu-item
+              data-theme={row.slug}
+              disabled={row.slug === currentTheme}
+              onSelect={() => pickTheme(row.slug)}
+              data-testid="card-menu-theme-option"
+            >
+              {row.name}
+            </DropdownMenu.Item>
+          {/each}
         {:else}
           <DropdownMenu.Item
             data-menu-item
@@ -259,6 +353,25 @@
     color: var(--tk-text-muted);
     cursor: default;
     opacity: 0.6;
+  }
+  /* TCK-0098: the destructive verb reads red (the .tk-btn-danger ink),
+     set off by a hairline separator like the verb groups above it. */
+  .wrap :global(.menu [data-menu-item][data-danger]) {
+    color: var(--tk-danger);
+  }
+  .wrap :global(.menu [data-menu-item][data-danger]:hover),
+  .wrap :global(.menu [data-menu-item][data-danger]:focus-visible) {
+    background: color-mix(in srgb, var(--tk-danger) 10%, var(--tk-surface));
+  }
+  .wrap :global(.menu .sep) {
+    background: var(--tk-border);
+    height: 1px;
+    margin: var(--tk-space-1) 0;
+  }
+  /* The theme page can outgrow a short viewport: it scrolls inside. */
+  .wrap :global(.menu) {
+    max-height: min(24rem, calc(100vh - 2rem));
+    overflow-y: auto;
   }
   /* TCK-0078 (F7): coarse-pointer tap floor for the menu rows. */
   @media (pointer: coarse) {

@@ -31,6 +31,25 @@ export function parseRoute(pathname: string): Route {
   return { name: "notfound", path: pathname };
 }
 
+/**
+ * TCK-0098: the link-interception rule for in-app `<a href>`s (board
+ * cards). Only a plain primary click is the router's: any modifier
+ * (⌘/ctrl = new tab, shift = new window, alt = download — or, on the
+ * board, a selection gesture the caller handles first), a non-primary
+ * button (middle-click = new tab, via auxclick, never a `click`), or an
+ * already-handled event is left to the browser.
+ */
+export function isPlainClick(event: MouseEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
+
 class Router {
   route = $state<Route>(parseRoute(location.pathname));
 

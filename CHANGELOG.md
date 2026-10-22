@@ -5,6 +5,23 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0098 — board UX pass.** At 1440px an empty `doing 0` lane took
+  as much room as a full one, the closed tickets sat below the fold, ids
+  wrapped (`TCK-` / `0067`) beside long theme chips, cards were buttons
+  (no ⌘-click, no URL on hover), and `+ New` pushed the whole board
+  down. Lanes now cap at ~320px and empty ones shrink to a narrow drop
+  lane; done/canceled sit on the right behind a collapsible Closed rail
+  (drop a card on the collapsed rail to close it). Cards are real links —
+  plain click routes, ⌘/ctrl/middle-click open a tab, drags never
+  navigate; bulk toggle moved to alt/⌥-click. The theme chip joined the
+  badges in the footer (hidden when grouped by theme) and the age is
+  always relative ("3w") with the stamps in the tooltip. The card menu
+  gained Move to top/bottom, Set theme, Copy brief, and Delete (confirm +
+  Undo). Filters are one toolbar row with an "N filters" count + Clear.
+  Each open lane has a `+`, `c` opens the composer (in the cursor's
+  lane), the composer is a popover that inherits the theme filter, and
+  `h`/`l` move the cursor between columns. Theme swimlanes: deferred.
+
 - **TCK-0101 — one visual system for the web UI.** Buttons came in four
   ad-hoc skins and copy mixed `metadata`/`close` with `Copy brief`/
   `Cancel`. `tokens.css` now defines the shared vocabulary once —

@@ -14,16 +14,21 @@
   import { Dialog } from "bits-ui";
   import { help } from "../lib/help.svelte.ts";
 
+  // TCK-0098: h/l and the real new-ticket key `c` (the sheet used to
+  // list "+ New" — a button — as if it were a key); the bulk toggle moved
+  // to alt/⌥-click because ⌘/ctrl-click now opens a card in a new tab.
   const board = [
     ["j / k", "Move the card cursor down / up"],
+    ["h / l", "Move the card cursor to the previous / next column"],
+    ["c", "New ticket — in the cursor's column, with the active theme filter"],
     ["x", "Toggle the cursor card in the bulk selection"],
     ["shift j / k", "Extend the bulk selection while walking the cursor"],
-    ["⌘/ctrl-click", "Toggle a card in the bulk selection; shift-click selects a range"],
+    ["⌥/alt-click", "Toggle a card in the bulk selection; shift-click selects a range"],
+    ["⌘/ctrl-click", "Open a card in a new tab (middle-click too)"],
     ["1 … 6", "Move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled"],
     ["↵", "Open the selected ticket"],
     ["esc", "Clear the bulk selection, then the cursor"],
     ["/", "Jump to the Find field"],
-    ["+ New", "Create a ticket from anywhere"],
   ];
   const global = [
     ["⌘K / ctrl K", "Command palette — jump or run"],

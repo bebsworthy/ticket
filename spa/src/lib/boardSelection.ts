@@ -50,3 +50,31 @@ export function prune(ids: Set<string>, live: string[]): Set<string> {
   }
   return next;
 }
+
+/**
+ * TCK-0098: the h/l column step. `columns` is the cursor universe split by
+ * column, in render order (each inner list = the cards one column body
+ * renders; empty columns included or not — they are skipped). From the
+ * cursor's column, step `delta` columns over the NON-EMPTY ones and land on
+ * the card at the same row, clamped to the target's length. No cursor (or
+ * a stale one): l seats on the first card of the first non-empty column, h
+ * on the first card of the last. At either edge the cursor stays put.
+ * Returns the new cursor id, or null when nothing renders.
+ */
+export function columnStep(
+  columns: string[][],
+  cursor: string | null,
+  delta: 1 | -1,
+): string | null {
+  const filled = columns.filter((ids) => ids.length > 0);
+  if (filled.length === 0) return null;
+  const at = cursor === null ? -1 : filled.findIndex((ids) => ids.includes(cursor));
+  if (at === -1) {
+    const seat = delta === 1 ? filled[0] : filled[filled.length - 1];
+    return seat![0]!;
+  }
+  const row = filled[at]!.indexOf(cursor as string);
+  const target = filled[at + delta];
+  if (!target) return cursor; // the edge: stay
+  return target[Math.min(row, target.length - 1)]!;
+}

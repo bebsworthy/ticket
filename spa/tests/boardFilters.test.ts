@@ -9,11 +9,13 @@ import { describe, expect, it } from "vitest";
 import {
   LIST_WINDOW,
   SERVER_Q_MIN,
+  activeFilterCount,
   boardFiltersSearch,
   boardListKey,
   boardListQuery,
   clientTextMatch,
   isServerSideText,
+  matchesFilters,
   noFilters,
   parseBoardFilters,
   type BoardFilters,
@@ -135,5 +137,23 @@ describe("list params + keys", () => {
     const long = boardListKey({ ...noFilters(), q: "smu" }, "open");
     expect(short).toBe(none);
     expect(long).toBe("/api/tasks?status=open&q=smu");
+  });
+});
+
+describe("toolbar helpers (TCK-0098)", () => {
+  it("activeFilterCount counts theme/release/text — never the group lens", () => {
+    expect(activeFilterCount(noFilters())).toBe(0);
+    expect(activeFilterCount({ ...noFilters(), group: "theme" })).toBe(0);
+    expect(activeFilterCount({ theme: "web-ui", release: 3, q: "x", group: "theme" })).toBe(3);
+    expect(activeFilterCount({ ...noFilters(), q: "   " })).toBe(0); // blank text narrows nothing
+  });
+
+  it("matchesFilters: would a fresh ticket show under the filters?", () => {
+    const ticket = { title: "Smurf village", theme: "web-ui", release: 3 };
+    expect(matchesFilters(ticket, noFilters())).toBe(true);
+    expect(matchesFilters(ticket, { ...noFilters(), theme: "web-ui", release: 3, q: "SMU" })).toBe(true);
+    expect(matchesFilters(ticket, { ...noFilters(), theme: "storage" })).toBe(false);
+    expect(matchesFilters(ticket, { ...noFilters(), release: 2 })).toBe(false);
+    expect(matchesFilters(ticket, { ...noFilters(), q: "zorglub" })).toBe(false);
   });
 });

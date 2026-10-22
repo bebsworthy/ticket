@@ -5,22 +5,35 @@
   // taskCreate() from day one; this component finally calls it. Title is
   // the only required field — Enter submits, Escape closes, and a created
   // ticket reports back through onCreated so Board can toast + reveal it.
+  //
+  // TCK-0098: the composer is a POPOVER now (fixed under the shell bar,
+  // over the board) — opening it never shifts the columns. It takes a
+  // preset: the per-column "+" seeds the status, and the board's active
+  // theme filter seeds the theme, so a create lands where the user was
+  // looking.
   import { untrack } from "svelte";
   import { taskCreate } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
   import { parseRelease } from "../lib/release.ts";
-  import type { ThemeRow } from "../api/types.ts";
+  import type { ThemeRow, Ticket } from "../api/types.ts";
 
   let {
     code,
+    initialStatus = "todo",
+    initialTheme = null,
     onCreated,
     onCancel,
   }: {
     code: string;
-    /** The new id (Board toasts + clears filters that would hide it). */
-    onCreated: (id: string) => void;
+    /** TCK-0098: the status preset (a column's "+"); read once on mount. */
+    initialStatus?: string;
+    /** TCK-0098: the theme preset (the board's theme filter); read once. */
+    initialTheme?: string | null;
+    /** The new id + row (Board toasts, and clears filters only when the
+     * new ticket would not show under them). */
+    onCreated: (id: string, ticket: Ticket) => void;
     onCancel: () => void;
   } = $props();
 
@@ -37,8 +50,10 @@
   });
 
   let title = $state("");
-  let status = $state("todo");
-  let theme = $state("");
+  // Presets are seeds, not bindings: captured once (the composer remounts
+  // per open), then the selects own the values.
+  let status = $state(untrack(() => initialStatus));
+  let theme = $state(untrack(() => initialTheme ?? ""));
   let release = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -63,7 +78,7 @@
         ...(theme ? { theme } : {}),
         ...(releaseNumber !== undefined ? { release: releaseNumber } : {}),
       });
-      onCreated(created.id);
+      onCreated(created.id, created.ticket);
     } catch (cause) {
       error = (cause as Error).message;
     } finally {
@@ -75,6 +90,7 @@
 <form
   class="composer"
   data-testid="ticket-composer"
+  aria-label="new ticket"
   onsubmit={(event) => {
     event.preventDefault();
     void submit();
@@ -141,16 +157,25 @@
 </form>
 
 <style>
+  /* TCK-0098: a popover, not an in-flow block — fixed just under the
+     shell bar, centered, over the board (the board below never moves).
+     Under the toasts (200) and the bulk bar (150), over cards and menus. */
   .composer {
-    background: var(--tk-surface);
+    background: var(--tk-surface-raised, var(--tk-surface));
     border: 1px solid var(--tk-accent);
     border-radius: var(--tk-radius);
+    box-shadow: var(--tk-shadow-pop);
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
-    margin-bottom: var(--tk-space-4);
+    left: 50%;
     padding: var(--tk-space-3);
-    box-shadow: 0 1px 2px rgb(31 35 40 / 6%);
+    position: fixed;
+    top: 4.5rem;
+    transform: translateX(-50%);
+    width: min(40rem, calc(100vw - 2 * var(--tk-space-4)));
+    z-index: 120;
   }
   .row {
     display: flex;

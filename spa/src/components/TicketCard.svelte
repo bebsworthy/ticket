@@ -6,6 +6,19 @@
   // stop away exposes Move to… / Open / Copy ID, which is the whole card
   // surface (the spec's a11y fallback).
   //
+  // TCK-0098: the card's open surface is a real LINK now (`<a href>` to
+  // the detail route) — hover shows the URL, ⌘/ctrl-click and
+  // middle-click open a new tab natively, and only a plain primary click
+  // is intercepted into the router (isPlainClick). Selection gestures
+  // (shift = range, alt/⌥ = toggle — ⌘/ctrl belong to the browser now)
+  // and the post-drag click are swallowed before the browser sees them.
+  // The anchor is draggable=false so the browser's own link drag never
+  // races the pointer DnD. Anatomy: the head row is status dot + id
+  // (nowrap — it never breaks across lines); the theme chip moved to the
+  // footer beside the badges (hidden while the board groups by theme —
+  // the group header already says it), and the age reads as a compact
+  // relative age with the absolute stamps in its tooltip.
+  //
   // Badges render from the ROW (TCK-0097): every `GET /api/tasks` row
   // carries `open_questions` + the blocker counts, so a board load is two
   // list fetches regardless of card count — no per-card `task show` (the
@@ -14,8 +27,8 @@
   // task events (events/feed.svelte.ts).
   import type { BadgeCounts, Ticket } from "../api/types.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
-  import { ageOf } from "../lib/questions.ts";
-  import { router } from "../lib/router.svelte.ts";
+  import { absoluteStamp, compactAge } from "../lib/questions.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import ThemeChip from "./ThemeChip.svelte";
   import CardMenu from "./CardMenu.svelte";
@@ -32,6 +45,13 @@
     onMove,
     onCopyId,
     onCardSelect,
+    showTheme = true,
+    themes = [],
+    onMoveTop,
+    onMoveBottom,
+    onSetTheme,
+    onCopyBrief,
+    onDelete,
   }: {
     /** A list row; the badge counts are optional because a row merged
      * from a bare PATCH Ticket may briefly lack them (render: no badge). */
@@ -54,11 +74,27 @@
     onMove: (status: string) => void;
     /** Menu "Copy ID" — Board owns the clipboard + toast. */
     onCopyId: (ticket: Ticket) => void;
-    /** TCK-0058: modifier-click selection — when present, shift/ctrl/⌘
-     * clicks select (Board owns the set semantics) and NEVER open the
-     * card; plain clicks still fall through to open. */
+    /** TCK-0058 / TCK-0098: selection clicks — when present, shift- and
+     * alt/⌥-clicks select (Board owns the set semantics) and NEVER open
+     * the card; ⌘/ctrl-clicks are the browser's (new tab); plain clicks
+     * open through the router. */
     onCardSelect?: (ticket: Ticket, event: MouseEvent) => void;
+    /** TCK-0098: false while the board groups by theme (the group header
+     * names it — a per-card chip would only repeat it). */
+    showTheme?: boolean;
+    /** TCK-0098: the card menu's extra verbs (see CardMenu). */
+    themes?: { slug: string; name: string }[];
+    onMoveTop?: () => void;
+    onMoveBottom?: () => void;
+    onSetTheme?: (slug: string | null) => void;
+    onCopyBrief?: () => void;
+    onDelete?: () => void;
   } = $props();
+
+  let href = $derived(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
+  let ageTitle = $derived(
+    `Created ${absoluteStamp(ticket.created_at)} · updated ${absoluteStamp(ticket.modified_at)}`,
+  );
 
   let openQuestions = $derived(ticket.open_questions ?? 0);
   // TCK-0093: blocked means an OPEN blocker remains — a ticket whose
@@ -73,7 +109,7 @@
   const DRAG_THRESHOLD_PX = 5;
 
   function open(): void {
-    router.go(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
+    router.go(href);
   }
 
   // --- pointer DnD -----------------------------------------------------------------
@@ -124,7 +160,15 @@
 
   function onPointerUp(): void {
     release();
-    if (press?.active) onDragEnd(false);
+    if (press?.active) {
+      onDragEnd(false);
+      // TCK-0098: the drop's click (if any) dispatches in this same task;
+      // a drop that lands OFF the card never clicks it — clear the flag
+      // after the task so it cannot swallow the next real click.
+      setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+    }
     press = null;
   }
 
@@ -143,26 +187,37 @@
       return;
     }
     if ((event.target as Element).closest("[data-menu-root]")) return;
-    // TCK-0058: modifier-clicks select (Board owns the set semantics);
-    // they must never open the card. Plain clicks stay the open path.
-    if (onCardSelect && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+    // TCK-0058: selection clicks select (Board owns the set semantics);
+    // they must never open the card — preventDefault also stops the
+    // link's native shift (new window) / alt (download) default.
+    if (onCardSelect && (event.shiftKey || event.altKey)) {
+      event.preventDefault();
       onCardSelect(ticket, event);
       return;
     }
+    // TCK-0098: ⌘/ctrl (and anything else unplain) is the browser's —
+    // the href opens a new tab natively. Plain clicks route in-app.
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
     open();
   }
 
   // Imperative wiring (an action, not template handlers): the card root
-  // is a static container BY DESIGN — its keyboard surface is the Open
-  // button and the kebab menu, and the a11y lint agrees with that split.
+  // is a static container BY DESIGN — its keyboard surface is the open
+  // link (TCK-0098) and the kebab menu; the a11y lint agrees with that split.
   function cardInteractions(node: HTMLElement): { destroy: () => void } {
     root = node;
+    // TCK-0098: no native HTML drag of the link/text — pointer DnD owns
+    // the gesture (a native dragstart would pointercancel it).
+    const noNativeDrag = (event: DragEvent): void => event.preventDefault();
     node.addEventListener("pointerdown", onPointerDown);
     node.addEventListener("click", onCardClick);
+    node.addEventListener("dragstart", noNativeDrag);
     return {
       destroy() {
         node.removeEventListener("pointerdown", onPointerDown);
         node.removeEventListener("click", onCardClick);
+        node.removeEventListener("dragstart", noNativeDrag);
       },
     };
   }
@@ -176,24 +231,19 @@
   data-id={ticket.id}
   use:cardInteractions
 >
-  <button class="open" type="button" data-testid="card-open">
+  <a class="open" {href} draggable="false" data-testid="card-open">
     <span class="head">
       <!-- B1 (TCK-0035): the card's status travels WITH it — the six
            semantic tokens on one dot, so a card is readable even when its
            column (or the viewport) is off-screen. -->
       <span class="dot" style={`background:${statusColor(ticket.status)}`} aria-hidden="true"></span>
       <span class="id">{ticket.id}</span>
-      {#if ticket.theme}
-        <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
-      {/if}
     </span>
     <span class="title" data-testid="card-title">{ticket.title}</span>
     <span class="badges">
-      <!-- TCK-0059: the card's age — the questions inbox's m/h/d rule
-           (date-only past a week). Always renders (every ticket has a
-           birthday), plain muted text rather than a chip, with the
-           absolute timestamp on the title tooltip (house rule). -->
-      <span class="age" data-testid="card-age" title={ticket.created_at}>{ageOf(ticket.created_at)}</span>
+      {#if ticket.theme && showTheme}
+        <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
+      {/if}
       {#if openQuestions > 0}
         <span
           class="badge questions"
@@ -212,9 +262,25 @@
           ⛓ blocked
         </span>
       {/if}
+      <!-- TCK-0059 / TCK-0098: the card's age since creation — always an
+           AGE ("3w", never a bare date), right-aligned muted text, with
+           the absolute created/updated stamps on the tooltip. -->
+      <span class="age" data-testid="card-age" title={ageTitle}>{compactAge(ticket.created_at)}</span>
     </span>
-  </button>
-  <CardMenu currentStatus={ticket.status} onMove={onMove} onOpen={open} onCopyId={() => onCopyId(ticket)} />
+  </a>
+  <CardMenu
+    currentStatus={ticket.status}
+    currentTheme={ticket.theme}
+    {themes}
+    onMove={onMove}
+    onOpen={open}
+    onCopyId={() => onCopyId(ticket)}
+    {onMoveTop}
+    {onMoveBottom}
+    {onSetTheme}
+    {onCopyBrief}
+    {onDelete}
+  />
 </div>
 
 <style>
@@ -248,17 +314,17 @@
     border-color: color-mix(in srgb, var(--tk-accent) 45%, var(--tk-border));
   }
   .open {
-    background: none;
-    border: none;
+    color: inherit;
     cursor: pointer;
     display: flex;
     flex: 1;
     flex-direction: column;
-    font: inherit;
     gap: var(--tk-space-2);
     min-width: 0;
     padding: var(--tk-space-3);
-    text-align: left;
+    text-decoration: none;
+    /* TCK-0098: no native link drag image fighting the pointer DnD. */
+    -webkit-user-drag: none;
   }
   .head {
     align-items: center;
@@ -273,8 +339,11 @@
     height: 8px;
     width: 8px;
   }
+  /* TCK-0098: the id never wraps (it used to break as TCK- / 0067 when
+     a long theme chip shared its row). */
   .id {
     font-family: var(--tk-font-mono);
+    white-space: nowrap;
   }
   .title {
     -webkit-box-orient: vertical;
@@ -295,6 +364,7 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-xs);
     line-height: 1;
+    margin-left: auto; /* the footer's right edge */
     white-space: nowrap;
   }
   .badge.questions {

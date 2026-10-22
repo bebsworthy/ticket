@@ -8,7 +8,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
-import { router } from "../src/lib/router.svelte.ts";
+import { isPlainClick, router } from "../src/lib/router.svelte.ts";
 import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
@@ -866,5 +866,17 @@ describe("command palette Enter waits for the pending query (TCK-0094)", () => {
     expect(help.open).toBe(true);
     expect(searchCalls.length).toBe(calls); // the debounce never even fired
     help.open = false;
+  });
+});
+
+describe("isPlainClick — the in-app link interception rule (TCK-0098)", () => {
+  it("only an unmodified, unhandled primary click is the router's", () => {
+    expect(isPlainClick(new MouseEvent("click", { button: 0 }))).toBe(true);
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+      expect(isPlainClick(new MouseEvent("click", init)), JSON.stringify(init)).toBe(false);
+    }
+    const handled = new MouseEvent("click", { cancelable: true });
+    handled.preventDefault();
+    expect(isPlainClick(handled)).toBe(false);
   });
 });

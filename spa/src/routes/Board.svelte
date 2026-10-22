@@ -6,20 +6,29 @@
   // invalidation map refetches these queries; TCK-0097: the card badges
   // ride the list rows' counts — no per-card fetch).
   //
+  // TCK-0098 (board UX pass): capped-width lanes (empty ones shrink to a
+  // narrow drop lane), done/canceled as columns on the right behind a
+  // collapsible Closed rail (collapsed, the rail itself is a drop target
+  // for done), one compact filter toolbar with an active-filter count,
+  // per-column "+" creation into a popover composer, card links, the
+  // grown card menu (top/bottom, theme, brief, delete), and h/l + c.
+  //
   // Data: TWO list fetches — `status=open` and `status=closed` (the group
   // words). The GET default scope is open-only and repeated `status`
   // params intersect, so one request cannot cover all six columns.
   import { untrack } from "svelte";
-  import { taskUpdate, tasksList } from "../api/tasks.ts";
+  import { taskBrief, taskDelete, taskRestore, taskUpdate, tasksList } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
   import type { TaskListData, ThemeRow, Ticket } from "../api/types.ts";
   import {
     LIST_WINDOW,
+    activeFilterCount,
     boardFiltersSearch,
     boardListKey,
     boardListQuery,
+    matchesFilters,
     parseBoardFilters,
     type BoardFilters,
   } from "../lib/boardFilters.ts";
@@ -29,6 +38,7 @@
     claimMove,
     effectiveStatus,
     isCurrentMove,
+    OPEN_STATUSES,
     type Column,
     type DragGrab,
     type GroupMode,
@@ -46,8 +56,10 @@
   // TCK-0055: the palette's board-scope commands arrive over this channel.
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
-  import { prune, rangeTo, toggle } from "../lib/boardSelection.ts";
+  import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { help } from "../lib/help.svelte.ts";
+  import { palette } from "../lib/palette.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
 
   let { code }: { code: string } = $props();
@@ -76,6 +88,8 @@
   let hasActiveFilters = $derived(
     filters.theme !== null || filters.release !== null || filters.q.length > 0,
   );
+  // TCK-0098: the toolbar's "N filters" chip beside Clear (group excluded).
+  let filterCount = $derived(activeFilterCount(filters));
 
   function clearFilters(): void {
     filters.theme = null;
@@ -486,6 +500,98 @@
     }
   }
 
+  // --- card menu verbs (TCK-0098) -------------------------------------------------------
+  // Every verb rides an existing wire path: the rank PATCH (TCK-0080's
+  // `position: "top"|"bottom"` — open columns only, closed columns carry
+  // no rank), the merge-patch theme field, the brief route (TCK-0064),
+  // and the soft DELETE (restorable — the toast's Undo is the restore
+  // route, the CLI twin is `ticket task <ID> restore`).
+
+  /** Move to top / bottom of the card's own column — the same guarded
+   * reorder path as a same-column drag (optimistic order override until
+   * the authoritative rank lands). */
+  async function moveToEdge(ticket: Ticket, edge: "top" | "bottom"): Promise<void> {
+    const column = model.open.find((col) => col.status === ticket.status);
+    // The optimistic slot: before the column's first OTHER card (top), or
+    // the tail (bottom) — what the server's rank write will produce.
+    const before =
+      edge === "top" ? (column?.tickets.find((entry) => entry.id !== ticket.id)?.id ?? null) : null;
+    conflict = null;
+    const result = await patchTicket(ticket.id, { position: edge }, before);
+    if (result.kind === "failed") toast((result.error as Error).message);
+  }
+
+  /** Set (or clear, null) the card's theme — undoable for its toast. */
+  async function setTicketTheme(ticket: Ticket, slug: string | null): Promise<void> {
+    const from = ticket.theme;
+    if (from === slug) return;
+    conflict = null;
+    const result = await patchTicket(ticket.id, { theme: slug });
+    if (result.kind === "applied") {
+      if (isCurrentMove(moveSeqs, ticket.id, result.seq)) {
+        const label = slug === null ? `${ticket.id}: theme cleared` : `${ticket.id} → theme ${slug}`;
+        toast(label, {
+          label: "Undo",
+          run: () => void setTicketTheme({ ...ticket, theme: slug }, from),
+        });
+      }
+    } else if (result.kind === "failed") {
+      toast((result.error as Error).message);
+    }
+  }
+
+  /** The detail page's Copy brief, from the card: fetch, then clipboard. */
+  async function copyBrief(ticket: Ticket): Promise<void> {
+    try {
+      const data = await taskBrief(ticket.id);
+      await navigator.clipboard.writeText(data.brief);
+      toast(`copied the ${ticket.id} brief`);
+    } catch (error) {
+      toast(`copy failed: ${(error as Error).message}`);
+    }
+  }
+
+  /** Drop a row from both mounted windows at once (the soft delete's
+   * immediate effect — the SSE/refetch then confirms it). */
+  function dropRow(id: string): void {
+    for (const query of [openQuery, closedQuery]) {
+      if (!query?.data) continue;
+      const rows = query.data.rows.filter((entry) => entry.id !== id);
+      if (rows.length !== query.data.rows.length) {
+        query.data = { ...query.data, rows, total: Math.max(0, query.data.total - 1), shown: rows.length };
+      }
+    }
+  }
+
+  /** Soft delete behind a confirm; the toast's Undo restores. */
+  async function deleteTicket(ticket: Ticket): Promise<void> {
+    const sure = confirm(
+      `Delete ${ticket.id} — “${ticket.title}”?\n\nIt is a soft delete: Undo, or \`ticket task ${ticket.id} restore\`, brings it back.`,
+    );
+    if (!sure) return;
+    try {
+      await taskDelete(ticket.id);
+      dropRow(ticket.id);
+      invalidate("/api/tasks");
+      toast(`deleted ${ticket.id}`, { label: "Undo", run: () => void restoreTicket(ticket.id) });
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  }
+
+  async function restoreTicket(id: string): Promise<void> {
+    try {
+      await taskRestore(id);
+      invalidate("/api/tasks");
+      toast(`restored ${id}`);
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  }
+
+  // The Set theme page's rows: slug identity, registry display name.
+  let themeOptions = $derived((themes.data ?? []).map((row) => ({ slug: row.slug, name: row.name })));
+
   // --- closed group (collapsed by default, localStorage per project) -------------------
 
   const closedKey = `ticket.spa.board.${projectCode}.closedExpanded`;
@@ -511,10 +617,18 @@
 
   // --- creation (G1, TCK-0033) -----------------------------------------------------------
 
-  let composerOpen = $state(false);
+  // TCK-0098: the composer carries a status preset (a column's "+", or
+  // the `c` key from a cursor in an open column); the theme preset is
+  // always the active theme filter. null = closed.
+  let composer = $state<{ status: string } | null>(null);
+  let composerOpen = $derived(composer !== null);
+
+  function openComposer(status = "todo"): void {
+    composer = { status };
+  }
 
   $effect(() => {
-    if (consumeNewTicketRequest()) composerOpen = true;
+    if (consumeNewTicketRequest()) openComposer();
   });
 
   // The palette's board commands (TCK-0055) drain through the SAME
@@ -540,11 +654,13 @@
     }
   });
 
-  /** The composer landed one: reveal it even if active filters would
-   * hide it, then toast. The lists refetch via the tasks-family sweep. */
-  function onCreated(id: string): void {
-    composerOpen = false;
-    if (hasActiveFilters) clearFilters();
+  /** The composer landed one: reveal it if active filters would hide
+   * it, then toast. The lists refetch via the tasks-family sweep. */
+  function onCreated(id: string, ticket: Ticket): void {
+    composer = null;
+    // TCK-0098: the composer inherits the theme filter, so a create
+    // usually stays in view — clear only filters that would hide it.
+    if (hasActiveFilters && !matchesFilters(ticket, filters)) clearFilters();
     invalidate("/api/tasks");
     toast(`created ${id}`);
   }
@@ -554,7 +670,8 @@
   // onDragStart, see there — pointer-events:none), so elementFromPoint
   // during a drag hit-tests the COLUMN and the CARDS underneath.
   // Drop targets: column sections (header + body) of the six canonical
-  // columns — the collapsed Closed group is not one (expand it first) —
+  // columns — and, TCK-0098, the COLLAPSED Closed rail (data-drop=done:
+  // a drop there closes the card as done without expanding anything) —
   // plus, since TCK-0080, the cards themselves: the pointer's position
   // within a hovered card's midpoint picks the insertion point (before
   // that card, or before the NEXT one below the midpoint), and a drop on
@@ -664,6 +781,9 @@
   // guarded PATCH path as the menu/drag), x toggles the cursor card in
   // the bulk set, Enter opens detail, Escape clears the set then the
   // cursor. `/` is the find shortcut even when the selection is empty.
+  // TCK-0098: h/l step the cursor across columns (same row, clamped) and
+  // `c` opens the composer (preset to the cursor's open column). No
+  // arrow aliases: j/k never had ↑/↓ either, and arrows keep scrolling.
   // Typing targets always win — the board never steals keystrokes from
   // the composer, menus, or filters.
 
@@ -687,7 +807,8 @@
 
   /** TCK-0058: modifier-click selection handed up by TicketCard — shift =
    * range from the anchor (the shift-run semantics, pointer flavor),
-   * ctrl/⌘ = toggle. Plain clicks never land here: the card opens. */
+   * alt/⌥ = toggle (TCK-0098: ⌘/ctrl-click is the browser's new tab
+   * now). Plain clicks never land here: the card opens. */
   function onCardSelect(ticket: Ticket, event: MouseEvent): void {
     if (event.shiftKey) {
       const range = rangeTo(orderedIds, anchorId ?? selectedId, ticket.id);
@@ -700,13 +821,14 @@
     }
   }
 
-  let orderedIds = $derived.by(() => {
-    // The cursor universe is what the column BODIES render: grouped
-    // columns walk their sections' cards (collapsed sections are out of
-    // reach — the prune effect below then clears a buried cursor);
-    // ungrouped columns walk the flat list as always.
-    const ids: string[] = [];
-    const walk = (col: Column): void => {
+  // The cursor universe is what the column BODIES render: grouped
+  // columns walk their sections' cards (collapsed sections are out of
+  // reach — the prune effect below then clears a buried cursor);
+  // ungrouped columns walk the flat list as always. TCK-0098: kept per
+  // column (h/l step across these), flattened for j/k and ranges.
+  let cursorColumns = $derived.by(() => {
+    const walk = (col: Column): string[] => {
+      const ids: string[] = [];
       if (col.groups) {
         for (const group of col.groups) {
           if (collapsedGroups[group.key]) continue;
@@ -715,11 +837,13 @@
       } else {
         for (const ticket of col.tickets) ids.push(ticket.id);
       }
+      return ids;
     };
-    for (const col of model.open) walk(col);
-    if (model.other) walk(model.other);
-    return ids;
+    const columns = model.open.map(walk);
+    if (model.other) columns.push(walk(model.other));
+    return columns;
   });
+  let orderedIds = $derived(cursorColumns.flat());
 
   // A selection that filters/columns no longer render goes quiet instead
   // of pointing at a stale card. TCK-0058: the bulk set prunes on the
@@ -787,6 +911,9 @@
 
   function onBoardKeydown(event: KeyboardEvent): void {
     if (composerOpen || typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+    // TCK-0098: a modal over the board (the shortcut sheet, the palette)
+    // owns the keyboard — `c` must not open a composer behind it.
+    if (help.open || palette.open) return;
     if (event.key === "/") {
       // Only when the find field actually exists on this view.
       const find = document.querySelector<HTMLInputElement>('[data-testid="filter-text"]');
@@ -801,6 +928,26 @@
     } else if (event.key === "k" || event.key === "K") {
       event.preventDefault();
       moveSelection(-1, event.shiftKey);
+    } else if ((event.key === "h" || event.key === "l") && !event.shiftKey) {
+      // TCK-0098: the column step — same row in the previous/next
+      // non-empty column (clamped). A plain step, like j/k: the
+      // shift-run anchor re-seats on the new cursor.
+      event.preventDefault();
+      const next = columnStep(cursorColumns, selectedId, event.key === "l" ? 1 : -1);
+      if (next !== null) {
+        selectedId = next;
+        anchorId = next;
+      }
+    } else if (event.key === "c" && !event.shiftKey) {
+      // TCK-0098: the new-ticket key (the composer's own inputs never see
+      // it: typing targets returned above). A cursor resting in an open
+      // column presets that status — "c" files the ticket where you are.
+      if (drag) return;
+      event.preventDefault();
+      const status = selectedId
+        ? model.open.find((col) => col.tickets.some((ticket) => ticket.id === selectedId))?.status
+        : undefined;
+      openComposer(status ?? "todo");
     } else if (event.key === "x") {
       // TCK-0058: toggle the cursor card in the bulk set. Adding advances
       // the cursor (the triage muscle — x x x sweeps down the column);
@@ -811,7 +958,14 @@
       const added = next.size > selectedIds.size;
       selectedIds = next;
       if (added) moveSelection(1);
-    } else if (event.key === "Enter" && selectedId !== null && !drag) {
+    } else if (
+      event.key === "Enter" &&
+      selectedId !== null &&
+      !drag &&
+      // TCK-0098: a focused link/button (a card link, the kebab, a "+")
+      // owns its own Enter — the cursor never hijacks it.
+      !(event.target as Element | null)?.closest?.("a, button")
+    ) {
       event.preventDefault();
       router.go(`/${projectCode}/t/${encodeURIComponent(selectedId)}`);
     } else if (/^[1-6]$/.test(event.key)) {
@@ -842,9 +996,14 @@
   {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
-    {#snippet columnView(col: Column, droppable: boolean)}
+    {#snippet columnView(col: Column, droppable: boolean, creatable: boolean)}
+      <!-- TCK-0098: lanes cap at ~320px (wide screens no longer stretch
+           them) and an EMPTY lane shrinks to a narrow drop lane — still a
+           full-height data-drop target, its hint arming while a drag is
+           live. -->
       <section
         class="column"
+        class:empty={col.tickets.length === 0}
         data-testid="board-column"
         data-status={col.status}
         data-drop={droppable ? col.status : undefined}
@@ -855,6 +1014,20 @@
                the color system is visible even before reading. -->
           <span class="hdot" style={`background:${statusColor(col.status)}`} aria-hidden="true"></span>
           {col.status} <span class="count">{col.tickets.length}</span>
+          {#if creatable}
+            <!-- TCK-0098: create straight into this lane (the composer
+                 opens preset to the status + the active theme filter). -->
+            <button
+              type="button"
+              class="tk-btn tk-btn-ghost tk-btn-sm col-new"
+              data-testid="column-new"
+              aria-label={`New ticket in ${col.status}`}
+              title={`New ticket in ${col.status}`}
+              onclick={() => openComposer(col.status)}
+            >
+              +
+            </button>
+          {/if}
         </h2>
         <div class="body">
           {#snippet card(ticket: Ticket)}
@@ -864,19 +1037,31 @@
               themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
               selected={selectedId === ticket.id}
               picked={selectedIds.has(ticket.id)}
+              showTheme={filters.group !== "theme"}
+              themes={themeOptions}
               onDragStart={onDragStart}
               onDragMove={onDragMove}
               onDragEnd={onDragEnd}
               onMove={(status) => void moveTicket(ticket.id, status)}
               onCopyId={(ticket) => void copyId(ticket)}
               onCardSelect={onCardSelect}
+              onMoveTop={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "top") : undefined}
+              onMoveBottom={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "bottom") : undefined}
+              onSetTheme={(slug) => void setTicketTheme(ticket, slug)}
+              onCopyBrief={() => void copyBrief(ticket)}
+              onDelete={() => void deleteTicket(ticket)}
             />
           {/snippet}
-          {#if col.groups}
+          {#if col.tickets.length === 0}
+            <p class="drop-hint" class:armed={drag !== null && droppable} data-testid="column-empty">
+              {drag !== null && droppable ? "Drop here" : "Empty"}
+            </p>
+          {:else if col.groups}
             <!-- TCK-0059: grouped body — sections under small headers
                  (non-empty only; the model never emits empty groups).
                  Headers carry NO data-drop: the hit target for a drag is
-                 still the status-keyed column around them. -->
+                 still the status-keyed column around them. TCK-0098: the
+                 cards drop their theme chip here — the header names it. -->
             {#each col.groups as group (group.key)}
               <section class="group" data-group={group.key}>
                 <button
@@ -917,7 +1102,7 @@
 
     {#snippet truncationView(group: "open" | "closed", cut: Truncation, offerMore: boolean = true)}
       <p class="truncated" data-testid={`${group}-truncation`}>
-        Showing {cut.shown} of {cut.total}
+        Showing {cut.shown} of {cut.total} {group}
         {#if offerMore}
           — <button
             type="button"
@@ -932,81 +1117,91 @@
       </p>
     {/snippet}
 
-    {#if composerOpen}
-      <NewTicketComposer
-        code={projectCode}
-        onCreated={onCreated}
-        onCancel={() => (composerOpen = false)}
-      />
+    {#if composer}
+      <!-- TCK-0098: a popover over the board (fixed — no layout shift);
+           re-keyed per open so a different column's "+" re-seeds it. -->
+      {#key composer}
+        <NewTicketComposer
+          code={projectCode}
+          initialStatus={composer.status}
+          initialTheme={filters.theme}
+          onCreated={onCreated}
+          onCancel={() => (composer = null)}
+        />
+      {/key}
     {/if}
 
-    <div class="filters" data-testid="board-filters">
-      <label class="tk-field-label">
-        Theme
-        <select
-          data-testid="filter-theme"
-          value={filters.theme ?? ""}
-          onchange={(event) => setFilter("theme", event.currentTarget.value || null)}
-        >
-          <option value="">All</option>
-          {#each themes.data ?? [] as theme (theme.slug)}
-            <option value={theme.slug}>{theme.slug}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="tk-field-label">
-        Release
-        <select
-          data-testid="filter-release"
-          value={filters.release === null ? "" : String(filters.release)}
-          onchange={(event) =>
-            setFilter(
-              "release",
-              event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-            )}
-        >
-          <option value="">All</option>
-          {#each releases as release (release)}
-            <!-- TCK-0054: numeric wire value, R-prefixed display label. -->
-            <option value={String(release)}>{`R${release}`}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="tk-field-label">
-        Find
-        <!-- TCK-0054: human placeholder; the kbd / hint (the shortcut is
-             real — onBoardKeydown) yields as soon as there's text. The
-             3+ chars server-side rule lives in the tooltip. -->
-        <span class="findwrap">
-          <input
-            data-testid="filter-text"
-            type="search"
-            placeholder="Filter titles…"
-            title="3+ chars goes server-side"
-            value={filters.q}
-            oninput={(event) => setFilter("q", event.currentTarget.value)}
-          />
-          {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
-        </span>
-      </label>
+    <!-- TCK-0098: ONE compact toolbar row — find · theme · release ·
+         group, then the active-filter count + Clear. The labels moved
+         into the controls (aria-labels + "All themes"-style defaults), so
+         the bar no longer wraps onto a second row of captions. -->
+    <div class="filters" role="group" aria-label="Board filters" data-testid="board-filters">
+      <!-- TCK-0054: human placeholder; the kbd / hint (the shortcut is
+           real — onBoardKeydown) yields as soon as there's text. The 3+
+           chars server-side rule lives in the tooltip. -->
+      <span class="findwrap">
+        <input
+          data-testid="filter-text"
+          type="search"
+          aria-label="Find"
+          placeholder="Filter titles…"
+          title="3+ chars goes server-side"
+          class:active={filters.q.length > 0}
+          value={filters.q}
+          oninput={(event) => setFilter("q", event.currentTarget.value)}
+        />
+        {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
+      </span>
+      <select
+        data-testid="filter-theme"
+        aria-label="Theme"
+        class:active={filters.theme !== null}
+        value={filters.theme ?? ""}
+        onchange={(event) => setFilter("theme", event.currentTarget.value || null)}
+      >
+        <option value="">All themes</option>
+        {#each themes.data ?? [] as theme (theme.slug)}
+          <option value={theme.slug}>{theme.slug}</option>
+        {/each}
+      </select>
+      <select
+        data-testid="filter-release"
+        aria-label="Release"
+        class:active={filters.release !== null}
+        value={filters.release === null ? "" : String(filters.release)}
+        onchange={(event) =>
+          setFilter(
+            "release",
+            event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+          )}
+      >
+        <option value="">All releases</option>
+        {#each releases as release (release)}
+          <!-- TCK-0054: numeric wire value, R-prefixed display label. -->
+          <option value={String(release)}>{`R${release}`}</option>
+        {/each}
+      </select>
       <!-- TCK-0059: the in-column grouping lens — none/theme (the release
            option went with the version-sort features, TCK-0080). A view
            lens: setFilter rides the URL sync, the model consumes it, the
            fetches never do. Per-session (no localStorage): absence IS
            the default. -->
-      <label class="tk-field-label">
-        Group
-        <select
-          data-testid="group-select"
-          value={filters.group}
-          onchange={(event) => setFilter("group", event.currentTarget.value as GroupMode)}
-        >
-          <option value="none">No grouping</option>
-          <option value="theme">By theme</option>
-        </select>
-      </label>
-      {#if hasActiveFilters}
-        <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear</button>
+      <select
+        data-testid="group-select"
+        aria-label="Group"
+        value={filters.group}
+        onchange={(event) => setFilter("group", event.currentTarget.value as GroupMode)}
+      >
+        <option value="none">No grouping</option>
+        <option value="theme">Group by theme</option>
+      </select>
+      {#if filterCount > 0}
+        <span class="filter-count" data-testid="filter-count">
+          {filterCount} {filterCount === 1 ? "filter" : "filters"}
+        </span>
+        <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="filter-clear" onclick={clearFilters}>
+          Clear
+        </button>
       {/if}
     </div>
 
@@ -1014,7 +1209,7 @@
       <!-- G5 (TCK-0036): bones first, words for AT/tests. -->
       <div class="loading" data-testid="board-loading" role="status">
         <p class="sr">Loading…</p>
-        <div class="columns open-grid">
+        <div class="columns">
           {#each ["idea", "backlog", "todo", "doing"] as skelCol (skelCol)}
             <section class="column">
               <!-- Real column names, visually hidden: the shimmer bone is
@@ -1040,7 +1235,7 @@
            create right here, or learn the CLI twin. -->
       <div class="empty-state" data-testid="board-empty-new">
         <p class="headline">No tickets yet — create the first one</p>
-        <button type="button" class="tk-btn tk-btn-primary" data-testid="board-empty-create" onclick={() => (composerOpen = true)}>
+        <button type="button" class="tk-btn tk-btn-primary" data-testid="board-empty-create" onclick={() => openComposer()}>
           + New ticket
         </button>
         <p class="dim">From the CLI: <code>ticket task new "…"</code></p>
@@ -1058,45 +1253,57 @@
       </div>
     {:else}
       <div class="workspace">
-        <div class="columns open-grid">
+        <div class="columns">
           {#each model.open as col (col.status)}
-            {@render columnView(col, true)}
+            {@render columnView(col, true, true)}
           {/each}
           {#if model.other}
-            {@render columnView(model.other, false)}
+            {@render columnView(model.other, false, false)}
           {/if}
+          <!-- TCK-0098: done/canceled live on the RIGHT of the open lanes
+               (no more below-the-fold section): a narrow Closed rail,
+               collapsed by default (localStorage per project, as before),
+               expands into the two closed columns beside it. Collapsed,
+               the rail is itself a drop target — a drop closes the card
+               as done. display:contents: rail and columns are lanes of
+               the one row. -->
+          <div class="closed" data-testid="closed-group">
+            <button
+              type="button"
+              class="closed-rail"
+              class:drop-target={!closedExpanded && drag?.over === "done"}
+              class:armed={!closedExpanded && drag !== null}
+              data-testid="closed-toggle"
+              data-drop={closedExpanded ? undefined : "done"}
+              aria-expanded={closedExpanded}
+              title={closedExpanded ? "Collapse the closed columns" : "Show done and canceled — or drop a card here to mark it done"}
+              onclick={toggleClosed}
+            >
+              <span class="rail-label">Closed ({model.closedCount})</span>
+              <span class="chev" aria-hidden="true">{closedExpanded ? "◂" : "▸"}</span>
+            </button>
+            {#if closedExpanded}
+              {#each model.closed as col (col.status)}
+                {@render columnView(col, true, false)}
+              {/each}
+            {/if}
+          </div>
         </div>
-        {#if openTruncation}
-          {@render truncationView("open", openTruncation)}
+        {#if openTruncation || closedTruncation}
+          <div class="footnotes">
+            {#if openTruncation}
+              {@render truncationView("open", openTruncation)}
+            {/if}
+            {#if closedTruncation}
+              <!-- TCK-0092: the window holds the NEWEST closes (server
+                   order); "show more" reaches further back — only while
+                   expanded, the collapsed rail states the cut alone. -->
+              {@render truncationView("closed", closedTruncation, closedExpanded)}
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
-
-    <section class="closed" data-testid="closed-group">
-      <button
-        type="button"
-        class="closed-toggle"
-        data-testid="closed-toggle"
-        aria-expanded={closedExpanded}
-        onclick={toggleClosed}
-      >
-        Closed ({model.closedCount}) {closedExpanded ? "▾" : "▸"}
-      </button>
-      {#if closedExpanded}
-        <!-- B3: zero-count closed sub-columns are noise; only non-empty ones render. -->
-        <div class="columns">
-          {#each model.closed.filter((col) => col.tickets.length > 0) as col (col.status)}
-            {@render columnView(col, true)}
-          {/each}
-        </div>
-      {/if}
-      {#if closedTruncation}
-        <!-- TCK-0092: the window holds the NEWEST closes (server order);
-             "show more" reaches further back — only while expanded, the
-             collapsed group shows the count alone. -->
-        {@render truncationView("closed", closedTruncation, closedExpanded)}
-      {/if}
-    </section>
 
     {#if conflict}
       <div class="conflict" data-testid="board-conflict">
@@ -1268,17 +1475,15 @@
       scroll-snap-align: start;
     }
   }
+  /* TCK-0098: one toolbar row (it wraps only when the viewport truly
+     can't hold it — phones). A control narrowing the board wears the
+     accent border, so the active filters read at a glance. */
   .filters {
-    align-items: end;
+    align-items: center;
     display: flex;
     flex-wrap: wrap;
-    gap: var(--tk-space-3);
-    margin-bottom: var(--tk-space-4);
-  }
-  .filters label {
-    display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-1);
+    gap: var(--tk-space-2);
+    margin-bottom: var(--tk-space-3);
   }
   .filters select,
   .filters input {
@@ -1288,6 +1493,14 @@
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .filters .active {
+    border-color: var(--tk-accent);
+  }
+  .filter-count {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    white-space: nowrap;
   }
   .findwrap {
     position: relative;
@@ -1311,42 +1524,37 @@
     top: 50%;
     transform: translateY(-50%);
   }
-  /* TCK-0101: Clear matches the controls' height beside it. */
-  .filters button {
-    padding: var(--tk-space-1) var(--tk-space-3);
-  }
+  /* B2 → TCK-0098: one flex row of lanes. A lane with cards grows to
+     share the width but CAPS at 320px (a wide screen leaves the slack on
+     the right instead of stretching every card); an empty lane shrinks
+     to a narrow drop lane. Lanes fill the workspace height and their
+     bodies scroll inside it. */
   .columns {
-    align-items: start;
-    display: grid;
-    gap: var(--tk-space-4);
-    /* B2: columns NEVER stretch to absurd widths when few are open
-       (the old closed-group 700px cards) — equal capped lanes instead. */
-    grid-auto-columns: minmax(230px, 420px);
-    grid-auto-flow: column;
+    align-items: stretch;
+    display: flex;
+    flex: 1;
+    gap: var(--tk-space-3);
+    min-height: 0;
     overflow-x: auto;
     padding-bottom: var(--tk-space-3);
-  }
-  .open-grid {
-    align-items: stretch; /* columns FILL the workspace vertically */
-    flex: 1;
-    min-height: 0; /* let .column bodies scroll inside the workspace */
-  }
-  .open-grid .column,
-  .open-grid .body {
-    max-height: 100%;
-  }
-  .open-grid .body {
-    overflow-y: auto;
   }
   .column {
     background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
+    box-sizing: border-box;
     display: flex;
+    flex: 1 1 0;
     flex-direction: column;
     gap: var(--tk-space-2);
-    min-width: 0;
+    max-height: 100%;
+    max-width: 320px;
+    min-width: 230px;
     padding: var(--tk-space-3);
+  }
+  .column.empty {
+    flex: 0 0 9.5rem;
+    min-width: 0;
   }
   .column.drop-target {
     border-color: var(--tk-accent);
@@ -1354,9 +1562,96 @@
   }
   .column .body {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: var(--tk-space-2);
     min-height: var(--tk-space-5);
+    overflow-y: auto;
+  }
+  /* The empty lane's body: a quiet dashed well, armed (accent) while a
+     drag is live so the lane reads as a place to drop. */
+  .drop-hint {
+    align-items: center;
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    display: flex;
+    flex: 1;
+    font-size: var(--tk-font-size-sm);
+    justify-content: center;
+    margin: 0;
+    min-height: 4rem;
+  }
+  .drop-hint.armed {
+    border-color: var(--tk-accent);
+    color: var(--tk-accent);
+  }
+  .col-new {
+    margin-left: auto;
+  }
+  /* TCK-0098: the Closed group's lanes join the row (display:contents);
+     the rail is a narrow full-height lane with vertical text. */
+  .closed {
+    display: contents;
+  }
+  .closed-rail {
+    align-items: center;
+    background: none;
+    border: 1px dashed var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    display: flex;
+    flex: 0 0 2.25rem;
+    flex-direction: column;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-3) 0;
+  }
+  .closed-rail:hover {
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
+  }
+  .closed-rail.armed {
+    border-color: var(--tk-accent);
+  }
+  .closed-rail.drop-target {
+    border-style: solid;
+    box-shadow: 0 0 0 1px var(--tk-accent) inset;
+    color: var(--tk-accent);
+  }
+  .rail-label {
+    white-space: nowrap;
+    writing-mode: vertical-rl;
+  }
+  .footnotes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-4);
+  }
+  /* Phones (the TCK-0078/0090 breakpoint): one swipeable lane at a time,
+     ~80% of the viewport so the next lane peeks in; empty lanes stay
+     narrow. */
+  @media (max-width: 48rem) {
+    .column {
+      flex: 0 0 min(80vw, 300px);
+      max-width: none;
+      min-width: 0;
+    }
+    /* The toolbar folds to two rows on a phone: find on its own, the
+       three selects sharing the next. */
+    .findwrap {
+      flex: 1 1 100%;
+    }
+    .findwrap input {
+      box-sizing: border-box;
+      width: 100%;
+    }
+    .filters select {
+      flex: 1 1 0;
+      min-width: 0;
+    }
   }
   /* TCK-0059: one grouped section — a small header row (name/dot, count,
      chevron) over its cards. The head is a real button (the collapse
@@ -1421,7 +1716,7 @@
   .truncated {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
-    margin: var(--tk-space-2) 0 0;
+    margin: 0;
   }
   .show-more {
     background: none;
@@ -1436,26 +1731,6 @@
     color: var(--tk-text-muted);
     cursor: progress;
     text-decoration: none;
-  }
-  .closed {
-    border-top: 1px dashed var(--tk-border);
-    margin-top: var(--tk-space-4);
-    padding-top: var(--tk-space-3);
-  }
-  .closed-toggle {
-    background: none;
-    border: none;
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 0;
-  }
-  .closed-toggle:hover {
-    color: var(--tk-text);
-  }
-  .closed .columns {
-    margin-top: var(--tk-space-3);
   }
   /* The drag ghost is the CARD element restyled by Board (the class is
      added from JS to another component's element — hence :global). */

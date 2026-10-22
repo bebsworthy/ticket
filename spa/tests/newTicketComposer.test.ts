@@ -2,7 +2,9 @@
 // keyboard contract: the title input's Enter submits (the placeholder
 // promises it; implicit form submission never fired on the automated
 // path), Escape still cancels, IME confirm-Enter is ignored, and the
-// busy guard collapses a double-Enter into exactly one POST.
+// busy guard collapses a double-Enter into exactly one POST. TCK-0098:
+// the status/theme presets seed the form and the created row reaches
+// onCreated.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewTicketComposer from "../src/components/NewTicketComposer.svelte";
@@ -36,6 +38,9 @@ function created(id: string): Ticket {
 const posts: Array<{ body: unknown; project: string | undefined }> = [];
 let postMode: "ok" | "fail" | "hold" = "ok";
 let releaseHeld: ((response: Response) => void) | null = null;
+// TCK-0098: the registry the theme select offers (empty unless a test
+// needs a preset to match an option).
+let themeRows: unknown[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = new URL(String(input), "http://spa.local").pathname;
@@ -53,10 +58,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     if (postMode === "fail") {
       return Promise.resolve(envelopeError(500, "internal", "the registry is haunted"));
     }
-    return Promise.resolve(ok(created("TCK-0050")));
+    return Promise.resolve(ok({ id: "TCK-0050", ticket: created("TCK-0050") }));
   }
   if (path === "/api/themes") {
-    return Promise.resolve(ok([]));
+    return Promise.resolve(ok(themeRows));
   }
   return Promise.resolve(ok({ unexpected: path }));
 }
@@ -65,12 +70,17 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
 
 let cleanup: (() => void) | null = null;
 const createdIds: string[] = [];
+const createdRows: Ticket[] = [];
 const cancels: number[] = [];
 
-function mountComposer(): HTMLElement {
+function mountComposer(extra: Record<string, unknown> = {}): HTMLElement {
   const harness = mountInto(NewTicketComposer, {
     code: "CODE",
-    onCreated: (id: string) => createdIds.push(id),
+    ...extra,
+    onCreated: (id: string, ticket: Ticket) => {
+      createdIds.push(id);
+      createdRows.push(ticket);
+    },
     onCancel: () => cancels.push(1),
   });
   cleanup = harness.destroy;
@@ -92,6 +102,8 @@ function pressKey(target: HTMLElement, value: string, key: string, init: Keyboar
 beforeEach(() => {
   posts.length = 0;
   createdIds.length = 0;
+  createdRows.length = 0;
+  themeRows = [];
   cancels.length = 0;
   postMode = "ok";
   releaseHeld = null;
@@ -102,7 +114,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  releaseHeld?.(ok(created("TCK-0050"))); // un-hold a held POST before teardown
+  releaseHeld?.(ok({ id: "TCK-0050", ticket: created("TCK-0050") })); // un-hold a held POST before teardown
   cleanup?.();
   cleanup = null;
   vi.unstubAllGlobals();
@@ -138,7 +150,7 @@ describe("NewTicketComposer keyboard submission (TCK-0049)", () => {
     pressKey(target, "once only", "Enter");
     pressKey(target, "once only", "Enter"); // second keydown while busy
     expect(posts).toHaveLength(1);
-    releaseHeld?.(ok(created("TCK-0050")));
+    releaseHeld?.(ok({ id: "TCK-0050", ticket: created("TCK-0050") }));
     await vi.waitFor(() => {
       expect(createdIds).toEqual(["TCK-0050"]);
     });
@@ -178,5 +190,26 @@ describe("NewTicketComposer keyboard submission (TCK-0049)", () => {
     await vi.waitFor(() => undefined);
     expect(posts).toHaveLength(0);
     expect(cancels).toHaveLength(0);
+  });
+});
+
+describe("NewTicketComposer presets (TCK-0098)", () => {
+  it("a status + theme preset seeds the selects and rides the POST; onCreated gets the row", async () => {
+    themeRows = [{ slug: "web-ui", name: "Web UI", description: null, color: null, tickets: 0 }];
+    const target = mountComposer({ initialStatus: "backlog", initialTheme: "web-ui" });
+    const theme = target.querySelector('[data-testid="composer-theme"]') as HTMLSelectElement;
+    await vi.waitFor(() => {
+      expect(theme.querySelectorAll("option")).toHaveLength(2); // the registry landed
+    });
+    expect((target.querySelector('[data-testid="composer-status"]') as HTMLSelectElement).value).toBe("backlog");
+    expect(theme.value).toBe("web-ui");
+    pressKey(target, "preset-born", "Enter");
+    await vi.waitFor(() => {
+      expect(createdIds).toEqual(["TCK-0050"]);
+    });
+    expect(posts[0]?.body).toEqual({ title: "preset-born", status: "backlog", theme: "web-ui" });
+    // The created payload is {id, ticket}: the board gets the ROW (it
+    // decides from it whether the active filters would hide the card).
+    expect(createdRows[0]?.id).toBe("TCK-0050");
   });
 });

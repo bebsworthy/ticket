@@ -19,8 +19,11 @@
 // keyboard contract (Enter creates, Escape cancels — TCK-0049), the
 // filters' URL contract (reload persistence, deep links, sort in the
 // URL — TCK-0051), the grouping lens (headers/counts, URL, drag
-// under groups — TCK-0059), and multi-select + bulk status (x sweep,
-// bulk bar, Esc — TCK-0058).
+// under groups — TCK-0059), multi-select + bulk status (x sweep,
+// bulk bar, Esc — TCK-0058), and the TCK-0098 board UX pass (card
+// links: plain vs ⌘/ctrl/middle click vs drag; h/l + c; per-column "+"
+// with no layout shift; menu top/bottom + delete; the filter count;
+// dropping onto the collapsed Closed rail).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -683,5 +686,165 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(sheet).toBeVisible();
     await expect(sheet).toContainText("bulk selection");
     await expect(sheet).toContainText("shift j / k");
+  });
+
+  // --- TCK-0098: the board UX pass. Runs LAST in the serial flow: after
+  // the multi-select test todo = [BRD-0008, BRD-0009], doing = [BRD-0003,
+  // BRD-0001, BRD-0002, BRD-0006, BRD-0007], idea + backlog are empty.
+
+  test("card links: plain click routes, ⌘/ctrl- and middle-click open a tab, a drag never navigates (TCK-0098)", async ({
+    page,
+    context,
+  }) => {
+    await page.goto(`${base}/BRD`);
+    const link = page.locator('[data-id="BRD-0008"] [data-testid="card-open"]');
+    await expect(link).toHaveAttribute("href", "/BRD/t/BRD-0008");
+
+    for (const open of [
+      () => link.click({ modifiers: ["ControlOrMeta"] }),
+      () => link.click({ button: "middle" }),
+    ]) {
+      const [tab] = await Promise.all([context.waitForEvent("page"), open()]);
+      await tab.waitForLoadState();
+      expect(tab.url()).toBe(`${base}/BRD/t/BRD-0008`);
+      await tab.close();
+      await expect(page).toHaveURL(`${base}/BRD`); // the board stayed put
+    }
+
+    // A drag that ends back on its own column: the drop's click must not
+    // follow the link.
+    const card = page.locator('[data-id="BRD-0008"]');
+    const from = await card.boundingBox();
+    if (!from) throw new Error("missing card box");
+    const x = from.x + from.width / 2;
+    const y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y + 60, { steps: 6 });
+    await page.mouse.move(x, y, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.locator(".drag-ghost")).toHaveCount(0);
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(`${base}/BRD`);
+
+    // Plain click: the router (no reload — the SPA shell survives).
+    await page.evaluate(() => ((window as unknown as { __sameDoc: boolean }).__sameDoc = true));
+    await link.click();
+    await expect(page.getByTestId("detail")).toBeVisible();
+    await expect(page).toHaveURL(`${base}/BRD/t/BRD-0008`);
+    expect(await page.evaluate(() => (window as unknown as { __sameDoc?: boolean }).__sameDoc)).toBe(true);
+  });
+
+  test("h/l walk the columns; c opens the composer in the cursor's lane (TCK-0098)", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    await expect(page.locator('[data-id="BRD-0008"]')).toBeVisible();
+    await page.keyboard.press("l"); // idea/backlog are empty: todo's first card
+    await expect(page.locator('[data-id="BRD-0008"].selected')).toBeVisible();
+    await page.keyboard.press("l");
+    await expect(page.locator('[data-id="BRD-0003"].selected')).toBeVisible();
+    await page.keyboard.press("j");
+    await page.keyboard.press("h"); // row 1 → todo's row 1
+    await expect(page.locator('[data-id="BRD-0009"].selected')).toBeVisible();
+
+    await page.keyboard.press("c");
+    await expect(page.getByTestId("ticket-composer")).toBeVisible();
+    await expect(page.getByTestId("composer-title")).toBeFocused();
+    await expect(page.getByTestId("composer-status")).toHaveValue("todo");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
+
+    // The help sheet lists the real keys (no "+ New" pseudo-key).
+    await page.keyboard.press("?");
+    const sheet = page.getByTestId("shortcut-help");
+    await expect(sheet).toContainText("h / l");
+    await expect(sheet.locator("kbd", { hasText: /^c$/ })).toHaveCount(1);
+    await expect(sheet).not.toContainText("+ New");
+  });
+
+  test("per-column + presets status + theme filter, as a popover with no layout shift (TCK-0098)", async ({
+    page,
+  }) => {
+    await page.goto(`${base}/BRD?theme=web-ui`);
+    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    const lanes = page.locator('[data-testid="board"] .columns').first();
+    const before = await lanes.boundingBox();
+    await page.locator('[data-status="backlog"] [data-testid="column-new"]').click();
+    await expect(page.getByTestId("ticket-composer")).toBeVisible();
+    const after = await lanes.boundingBox();
+    expect(after?.y).toBe(before?.y); // the board did not move
+    await expect(page.getByTestId("composer-status")).toHaveValue("backlog");
+    await expect(page.getByTestId("composer-theme")).toHaveValue("web-ui");
+    await page.getByTestId("composer-title").fill("Lane-born ticket");
+    await page.keyboard.press("Enter");
+    // BRD-0010 lands in backlog under the still-active theme filter.
+    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0010"]')).toBeVisible();
+    await expect(page).toHaveURL(/\?theme=web-ui$/);
+  });
+
+  test("toolbar: one row, an active-filter count, Clear (TCK-0098)", async ({ page }) => {
+    await page.goto(`${base}/BRD?theme=web-ui&release=3`);
+    await expect(page.getByTestId("filter-count")).toHaveText("2 filters");
+    const tops = await page
+      .locator('[data-testid="board-filters"] > *')
+      .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)));
+    expect(Math.max(...tops) - Math.min(...tops), "one toolbar row").toBeLessThanOrEqual(4);
+    await page.getByTestId("filter-clear").click();
+    await expect(page.getByTestId("filter-count")).toHaveCount(0);
+    await expect(page).toHaveURL(`${base}/BRD`);
+  });
+
+  test("menu: Move to top / bottom persist; Delete confirms, Undo restores (TCK-0098)", async ({ page, request }) => {
+    await page.goto(`${base}/BRD`);
+    const doingIds = () =>
+      page
+        .locator('[data-status="doing"] [data-testid="ticket-card"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-id")));
+    const menu = async (id: string, item: string) => {
+      await page.locator(`[data-id="${id}"] [data-testid="card-menu-button"]`).click();
+      await page.getByTestId(item).click();
+    };
+    await expect(page.locator('[data-status="doing"] [data-id="BRD-0007"]')).toBeVisible();
+    await menu("BRD-0007", "card-menu-top");
+    await expect.poll(doingIds).toEqual(["BRD-0007", "BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006"]);
+    await page.reload();
+    await expect.poll(doingIds).toEqual(["BRD-0007", "BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006"]);
+    await menu("BRD-0007", "card-menu-bottom");
+    await expect.poll(doingIds).toEqual(["BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006", "BRD-0007"]);
+
+    // Delete: a dismissed confirm deletes nothing…
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await menu("BRD-0010", "card-menu-delete");
+    await expect(page.locator('[data-id="BRD-0010"]')).toBeVisible();
+    // …an accepted one soft-deletes; the toast's Undo restores.
+    page.once("dialog", (dialog) => void dialog.accept());
+    await menu("BRD-0010", "card-menu-delete");
+    await expect(page.locator('[data-id="BRD-0010"]')).toHaveCount(0);
+    // Soft: the row is tombstoned (show still answers, flagged deleted).
+    expect((await (await request.get(`${base}/api/tasks/BRD-0010`)).json()).data.deleted).toBe(true);
+    await page.getByTestId("board-toast").filter({ hasText: "deleted BRD-0010" }).getByRole("button").click();
+    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0010"]')).toBeVisible({ timeout: 4000 });
+  });
+
+  test("a drop on the collapsed Closed rail closes the card as done (TCK-0098)", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const rail = page.getByTestId("closed-toggle");
+    await expect(rail).toHaveAttribute("aria-expanded", "false");
+    const card = page.locator('[data-id="BRD-0009"]');
+    const from = await card.boundingBox();
+    const to = await rail.boundingBox();
+    if (!from || !to) throw new Error("missing card or rail box");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    await expect(rail).toHaveClass(/drop-target/);
+    await page.mouse.up();
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toHaveCount(0);
+    await expect(rail).toContainText("Closed (3)");
+    await rail.click();
+    await expect(page.locator('[data-status="done"] [data-id="BRD-0009"]')).toBeVisible();
+    // State-neutral tail: collapse again (localStorage) and reopen the card.
+    await rail.click();
+    cli(["task", "BRD-0009", "move", "todo"]);
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toBeVisible({ timeout: 4000 });
   });
 });

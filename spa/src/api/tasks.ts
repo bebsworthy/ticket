@@ -33,7 +33,9 @@ export function taskCreate(body: {
   status?: string;
   theme?: string;
   release?: number;
-}): Promise<Ticket> {
+}): Promise<{ id: string; ticket: Ticket }> {
+  // The created payload is `{id, ticket}` (task::new_with) — TCK-0098
+  // types it honestly (the composer hands the row to the board).
   return request("POST", "/api/tasks", body);
 }
 

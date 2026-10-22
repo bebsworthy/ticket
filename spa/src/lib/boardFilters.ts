@@ -63,6 +63,31 @@ export function boardFiltersSearch(filters: BoardFilters): string {
   return params.toString();
 }
 
+/** TCK-0098: how many FILTERS narrow the board (theme, release, text) —
+ * the toolbar's active-filter count. The group lens is a view, not a
+ * filter: it never counts and survives Clear. */
+export function activeFilterCount(filters: BoardFilters): number {
+  return (
+    (filters.theme !== null ? 1 : 0) +
+    (filters.release !== null ? 1 : 0) +
+    (filters.q.trim().length > 0 ? 1 : 0)
+  );
+}
+
+/** TCK-0098: would a freshly created ticket show under `filters`? (The
+ * composer inherits the theme filter, so a create usually stays visible
+ * — Board clears the filters only when it would not.) Text is matched
+ * the way either side of the threshold does: a title substring. */
+export function matchesFilters(
+  ticket: { title: string; theme: string | null; release: number | null },
+  filters: BoardFilters,
+): boolean {
+  if (filters.theme !== null && ticket.theme !== filters.theme) return false;
+  if (filters.release !== null && ticket.release !== filters.release) return false;
+  const needle = filters.q.trim().toLowerCase();
+  return needle.length === 0 || ticket.title.toLowerCase().includes(needle);
+}
+
 /** Is the text filter long enough to ride the server's `q` param? */
 export function isServerSideText(q: string): boolean {
   return q.trim().length >= SERVER_Q_MIN;

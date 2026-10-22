@@ -105,6 +105,29 @@ export function ageAgo(dateIso: string, now = Date.now()): string {
   return relative ? `${text} ago` : text;
 }
 
+/** TCK-0098: the board card's age — never a bare date. The inbox rule
+ * (m/h/d up to a week) continues into weeks, months, and years ("3w",
+ * "5mo", "2y"), so a card always reads as an AGE; the absolute stamp
+ * rides the tooltip ({@link absoluteStamp}). Under a minute: "now". */
+export function compactAge(dateIso: string, now = Date.now()): string {
+  const then = Date.parse(dateIso);
+  if (Number.isNaN(then)) return dateIso;
+  const { text, relative } = age(dateIso, now);
+  if (relative) return text;
+  const days = Math.floor(Math.max(0, now - then) / 86_400_000);
+  if (days < 1) return "now";
+  if (days < 30) return `${Math.max(1, Math.floor(days / 7))}w`;
+  if (days < 365) return `${Math.floor(days / 30)}mo`;
+  return `${Math.floor(days / 365)}y`;
+}
+
+/** TCK-0098: an ISO-8601 UTC stamp as a tooltip-readable absolute —
+ * `2026-08-24 18:00 UTC` (the wire value passes through unparsed). */
+export function absoluteStamp(dateIso: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(dateIso);
+  return match ? `${match[1]} ${match[2]} UTC` : dateIso;
+}
+
 /** The confirm-on-overwrite decision (v1 keeps ONE answer slot): confirm
  * only when an answer EXISTS and the draft actually changes it — a
  * byte-identical re-answer is a no-op, not an overwrite. */

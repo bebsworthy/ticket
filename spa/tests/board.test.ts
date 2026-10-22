@@ -5,13 +5,17 @@
 // filter row's URL sync (deep links, lenient params, clear-filters).
 // Pointer DnD itself is e2e-only
 // (real hit testing); here the menu exercises the same moveTicket core.
+// TCK-0098: card link semantics (plain vs modifier clicks), the h/l
+// column cursor, the `c` key + per-column "+" presets, the grown card
+// menu (top/bottom, theme, brief, delete), the toolbar's filter count,
+// and the closed rail beside the open lanes.
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { BadgeCounts, Ticket } from "../src/api/types.ts";
-import { ageOf } from "../src/lib/questions.ts";
+import { compactAge } from "../src/lib/questions.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
@@ -82,6 +86,10 @@ const SEEDED_409 = {
 let patchMode: "ok" | "invalid" | "conflict" = "ok";
 const patches: Array<{ id: string; body: string }> = [];
 const listCalls: string[] = [];
+// TCK-0098: the card menu's DELETE / restore calls and composer POSTs.
+const deletes: string[] = [];
+const restores: string[] = [];
+const creates: Array<Record<string, unknown>> = [];
 // Every per-ticket GET (`/api/tasks/<id>`) — TCK-0097: the board makes none.
 const showCalls: string[] = [];
 // Force the list responses into a truncated window ({total, shown} rows
@@ -147,10 +155,32 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     if (patchMode === "conflict") {
       return Promise.resolve(jsonResponse(SEEDED_409, 409));
     }
-    const status = (JSON.parse(body) as { status: string }).status;
+    // The merge-patch fields land on the row (position is a rank verb —
+    // no ticket field; the mock leaves card_rank alone).
+    const { position: _position, ...fields } = JSON.parse(body) as Record<string, unknown>;
     const moved = [...OPEN, ...CLOSED].find((ticket) => ticket.id === id);
-    const ticket = moved ? { ...moved, status } : null;
-    return Promise.resolve(ok({ ticket, changed: { status } }));
+    const ticket = moved ? { ...moved, ...fields } : null;
+    return Promise.resolve(ok({ ticket, changed: fields }));
+  }
+  // TCK-0098: the card menu's soft delete, its Undo (restore), and Copy brief.
+  if (patchMatch && init?.method === "DELETE") {
+    deletes.push(patchMatch[1] as string);
+    return Promise.resolve(ok({ id: patchMatch[1], deleted: true }));
+  }
+  const restoreMatch = /^\/api\/tasks\/(TCK-\d+)\/restore$/.exec(path);
+  if (restoreMatch && init?.method === "POST") {
+    restores.push(restoreMatch[1] as string);
+    return Promise.resolve(ok({ id: restoreMatch[1] }));
+  }
+  const briefMatch = /^\/api\/tasks\/(TCK-\d+)\/brief$/.exec(path);
+  if (briefMatch) {
+    return Promise.resolve(ok({ id: briefMatch[1], revision: "r1", brief: `# brief for ${briefMatch[1]}` }));
+  }
+  if (path === "/api/tasks" && init?.method === "POST") {
+    creates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    const body = JSON.parse(String(init.body)) as { title: string; status?: string; theme?: string };
+    const ticket = row("TCK-0042", body.status ?? "todo", body.title, body.theme ?? null, null);
+    return Promise.resolve(ok({ id: ticket.id, ticket }));
   }
   if (/^\/api\/tasks\/[^/]+/.test(path)) showCalls.push(path);
   return Promise.resolve(ok({ unexpected: path }));
@@ -217,6 +247,9 @@ beforeEach(() => {
   patches.length = 0;
   listCalls.length = 0;
   showCalls.length = 0;
+  deletes.length = 0;
+  restores.length = 0;
+  creates.length = 0;
   listWindow = null;
   listOverride = null;
   localStorage.clear();
@@ -563,7 +596,7 @@ describe("Board (jsdom)", () => {
     await cardIn(target, "TCK-0001"); // fixture releases: 3 (open) + 2 (closed)
     const select = target.querySelector('[data-testid="filter-release"]') as HTMLSelectElement;
     const options = [...select.querySelectorAll("option")];
-    expect(options.map((option) => option.textContent)).toEqual(["All", "R3", "R2"]);
+    expect(options.map((option) => option.textContent)).toEqual(["All releases", "R3", "R2"]);
     expect(options.map((option) => option.value)).toEqual(["", "3", "2"]); // wire value stays numeric
   });
 
@@ -599,12 +632,14 @@ describe("Board (jsdom)", () => {
 });
 
 describe("board grouping + card age (TCK-0059)", () => {
-  it("card age: the relative age renders muted with the absolute timestamp on the title", async () => {
+  it("card age: a compact relative age (never a bare date), absolute stamps on the title", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
     const age = target.querySelector('[data-id="TCK-0001"] [data-testid="card-age"]') as HTMLElement;
-    expect(age.getAttribute("title")).toBe("2026-08-24T18:00:00Z");
-    expect(age.textContent).toBe(ageOf("2026-08-24T18:00:00Z")); // same m/h/d rule as the inbox
+    // TCK-0098: the tooltip names what the stamp IS — created + updated.
+    expect(age.getAttribute("title")).toBe("Created 2026-08-24 18:00 UTC · updated 2026-08-24 18:00 UTC");
+    expect(age.textContent).toBe(compactAge("2026-08-24T18:00:00Z"));
+    expect(age.textContent).toMatch(/^\d+(m|h|d|w|mo|y)$/); // weeks past the inbox's 7-day date cutoff
     expect(target.querySelectorAll('[data-testid="card-age"]')).toHaveLength(3); // every mounted card (closed is collapsed)
   });
 
@@ -884,21 +919,24 @@ describe("board multi-select (TCK-0058)", () => {
     });
   });
 
-  it("modifier clicks select (shift range, ctrl toggle) and never open; plain click still opens", async () => {
+  it("selection clicks select (shift range, alt toggle) and never open; plain click still opens", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
-    const click = (id: string, init: MouseEventInit): void => {
-      target
-        .querySelector(`[data-id="${id}"]`)
-        ?.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+    // Dispatched on the card's LINK, where a real click lands (TCK-0098).
+    const click = (id: string, init: MouseEventInit): MouseEvent => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...init });
+      target.querySelector(`[data-id="${id}"] [data-testid="card-open"]`)?.dispatchEvent(event);
       flushSync();
+      return event;
     };
 
     click("TCK-0003", { shiftKey: true }); // no anchor yet: the run seeds on this card
     expect(pickedIds(target)).toEqual(["TCK-0003"]);
     click("TCK-0001", { shiftKey: true }); // extends back over the walk (DOM order below)
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
-    click("TCK-0002", { ctrlKey: true }); // toggle OUT
+    // TCK-0098: alt/⌥ toggles (⌘/ctrl-click is the browser's new tab now);
+    // the link's native alt default (download) is cancelled.
+    expect(click("TCK-0002", { altKey: true }).defaultPrevented).toBe(true); // toggle OUT
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
     expect(target.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
 
@@ -906,5 +944,306 @@ describe("board multi-select (TCK-0058)", () => {
     click("TCK-0003", {});
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
     expect(location.pathname).toBe("/TCK/t/TCK-0003");
+  });
+});
+
+// --- TCK-0098: the board UX pass ----------------------------------------------------
+
+describe("board UX pass (TCK-0098)", () => {
+  const scrollIntoView = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = () => {};
+  });
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  function press(key: string, init: KeyboardEventInit = {}, on: Element = document.body): void {
+    on.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+    flushSync();
+  }
+
+  function cursorId(target: HTMLElement): string | null {
+    return target.querySelector(".card.selected")?.getAttribute("data-id") ?? null;
+  }
+
+  function linkOf(target: HTMLElement, id: string): HTMLAnchorElement {
+    return target.querySelector(`[data-id="${id}"] [data-testid="card-open"]`) as HTMLAnchorElement;
+  }
+
+  function idsIn(target: HTMLElement, status: string): (string | null)[] {
+    return [...target.querySelectorAll(`[data-status="${status}"] [data-testid="ticket-card"]`)].map((card) =>
+      card.getAttribute("data-id"),
+    );
+  }
+
+  /** Open a card's kebab menu and wait for the root page. */
+  async function openMenu(target: HTMLElement, id: string): Promise<void> {
+    const card = await cardIn(target, id);
+    (card.querySelector('[data-testid="card-menu-button"]') as HTMLElement).click();
+    await settled(() => target.querySelector('[data-testid="card-menu"]'));
+  }
+
+  function menuItem(target: HTMLElement, testid: string): HTMLElement | null {
+    return target.querySelector(`[data-testid="card-menu"] [data-testid="${testid}"]`);
+  }
+
+  it("cards are real links: href to the detail route, never natively draggable", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const link = linkOf(target, "TCK-0001");
+    expect(link.tagName).toBe("A");
+    expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0001");
+    expect(link.getAttribute("draggable")).toBe("false");
+  });
+
+  it("plain click routes in-app; ⌘/ctrl/middle clicks are left to the browser (new tab)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const click = (init: MouseEventInit): MouseEvent => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...init });
+      linkOf(target, "TCK-0001").dispatchEvent(event);
+      flushSync();
+      return event;
+    };
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
+      const event = click(init);
+      expect(event.defaultPrevented, JSON.stringify(init)).toBe(false); // the native default runs
+      expect(location.pathname).toBe("/TCK"); // the SPA did not navigate
+    }
+    expect(target.querySelectorAll(".card.picked")).toHaveLength(0); // ⌘/ctrl never select now
+    expect(click({}).defaultPrevented).toBe(true);
+    expect(location.pathname).toBe("/TCK/t/TCK-0001");
+  });
+
+  it("a completed drag swallows its click: no navigation after a drop", async () => {
+    const target = mountBoard();
+    const card = await cardIn(target, "TCK-0001");
+    const realFromPoint = document.elementFromPoint;
+    document.elementFromPoint = () => null; // jsdom has no hit testing: the drop lands nowhere
+    try {
+      const pointer = (type: string, x: number, y: number): Event => {
+        const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+        Object.defineProperty(event, "pointerType", { value: "mouse" });
+        return event;
+      };
+      linkOf(target, "TCK-0001").dispatchEvent(pointer("pointerdown", 10, 10));
+      window.dispatchEvent(pointer("pointermove", 40, 40)); // past the 5px threshold
+      flushSync();
+      expect(card.classList.contains("drag-ghost")).toBe(true);
+      window.dispatchEvent(pointer("pointerup", 40, 40));
+      flushSync();
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      linkOf(target, "TCK-0001").dispatchEvent(click);
+      flushSync();
+      expect(click.defaultPrevented).toBe(true); // the link's native navigation too
+      expect(location.pathname).toBe("/TCK");
+      expect(patches).toEqual([]); // dropped nowhere: nothing moved
+    } finally {
+      document.elementFromPoint = realFromPoint;
+    }
+  });
+
+  it("h/l step the cursor across non-empty columns, same row clamped; edges stay", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0003");
+    // idea/backlog are empty; todo = [0001, 0002], doing = [0003].
+    press("l");
+    expect(cursorId(target)).toBe("TCK-0001"); // no cursor: first card of the first non-empty column
+    press("l");
+    expect(cursorId(target)).toBe("TCK-0003");
+    press("l");
+    expect(cursorId(target)).toBe("TCK-0003"); // the right edge: stay
+    press("h");
+    expect(cursorId(target)).toBe("TCK-0001");
+    press("j");
+    expect(cursorId(target)).toBe("TCK-0002");
+    press("l");
+    expect(cursorId(target)).toBe("TCK-0003"); // row 1 clamps to doing's only card
+    // Typing targets win: h in the find field moves nothing.
+    press("h", {}, target.querySelector('[data-testid="filter-text"]') as HTMLElement);
+    expect(cursorId(target)).toBe("TCK-0003");
+  });
+
+  it("c opens the composer: todo by default, the cursor's open column when one rests there", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0003");
+    press("c");
+    const status = () =>
+      (target.querySelector('[data-testid="composer-status"]') as HTMLSelectElement | null)?.value ?? null;
+    await until(() => expect(status()).toBe("todo"));
+    (target.querySelector('[data-testid="composer-cancel"]') as HTMLElement).click();
+    flushSync();
+    expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull();
+
+    press("l");
+    press("l"); // cursor on TCK-0003 (doing)
+    press("c");
+    await until(() => expect(status()).toBe("doing"));
+    (target.querySelector('[data-testid="composer-cancel"]') as HTMLElement).click();
+    flushSync();
+
+    // Modified or typed c is not the key (⌘C copies; typing types).
+    press("c", { metaKey: true });
+    press("c", {}, target.querySelector('[data-testid="filter-text"]') as HTMLElement);
+    expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull();
+  });
+
+  it("per-column + (open columns only) presets the status; the composer inherits the theme filter", async () => {
+    navigate("/TCK?theme=web-ui");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    const plus = [...target.querySelectorAll('[data-testid="column-new"]')];
+    expect(plus.map((button) => button.closest("[data-status]")?.getAttribute("data-status"))).toEqual([
+      "idea",
+      "backlog",
+      "todo",
+      "doing",
+    ]);
+    (target.querySelector('[data-status="backlog"] [data-testid="column-new"]') as HTMLElement).click();
+    const theme = (await settled(() =>
+      target.querySelector('[data-testid="composer-theme"] option[value="web-ui"]')
+        ? target.querySelector('[data-testid="composer-theme"]')
+        : null,
+    )) as HTMLSelectElement;
+    expect(theme.value).toBe("web-ui");
+    expect((target.querySelector('[data-testid="composer-status"]') as HTMLSelectElement).value).toBe("backlog");
+
+    const title = target.querySelector('[data-testid="composer-title"]') as HTMLInputElement;
+    title.value = "Lane-born";
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+    title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until(() => expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull());
+    expect(creates).toEqual([{ title: "Lane-born", status: "backlog", theme: "web-ui" }]);
+    // The new ticket matches the theme filter: the filter survives the create.
+    expect(location.search).toBe("?theme=web-ui");
+  });
+
+  it("menu Move to top / bottom PATCH the rank verbs; closed cards offer neither", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    expect(idsIn(target, "todo")).toEqual(["TCK-0001", "TCK-0002"]);
+    await openMenu(target, "TCK-0002");
+    menuItem(target, "card-menu-top")?.click();
+    flushSync();
+    expect(idsIn(target, "todo")).toEqual(["TCK-0002", "TCK-0001"]); // optimistic, before the PATCH lands
+    await until(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({ id: "TCK-0002", body: JSON.stringify({ position: "top" }) });
+
+    await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
+    await openMenu(target, "TCK-0001");
+    menuItem(target, "card-menu-bottom")?.click();
+    flushSync();
+    expect(idsIn(target, "todo").at(-1)).toBe("TCK-0001");
+    await until(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ id: "TCK-0001", body: JSON.stringify({ position: "bottom" }) });
+
+    // Closed columns carry no rank: no top/bottom verbs there.
+    await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
+    (target.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
+    await openMenu(target, "TCK-0004");
+    expect(menuItem(target, "card-menu-move")).not.toBeNull();
+    expect(menuItem(target, "card-menu-top")).toBeNull();
+    expect(menuItem(target, "card-menu-bottom")).toBeNull();
+  });
+
+  it("menu Set theme PATCHes the theme (current one disabled); Copy brief copies the brief", async () => {
+    const writes: string[] = [];
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => void writes.push(text) } });
+    const target = mountBoard();
+    await openMenu(target, "TCK-0002"); // theme web-ui
+    menuItem(target, "card-menu-theme")?.click();
+    await settled(() => target.querySelector('[data-testid="card-menu-theme-option"]'));
+    const options = [...target.querySelectorAll('[data-testid="card-menu-theme-option"]')];
+    expect(options.map((option) => option.textContent?.trim())).toEqual(["No theme", "Web UI", "Storage"]);
+    expect(options[1]?.hasAttribute("data-disabled")).toBe(true); // the current theme
+    (options[2] as HTMLElement).click();
+    await until(() => expect(patches).toEqual([{ id: "TCK-0002", body: JSON.stringify({ theme: "storage" }) }]));
+
+    await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
+    await openMenu(target, "TCK-0001");
+    menuItem(target, "card-menu-brief")?.click();
+    await until(() => expect(writes).toEqual(["# brief for TCK-0001"]));
+  });
+
+  it("menu Delete confirms, soft-deletes, and the toast's Undo restores", async () => {
+    const answers: boolean[] = [false, true];
+    const asked: string[] = [];
+    vi.stubGlobal("confirm", (message: string) => {
+      asked.push(message);
+      return answers.shift() ?? false;
+    });
+    const target = mountBoard();
+    await openMenu(target, "TCK-0002");
+    const remove = menuItem(target, "card-menu-delete") as HTMLElement;
+    expect(remove.hasAttribute("data-danger")).toBe(true);
+    remove.click(); // declined
+    await until(() => expect(asked).toHaveLength(1));
+    expect(asked[0]).toContain("Delete TCK-0002");
+    expect(deletes).toEqual([]);
+    expect(target.querySelector('[data-id="TCK-0002"]')).not.toBeNull();
+
+    await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
+    await openMenu(target, "TCK-0002");
+    (menuItem(target, "card-menu-delete") as HTMLElement).click(); // confirmed
+    await until(() => expect(deletes).toEqual(["TCK-0002"]));
+    const toast = (await settled(() =>
+      [...target.querySelectorAll('[data-testid="board-toast"]')].find((entry) =>
+        entry.textContent?.includes("deleted TCK-0002"),
+      ),
+    )) as HTMLElement;
+    (toast.querySelector("button") as HTMLElement).click();
+    await until(() => expect(restores).toEqual(["TCK-0002"]));
+  });
+
+  it("toolbar: one row of controls, an active-filter count, Clear keeps the group lens", async () => {
+    navigate("/TCK?theme=web-ui&q=smu&group=theme");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    const bar = target.querySelector('[data-testid="board-filters"]') as HTMLElement;
+    // No caption labels above the controls any more — accessible names instead.
+    expect(bar.querySelectorAll("label")).toHaveLength(0);
+    expect(
+      [...bar.querySelectorAll("input, select")].map((control) => control.getAttribute("aria-label")),
+    ).toEqual(["Find", "Theme", "Release", "Group"]);
+    // Two filters (theme + text); the group lens is a view, not a filter.
+    expect(target.querySelector('[data-testid="filter-count"]')?.textContent?.trim()).toBe("2 filters");
+    (target.querySelector('[data-testid="filter-clear"]') as HTMLElement).click();
+    await until(() => {
+      expect(location.search).toBe("?group=theme");
+      expect(target.querySelector('[data-testid="filter-count"]')).toBeNull();
+      expect(target.querySelector('[data-testid="filter-clear"]')).toBeNull();
+    });
+  });
+
+  it("grouped by theme, cards drop their theme chip (the header names it)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0002");
+    expect(target.querySelector('[data-id="TCK-0002"] [data-testid="theme-chip"]')).not.toBeNull();
+    const select = target.querySelector('[data-testid="group-select"]') as HTMLSelectElement;
+    select.value = "theme";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => expect(target.querySelector('[data-group="web-ui"]')).not.toBeNull());
+    expect(target.querySelectorAll('[data-testid="theme-chip"]')).toHaveLength(0);
+  });
+
+  it("layout: empty lanes are marked + hinted; the closed rail sits in the lane row (a done drop target)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const idea = target.querySelector('[data-status="idea"]') as HTMLElement;
+    expect(idea.classList.contains("empty")).toBe(true);
+    expect(idea.querySelector('[data-testid="column-empty"]')?.textContent?.trim()).toBe("Empty");
+    expect(target.querySelector('[data-status="todo"]')?.classList.contains("empty")).toBe(false);
+
+    const rail = target.querySelector('[data-testid="closed-toggle"]') as HTMLElement;
+    const row = idea.closest(".columns");
+    expect(rail.closest(".columns")).toBe(row); // beside the open lanes, not a section below
+    expect(rail.getAttribute("data-drop")).toBe("done"); // collapsed: drop to close
+    rail.click();
+    await settled(() => target.querySelector('[data-status="done"]'));
+    expect(target.querySelector('[data-status="done"]')?.closest(".columns")).toBe(row);
+    expect(rail.hasAttribute("data-drop")).toBe(false); // expanded: the columns are the targets
   });
 });

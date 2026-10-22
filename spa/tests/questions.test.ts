@@ -15,8 +15,10 @@ import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { QuestionView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 import {
+  absoluteStamp,
   ageAgo,
   ageOf,
+  compactAge,
   detailFocusLink,
   groupQuestions,
   inboxExcerpt,
@@ -143,6 +145,24 @@ describe("badge + inbox row math", () => {
     expect(ageAgo("2026-08-01T18:00:00Z", now)).toBe("2026-08-01");
     expect(ageAgo("2026-08-24T17:59:30Z", now)).toBe("just now");
     expect(ageAgo("not-a-date", now)).toBe("not-a-date");
+  });
+
+  it("compactAge is always an age — weeks, months, years past the week (TCK-0098)", () => {
+    const now = Date.parse("2026-08-24T18:00:00Z");
+    expect(compactAge("2026-08-24T17:59:30Z", now)).toBe("now");
+    expect(compactAge("2026-08-24T17:45:00Z", now)).toBe("15m");
+    expect(compactAge("2026-08-21T18:00:00Z", now)).toBe("3d");
+    expect(compactAge("2026-08-17T18:00:00Z", now)).toBe("7d"); // the inbox's last relative day
+    expect(compactAge("2026-08-16T18:00:00Z", now)).toBe("1w");
+    expect(compactAge("2026-08-03T18:00:00Z", now)).toBe("3w");
+    expect(compactAge("2026-06-24T18:00:00Z", now)).toBe("2mo");
+    expect(compactAge("2024-08-01T18:00:00Z", now)).toBe("2y");
+    expect(compactAge("not-a-date", now)).toBe("not-a-date");
+  });
+
+  it("absoluteStamp reads a UTC wire stamp for tooltips (TCK-0098)", () => {
+    expect(absoluteStamp("2026-08-24T18:05:09Z")).toBe("2026-08-24 18:05 UTC");
+    expect(absoluteStamp("garbage")).toBe("garbage");
   });
 });
 
