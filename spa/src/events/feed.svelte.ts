@@ -21,17 +21,27 @@
 // (+ the registry counts on created/deleted/restored, TCK-0053: the
 // switcher's /api/projects rows and Root's /api/health carry per-project
 // ticket totals, which a status move does not change); comment -> the
-// ticket family; question -> the ticket family + that ticket's badge + the
+// ticket family; question -> the ticket family + the board lists + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
-// TCK-0027); theme -> themes; link -> the ticket family + board + badge;
+// TCK-0027); theme -> themes; link -> the ticket family + board;
 // sync -> banner + everything visible; gap -> everything visible. Board
-// badges (TCK-0024: open-question counts + blocked indicators ride
-// per-card `task show` fetches cached under /api/badges/<id>) add two
-// edges: question and link events also invalidate that ticket's badge
-// entry — a status move alone never changes a badge, so `task` events
-// intentionally do NOT sweep them.
+// badges (TCK-0097: open-question counts + blocker counts ride the
+// `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
+// are gone) refresh with the lists: question events add a LIST-only edge
+// (`/api/tasks?…` + bare `/api/tasks` — never the whole `/api/tasks/<id>`
+// family), link events already sweep the lists, and `task` events do too
+// — which also covers a blocker closing, the one status move that DOES
+// change another card's badge (its open-blocker count, TCK-0093).
 
 import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
+
+/** The board lists only (TCK-0097): `/api/tasks?…` keys plus the bare
+ * `/api/tasks` key — not the `/api/tasks/<id>` families a plain prefix
+ * sweep would also hit. */
+export function invalidateTaskLists(): void {
+  invalidate("/api/tasks", true);
+  invalidate("/api/tasks?");
+}
 
 export interface HelloEvent {
   type: "hello";
@@ -287,10 +297,11 @@ export class ProjectFeed {
       case "comment":
       case "question":
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
-        // Badges: open-question counts live on the card queries; comment
-        // events never touch them (comments are not questions).
+        // Badges: open-question counts ride the board's list rows
+        // (TCK-0097); comment events never touch them (comments are not
+        // questions).
         if (event.type === "question" && event.ticket) {
-          invalidate(`/api/badges/${event.ticket}`);
+          invalidateTaskLists();
           // The Q&A surfaces (TCK-0027): the project-wide inbox + the nav's
           // "Q N" badge ride the /api/questions family (prefix covers both
           // status modes).
@@ -307,10 +318,8 @@ export class ProjectFeed {
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
         break;
       case "link":
-        if (event.ticket) {
-          invalidate(`/api/tasks/${event.ticket}`);
-          invalidate(`/api/badges/${event.ticket}`); // blocked indicators
-        }
+        if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        // The lists (and with them the blocked indicators, TCK-0097).
         invalidate("/api/tasks");
         break;
       case "sync":

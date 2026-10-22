@@ -7,7 +7,8 @@
 //!
 //! The 10k-ticket fixture is GENERATED into a tempdir by the helper
 //! below (never committed; realistic bodies = lorem + duplicated
-//! real-spec sample lines; comments/questions on 20%) and shared by all
+//! real-spec sample lines; comments/questions on 20%, a blocked-by link
+//! on 10%) and shared by all
 //! `perf_*` tests through one process-wide [`OnceLock`]. The mirror
 //! files are materialized once via `ticket sync --repair` so the sync
 //! budget measures a real clean audit over 30k files.
@@ -34,7 +35,7 @@ use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::resolve_with;
-use ticket::store::{ContentTarget, NewQuestion, NewTicket};
+use ticket::store::{ContentTarget, LinkKind, NewQuestion, NewTicket};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 const TICKETS: usize = 10_000;
@@ -108,6 +109,7 @@ fn fixture() -> &'static Fixture {
             TicketStatus::Done,
             TicketStatus::Canceled,
         ];
+        let mut previous: Option<String> = None;
         for index in 0..TICKETS {
             let title = format!(
                 "{} ticket {:05} of the performance fixture",
@@ -173,6 +175,15 @@ fn fixture() -> &'static Fixture {
                     )
                     .expect("fixture comment");
             }
+            // 10%: blocked by the previous ticket (disjoint pairs, no
+            // chains) — TCK-0097: `list` carries per-row blocker counts, so
+            // the budget must measure a link table that is not empty.
+            if index % 10 == 3 {
+                let blocker = previous.as_deref().expect("index 3+ has a predecessor");
+                store
+                    .link_add(&id, LinkKind::BlockedBy, blocker)
+                    .expect("fixture link");
+            }
             // 20%: one question with suggestions.
             if index % 5 == 2 {
                 store
@@ -188,6 +199,7 @@ fn fixture() -> &'static Fixture {
                     )
                     .expect("fixture question");
             }
+            previous = Some(id);
         }
         drop(resolved);
         eprintln!(

@@ -26,7 +26,7 @@
     TaskShowData,
     ThemeRow,
   } from "../api/types.ts";
-  import type { ProjectFeed, SseEvent } from "../events/feed.svelte.ts";
+  import { invalidateTaskLists, type ProjectFeed, type SseEvent } from "../events/feed.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -725,7 +725,8 @@
 
   function refreshLinks(): void {
     invalidate(`/api/tasks/${ticketId}`);
-    invalidate(`/api/badges/${ticketId}`);
+    // TCK-0097: the blocked indicators ride the board's list rows.
+    invalidateTaskLists();
   }
 </script>
 

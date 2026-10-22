@@ -39,7 +39,7 @@ use crate::render;
 use crate::server::events;
 use crate::store::{
     invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter, LinkEntries,
-    LinkEntry, LinkKind, NewTicket, TicketFilter, TicketOrder, TicketPatch,
+    LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter, TicketOrder, TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
@@ -986,7 +986,8 @@ pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketErr
 /// `--limit` (default 50, 0 = unlimited), truncation hint when the limit
 /// cut rows.
 /// The table shape is the frozen markdown contract
-/// ([`render::list_table`]); `--json` carries full [`Ticket`] rows.
+/// ([`render::list_table`]); `--json` carries full [`Ticket`] rows plus
+/// the board-badge counts ([`list_row_json`], TCK-0097).
 pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output, TicketError> {
     let status_set = resolve_status_set(query)?;
     let limit = query.limit.unwrap_or(render::LIST_DEFAULT_LIMIT);
@@ -1037,13 +1038,29 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
     Ok(Output::new(
         render::list_table(&rows, total),
         json!({
-            "rows": rows.iter().map(|row| json!(&row.ticket)).collect::<Vec<_>>(),
+            "rows": rows.iter().map(list_row_json).collect::<Vec<_>>(),
             "total": total,
             "shown": rows.len(),
             "truncated": rows.len() < total,
             "limit": limit,
         }),
     ))
+}
+
+/// One list row on the wire (TCK-0097): the full [`Ticket`] object plus
+/// three ADDITIVE counts — `open_questions`, `total_blockers`, and
+/// `open_blockers` (blockers still in an Open status, tombstones
+/// excluded) — so the board renders every card's badges from its group's
+/// list fetch instead of a per-card `task show`. The CLI's `--json` and
+/// the API share this shape (one core).
+fn list_row_json(row: &ListedTicket) -> Value {
+    let mut value = json!(&row.ticket);
+    if let Value::Object(map) = &mut value {
+        map.insert("open_questions".into(), json!(row.open_questions));
+        map.insert("total_blockers".into(), json!(row.total_blockers));
+        map.insert("open_blockers".into(), json!(row.open_blockers));
+    }
+    value
 }
 
 /// Resolve the `--status`/`--open`/`--closed` surface into the concrete

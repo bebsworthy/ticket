@@ -194,11 +194,12 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("question -> the ticket family, its board badge, AND the /api/questions family (inbox + nav badge)", async () => {
+  it("question -> the ticket family, the board LISTS (badge counts ride the rows), AND the /api/questions family (inbox + nav badge)", async () => {
     const show = probe("/api/tasks/TCK-0001");
-    const badge = probe("/api/badges/TCK-0001");
-    const otherBadge = probe("/api/badges/TCK-0002");
+    const otherShow = probe("/api/tasks/TCK-0002");
     const board = probe("/api/tasks");
+    const openList = probe("/api/tasks?status=open");
+    const closedList = probe("/api/tasks?status=closed&limit=100");
     const inbox = probe("/api/questions?status=open&status=answered");
     const navBadge = probe("/api/questions?status=open");
     const feed = liveFeed([
@@ -208,18 +209,20 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(show.calls()).toBe(2);
-    expect(badge.calls()).toBe(2);
-    expect(otherBadge.calls()).toBe(1); // only THAT ticket's badge
-    expect(board.calls()).toBe(1); // counts ride badges, not the lists
+    expect(otherShow.calls()).toBe(1); // list-only edge: never the whole /api/tasks/<id> family
+    // TCK-0097: open-question counts ride the list rows — every list key refetches.
+    expect(board.calls()).toBe(2);
+    expect(openList.calls()).toBe(2);
+    expect(closedList.calls()).toBe(2);
     expect(inbox.calls()).toBe(2); // the project-wide inbox refetches
     expect(navBadge.calls()).toBe(2); // the nav's "Q N" open count too
     feed.stop();
   });
 
-  it("link -> the ticket family + badge (blocked indicators) + the board list", async () => {
+  it("link -> the ticket family + the board lists (blocked indicators ride the rows)", async () => {
     const show = probe("/api/tasks/TCK-0001");
-    const badge = probe("/api/badges/TCK-0001");
     const board = probe("/api/tasks");
+    const openList = probe("/api/tasks?status=open");
     const themes = probe("/api/themes");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
@@ -229,17 +232,17 @@ describe("ProjectFeed: events and the invalidation map", () => {
     await vi.advanceTimersByTimeAsync(20);
     // Three show fetches: the exact `/api/tasks/TCK-0001` edge AND the
     // `/api/tasks` prefix edge both match that key (prefix bleed is the
-    // map's documented behavior); badges ride their own namespace.
+    // map's documented behavior).
     expect(show.calls()).toBe(3);
-    expect(badge.calls()).toBe(2);
     expect(board.calls()).toBe(2);
+    expect(openList.calls()).toBe(2);
     expect(themes.calls()).toBe(1);
     feed.stop();
   });
 
-  it("task -> the lists and families, but NOT the badge entries", async () => {
-    const badge = probe("/api/badges/TCK-0001");
+  it("task -> the lists and families (a blocker closing changes another card's open-blocker count)", async () => {
     const board = probe("/api/tasks");
+    const openList = probe("/api/tasks?status=open");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
       frame("task", { type: "task", kind: "move", id: "TCK-0001" }, 4),
@@ -247,7 +250,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(board.calls()).toBe(2);
-    expect(badge.calls()).toBe(1); // a status move never changes a badge
+    expect(openList.calls()).toBe(2);
     feed.stop();
   });
 

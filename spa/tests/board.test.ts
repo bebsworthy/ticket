@@ -1,5 +1,5 @@
-// The interactive board (TCK-0024) over jsdom: badges from per-card
-// `task show` fetches, the closed-group collapse + localStorage toggle,
+// The interactive board (TCK-0024) over jsdom: badges from the list rows'
+// counts (TCK-0097 — no per-card `task show` fetches), the closed-group collapse + localStorage toggle,
 // the kebab menu's keyboard move path, the optimistic move machine
 // (persist / 422 rollback + toast / 409 conflict commands), and the
 // filter row's URL sync (deep links, lenient params, clear-filters).
@@ -10,7 +10,7 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import type { Ticket } from "../src/api/types.ts";
+import type { BadgeCounts, Ticket } from "../src/api/types.ts";
 import { ageOf } from "../src/lib/questions.ts";
 import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
@@ -44,14 +44,17 @@ const OPEN = [
 ];
 const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005", "canceled", "Skill docs", null, 2)];
 
-/** Per-ticket badge facts (open questions + blocked_by). */
-const BADGES: Record<string, { open_questions: number; blocked_by: string[] }> = {
-  "TCK-0001": { open_questions: 2, blocked_by: [] },
-  "TCK-0002": { open_questions: 0, blocked_by: ["TCK-0003"] },
-  "TCK-0003": { open_questions: 0, blocked_by: [] },
-  "TCK-0004": { open_questions: 0, blocked_by: [] },
-  "TCK-0005": { open_questions: 0, blocked_by: [] },
+/** Per-ticket badge facts — the counts every list row carries (TCK-0097). */
+const BADGES: Record<string, BadgeCounts> = {
+  "TCK-0001": { open_questions: 2, total_blockers: 0, open_blockers: 0 },
+  "TCK-0002": { open_questions: 0, total_blockers: 1, open_blockers: 1 },
 };
+const NO_BADGES: BadgeCounts = { open_questions: 0, total_blockers: 0, open_blockers: 0 };
+
+/** A served list row: the ticket plus its badge counts. */
+function withBadges(ticket: Ticket): Ticket & BadgeCounts {
+  return { ...ticket, ...(BADGES[ticket.id] ?? NO_BADGES) };
+}
 
 const SEEDED_409 = {
   ok: true,
@@ -77,6 +80,8 @@ const SEEDED_409 = {
 let patchMode: "ok" | "invalid" | "conflict" = "ok";
 const patches: Array<{ id: string; body: string }> = [];
 const listCalls: string[] = [];
+// Every per-ticket GET (`/api/tasks/<id>`) — TCK-0097: the board makes none.
+const showCalls: string[] = [];
 // Force the list responses into a truncated window ({total, shown} rows
 // kept) — the >50/group shape the truncation hints render for.
 let listWindow: { total: number; shown: number } | null = null;
@@ -102,10 +107,12 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     listCalls.push(url.search);
     const group = url.searchParams.getAll("status")[0];
     const q = url.searchParams.get("q");
-    const source = (listOverride ?? [...OPEN, ...CLOSED]).filter(
-      (ticket) =>
-        (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
-    );
+    const source = (listOverride ?? [...OPEN, ...CLOSED])
+      .filter(
+        (ticket) =>
+          (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
+      )
+      .map(withBadges);
     const rows = q
       ? source.filter((ticket) => !q || ticket.title.toLowerCase().includes(q.toLowerCase()))
       : source;
@@ -143,29 +150,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     const ticket = moved ? { ...moved, status } : null;
     return Promise.resolve(ok({ ticket, changed: { status } }));
   }
-  const showMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
-  if (showMatch) {
-    const id = showMatch[1] as string;
-    const ticket = [...OPEN, ...CLOSED].find((row_) => row_.id === id);
-    const badge = BADGES[id] ?? { open_questions: 0, blocked_by: [] };
-    return Promise.resolve(
-      ok({
-        ticket,
-        links: {
-          id,
-          blocks: [],
-          blocked_by: badge.blocked_by.map((other) => ({ id: other, title: other })),
-          related: [],
-        },
-        open_comments: 0,
-        open_questions: badge.open_questions,
-        open_question_ids: [],
-        open_comment_ids: [],
-        comments: [],
-        deleted: false,
-      }),
-    );
-  }
+  if (/^\/api\/tasks\/[^/]+/.test(path)) showCalls.push(path);
   return Promise.resolve(ok({ unexpected: path }));
 }
 
@@ -229,6 +214,7 @@ beforeEach(() => {
   patchMode = "ok";
   patches.length = 0;
   listCalls.length = 0;
+  showCalls.length = 0;
   listWindow = null;
   listOverride = null;
   localStorage.clear();
@@ -256,6 +242,32 @@ describe("Board (jsdom)", () => {
     expect(blocked?.textContent).toContain("blocked");
     expect(target.querySelector('[data-id="TCK-0002"] [data-testid="open-questions-badge"]')).toBeNull();
     expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
+  });
+
+  it("badges ride the list rows: a board load is the two group fetches, zero per-card fetches (TCK-0097)", async () => {
+    const target = mountBoard();
+    await settled(() => target.querySelector('[data-id="TCK-0002"] [data-testid="blocked-indicator"]'));
+    expect(target.querySelector('[data-id="TCK-0001"] [data-testid="open-questions-badge"]')?.textContent).toContain(
+      "2Q",
+    );
+    // Expanding the closed group mounts more cards — still no per-card fetch.
+    (target.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
+    await settled(() => target.querySelector('[data-status="done"] [data-id="TCK-0004"]'));
+    expect(listCalls).toHaveLength(2);
+    expect(showCalls).toEqual([]);
+  });
+
+  it("a move keeps the card's badges: the PATCH Ticket merges over the row's counts (TCK-0097)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await settled(() => target.querySelector('[data-id="TCK-0001"] [data-testid="open-questions-badge"]'));
+    await menuMove(target, "TCK-0001", "doing");
+    await settled(() => (columnOf(target, "TCK-0001") === "doing" ? "moved" : null));
+    // The mocked PATCH answers a bare Ticket (no counts) — the badge stays.
+    expect(target.querySelector('[data-id="TCK-0001"] [data-testid="open-questions-badge"]')?.textContent).toContain(
+      "2Q",
+    );
+    expect(showCalls).toEqual([]);
   });
 
   it("closed group: collapsed by default, toggle persists in localStorage across remounts", async () => {

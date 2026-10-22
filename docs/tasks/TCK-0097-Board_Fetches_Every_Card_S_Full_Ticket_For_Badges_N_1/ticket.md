@@ -1,13 +1,13 @@
 ---
 id: TCK-0097
 title: 'Board fetches every card''s full ticket for badges — N+1 requests per load'
-status: todo
+status: done
 theme: web-ui
 release:
 created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T19:21:59Z
-closed:
-revision: 58629550a2e6b03d
+modified: 2026-10-22T20:17:29Z
+closed: 2026-10-22T20:17:29Z
+revision: 009d8bd3cf384f82
 blocks: []
 related: [TCK-0093]
 ---

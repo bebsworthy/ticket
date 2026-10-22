@@ -41,9 +41,24 @@ export interface Ticket {
   deleted_at: string | null;
 }
 
+/** TCK-0097: the board-badge inputs every `GET /api/tasks` row carries
+ * beside the ticket fields (task/mod.rs list_row_json) — cards render
+ * their badges from the row, never a per-card `task show`. */
+export interface BadgeCounts {
+  /** Open questions — the card's `NQ` badge. */
+  open_questions: number;
+  /** Every blocked-by edge. */
+  total_blockers: number;
+  /** Blockers still Open (idea|backlog|todo|doing), tombstones excluded. */
+  open_blockers: number;
+}
+
+/** One `GET /api/tasks` row. */
+export type TicketRow = Ticket & BadgeCounts;
+
 /** `GET /api/tasks` data. */
 export interface TaskListData {
-  rows: Ticket[];
+  rows: TicketRow[];
   total: number;
   shown: number;
   truncated: boolean;

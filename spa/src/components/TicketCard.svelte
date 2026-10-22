@@ -6,15 +6,13 @@
   // stop away exposes Move to… / Open / Copy ID, which is the whole card
   // surface (the spec's a11y fallback).
   //
-  // Badges ride a per-card `task show` fetch cached under
-  // `/api/badges/<id>` (the feed's invalidation map updates those on
-  // question/link events — see events/feed.svelte.ts). Cards only mount
-  // when their group is visible (the Closed group renders collapsed), so
-  // collapsed columns cost no fetches.
-  import { untrack } from "svelte";
-  import { taskShow } from "../api/tasks.ts";
-  import { useQuery, projectKey } from "../state/queries.svelte.ts";
-  import type { TaskShowData, Ticket } from "../api/types.ts";
+  // Badges render from the ROW (TCK-0097): every `GET /api/tasks` row
+  // carries `open_questions` + the blocker counts, so a board load is two
+  // list fetches regardless of card count — no per-card `task show` (the
+  // old `/api/badges/<id>` queries were an N+1). Freshness rides the
+  // lists: the feed's invalidation map refetches them on question/link/
+  // task events (events/feed.svelte.ts).
+  import type { BadgeCounts, Ticket } from "../api/types.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { ageOf } from "../lib/questions.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -24,7 +22,6 @@
 
   let {
     ticket,
-    code,
     themeName = null,
     themeColor = null,
     selected = false,
@@ -36,10 +33,9 @@
     onCopyId,
     onCardSelect,
   }: {
-    ticket: Ticket;
-    /** The board's project code — the badge query is project-scoped
-     * (GATE-3 hardening: keyed by code, never a foreign project's row). */
-    code: string;
+    /** A list row; the badge counts are optional because a row merged
+     * from a bare PATCH Ticket may briefly lack them (render: no badge). */
+    ticket: Ticket & Partial<BadgeCounts>;
     /** The theme row's display fields (Board's registry lookup); the chip
      * labels with the NAME so renames show immediately (SSE refetch),
      * falling back to the slug when the registry has not loaded. */
@@ -64,27 +60,8 @@
     onCardSelect?: (ticket: Ticket, event: MouseEvent) => void;
   } = $props();
 
-  // The badge key captures the id and project ONCE (cards are keyed by
-  // id — a same-instance id change is not a supported transition);
-  // `untrack` makes the init-time capture explicit (same pattern as
-  // Detail.svelte).
-  const ticketId = untrack(() => ticket.id);
-  const projectCode = untrack(() => code);
-
-  const details = useQuery<TaskShowData>(
-    projectKey(projectCode, `/api/badges/${ticketId}`),
-    () => taskShow(ticketId),
-  );
-
-  $effect(() => {
-    details.mounted = true;
-    return () => {
-      details.mounted = false;
-    };
-  });
-
-  let openQuestions = $derived(details.data?.open_questions ?? 0);
-  let blocked = $derived((details.data?.links?.blocked_by.length ?? 0) > 0);
+  let openQuestions = $derived(ticket.open_questions ?? 0);
+  let blocked = $derived((ticket.total_blockers ?? 0) > 0);
 
   let root: HTMLElement | undefined;
   let press: (DragGrab & { active: boolean }) | null = null;

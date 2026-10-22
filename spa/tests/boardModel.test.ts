@@ -183,6 +183,18 @@ describe("optimistic move machine", () => {
     expect(merged.open.map((row) => row.id)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
   });
 
+  it("success: the list row's badge counts survive the merge (TCK-0097)", () => {
+    // List rows carry badge counts; the PATCH answers a bare Ticket.
+    const rows = openRows.map((row) => ({ ...row, open_questions: 2, total_blockers: 1, open_blockers: 1 }));
+    const serverTicket = { ...ticket("TCK-0001", "doing"), title: "renamed" };
+    const merged = mergeServerTicket(rows, [], serverTicket);
+    const row = merged.open.find((entry) => entry.id === "TCK-0001");
+    expect(row?.status).toBe("doing");
+    expect(row?.title).toBe("renamed");
+    expect(row?.open_questions).toBe(2);
+    expect(row?.open_blockers).toBe(1);
+  });
+
   it("rollback: dropping the override restores the fetched grouping", () => {
     const overrides = { "TCK-0001": "done" };
     const during = buildBoard(openRows, closedRows, overrides);

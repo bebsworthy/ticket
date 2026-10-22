@@ -6,7 +6,7 @@
 //
 // Project scoping (GATE-3 hardening, banked by TCK-0027/0028): queries the
 // server answers PER PROJECT (X-Ticket-Project — board lists, themes,
-// questions, badges, the ticket family) are keyed `"<code>|<path>"` via
+// questions, the ticket family) are keyed `"<code>|<path>"` via
 // projectKey(), so a warm in-SPA project switch can never serve another
 // project's cached rows (the route remounts views, but the OLD keys live
 // on — pre-scoping they were identical strings, so the fresh view rendered

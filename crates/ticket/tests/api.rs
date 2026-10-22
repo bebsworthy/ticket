@@ -556,6 +556,111 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
     );
 }
 
+/// TCK-0097: list rows carry the board-badge inputs — `open_questions`,
+/// `total_blockers`, `open_blockers` — so a board renders every card's
+/// badges from its group's list fetch (no per-card `task show`). An open
+/// blocker is one in idea|backlog|todo|doing that is not tombstoned; a
+/// done/canceled/deleted blocker still counts toward `total_blockers`.
+/// The CLI's `--json` rows are the same core's shape.
+#[test]
+fn list_rows_carry_badge_counts() {
+    let server = api_server("TCK");
+    let port = server.port;
+    for title in [
+        "blocked",
+        "open blocker",
+        "done blocker",
+        "canceled blocker",
+        "gone",
+        "free",
+    ] {
+        create(port, title);
+    }
+    for other in ["TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005"] {
+        ok(
+            port,
+            "POST",
+            "/api/tasks/TCK-0001/links",
+            Some(&format!(r#"{{"kind":"blocked-by","other":"{other}"}}"#)),
+        );
+    }
+    ok(
+        port,
+        "PATCH",
+        "/api/tasks/TCK-0003",
+        Some(r#"{"status":"done"}"#),
+    );
+    ok(
+        port,
+        "PATCH",
+        "/api/tasks/TCK-0004",
+        Some(r#"{"status":"canceled"}"#),
+    );
+    ok(port, "DELETE", "/api/tasks/TCK-0005", None);
+    // Two open questions + one answered (not open) on the blocked ticket.
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions",
+        Some(r#"[{"question":"One?"},{"question":"Two?"},{"question":"Three?"}]"#),
+    );
+    ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000003/answer",
+        Some(r#"{"text":"done"}"#),
+    );
+
+    let row = |data: &Value, id: &str| -> Value {
+        data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} missing from {data}"))
+    };
+    let open = ok(port, "GET", "/api/tasks?status=open", None);
+    let blocked = row(&open, "TCK-0001");
+    assert_eq!(blocked["open_questions"], json!(2), "{blocked}");
+    assert_eq!(blocked["total_blockers"], json!(4), "{blocked}");
+    assert_eq!(blocked["open_blockers"], json!(1), "{blocked}");
+    let free = row(&open, "TCK-0006");
+    assert_eq!(free["open_questions"], json!(0));
+    assert_eq!(free["total_blockers"], json!(0));
+    assert_eq!(free["open_blockers"], json!(0));
+    // The ticket fields ride unchanged beside the counts.
+    assert_eq!(blocked["title"], json!("blocked"));
+
+    // A blocker closing drops the open count to zero; the edge stays.
+    ok(
+        port,
+        "PATCH",
+        "/api/tasks/TCK-0002",
+        Some(r#"{"status":"done"}"#),
+    );
+    let after = row(&ok(port, "GET", "/api/tasks?status=open", None), "TCK-0001");
+    assert_eq!(after["open_blockers"], json!(0), "{after}");
+    assert_eq!(after["total_blockers"], json!(4), "{after}");
+    // Closed scopes carry the counts too (a done blocker has none itself).
+    let closed = ok(port, "GET", "/api/tasks?status=closed", None);
+    assert_eq!(row(&closed, "TCK-0002")["open_blockers"], json!(0));
+
+    // The CLI twin's --json rows are the same shape.
+    let cli = run_cli(
+        &server.registry_file,
+        &server.root,
+        ["--json", "list"],
+        None,
+    );
+    assert_eq!(cli.status.code(), Some(0));
+    let envelope: Value = serde_json::from_slice(&cli.stdout).expect("cli list envelope");
+    let cli_row = row(&envelope["data"], "TCK-0001");
+    assert_eq!(cli_row["open_questions"], json!(2));
+    assert_eq!(cli_row["total_blockers"], json!(4));
+    assert_eq!(cli_row["open_blockers"], json!(0));
+}
+
 // --- strict bodies / error mapping ---------------------------------------------------
 
 #[test]

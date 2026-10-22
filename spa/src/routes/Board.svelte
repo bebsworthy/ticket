@@ -3,8 +3,8 @@
   // columns + a collapsed-by-default Closed group, pointer DnD with
   // optimistic PATCH + rollback, a kebab menu as the keyboard/AT move
   // path, URL-synced filters, and SSE-driven freshness (the feed's
-  // invalidation map refetches these queries; badges ride per-card
-  // queries under /api/badges/<id>).
+  // invalidation map refetches these queries; TCK-0097: the card badges
+  // ride the list rows' counts — no per-card fetch).
   //
   // Data: TWO list fetches — `status=open` and `status=closed` (the group
   // words). The GET default scope is open-only and repeated `status`
@@ -860,7 +860,6 @@
           {#snippet card(ticket: Ticket)}
             <TicketCard
               {ticket}
-              code={projectCode}
               themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
               themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
               selected={selectedId === ticket.id}

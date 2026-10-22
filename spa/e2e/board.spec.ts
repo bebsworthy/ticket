@@ -10,7 +10,8 @@
 //   - the built debug binary serves the BUILT dist on a second port.
 //
 // Covers: pointer drag -> persisted status (reload keeps the column),
-// mocked-422 revert + toast, the keyboard menu move, badge rendering,
+// mocked-422 revert + toast, the keyboard menu move, badge rendering
+// (from the list rows — no per-card fetch, TCK-0097),
 // closed-group collapse + localStorage persistence, the two-tab SSE
 // test (two real browser contexts; a CLI subprocess `move` flips a card
 // in both within the ~1s SSE budget), the new-ticket composer's
@@ -114,6 +115,13 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   });
 
   test("badges render from the fixture: blocked indicator + 2Q", async ({ page }) => {
+    // TCK-0097: the badges ride the list rows — a board load makes no
+    // per-ticket `/api/tasks/<id>` request, whatever the card count.
+    const perCard: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/tasks\/[^/]+/.test(path)) perCard.push(path);
+    });
     await page.goto(`${base}/BRD`);
     const blockedCard = page.locator('[data-id="BRD-0001"]');
     await expect(blockedCard).toBeVisible();
@@ -123,6 +131,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // The unblocked, question-free card shows neither badge.
     await expect(page.locator('[data-id="BRD-0003"] [data-testid="blocked-indicator"]')).toHaveCount(0);
     await expect(page.locator('[data-id="BRD-0003"] [data-testid="open-questions-badge"]')).toHaveCount(0);
+    expect(perCard).toEqual([]);
   });
 
   test("closed group: collapsed by default, expands, persists across reload", async ({ page }) => {

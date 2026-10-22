@@ -7,7 +7,9 @@
 //
 //   - success  → the PATCH's authoritative Ticket (closed_at set/cleared
 //     SERVER-side, SPEC §4.1 — the client never computes it) replaces the
-//     row in its real group and the override clears;
+//     row's ticket fields in its real group and the override clears (the
+//     row's list-only badge counts, TCK-0097, survive the merge — the
+//     PATCH payload carries none; the SSE list refetch refreshes them);
 //   - failure  → the override clears and the card snaps back (rollback);
 //   - 409 ok:true (ConflictError) → the mutation committed with drift, so
 //     the override clears AND the lists refetch for the truth.
@@ -119,7 +121,7 @@ function isClosedStatus(status: string): boolean {
   return status === "done" || status === "canceled";
 }
 
-function sortTickets(rows: Ticket[], status: string): Ticket[] {
+function sortTickets<T extends Ticket>(rows: T[], status: string): T[] {
   const compare = isClosedStatus(status) ? compareClosed : compareOpen;
   return [...rows].sort(compare);
 }
@@ -239,21 +241,26 @@ export function effectiveStatus(ticket: Ticket, overrides: StatusOverrides): str
   return overrides[ticket.id] ?? ticket.status;
 }
 
-/** Success path: merge the PATCH's authoritative row into the two lists. */
-export function mergeServerTicket(
-  openRows: Ticket[],
-  closedRows: Ticket[],
+/** Success path: merge the PATCH's authoritative row into the two lists.
+ * Generic over the row type: the list rows' extra fields (TCK-0097's
+ * badge counts) carry over from the previous row — the PATCH's Ticket
+ * overwrites only the ticket fields. */
+export function mergeServerTicket<T extends Ticket>(
+  openRows: T[],
+  closedRows: T[],
   ticket: Ticket,
-): { open: Ticket[]; closed: Ticket[] } {
-  const without = (rows: Ticket[], id: string): Ticket[] => rows.filter((row) => row.id !== id);
+): { open: T[]; closed: T[] } {
+  const without = (rows: T[], id: string): T[] => rows.filter((row) => row.id !== id);
+  const previous = openRows.find((row) => row.id === ticket.id) ?? closedRows.find((row) => row.id === ticket.id);
+  const merged = { ...previous, ...ticket } as T;
   const open = without(openRows, ticket.id);
   const closed = without(closedRows, ticket.id);
   // The server already set/cleared closed_at per the target status; the
   // client just routes the row to its group (SPEC §4.1 — server-side).
   const goesClosed = isKnownStatus(ticket.status) && CLOSED_STATUSES.includes(ticket.status);
   return goesClosed
-    ? { open, closed: sortTickets([...closed, ticket], ticket.status) }
-    : { open: sortTickets([...open, ticket], ticket.status), closed };
+    ? { open, closed: sortTickets([...closed, merged], ticket.status) }
+    : { open: sortTickets([...open, merged], ticket.status), closed };
 }
 
 // --- out-of-order PATCH guard --------------------------------------------------------
@@ -279,15 +286,15 @@ export function isCurrentMove(seqs: MoveSeqs, id: string, seq: number): boolean 
  * newest dispatched move — a superseded (stale) response is dropped (null)
  * so it cannot flicker the card back to an older status or position.
  */
-export function applyMoveResponse(
-  openRows: Ticket[],
-  closedRows: Ticket[],
+export function applyMoveResponse<T extends Ticket>(
+  openRows: T[],
+  closedRows: T[],
   overrides: StatusOverrides,
   order: OrderOverrides,
   seqs: MoveSeqs,
   seq: number,
   ticket: Ticket,
-): { open: Ticket[]; closed: Ticket[]; overrides: StatusOverrides; order: OrderOverrides } | null {
+): { open: T[]; closed: T[]; overrides: StatusOverrides; order: OrderOverrides } | null {
   if (!isCurrentMove(seqs, ticket.id, seq)) return null;
   const merged = mergeServerTicket(openRows, closedRows, ticket);
   const nextOverrides = { ...overrides };

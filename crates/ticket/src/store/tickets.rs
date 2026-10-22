@@ -221,11 +221,22 @@ pub struct PurgeReport {
 }
 
 /// One `ticket list` row: the ticket plus its total link count (blocks +
-/// derived blocked-by + related) for the `Rel` column (TCK-0009).
+/// derived blocked-by + related) for the `Rel` column (TCK-0009), and the
+/// board-badge inputs (TCK-0097) — the list rows carry them so a board
+/// renders every card's badges from ONE fetch per group, never a per-card
+/// `task show`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedTicket {
     pub ticket: Ticket,
     pub links: i64,
+    /// Open questions (status `open`) — the card's `NQ` badge.
+    pub open_questions: i64,
+    /// Every blocked-by edge (the `blocked_by` list's length).
+    pub total_blockers: i64,
+    /// Blocked-by edges whose blocker is still Open (idea|backlog|todo|
+    /// doing) and not soft-deleted — a done/canceled (or tombstoned)
+    /// blocker no longer blocks (TCK-0093's badge semantics).
+    pub open_blockers: i64,
 }
 
 /// Which markdown body a content write targets (`desc`/`spec` commands,
@@ -613,9 +624,14 @@ impl Store {
     }
 
     /// [`Store::list_tickets`] plus each row's total link count (blocks +
-    /// derived blocked-by + related) — the `Rel` column of `ticket list`.
-    /// The counts are scalar subqueries over the same filtered set: one
-    /// query, no per-row round-trips.
+    /// derived blocked-by + related) — the `Rel` column of `ticket list` —
+    /// and the board-badge counts (TCK-0097: open questions, total and
+    /// open blockers; see [`ListedTicket`]). One query, no per-row
+    /// round-trips: the link counts are scalar subqueries, the badge counts
+    /// LEFT JOIN two pre-grouped aggregates (TCK-0097 — `questions.ticket`
+    /// and `blocks.blocked` carry no index, and a correlated per-row scan
+    /// runs for every filtered row BEFORE the sort cuts the window, which
+    /// put `list` at ~600 ms on the 10k perf fixture).
     pub fn list_tickets_with_counts(
         &self,
         filter: &TicketFilter,
@@ -630,7 +646,17 @@ impl Store {
              (SELECT COUNT(*) FROM blocks WHERE blocker = tickets.id) \
              + (SELECT COUNT(*) FROM blocks WHERE blocked = tickets.id) \
              + (SELECT COUNT(*) FROM related WHERE a = tickets.id OR b = tickets.id) \
-             AS rel_count FROM tickets"
+             AS rel_count, \
+             COALESCE(oq.n, 0) AS open_questions, \
+             COALESCE(bk.total, 0) AS total_blockers, \
+             COALESCE(bk.open_n, 0) AS open_blockers \
+             FROM tickets \
+             LEFT JOIN (SELECT ticket, COUNT(*) AS n FROM questions \
+              WHERE status = 'open' GROUP BY ticket) oq ON oq.ticket = tickets.id \
+             LEFT JOIN (SELECT b.blocked, COUNT(*) AS total, \
+              SUM(t.deleted_at IS NULL AND t.status IN ('idea','backlog','todo','doing')) \
+              AS open_n FROM blocks b JOIN tickets t ON t.id = b.blocker \
+              GROUP BY b.blocked) bk ON bk.blocked = tickets.id"
         );
         if !clauses.is_empty() {
             sql.push_str(" WHERE ");
@@ -649,6 +675,9 @@ impl Store {
                 Ok(ListedTicket {
                     ticket: map_ticket(row)?,
                     links: row.get("rel_count")?,
+                    open_questions: row.get("open_questions")?,
+                    total_blockers: row.get("total_blockers")?,
+                    open_blockers: row.get("open_blockers")?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

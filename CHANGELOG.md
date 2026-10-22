@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0097 — board badges ride the list rows (no N+1).** Every board
+  card used to fetch its full ticket (`GET /api/tasks/{id}`, description
+  and spec included) just to read two badge inputs — 78 requests on a
+  78-card board, with badges popping in late and SSE refetch storms
+  scaling with card count. `GET /api/tasks` rows (and `ticket list
+  --json`) now carry `open_questions`, `total_blockers`, and
+  `open_blockers`, computed in the list query by two pre-grouped joins
+  (perf `list` 19 ms on the 10k fixture, whose generator now also seeds
+  blocked-by links); a board load is the two group fetches. Question,
+  link, and task SSE events refetch the list windows.
+
 - **TCK-0092 — the board shows the newest closed tickets.** The board's
   closed group used to show the 50 OLDEST closed tickets (the API list
   window was cut in `num` order, then sorted by `closed_at` client-side),
