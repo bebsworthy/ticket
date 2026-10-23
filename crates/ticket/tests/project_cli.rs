@@ -174,11 +174,14 @@ fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
 fn init_refuses_the_real_home_directory_canary() {
     // Canary against the actual $HOME of the machine running the tests:
     // refusal happens before any file operation, so nothing is created.
-    let (registry, _project, _path) = sandbox();
+    // The CWD is a temp project dir (TCK-0104 hermeticity: never the
+    // crate dir); only `--path` aims at the real home.
+    let (registry, _project, path) = sandbox();
     let home = std::env::var("HOME").expect("tests run with $HOME set");
 
     // Explicit home path string.
     ticket(&registry)
+        .current_dir(&path)
         .arg("init")
         .arg("TCK")
         .arg("--path")
@@ -190,11 +193,13 @@ fn init_refuses_the_real_home_directory_canary() {
 
     // Literal "~" and "~/~" (no shell expansion — the binary expands them).
     ticket(&registry)
+        .current_dir(&path)
         .args(["init", "TCK", "--path", "~"])
         .assert()
         .code(1)
         .stderr(contains("home"));
     ticket(&registry)
+        .current_dir(&path)
         .args(["init", "TCK", "--path", "~/."])
         .assert()
         .code(1)

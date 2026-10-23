@@ -6,6 +6,23 @@
 //! nearest `.ticket/config.toml`; else fail listing the registered
 //! projects and hinting at `ticket init`.
 //!
+//! ## Git worktrees (TCK-0104)
+//!
+//! The walk-up checks every level for a linked git worktree root `W`
+//! ([`crate::project::worktree`] — file reads, no `git` subprocess). When
+//! the walk reaches `W` (no `.ticket/config.toml` strictly below it on
+//! the way up) and the main checkout `M` has a `.ticket/config.toml`, the
+//! project resolves to **`M`** — root, task dir and database — unless
+//! `W`'s own config declares a *different* shortcode (then `W` is a
+//! genuinely different project and resolves as itself). Without a config
+//! in `M`, `W`'s own config (if any) is used. The walk **never climbs
+//! past `W`** into enclosing directories. `TICKET_WORKTREE=local` turns
+//! the redirect off (the worktree's own `.ticket/`, the pre-TCK-0104
+//! per-worktree database); any other non-empty value is an error once a
+//! linked worktree is met. `--project`/`TICKET_PROJECT` are untouched.
+//! Consequence by design: mirror writes (including `git mv` renames)
+//! land in `M`'s working tree, not on the worktree's branch.
+//!
 //! [`resolve_with`] is the injectable core (explicit start directory and
 //! registry — what the tests use); [`resolve`] wraps it with the process
 //! environment and a per-process cache. The cache holds the resolved
@@ -22,9 +39,40 @@ use serde_json::json;
 
 use crate::cli::CliContext;
 use crate::error::{ErrorKind, TicketError};
-use crate::project::config::{config_path, read_config};
+use crate::project::config::{config_path, database_path, read_config};
 use crate::project::registry::{summarize_entries, Registry};
+use crate::project::worktree::detect_linked_worktree;
 use crate::store::Store;
+
+/// The environment variable that opts out of the worktree redirect.
+pub const WORKTREE_ENV: &str = "TICKET_WORKTREE";
+
+/// How resolution treats a linked git worktree (TCK-0104), from
+/// [`WORKTREE_ENV`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeMode {
+    /// Unset or empty (the default): resolve to the main checkout's
+    /// project.
+    Redirect,
+    /// `TICKET_WORKTREE=local`: the worktree's own `.ticket/` (a
+    /// per-worktree database — the pre-TCK-0104 behavior).
+    Local,
+    /// Any other value. An error, raised only when a linked worktree is
+    /// actually met — outside one the variable has no meaning.
+    Invalid(String),
+}
+
+impl WorktreeMode {
+    /// Read [`WORKTREE_ENV`] from the process environment.
+    pub fn from_env() -> Self {
+        match std::env::var_os(WORKTREE_ENV) {
+            None => WorktreeMode::Redirect,
+            Some(value) if value.is_empty() => WorktreeMode::Redirect,
+            Some(value) if value == "local" => WorktreeMode::Local,
+            Some(value) => WorktreeMode::Invalid(value.to_string_lossy().into_owned()),
+        }
+    }
+}
 
 /// A resolved project: identity plus an open store handle.
 #[derive(Debug)]
@@ -37,6 +85,9 @@ pub struct ResolvedProject {
     pub task_dir: PathBuf,
     /// Open store for `<root>/.ticket/ticket.db`.
     pub store: Store,
+    /// The linked git worktree root the walk-up was redirected from
+    /// (TCK-0104) — `None` for every other resolution.
+    pub via_worktree: Option<PathBuf>,
 }
 
 /// Cached identity half of [`ResolvedProject`].
@@ -45,6 +96,10 @@ struct ProjectIdentity {
     shortcode: String,
     root: PathBuf,
     task_dir: PathBuf,
+    /// Provenance only (see [`ResolvedProject::via_worktree`]): the
+    /// identity itself is the main checkout's, byte-for-byte what a
+    /// walk-up from the main checkout produces.
+    via_worktree: Option<PathBuf>,
 }
 
 impl ProjectIdentity {
@@ -100,7 +155,20 @@ pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
                 )
             })?;
             let registry = Registry::load_default()?;
-            let computed = Arc::new(resolve_identity(ctx.project.as_deref(), &cwd, &registry)?);
+            let computed = Arc::new(resolve_identity(
+                ctx.project.as_deref(),
+                &cwd,
+                &registry,
+                &WorktreeMode::from_env(),
+            )?);
+            if let Some(worktree) = &computed.via_worktree {
+                if let Some(note) = bypassed_worktree_db_note(worktree, &computed.root) {
+                    static NOTED: AtomicBool = AtomicBool::new(false);
+                    if !NOTED.swap(true, Ordering::Relaxed) {
+                        eprintln!("{note}");
+                    }
+                }
+            }
             let mut lock = cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -114,24 +182,57 @@ pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
         root: identity.root.clone(),
         task_dir: identity.task_dir.clone(),
         store,
+        via_worktree: identity.via_worktree.clone(),
     })
+}
+
+/// The one-time stderr note (TCK-0104) for a worktree whose own
+/// `.ticket/ticket.db` holds tickets that the redirect now bypasses —
+/// `None` when there is no such database or it holds no ticket row.
+fn bypassed_worktree_db_note(worktree: &std::path::Path, main: &std::path::Path) -> Option<String> {
+    let rows = crate::store::peek_ticket_rows(worktree)?;
+    if rows == 0 {
+        return None;
+    }
+    let noun = if rows == 1 { "ticket" } else { "tickets" };
+    Some(format!(
+        "note: ignoring this git worktree's own database {} ({rows} {noun}) — tickets \
+         resolve to the main checkout's project at {}; set {WORKTREE_ENV}=local to use the \
+         worktree's database instead, or move it aside to silence this note",
+        database_path(worktree).display(),
+        main.display()
+    ))
 }
 
 /// The injectable resolution core used by tests (no process environment,
 /// no cache): `project_arg` is the `--project`/`TICKET_PROJECT` override,
-/// `start_dir` the directory resolution walks up from.
+/// `start_dir` the directory resolution walks up from. Linked git
+/// worktrees take the default [`WorktreeMode::Redirect`] — see
+/// [`resolve_with_mode`] to inject another.
 pub fn resolve_with(
     project_arg: Option<&str>,
     start_dir: &std::path::Path,
     registry: &Registry,
 ) -> Result<ResolvedProject, TicketError> {
-    let identity = resolve_identity(project_arg, start_dir, registry)?;
+    resolve_with_mode(project_arg, start_dir, registry, &WorktreeMode::Redirect)
+}
+
+/// [`resolve_with`] with an explicit [`WorktreeMode`] (what
+/// `$TICKET_WORKTREE` selects for the CLI).
+pub fn resolve_with_mode(
+    project_arg: Option<&str>,
+    start_dir: &std::path::Path,
+    registry: &Registry,
+    mode: &WorktreeMode,
+) -> Result<ResolvedProject, TicketError> {
+    let identity = resolve_identity(project_arg, start_dir, registry, mode)?;
     let store = Store::open(&identity.root)?;
     Ok(ResolvedProject {
         shortcode: identity.shortcode,
         root: identity.root,
         task_dir: identity.task_dir,
         store,
+        via_worktree: identity.via_worktree,
     })
 }
 
@@ -139,10 +240,11 @@ fn resolve_identity(
     project_arg: Option<&str>,
     start_dir: &std::path::Path,
     registry: &Registry,
+    mode: &WorktreeMode,
 ) -> Result<ProjectIdentity, TicketError> {
     match project_arg {
         Some(code) => resolve_by_code(code, registry),
-        None => walk_up(start_dir, registry),
+        None => walk_up(start_dir, registry, mode),
     }
 }
 
@@ -188,6 +290,7 @@ fn resolve_by_code(code: &str, registry: &Registry) -> Result<ProjectIdentity, T
         shortcode: entry.shortcode.clone(),
         root: entry.path.clone(),
         task_dir: config.absolute_task_dir(&entry.path),
+        via_worktree: None,
     })
 }
 
@@ -215,10 +318,16 @@ fn not_registered_config_error(entry: &crate::project::registry::RegistryEntry) 
 
 /// Resolution order 3–4: canonicalize the start directory first (symlinked
 /// CWD — avoids resolving/registering through an alias), then walk up to
-/// the nearest `.ticket/config.toml`.
+/// the nearest `.ticket/config.toml` — stopping at a linked git worktree
+/// root, where [`worktree_identity`] applies the TCK-0104 redirect.
+///
+/// Per level: one stat for the config and one for `.git`; a `.git` FILE
+/// adds a small read plus one `commondir` read (see
+/// [`crate::project::worktree`]).
 fn walk_up(
     start_dir: &std::path::Path,
     registry: &Registry,
+    mode: &WorktreeMode,
 ) -> Result<ProjectIdentity, TicketError> {
     let canonical_start = start_dir.canonicalize().map_err(|err| {
         TicketError::new(
@@ -231,47 +340,128 @@ fn walk_up(
     })?;
     let mut dir = canonical_start.as_path();
     loop {
-        let config_file = config_path(dir);
-        if config_file.is_file() {
-            let config = read_config(dir)?;
-            let config = config.ok_or_else(|| {
-                TicketError::new(
-                    ErrorKind::Storage,
-                    format!(
-                        "cannot read {} — remove .ticket/ and re-run ticket init if it \
-                         is beyond repair",
-                        config_file.display()
-                    ),
-                )
-            })?;
-            return Ok(ProjectIdentity {
-                task_dir: config.absolute_task_dir(dir),
-                shortcode: config.shortcode,
-                root: dir.to_path_buf(),
-            });
+        let has_config = config_path(dir).is_file();
+        if let Some(worktree) = detect_linked_worktree(dir) {
+            return worktree_identity(
+                &worktree.root,
+                has_config,
+                &worktree.main_root,
+                mode,
+                &canonical_start,
+                registry,
+            );
+        }
+        if has_config {
+            return identity_at(dir);
         }
         match dir.parent() {
             Some(parent) => dir = parent,
             None => break,
         }
     }
-    Err(no_project_error(&canonical_start, registry))
+    Err(no_project_error(&canonical_start, None, registry))
+}
+
+/// The walk reached the linked worktree root `worktree` of the main
+/// checkout `main` (TCK-0104 redirect rules, module docs). Never walks
+/// further up: with no project here, the answer is "no project".
+fn worktree_identity(
+    worktree: &std::path::Path,
+    has_config: bool,
+    main: &std::path::Path,
+    mode: &WorktreeMode,
+    start: &std::path::Path,
+    registry: &Registry,
+) -> Result<ProjectIdentity, TicketError> {
+    let local = if has_config {
+        Some(identity_at(worktree)?)
+    } else {
+        None
+    };
+    let no_project = || no_project_error(start, Some(worktree), registry);
+    match mode {
+        WorktreeMode::Redirect => {}
+        WorktreeMode::Local => return local.ok_or_else(no_project),
+        WorktreeMode::Invalid(value) => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "{WORKTREE_ENV}={value:?} is not a recognized value — set \
+                     {WORKTREE_ENV}=local to use this git worktree's own .ticket/, or unset \
+                     it to resolve to the main checkout's project"
+                ),
+            )
+            .with_details(json!({ "variable": WORKTREE_ENV, "value": value })));
+        }
+    }
+    if !config_path(main).is_file() {
+        return local.ok_or_else(no_project);
+    }
+    let canonical = identity_at(main)?;
+    match local {
+        // A different shortcode: a genuinely different project that
+        // happens to live in a worktree — resolve it as itself.
+        Some(local) if local.shortcode != canonical.shortcode => Ok(local),
+        _ => Ok(ProjectIdentity {
+            via_worktree: Some(worktree.to_path_buf()),
+            ..canonical
+        }),
+    }
+}
+
+/// The identity of the project whose `.ticket/config.toml` is at `dir`.
+fn identity_at(dir: &std::path::Path) -> Result<ProjectIdentity, TicketError> {
+    let config_file = config_path(dir);
+    let config = read_config(dir)?.ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "cannot read {} — remove .ticket/ and re-run ticket init if it is beyond \
+                 repair",
+                config_file.display()
+            ),
+        )
+    })?;
+    Ok(ProjectIdentity {
+        task_dir: config.absolute_task_dir(dir),
+        shortcode: config.shortcode,
+        root: dir.to_path_buf(),
+        via_worktree: None,
+    })
 }
 
 /// Resolution-order-4 failure: list registered projects, hint at init.
-fn no_project_error(cwd: &std::path::Path, registry: &Registry) -> TicketError {
+/// `stopped_at` is the linked git worktree root the walk refused to climb
+/// past (TCK-0104).
+fn no_project_error(
+    cwd: &std::path::Path,
+    stopped_at: Option<&std::path::Path>,
+    registry: &Registry,
+) -> TicketError {
+    let boundary = stopped_at
+        .map(|root| {
+            format!(
+                " (stopped at the git worktree root {} — the walk never climbs past it)",
+                root.display()
+            )
+        })
+        .unwrap_or_default();
+    let mut details = json!({
+        "walked_up_from": cwd,
+        "registered": registry.entries(),
+    });
+    if let (Some(root), Some(map)) = (stopped_at, details.as_object_mut()) {
+        map.insert("stopped_at_worktree".to_string(), json!(root));
+    }
     TicketError::new(
         ErrorKind::NotFound,
         format!(
             "no Ticket project found: walked up from {} without finding a \
-             .ticket/config.toml; registered projects: {} — run `ticket init <shortcode>` \
-             inside a project directory, or `ticket project register <path>`",
+             .ticket/config.toml{boundary}; registered projects: {} — run `ticket init \
+             <shortcode>` inside a project directory, or `ticket project register <path>`",
             cwd.display(),
             summarize_entries(registry.entries())
         ),
     )
-    .with_details(json!({
-        "walked_up_from": cwd,
-        "registered": registry.entries(),
-    }))
+    .with_details(details)
 }

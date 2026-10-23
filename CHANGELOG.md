@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0104 — git worktrees resolve to the main checkout's project.**
+  A linked worktree used to become its own project: walk-up found the
+  committed `.ticket/config.toml` and opened an empty, gitignored
+  per-worktree DB, so comments, questions and assets diverged, the web
+  UI never saw them, and parallel worktrees collided on ids. Now the
+  walk-up detects a linked worktree (reading `.git` + `commondir`, no
+  `git` subprocess) and resolves to the main checkout's project — one
+  database, one counter, mirror files written in the main checkout's
+  working tree. A worktree config with a different shortcode stays its
+  own project; submodules are unaffected; the walk never climbs past a
+  worktree root. `TICKET_WORKTREE=local` restores per-worktree DBs;
+  `project show --json` reports `resolved_from_worktree`, and a bypassed
+  worktree DB that holds tickets gets a one-line stderr note.
+
 - **TCK-0103 — a merged duplicate id is a conflict, never a silent pick.**
   Two branches can allocate the same id; git merges `KITE-0004-FromA/`
   and `KITE-0004-FromB/` cleanly, and `ticket sync` used to adopt one,

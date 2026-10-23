@@ -503,6 +503,11 @@ fn show_resolved(resolved: &ResolvedProject) -> Result<Output, TicketError> {
         tickets: i64,
         themes: i64,
         registered_at: Option<String>,
+        /// Additive (TCK-0104): the linked git worktree this resolution
+        /// was redirected from — absent otherwise (the markdown view is
+        /// a frozen contract and stays unchanged).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resolved_from_worktree: Option<PathBuf>,
     }
     let data = ShowData {
         shortcode: resolved.shortcode.clone(),
@@ -513,6 +518,7 @@ fn show_resolved(resolved: &ResolvedProject) -> Result<Output, TicketError> {
         tickets,
         themes,
         registered_at: registered_at.clone(),
+        resolved_from_worktree: resolved.via_worktree.clone(),
     };
     let registered_line = registered_at
         .map(|at| format!("registered: {at}"))

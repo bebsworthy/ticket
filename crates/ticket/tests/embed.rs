@@ -897,15 +897,19 @@ fn soft_deleted_tickets_are_never_embedded() {
 #[test]
 fn binary_index_visible_in_help_and_status_offline() {
     use assert_cmd::Command;
-    // Feature-on: `index` IS visible (Q-021's other half).
+    // Feature-on: `index` IS visible (Q-021's other half). The help
+    // probes run from the temp dir (TCK-0104 hermeticity: never the
+    // crate dir, which sits inside the repo's own dogfood project).
     Command::cargo_bin("ticket")
         .expect("binary")
+        .current_dir(std::env::temp_dir())
         .arg("--help")
         .assert()
         .success()
         .stdout(predicates::str::contains("index"));
     Command::cargo_bin("ticket")
         .expect("binary")
+        .current_dir(std::env::temp_dir())
         .args(["index", "--help"])
         .assert()
         .success()

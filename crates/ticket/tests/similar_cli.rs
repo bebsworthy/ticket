@@ -35,8 +35,28 @@ use ticket::cli::{Cli, Commands};
 
 use common::api::{api_server, request, run_cli};
 
+/// Hermetic world for every invocation (TCK-0104): a temp CWD, `HOME`,
+/// registry and models dir. From the crate dir the walk-up would resolve
+/// the repo's own dogfood project — and inside a linked git worktree of
+/// the repo, redirect to the MAIN checkout's live project. One world per
+/// test process (never mutated by these parse/help/feature-gate probes).
+fn world() -> &'static std::path::Path {
+    static WORLD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    WORLD
+        .get_or_init(|| tempfile::tempdir().expect("tempdir"))
+        .path()
+}
+
 fn ticket() -> Command {
-    Command::cargo_bin("ticket").expect("cargo builds the ticket binary")
+    let world = world();
+    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
+    cmd.current_dir(world)
+        .env("HOME", world)
+        .env("TICKET_REGISTRY", world.join("projects.toml"))
+        .env("TICKET_EMBED_MODELS_DIR", world.join("models"))
+        .env_remove("TICKET_PROJECT")
+        .env_remove("TICKET_WORKTREE");
+    cmd
 }
 
 #[test]

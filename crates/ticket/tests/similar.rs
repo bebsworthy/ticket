@@ -946,6 +946,7 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
         "feature-on help lists similar: {help}"
     );
     let similar_help = Command::new(BIN)
+        .current_dir(std::env::temp_dir())
         .args(["similar", "--help"])
         .output()
         .expect("similar --help");
@@ -1088,7 +1089,12 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
 
 /// `--help` through the real binary (no project context needed).
 fn run_binary_help() -> String {
-    let out = Command::new(BIN).arg("--help").output().expect("--help");
+    // From the temp dir (TCK-0104 hermeticity: never the crate dir).
+    let out = Command::new(BIN)
+        .current_dir(std::env::temp_dir())
+        .arg("--help")
+        .output()
+        .expect("--help");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 

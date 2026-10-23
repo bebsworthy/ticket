@@ -3,7 +3,8 @@
 //! `~/.config/ticket/projects.toml` (SPEC §5.3), and the project
 //! resolution every other command builds on (`--project` /
 //! `TICKET_PROJECT` → registry; CWD walk-up to the nearest
-//! `.ticket/config.toml`).
+//! `.ticket/config.toml`, redirected from a linked git worktree to the
+//! main checkout's project — TCK-0104, [`worktree`]).
 //!
 //! Testability rules (journal pointers): the registry path, home
 //! directory, and working directory are **injected** everywhere below the
@@ -16,6 +17,7 @@ pub mod commands;
 pub mod config;
 pub mod registry;
 pub mod resolution;
+pub mod worktree;
 
 use std::path::PathBuf;
 

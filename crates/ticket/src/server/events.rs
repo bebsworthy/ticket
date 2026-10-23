@@ -2198,6 +2198,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             task_dir: dir.path().join("docs/tasks"),
             store: Store::open(dir.path()).expect("store"),
+            via_worktree: None,
         };
         emit(&resolved, Change::theme("created", "x"));
     }

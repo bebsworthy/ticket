@@ -102,7 +102,12 @@ Invariants that constrain every change:
   registry-guarded, slugged, colored.
 - **Project** — a root containing `.ticket/{config.toml,ticket.db}` plus
   the task dir (default `docs/tasks/`). Resolution: `--project` /
-  `TICKET_PROJECT`, else walk up from CWD to the nearest `.ticket/`.
+  `TICKET_PROJECT`, else walk up from CWD to the nearest `.ticket/` —
+  except that a linked git worktree resolves to its **main checkout's**
+  project (same shortcode or no worktree config; never climbing past the
+  worktree root; `TICKET_WORKTREE=local` opts out — TCK-0104,
+  `project/worktree.rs`, SPEC §5.3), so mirror writes from a worktree
+  land in the main checkout's working tree.
   The global registry `~/.config/ticket/projects.toml` lists them
   (shortcodes are globally unique).
 
@@ -127,7 +132,7 @@ purpose and ticket provenance:
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
-| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order |
+| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, `git mv` dir renames) · files → DB import |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |

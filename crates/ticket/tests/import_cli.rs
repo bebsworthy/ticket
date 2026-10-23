@@ -553,7 +553,10 @@ fn repair_composes_with_imports_and_conflicts() {
 /// RESOLUTION flags describe their real behavior (TCK-0018).
 #[test]
 fn sync_help_names_import_and_adoption_and_the_resolution_flags() {
+    // Hermetic CWD (TCK-0104): never the crate dir (see cli_exec.rs).
+    let nowhere = tempdir().unwrap();
     let out = ticket(&registry_unused())
+        .current_dir(nowhere.path())
         .arg("sync")
         .arg("--help")
         .assert()

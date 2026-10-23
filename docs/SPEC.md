@@ -298,7 +298,18 @@ registered_at = "2026-08-24T16:30:00Z"
 
 - Shortcodes are globally unique in the registry.
 - `task_dir` must resolve inside `<path>`.
-- **Project resolution:** walk up from CWD to the nearest `.ticket/`; `--project <code>` or `TICKET_PROJECT` env override.
+- **Project resolution** (in order):
+  1. `--project <code>` or the `TICKET_PROJECT` env → the registry entry (unchanged by everything below — a worktree never affects it).
+  2. Otherwise walk up from the canonicalized CWD to the nearest `.ticket/config.toml`.
+  3. **Git worktrees (TCK-0104).** At every walk-up level the CLI checks for a linked git worktree root `W` — a `.git` *file* holding `gitdir: <path>` (relative to `W`) whose gitdir contains a `commondir` file (relative to the gitdir); the main checkout `M` is the parent of that common dir when it is a non-bare `…/.git`. Detection reads files only (no `git` subprocess). A `.git` file without `commondir` (a submodule) and a bare common dir are not linked worktrees — resolution is unchanged for them. When the walk reaches `W` (no config strictly below `W` on the way up):
+     - `M` has `.ticket/config.toml` and `W` has none, or `W`'s declares the **same shortcode** → the project is **`M`'s**: root, task dir and database. Tickets, comments, questions and assets are shared with the main checkout; ids come from one counter.
+     - `W`'s config declares a **different** shortcode → `W` is its own project (resolved as itself).
+     - `M` has no config → `W`'s own config if present.
+     - The walk **never climbs past `W`** (in `local` mode too): with no project at `W` and no redirect target, resolution fails with the step-4 error, naming `W` (`details.stopped_at_worktree`) — it never adopts an enclosing directory's `.ticket/`.
+     - **Mirror writes land in `M`'s working tree** — `ticket.md`/`spec.md`/`_board.md`/assets and the `git mv` of a title-change rename run against `M`, never on the worktree's branch (by design: ticket state is committed from the main checkout).
+     - Escape hatch: `TICKET_WORKTREE=local` disables the redirect (the worktree's own `.ticket/` and per-worktree database — the pre-TCK-0104 behavior, with the TCK-0102/0103 protections). An empty value means unset; any other value fails with an `invalid` error (exit 1) when a linked worktree is met. No CLI flag.
+     - Visibility: no per-command output. `project show --json` gains an additive `resolved_from_worktree: <W>` field on a redirected resolution (absent otherwise; the markdown view is unchanged). When `W` has its own `.ticket/ticket.db` holding ticket rows that the redirect now bypasses, the CLI prints one stderr `note:` per process naming it and `TICKET_WORKTREE=local` (stdout, `--json` and the exit code unchanged). `ticket serve` started in a worktree serves `M`'s project.
+  4. Nothing found → error listing the registered projects and hinting at `ticket init`.
 
 ### 5.4 Embedding index (optional, M4 — TCK-0029/0074)
 
@@ -483,6 +494,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.6.14 (2026-10-23, TCK-0104):** §5.3: project resolution gains the git-worktree step — inside a linked git worktree (detected from the `.git` file + `commondir`, no `git` subprocess) the walk-up resolves to the main checkout's project (root, task dir, database) when the main checkout has a `.ticket/config.toml` and the worktree's config is absent or declares the same shortcode; a different shortcode keeps the worktree as its own project; the walk never climbs past a linked worktree root; submodules and bare-repo worktrees are unchanged. Mirror writes (including `git mv` renames) therefore land in the main checkout's working tree. `TICKET_WORKTREE=local` restores the per-worktree database (other non-empty values are an `invalid` error inside a worktree). `project show --json` gains the additive `resolved_from_worktree` field; a bypassed per-worktree database that holds tickets prints one stderr `note:` per process. `--project`/`TICKET_PROJECT` unchanged. No CLI tree, markdown or schema change.
 
 - **0.6.13 (2026-10-23, TCK-0103):** §5.2.1: duplicate-id ticket directories (two `<ID>-*` directories for one id, e.g. after merging two branches that each allocated it) are a sync conflict (exit 2) naming every directory, with or without a ticket row — no longer a stderr warning plus a silent pick of the first directory with exit 0. Neither directory is adopted, imported, renamed or overwritten; mutations on the id warn on the mirror-conflict channel (exit 2) and write nothing; asset ops, purge and keep-file/keep-db on a duplicate refuse (Conflict, exit 1). The report prints the manual fix (move to the next free id + set the frontmatter `id:`). Additive `--json` (`duplicate` object; `commands.move/set_id/in/then` or `commands.keep` on these records). No CLI-tree, golden, markdown-format or storage change.
 

@@ -175,6 +175,15 @@ here (through the journal + reviewer curation), never in someone's memory.**
   resolve the repo's live dogfood project via cwd walk-up or touch the real
   `~/.cache/ticket`. Hermetic wrapper first line: set exports, then run.
 
+- **Never run the binary with the crate dir (or anywhere in the repo) as
+  CWD** (TCK-0102/0104): from the crate dir the walk-up resolves the
+  repo's own dogfood project, and since TCK-0104 a linked git worktree of
+  the repo **redirects to the main checkout's live project** — a test or
+  probe run from a worktree would mutate the real dogfood DB. Every
+  binary-level test sets `current_dir` to a tempdir (help/parse probes
+  included — `cli_exec.rs`'s `ticket()` helper is the pattern), and
+  `TICKET_WORKTREE` is removed from the child env in tests that resolve.
+
 - **Dogfood-state test assumptions break at pipeline completion**
   (GATE-4 F5 lesson): e2e specs that assume ">=1 open ticket" go red the
   day the backlog empties. Specs against the live dogfood must be

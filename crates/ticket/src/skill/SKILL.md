@@ -129,3 +129,6 @@ is archived to `.ticket/lost+found/`). Agents: never hand-edit mirror
 files, and surface any sync exit 2 for a human decision. Comments never
 appear in the mirror; questions have a generated read-only `questions.md`
 view that is never imported. Read them with `ticket task <ID>`.
+
+In a git worktree, tickets resolve to the main checkout's project, and
+mirror files are written there, not on the worktree's branch.

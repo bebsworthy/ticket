@@ -102,6 +102,26 @@ impl CounterKind {
     }
 }
 
+/// Peek at the ticket-row count (live and soft-deleted) of the database
+/// under `project_root` WITHOUT adopting it (TCK-0104: a git worktree's
+/// own database that the worktree redirect bypasses): a read-only
+/// connection — no directory creation, no WAL switch, no migrations.
+/// Best-effort: `None` when the file is absent, unopenable, or not a
+/// ticket database (the caller only uses this for an advisory note).
+pub fn peek_ticket_rows(project_root: &Path) -> Option<i64> {
+    let db_path = project_root.join(TICKET_DIR_NAME).join(TICKET_DB_FILE);
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    conn.query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
+        .ok()
+}
+
 /// A long-lived handle to `<project>/.ticket/ticket.db` (one connection per
 /// process, SPEC §10). Opening creates the `.ticket/` directory and applies
 /// pending migrations.
