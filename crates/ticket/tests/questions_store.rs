@@ -402,12 +402,166 @@ fn resolved_questions_are_terminal_for_answer_and_approve() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("resolved"), "{}", err.message);
+    assert!(
+        err.message.contains("question reopen q-000001"),
+        "{}",
+        err.message
+    );
     let err = resolved
         .store
         .approve_suggestion("TCK-0001", "q-000001", 2)
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("resolved"), "{}", err.message);
+}
+
+// --- reopen (TCK-0106) -----------------------------------------------------------
+
+#[test]
+fn reopen_keeps_the_answer_clears_approvals_and_stamps_revised() {
+    let (_sb, resolved) = Sandbox::with_ticket();
+    resolved
+        .store
+        .add_questions("TCK-0001", &batch(&[("build it?", &["yes", "no"])]))
+        .unwrap();
+    resolved
+        .store
+        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .unwrap();
+    let answered = resolved
+        .store
+        .answer_question("TCK-0001", "q-000001", "build the check")
+        .unwrap();
+    resolved
+        .store
+        .resolve_question("TCK-0001", "q-000001")
+        .unwrap();
+
+    let reopened = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap();
+    assert_eq!(reopened.question.status, "answered");
+    assert_eq!(
+        reopened.question.answer_text.as_deref(),
+        Some("build the check")
+    );
+    assert!(reopened.suggestions.iter().all(|s| !s.approved));
+    let revised = reopened
+        .question
+        .revised_at
+        .clone()
+        .expect("revised stamped");
+    assert!(revised > answered.question.answer_date.clone().unwrap());
+
+    // The decision changes through the ordinary verbs, then resolves again;
+    // the new answer is dated after the reopen.
+    let rewritten = resolved
+        .store
+        .answer_question("TCK-0001", "q-000001", "skip the check")
+        .unwrap();
+    assert!(rewritten.question.answer_date.clone().unwrap() > revised);
+    let done = resolved
+        .store
+        .resolve_question("TCK-0001", "q-000001")
+        .unwrap();
+    assert_eq!(done.question.status, "resolved");
+    assert_eq!(done.question.answer_text.as_deref(), Some("skip the check"));
+    assert_eq!(done.question.revised_at.as_deref(), Some(revised.as_str()));
+
+    // A second reopen moves the stamp strictly forward.
+    let again = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap();
+    assert!(again.question.revised_at.unwrap() > revised);
+}
+
+#[test]
+fn reopen_of_an_approval_only_question_lands_open() {
+    let (_sb, resolved) = Sandbox::with_ticket();
+    resolved
+        .store
+        .add_questions("TCK-0001", &batch(&[("pick", &["a", "b"])]))
+        .unwrap();
+    resolved
+        .store
+        .approve_suggestion("TCK-0001", "q-000001", 2)
+        .unwrap();
+    resolved
+        .store
+        .resolve_question("TCK-0001", "q-000001")
+        .unwrap();
+    let reopened = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap();
+    assert_eq!(reopened.question.status, "open");
+    assert!(reopened.suggestions.iter().all(|s| !s.approved));
+    assert_eq!(reopened.question.answer_text, None);
+    // Back in the open loop: the open count sees it, and approve works again.
+    assert_eq!(
+        resolved
+            .store
+            .ticket_counts("TCK-0001")
+            .unwrap()
+            .open_questions,
+        1
+    );
+    resolved
+        .store
+        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .unwrap();
+}
+
+#[test]
+fn reopen_refuses_unresolved_questions_and_deleted_tickets() {
+    let (_sb, resolved) = Sandbox::with_ticket();
+    resolved
+        .store
+        .add_questions("TCK-0001", &batch(&[("q", &[])]))
+        .unwrap();
+    let err = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message
+            .contains("is open — only a resolved question can be reopened"),
+        "{}",
+        err.message
+    );
+    resolved
+        .store
+        .answer_question("TCK-0001", "q-000001", "a")
+        .unwrap();
+    let err = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap_err();
+    assert!(err.message.contains("is answered"), "{}", err.message);
+    let unchanged = resolved
+        .store
+        .list_questions("TCK-0001", &QuestionFilter { status: None })
+        .unwrap();
+    assert_eq!(unchanged[0].question.revised_at, None, "no partial write");
+
+    resolved
+        .store
+        .resolve_question("TCK-0001", "q-000001")
+        .unwrap();
+    let err = resolved
+        .store
+        .reopen_question("TCK-0001", "q-999999")
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    resolved.store.soft_delete_ticket("TCK-0001").unwrap();
+    let err = resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
 }
 
 #[test]
@@ -504,6 +658,10 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
     resolved
         .store
         .resolve_question("TCK-0001", "q-000001")
+        .unwrap();
+    resolved
+        .store
+        .reopen_question("TCK-0001", "q-000001")
         .unwrap();
     let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
     assert_eq!(after.desc_hash, before.desc_hash);

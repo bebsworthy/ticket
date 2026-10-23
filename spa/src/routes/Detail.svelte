@@ -21,7 +21,13 @@
   // sit behind a quiet Details disclosure at the sidebar's foot.
   import { tick, untrack } from "svelte";
   import { contentGet, contentSet, taskBrief, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
-  import { questionAnswer, questionApprove, questionResolve, questionsList } from "../api/questions.ts";
+  import {
+    questionAnswer,
+    questionApprove,
+    questionReopen,
+    questionResolve,
+    questionsList,
+  } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
   import { useQuery, invalidate, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
@@ -714,7 +720,7 @@
 
   async function forceResolve(view: QuestionView): Promise<void> {
     if (busy[view.id]) return;
-    const sure = confirm(`Resolve ${view.id}? agent action — force close (resolved is final in v1)`);
+    const sure = confirm(`Resolve ${view.id}? agent action — force close (Reopen undoes it)`);
     if (!sure) return;
     busy[view.id] = true;
     errors[view.id] = "";
@@ -723,6 +729,29 @@
       refreshQuestions();
     } catch (error) {
       noteError(view, error);
+    } finally {
+      busy[view.id] = false;
+    }
+  }
+
+  /** TCK-0106: change a decision of record — resolved → answered (open
+   * when no answer text is left), approvals cleared; the card comes back
+   * expanded so the new answer/approval is one step away. */
+  async function reopenQuestion(view: QuestionView): Promise<void> {
+    if (busy[view.id]) return;
+    const sure = confirm(
+      `Reopen ${view.id} to change its decision? Approvals are cleared; the answer text stays until you overwrite it.`,
+    );
+    if (!sure) return;
+    busy[view.id] = true;
+    errors[view.id] = "";
+    try {
+      await questionReopen(ticketId, view.id);
+      expanded[view.id] = true;
+      refreshQuestions();
+    } catch (error) {
+      noteError(view, error);
+      toast(errors[view.id] || "reopen failed");
     } finally {
       busy[view.id] = false;
     }
@@ -1230,6 +1259,12 @@
                        timestamp riding the tooltip (the house rule). -->
                   <span class="qdate" title={view.date}>{ageOf(view.date)}</span>
                 {/if}
+                {#if view.revised}
+                  <!-- TCK-0106: the decision changed after it was resolved. -->
+                  <span class="qrevised" data-testid="question-revised" title={view.revised}
+                    >revised {ageOf(view.revised)}</span
+                  >
+                {/if}
               </header>
 
               {#if isOpen}
@@ -1350,7 +1385,20 @@
                 <p class="resolved" data-testid="questions-resolved">
                   Resolved:
                   {#each groups.resolved as view (view.id)}
-                    <span class="chip mono" data-testid="resolved-chip" data-qid={view.id}>{view.id}</span>
+                    <span class="resolved-item">
+                      <span class="chip mono" data-testid="resolved-chip" data-qid={view.id}>{view.id}</span>
+                      <!-- TCK-0106: the way to change a decision of record. -->
+                      <button
+                        type="button"
+                        class="chip-action"
+                        data-testid="question-reopen"
+                        data-qid={view.id}
+                        title="Reopen to change the decision"
+                        aria-label={`reopen ${view.id}`}
+                        disabled={busy[view.id] === true}
+                        onclick={() => void reopenQuestion(view)}>Reopen</button
+                      >
+                    </span>
                   {/each}
                 </p>
               {/if}
@@ -2108,6 +2156,36 @@
     font-size: var(--tk-font-size-sm);
     margin-right: var(--tk-space-1);
     padding: 0 var(--tk-space-1);
+  }
+  .resolved-item {
+    margin-right: var(--tk-space-2);
+    white-space: nowrap;
+  }
+  .resolved-item .chip {
+    margin-right: 0;
+  }
+  .chip-action {
+    background: none;
+    border: 0;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    margin-left: var(--tk-space-1);
+    padding: 0;
+  }
+  .chip-action:hover:not(:disabled),
+  .chip-action:focus-visible {
+    color: var(--tk-text);
+    text-decoration: underline;
+  }
+  .chip-action:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .qrevised {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    font-style: italic;
   }
   .questions .empty {
     color: var(--tk-text-muted);

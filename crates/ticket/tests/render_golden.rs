@@ -290,6 +290,41 @@ fn question_list_open_checklist_is_pinned() {
     check_or_bless("question-list-open.md", &out.markdown);
 }
 
+/// A reopened question's block (TCK-0106, additive — MD_FMT_VERSION stays
+/// 2): the heading gains ` · revised <YYYY-MM-DD HH:MM>`, approvals are
+/// cleared, the kept answer quotes as before. Built from fixed strings (the
+/// store stamps `revised_at` from the clock); a never-reopened question
+/// keeps the pre-TCK-0106 bytes, which every other question golden pins.
+#[test]
+fn reopened_question_block_is_pinned() {
+    use ticket::model::{Question, Suggestion};
+    let view = ticket::store::QuestionView {
+        question: Question {
+            id: "q-000066".into(),
+            ticket: "TCK-0006".into(),
+            date: "2026-08-22T09:00:00Z".into(),
+            status: "answered".into(),
+            question: "Build the account check?".into(),
+            answer_date: Some("2026-08-22T11:00:00Z".into()),
+            answer_text: Some("Build it with id_token.".into()),
+            revised_at: Some("2026-08-23T08:30:00Z".into()),
+        },
+        suggestions: ["Build it", "Skip it"]
+            .iter()
+            .enumerate()
+            .map(|(idx, text)| Suggestion {
+                question: "q-000066".into(),
+                idx: idx as i64,
+                text: text.to_string(),
+                approved: false,
+            })
+            .collect(),
+    };
+    let rendered = render::question_block(&view);
+    assert!(rendered.starts_with("## q-000066 · answered · revised 2026-08-23 08:30\n"));
+    check_or_bless("question-revised.md", &rendered);
+}
+
 // --- search (TCK-0016; additive goldens, MD_FMT_VERSION stays 1) ------------------
 
 /// The `ticket search` output over the fixture. "registry" hits TCK-0002

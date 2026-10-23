@@ -155,6 +155,9 @@ export interface QuestionView {
   question: string;
   suggestions: Array<{ text: string; approved: boolean }>;
   answer: { date: string; text: string } | null;
+  /** TCK-0106: the last reopen date — the decision changed after it was
+   * resolved; null (or absent on an older server) when never reopened. */
+  revised?: string | null;
 }
 
 /** `GET /api/tasks/{id}/questions` data. */

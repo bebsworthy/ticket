@@ -148,6 +148,9 @@ pub struct Question {
     pub question: String,
     pub answer_date: Option<String>,
     pub answer_text: Option<String>,
+    /// When the question was last reopened (TCK-0106) — the decision was
+    /// revised after it was resolved. `None` until the first reopen.
+    pub revised_at: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1

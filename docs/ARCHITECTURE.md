@@ -95,7 +95,8 @@ Invariants that constrain every change:
   re-anchored heuristically when the text shifts (ADR-0001). DB/JSON only —
   **never written to the mirror**.
 - **Questions** — the agent↔human dialogue: `question add` (JSONL stdin) →
-  `answer` → `resolve`. Unresolved questions are a "needs-attention" state:
+  `answer` → `resolve`; `reopen` (TCK-0106) is the way back when a
+  decision is reversed. Unresolved questions are a "needs-attention" state:
   exit 2 on the CLI, HTTP 409 with `ok:true` — an expected condition, not
   an error.
 - **Themes** — a managed registry (`ticket theme add`); ticket themes are
@@ -220,7 +221,8 @@ Schema history (append-only; truth in `store/schema.rs` + `consts.rs`):
 v1 base · v2 FTS5 table + backfill (TCK-0016) · v3 `idx_tickets_num`
 (TCK-0031 perf) · v4 `priority` (TCK-0041; orphaned since v5 — its
 column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
-+ partial index, the per-column board order (TCK-0080). Mirror
++ partial index, the per-column board order (TCK-0080) · v6 `assets`
+(TCK-0086) · v7 `questions.revised_at`, the reopen stamp (TCK-0106). Mirror
 directory names follow title changes via `git mv` in git repos (plain
 rename otherwise); the ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the

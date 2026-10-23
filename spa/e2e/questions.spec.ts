@@ -572,4 +572,43 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const answered = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
     expect(answered).toContain("count as");
   });
+
+  test("TCK-0106: reopen changes a decision of record — web reopen, CLI re-answer + resolve, CLI reopen (SSE)", async ({
+    page,
+  }) => {
+    // q-000003 on QST-0001 was answered then resolved in setup.
+    await page.goto(`${base}/QST/t/QST-0001?tab=questions`);
+    const card = page.locator('[data-testid="question-card"][data-qid="q-000003"]');
+    const reopen = page.locator('[data-testid="question-reopen"][data-qid="q-000003"]');
+    await expect(reopen).toBeVisible();
+
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await reopen.click();
+    await page.waitForTimeout(300);
+    await expect(card).toHaveCount(0); // declined: still a chip
+
+    page.once("dialog", (dialog) => {
+      expect(dialog.message()).toContain("change its decision");
+      void dialog.accept();
+    });
+    await reopen.click();
+    await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
+    await expect(card.getByTestId("question-revised")).toBeVisible();
+    await expect(card.getByTestId("question-answer")).toContainText("went with a paragraph");
+    const json = JSON.parse(cli(["task", "QST-0001", "question", "list", "--status", "answered", "--json"]));
+    const row = json.data.rows.find((r: { id: string }) => r.id === "q-000003");
+    expect(row.revised).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // The agent records the new decision and resolves again; the web follows (SSE).
+    cli(["task", "QST-0001", "question", "answer", "q-000003", "--text", "skip it after all"]);
+    cli(["task", "QST-0001", "question", "resolve", "q-000003"]);
+    await expect(card).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByTestId("resolved-chip").filter({ hasText: "q-000003" })).toBeVisible();
+
+    // A CLI reopen surfaces live too (the watcher's `reopened` synthetic).
+    const reopened = cli(["task", "QST-0001", "question", "reopen", "q-000003"]);
+    expect(reopened).toMatch(/^## q-000003 · answered · revised /);
+    await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
+    await expect(card.getByTestId("question-answer")).toContainText("skip it after all");
+  });
 });

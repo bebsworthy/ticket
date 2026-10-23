@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0106 — reopen a resolved question to change its decision.**
+  Resolved questions were final: when the owner reversed a decision the
+  agent had already acted on, the question log kept the old answer as the
+  decision of record (seen on AF-0132 / q-000066). New
+  `ticket task <ID> question reopen <qid>` (and the API's `…/reopen`, and a
+  `Reopen` action on resolved chips in the Q&A panel) moves it back to
+  `answered`, clears approvals, keeps the answer text until overwritten,
+  and stamps `revised`, shown in the question heading, JSON, and UI. Then
+  answer/approve again and resolve. Storage schema 7; additive JSON and
+  markdown; new SSE kind `reopened`.
+
 - **TCK-0104 — git worktrees resolve to the main checkout's project.**
   A linked worktree used to become its own project: walk-up found the
   committed `.ticket/config.toml` and opened an empty, gitignored

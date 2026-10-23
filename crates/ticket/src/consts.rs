@@ -14,9 +14,10 @@
 /// tickets `priority` column); `5` since TCK-0080 (the `card_rank` column +
 /// index; `priority` is orphaned — append-only rules forbid dropping the
 /// column, so it stays at its `none` default and no surface reads or writes
-/// it); `6` since TCK-0086 (the `assets` table); migrations are
+/// it); `6` since TCK-0086 (the `assets` table); `7` since TCK-0106 (the
+/// questions `revised_at` column); migrations are
 /// append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 6;
+pub const STORAGE_SCHEMA_VERSION: u32 = 7;
 
 /// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly

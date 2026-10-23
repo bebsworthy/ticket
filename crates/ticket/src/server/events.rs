@@ -313,7 +313,7 @@ impl Change {
         }
     }
 
-    /// A question event (`created|answered|approved|resolved`).
+    /// A question event (`created|answered|approved|resolved|reopened`).
     pub fn question(kind: &'static str, id: &str, ticket: &str) -> Self {
         Change {
             ty: ChangeType::Question,
@@ -1268,7 +1268,9 @@ impl CommentPrint {
 }
 
 /// [`CommentPrint`] for questions: status counts, the approved-
-/// suggestion count, and the answer-text mass.
+/// suggestion count, the answer-text mass, and (TCK-0106) the reopen
+/// mass — the sum of `revised_at` epoch seconds, which every reopen moves
+/// (each stamp is strictly later than the last).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct QuestionPrint {
     count: i64,
@@ -1277,6 +1279,7 @@ struct QuestionPrint {
     resolved: i64,
     approved: i64,
     answer_len: i64,
+    revised: i64,
 }
 
 impl QuestionPrint {
@@ -1289,8 +1292,12 @@ impl QuestionPrint {
     /// question (+1 `answered`) at most, each resolution un-answers one
     /// (-1), so an answered count rising beyond
     /// `approvals - resolutions` — or any answer-text mass change — is
-    /// an answer op the other kinds cannot explain. Ranked approved,
-    /// resolved, answered for a stable announcement order.
+    /// an answer op the other kinds cannot explain. A reopen (TCK-0106,
+    /// the reopen mass moved) announces `reopened`; its resolved →
+    /// answered flips are the reopen's, not answer ops, so the net
+    /// resolved drop is credited back before the answer arithmetic.
+    /// Ranked approved, resolved, reopened, answered for a stable
+    /// announcement order.
     fn delta_kinds(&self, old: &Self) -> Vec<&'static str> {
         let mut kinds = Vec::new();
         let approvals = self.approved.saturating_sub(old.approved);
@@ -1301,7 +1308,14 @@ impl QuestionPrint {
         if resolutions > 0 {
             kinds.push("resolved");
         }
-        let answers = self.answered - old.answered - approvals + resolutions;
+        let reopened = self.revised != old.revised;
+        if reopened {
+            kinds.push("reopened");
+        }
+        let mut answers = self.answered - old.answered - approvals + resolutions;
+        if reopened {
+            answers -= old.resolved.saturating_sub(self.resolved);
+        }
         if answers > 0 || self.answer_len != old.answer_len {
             kinds.push("answered");
         }
@@ -1328,6 +1342,7 @@ impl QuestionPrint {
         self.resolved += other.resolved;
         self.approved += other.approved;
         self.answer_len += other.answer_len;
+        self.revised += other.revised;
     }
 }
 
@@ -1658,7 +1673,8 @@ fn scan_question_prints(
     let Ok(mut stmt) = conn.prepare(
         "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
          COALESCE(SUM(status = 'answered'), 0), COALESCE(SUM(status = 'resolved'), 0), \
-         COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0) \
+         COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0), \
+         COALESCE(SUM(CAST(strftime('%s', revised_at) AS INTEGER)), 0) \
          FROM questions WHERE rowid > ?1 AND rowid <= ?2 GROUP BY ticket",
     ) else {
         return prints;
@@ -1673,6 +1689,7 @@ fn scan_question_prints(
                 resolved: row.get(4)?,
                 approved: 0,
                 answer_len: row.get(5)?,
+                revised: row.get(6)?,
             },
         ))
     }) else {
@@ -2150,6 +2167,51 @@ mod tests {
     use crate::store::{ContentTarget, NewQuestion, NewTicket, Store, TicketPatch};
 
     /// Payloads carry identity, present fields only.
+    /// TCK-0106: a reopen announces `reopened` alone — its resolved →
+    /// answered flip is the reopen's, not an answer op — and a reopen to
+    /// `open` (approval-only question) still announces (the mass moved
+    /// even though no status count rose).
+    #[test]
+    fn question_reopen_delta_is_one_reopened_kind() {
+        let resolved = QuestionPrint {
+            count: 1,
+            max_rowid: 1,
+            resolved: 1,
+            approved: 1,
+            answer_len: 6,
+            ..QuestionPrint::default()
+        };
+        let reopened = QuestionPrint {
+            answered: 1,
+            resolved: 0,
+            approved: 0,
+            revised: 1_700_000_000,
+            ..resolved
+        };
+        assert_eq!(reopened.delta_kinds(&resolved), vec!["reopened"]);
+        let to_open = QuestionPrint {
+            resolved: 0,
+            approved: 0,
+            answer_len: 0,
+            revised: 1_700_000_000,
+            ..resolved
+        };
+        let approval_only = QuestionPrint {
+            answer_len: 0,
+            ..resolved
+        };
+        assert_eq!(to_open.delta_kinds(&approval_only), vec!["reopened"]);
+        // Reopen then answer inside one window: both announce.
+        let reanswered = QuestionPrint {
+            answer_len: 9,
+            ..reopened
+        };
+        assert_eq!(
+            reanswered.delta_kinds(&resolved),
+            vec!["reopened", "answered"]
+        );
+    }
+
     #[test]
     fn change_payloads_carry_identity_not_content() {
         let store = Store::open(tempfile::tempdir().expect("tempdir").path()).expect("store");

@@ -14,28 +14,38 @@ export interface QuestionGroups {
   resolved: QuestionView[];
 }
 
-/** Status-transition order (open → answered → resolved; questions never
- * move backwards) — the freshness rank for cross-group dedupe. */
+/** Status-transition order (open → answered → resolved) — the freshness
+ * rank for cross-group dedupe between two rows of the same revision. */
 const TRANSITION: Record<QuestionView["status"], number> = {
   open: 0,
   answered: 1,
   resolved: 2,
 };
 
+/** Whether `row` is a fresher copy of a question than `seen`: a later
+ * reopen stamp wins first (TCK-0106 — reopen is the one move backwards,
+ * and it always stamps a strictly later `revised`), then the later status
+ * transition (within one revision questions only move forwards). */
+function isFresher(row: QuestionView, seen: QuestionView): boolean {
+  const rowRevised = row.revised ?? "";
+  const seenRevised = seen.revised ?? "";
+  if (rowRevised !== seenRevised) return rowRevised > seenRevised;
+  return TRANSITION[row.status] > TRANSITION[seen.status];
+}
+
 /** Split (and order oldest-first within each status), DEDUPING qids
  * ACROSS groups first: the tab merges three status-scoped queries that
  * refetch independently on SSE invalidation, so one frame can hold a
  * stale row (still OPEN in the not-yet-refetched group's payload)
  * beside its fresh self (ANSWERED in the refetched one) — the same qid
- * rendered twice. Questions never move backwards, so the later
- * transition is the fresher row and wins. Input order is otherwise
- * preserved, so any caller-supplied id-ascending list round-trips
- * unchanged per group. */
+ * rendered twice. The fresher row ({@link isFresher}) wins. Input order
+ * is otherwise preserved, so any caller-supplied id-ascending list
+ * round-trips unchanged per group. */
 export function groupQuestions(rows: QuestionView[]): QuestionGroups {
   const freshest = new Map<string, QuestionView>();
   for (const row of rows) {
     const seen = freshest.get(row.id);
-    if (seen === undefined || TRANSITION[row.status] > TRANSITION[seen.status]) {
+    if (seen === undefined || isFresher(row, seen)) {
       freshest.set(row.id, row);
     }
   }
@@ -54,7 +64,7 @@ export function groupQuestions(rows: QuestionView[]): QuestionGroups {
 }
 
 /** Whether suggestion `index` (0-based) shows an [Approve] action: never on
- * a resolved question (terminal in v1), never on an already-approved row
+ * a resolved question (reopen it first — TCK-0106), never on an already-approved row
  * (re-approving the SAME suggestion is the Invalid guard — multi-approve
  * means DIFFERENT suggestions), never for an out-of-range index. */
 export function isApprovable(view: QuestionView, index: number): boolean {

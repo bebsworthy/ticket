@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 6);
+    assert_eq!(first.schema_version().unwrap(), 7);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 6);
+        assert_eq!(second.schema_version().unwrap(), 7);
     }
     // Seeds ran once, not per open: exactly 4 counters at 0, 9 themes
     // (v1 seeds ticket/comment/question; the v6 step adds asset).
@@ -140,9 +140,9 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        6,
-        "version must bump 0 → 6 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
-         v6 assets)"
+        7,
+        "version must bump 0 → 7 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
+         v6 assets, v7 question revised_at)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -158,7 +158,7 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 6);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 7);
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 6, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 7, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 4, "round {round}");
     }
 }
@@ -499,6 +499,7 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         question: "Regenerate on every write?".into(),
         answer_date: None,
         answer_text: None,
+        revised_at: None,
     };
     let suggestion = Suggestion {
         question: "q-000045".into(),

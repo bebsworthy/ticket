@@ -789,7 +789,7 @@ fn cli_subprocess_writes_surface_quickly() {
 
 /// The agent-in-terminal Q&A flow (Run 2 finding 1): CLI-subprocess
 /// comment/question MUTATIONS — `comment edit|close|reopen|remove`,
-/// `question answer|approve|resolve` — each surface as ONE per-ticket
+/// `question answer|approve|resolve|reopen` — each surface as ONE per-ticket
 /// event within the 1 s budget (child ops never bump the ticket
 /// revision, so the child-fingerprint sweep owns them).
 #[test]
@@ -869,6 +869,13 @@ fn cli_child_mutations_surface_quickly() {
         "question",
         "resolved",
     );
+    // TCK-0106: the reopen announces itself (the reopen mass moved), not
+    // as an answer op (its resolved → answered flip is credited back).
+    op(
+        &["task", "TCK-0001", "question", "reopen", "q-000001"],
+        "question",
+        "reopened",
+    );
 }
 
 /// API parity for child mutations (finding 1's flip side): the direct
@@ -930,6 +937,30 @@ fn api_child_mutations_stay_single_events() {
     assert!(
         client.next_frame(Duration::from_millis(800)).is_none(),
         "no synthetic twin after an in-process answer"
+    );
+    api(
+        &server,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000001/resolve",
+        json!({}),
+    );
+    let frame = client
+        .next_named("question", Duration::from_secs(2))
+        .expect("direct question resolved event");
+    assert_eq!(frame.data_json()["kind"], "resolved");
+    api(
+        &server,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000001/reopen",
+        json!({}),
+    );
+    let frame = client
+        .next_named("question", Duration::from_secs(2))
+        .expect("direct question reopened event");
+    assert_eq!(frame.data_json()["kind"], "reopened");
+    assert!(
+        client.next_frame(Duration::from_millis(800)).is_none(),
+        "no synthetic twin after an in-process reopen"
     );
 }
 

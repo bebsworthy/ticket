@@ -83,6 +83,28 @@ describe("groupQuestions", () => {
     // A duplicate never leaks into the other groups' counts.
     expect([...flipped.open, ...flipped.answered, ...flipped.resolved]).toHaveLength(1);
   });
+
+  it("lets a reopen move a question backwards: the later revised stamp wins (TCK-0106)", () => {
+    // Stale RESOLVED payload beside the fresh reopened (ANSWERED) row:
+    // the transition rank alone would keep the stale resolved chip.
+    const staleResolved = view({ id: "q-000001", status: "resolved", question: "stale" });
+    const reopened = view({
+      id: "q-000001",
+      status: "answered",
+      question: "fresh",
+      revised: "2026-10-23T13:00:00Z",
+    });
+    for (const rows of [[staleResolved, reopened], [reopened, staleResolved]]) {
+      const groups = groupQuestions(rows);
+      expect(groups.resolved).toHaveLength(0);
+      expect(groups.answered[0]?.question).toBe("fresh");
+    }
+    // Re-resolved after the reopen (same stamp): the transition rank decides.
+    const reResolved = view({ id: "q-000001", status: "resolved", revised: "2026-10-23T13:00:00Z" });
+    const again = groupQuestions([reopened, reResolved]);
+    expect(again.answered).toHaveLength(0);
+    expect(again.resolved).toHaveLength(1);
+  });
 });
 
 describe("isApprovable (the guard matrix mirrored client-side)", () => {
@@ -313,6 +335,17 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       world.open = world.open.filter((row) => row !== target);
       world.answered.push(target);
       world.answered.sort((a, b) => (a.id < b.id ? -1 : 1));
+      return Promise.resolve(ok(target));
+    }
+    const reopen = path.match(/\/questions\/(q-\d+)\/reopen$/);
+    if (reopen) {
+      const target = world.resolved.find((row) => row.id === reopen[1]);
+      if (!target) throw new Error("unknown qid");
+      target.suggestions = target.suggestions.map((s) => ({ ...s, approved: false }));
+      target.status = target.answer ? "answered" : "open";
+      target.revised = "2026-08-24T17:00:00Z";
+      world.resolved = world.resolved.filter((row) => row !== target);
+      world[target.status].push(target);
       return Promise.resolve(ok(target));
     }
     const resolve = path.match(/\/questions\/(q-\d+)\/resolve$/);
@@ -645,6 +678,37 @@ describe("the Detail Questions tab", () => {
     });
     const chips = target.querySelectorAll('[data-testid="resolved-chip"]');
     expect([...chips].map((chip) => chip.textContent)).toContain("q-000002");
+  });
+
+  it("reopen is confirm-guarded and brings a resolved question back as a revised card (TCK-0106)", async () => {
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-reopen"][data-qid="q-000003"]')) {
+        throw new Error("not loaded");
+      }
+    });
+    const reopen = () =>
+      (target.querySelector('[data-testid="question-reopen"][data-qid="q-000003"]') as HTMLButtonElement).click();
+    confirmState.next = false;
+    reopen();
+    expect(confirmState.count).toBe(1);
+    expect(posts.filter((post) => post.path.endsWith("/reopen"))).toHaveLength(0);
+
+    confirmState.next = true;
+    reopen();
+    await waitFor(() => {
+      if (posts.filter((post) => post.path.endsWith("/reopen")).length !== 1) throw new Error("no POST");
+    });
+    // No answer text on q-000003 → it lands open, as an expanded card
+    // carrying the revised marker; its chip is gone.
+    await waitFor(() => {
+      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000003"]');
+      if (card?.getAttribute("data-status") !== "open") throw new Error("not reopened");
+    });
+    expect(
+      target.querySelector('[data-testid="question-card"][data-qid="q-000003"] [data-testid="question-revised"]'),
+    ).not.toBeNull();
+    expect(target.querySelector('[data-testid="resolved-chip"][data-qid="q-000003"]')).toBeNull();
   });
 
   it("the focus deep link opens the tab, expands + pulses the question", async () => {

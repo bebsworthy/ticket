@@ -149,7 +149,7 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first four chars"}"#),
     );
 
-    // question → approve → answer → resolve
+    // question → approve → answer → resolve → reopen
     let jsonl = r#"{"question":"Ship parity?","suggestions":[{"text":"yes"},{"text":"no"}]}"#;
     cli_expect(
         &cli.registry_file,
@@ -212,6 +212,19 @@ fn cli_and_api_produce_identical_worlds() {
         port,
         "POST",
         "/api/tasks/TCK-0001/questions/q-000001/resolve",
+        None,
+    );
+    cli_expect(
+        &cli.registry_file,
+        &cli.root,
+        ["task", "TCK-0001", "question", "reopen", "q-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/tasks/TCK-0001/questions/q-000001/reopen",
         None,
     );
 

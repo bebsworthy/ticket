@@ -22,15 +22,16 @@
 //! 1-based number and converts at the edge, erroring with the human range.
 //!
 //! **Invariance (this ticket's spec, MUST hold):** every question op —
-//! add, answer, approve, resolve — bumps the ticket's `modified_at`
+//! add, answer, approve, resolve, reopen — bumps the ticket's `modified_at`
 //! (strictly monotonic, the TCK-0004 rule) and touches NOTHING else on the
 //! ticket row: `desc_hash`/`spec_hash`/`revision` are never recomputed or
 //! rewritten (revision excludes questions, TCK-0005), and no mirror file
 //! other than `questions.md` is ever written (the command layer's
 //! questions-only regeneration seam). Soft-deleted tickets refuse question
 //! mutations (restore first); `list` works on them. Questions have no
-//! soft-delete of their own — `resolve` is the terminal state (v1: the
-//! schema has no `deleted_at` on questions).
+//! soft-delete of their own (the schema has no `deleted_at` on questions).
+//! `resolve` is final for `answer`/`approve`; `reopen` (TCK-0106) is the one
+//! way back, stamping `revised_at` and clearing every approval.
 
 use std::collections::HashMap;
 
@@ -184,7 +185,7 @@ impl Store {
         let mut questions: Vec<Question> = match filter.status {
             Some(status) => {
                 let mut stmt = conn.prepare(
-                    "SELECT id, ticket, date, status, question, answer_date, answer_text \
+                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
                      FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY id",
                 )?;
                 let rows = stmt
@@ -194,7 +195,7 @@ impl Store {
             }
             None => {
                 let mut stmt = conn.prepare(
-                    "SELECT id, ticket, date, status, question, answer_date, answer_text \
+                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
                      FROM questions WHERE ticket = ?1 ORDER BY id",
                 )?;
                 let rows = stmt
@@ -232,7 +233,7 @@ impl Store {
     ) -> Result<Vec<ProjectQuestion>, TicketError> {
         let conn = &self.conn;
         let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
-                    q.answer_text, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
+                    q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
                     t.status AS ticket_status, t.theme AS ticket_theme \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
@@ -374,12 +375,7 @@ impl Store {
             if view.question.status == "resolved" {
                 return Err(resolved_terminal_error(qid, "answer"));
             }
-            let anchor = view
-                .question
-                .answer_date
-                .as_deref()
-                .unwrap_or(&view.question.date);
-            let date = monotonic_after(anchor, &now_utc());
+            let date = monotonic_after(latest_question_date(&view), &now_utc());
             conn.execute(
                 "UPDATE questions SET answer_date = ?1, answer_text = ?2, status = 'answered' \
                  WHERE id = ?3",
@@ -439,6 +435,68 @@ impl Store {
         })();
         finish_tx(conn, result)
     }
+    /// `question reopen <qid>` (TCK-0106): `resolved` → `answered`, the way
+    /// back when the owner reverses a decision the agent already acted on.
+    /// Every approval is cleared and the answer text is kept, so the new
+    /// decision is whatever is approved/answered next; a question left with
+    /// neither lands in `open` (status stays derivable). Stamps
+    /// `revised_at` (strictly after every date the question carries). On
+    /// `open`/`answered` → Invalid (idempotent-error, the `resolve` rule).
+    /// Bumps the ticket's `modified_at` only.
+    pub fn reopen_question(&self, ticket_id: &str, qid: &str) -> Result<QuestionView, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let ticket = require_ticket(conn, ticket_id)?;
+            if ticket.deleted_at.is_some() {
+                return Err(deleted_mutation_error(ticket_id, &ticket));
+            }
+            let view = require_question(conn, ticket_id, qid)?;
+            if view.question.status != "resolved" {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "question {qid} is {} — only a resolved question can be reopened \
+                         (change its decision with `ticket task {ticket_id} question answer \
+                         {qid} --text …` or `question approve {qid} --suggestion N`)",
+                        view.question.status
+                    ),
+                ));
+            }
+            let status = if view.question.answer_text.is_some() {
+                "answered"
+            } else {
+                "open"
+            };
+            let revised = monotonic_after(latest_question_date(&view), &now_utc());
+            conn.execute(
+                "UPDATE suggestions SET approved = 0 WHERE question = ?1",
+                params![qid],
+            )?;
+            conn.execute(
+                "UPDATE questions SET status = ?1, revised_at = ?2 WHERE id = ?3",
+                params![status, revised, qid],
+            )?;
+            bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            // Reopen changes no searchable text (the answer stays; suggestions
+            // are not indexed) — no reindex, the resolve rule.
+            require_question(conn, ticket_id, qid)
+        })();
+        finish_tx(conn, result)
+    }
+}
+
+/// The latest date a question carries — its creation, answer, or last
+/// reopen — the anchor the next answer/reopen date must strictly follow.
+fn latest_question_date(view: &QuestionView) -> &str {
+    let question = &view.question;
+    [
+        question.answer_date.as_deref(),
+        question.revised_at.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(question.date.as_str(), |latest, date| latest.max(date))
 }
 
 /// Fetch one question (with suggestions) scoped to its ticket, mapping
@@ -450,7 +508,7 @@ fn require_question(
 ) -> Result<QuestionView, TicketError> {
     let question = conn
         .query_row(
-            "SELECT id, ticket, date, status, question, answer_date, answer_text \
+            "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
             map_question,
@@ -516,6 +574,7 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         question: row.get("question")?,
         answer_date: row.get("answer_date")?,
         answer_text: row.get("answer_text")?,
+        revised_at: row.get("revised_at")?,
     })
 }
 
@@ -530,12 +589,12 @@ struct ProjectRowParts {
 
 /// [`map_question`] plus the joined ticket title, soft-delete flag, and
 /// (TCK-0100) status + theme — the project-wide list's SELECT shape; the
-/// flag is an expression, so it is read positionally (column 8).
+/// flag is an expression, so it is read positionally (column 9).
 fn map_question_with_title(row: &Row<'_>) -> rusqlite::Result<ProjectRowParts> {
     Ok(ProjectRowParts {
         question: map_question(row)?,
         title: row.get("title")?,
-        ticket_deleted: row.get::<_, i64>(8)? != 0,
+        ticket_deleted: row.get::<_, i64>(9)? != 0,
         ticket_status: row.get("ticket_status")?,
         ticket_theme: row.get("ticket_theme")?,
     })
@@ -551,13 +610,14 @@ fn map_suggestion(row: &Row<'_>) -> rusqlite::Result<Suggestion> {
     })
 }
 
-/// "Cannot touch a resolved question" (v1: resolved is terminal).
+/// "Cannot touch a resolved question" — `answer`/`approve` refuse it;
+/// `reopen` (TCK-0106) is the way back.
 fn resolved_terminal_error(qid: &str, verb: &str) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!(
-            "question {qid} is resolved — resolved questions are final in v1; you can no \
-             longer {verb} them"
+            "question {qid} is resolved — reopen it first to {verb} it \
+             (`question reopen {qid}` changes the decision of record)"
         ),
     )
 }

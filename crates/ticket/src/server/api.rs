@@ -129,6 +129,10 @@ pub fn api_router() -> axum::Router<AppState> {
             "/tasks/{id}/questions/{qid}/resolve",
             axum::routing::post(question_resolve),
         )
+        .route(
+            "/tasks/{id}/questions/{qid}/reopen",
+            axum::routing::post(question_reopen),
+        )
         .route("/questions", axum::routing::get(questions_inbox))
         .route(
             "/tasks/{id}/links",
@@ -314,7 +318,7 @@ fn strict_json<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Resu
         .map_err(|err| TicketError::new(ErrorKind::Invalid, format!("{what}: {err}")))
 }
 
-/// Bodies that carry no fields at all (restore, question resolve, plain
+/// Bodies that carry no fields at all (restore, question resolve/reopen, plain
 /// DELETE): empty or `{}` passes, anything else is refused (strict).
 fn require_empty_body(bytes: &[u8]) -> Result<(), TicketError> {
     let text = String::from_utf8_lossy(bytes);
@@ -1285,6 +1289,26 @@ async fn question_resolve(
     }
     respond_with(&state, &headers, move |resolved| {
         questions::resolve_with(resolved, &id, &qid)
+    })
+    .await
+}
+
+/// `POST …/questions/{qid}/reopen` — no body (TCK-0106).
+async fn question_reopen(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        questions::reopen_with(resolved, &id, &qid)
     })
     .await
 }

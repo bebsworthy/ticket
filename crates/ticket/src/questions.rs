@@ -89,6 +89,12 @@ pub fn cmd_question_resolve(id: &str, qid: &str, ctx: &CliContext) -> Result<Out
     resolve_with(&mut resolved, id, qid)
 }
 
+/// `question reopen <qid>` (env wrapper; TCK-0106).
+pub fn cmd_question_reopen(id: &str, qid: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    reopen_with(&mut resolved, id, qid)
+}
+
 // --- cores (everything injected; the form tests drive) ---------------------------
 
 /// The `question add` core: parse the whole batch, then insert it in the
@@ -256,6 +262,22 @@ pub fn resolve_with(
     mutation_output(resolved, id, updated)
 }
 
+/// `question reopen` core (TCK-0106): resolved → answered (or open when
+/// no answer text is left), approvals cleared, `revised` stamped; prints
+/// the updated question block.
+pub fn reopen_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+) -> Result<Output, TicketError> {
+    let updated = resolved.store.reopen_question(id, qid)?;
+    events::emit(
+        resolved,
+        events::Change::question("reopened", &updated.question.id, &updated.question.ticket),
+    );
+    mutation_output(resolved, id, updated)
+}
+
 /// The shared mutation output: the updated question object as a markdown
 /// block ([`render::question_block`]) plus the SPEC §4.3 JSON view, with
 /// the questions.md regeneration warnings riding the needs-attention
@@ -343,7 +365,8 @@ fn batch_line_error(number: usize, message: &str) -> TicketError {
 
 /// The SPEC §4.3 JSON view of one question (the machine channel):
 /// `suggestions` as `{text, approved}` objects, `answer` as
-/// `{date, text}` or `null`.
+/// `{date, text}` or `null`, `revised` the last reopen date or `null`
+/// (TCK-0106, additive).
 pub fn question_json(view: &QuestionView) -> Value {
     json!({
         "id": view.question.id,
@@ -361,6 +384,7 @@ pub fn question_json(view: &QuestionView) -> Value {
             (Some(date), Some(text)) => json!({ "date": date, "text": text }),
             _ => Value::Null,
         },
+        "revised": view.question.revised_at,
     })
 }
 

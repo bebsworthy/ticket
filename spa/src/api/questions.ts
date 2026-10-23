@@ -54,6 +54,16 @@ export function questionAnswer(id: string, qid: string, text: string): Promise<Q
   );
 }
 
+/** TCK-0106: resolved → answered (open when no answer text is left),
+ * approvals cleared — the way to change a decision of record. */
+export function questionReopen(id: string, qid: string): Promise<QuestionView> {
+  return request(
+    "POST",
+    `/api/tasks/${encodeURIComponent(id)}/questions/${encodeURIComponent(qid)}/reopen`,
+    undefined,
+  );
+}
+
 export function questionResolve(id: string, qid: string): Promise<QuestionView> {
   return request(
     "POST",

@@ -376,6 +376,12 @@ fn task_id_question_commands_parse() {
             command: QuestionCommand::Resolve { ref qid }
         }) if qid == "q-000045"
     ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "reopen", "q-000045"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Reopen { ref qid }
+        }) if qid == "q-000045"
+    ));
 }
 
 #[test]

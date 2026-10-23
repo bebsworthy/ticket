@@ -19,7 +19,7 @@ use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::ResolvedProject;
 use ticket::questions::{
-    add_with, answer_with, approve_with, list_project_with, list_with, resolve_with,
+    add_with, answer_with, approve_with, list_project_with, list_with, reopen_with, resolve_with,
 };
 use ticket::task::{new_with, show_with};
 
@@ -582,6 +582,53 @@ fn show_open_question_count_reflects_live_rows() {
     assert!(show
         .markdown
         .contains("open questions: 1 (q-000002) · open comments: 0"));
+}
+
+// --- reopen (TCK-0106) -------------------------------------------------------------
+
+#[test]
+fn reopen_revises_a_resolved_decision_and_regenerates_questions_md() {
+    let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
+    let dir = mirror_dir(&resolved, "TCK-0001");
+    add(&mut resolved, MIX).unwrap();
+    approve_with(&mut resolved, "TCK-0001", "q-000001", 1).unwrap();
+    answer_with(&mut resolved, "TCK-0001", "q-000001", "Build it.").unwrap();
+    resolve_question(&mut resolved, "q-000001");
+    let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(md.contains("## Resolved\n\n- q-000001"), "{md}");
+
+    let out = reopen_with(&mut resolved, "TCK-0001", "q-000001").unwrap();
+    assert!(
+        out.markdown
+            .starts_with("## q-000001 · answered · revised "),
+        "{}",
+        out.markdown
+    );
+    assert!(
+        out.markdown.contains("- [ ] A\n- [ ] B"),
+        "approvals cleared"
+    );
+    assert!(out.markdown.contains("> **Answer** ("));
+    assert_eq!(out.data["status"], "answered");
+    assert!(out.data["revised"].is_string());
+    assert_eq!(out.data["answer"]["text"], "Build it.");
+    let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(md.contains("## q-000001 · answered · revised "), "{md}");
+
+    answer_with(&mut resolved, "TCK-0001", "q-000001", "Skip it.").unwrap();
+    let done = resolve_question(&mut resolved, "q-000001");
+    assert_eq!(done.data["answer"]["text"], "Skip it.");
+    assert_eq!(done.data["revised"], out.data["revised"]);
+
+    // A never-reopened question carries `revised: null` (additive JSON).
+    let open = list_with(&mut resolved, "TCK-0001", None).unwrap();
+    assert_eq!(open.data["rows"][0]["revised"], serde_json::Value::Null);
+
+    let err = reopen_with(&mut resolved, "TCK-0001", "q-000002").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(err
+        .message
+        .contains("only a resolved question can be reopened"));
 }
 
 // --- helper wrappers used above ------------------------------------------------

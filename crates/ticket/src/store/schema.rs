@@ -208,6 +208,15 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ON assets(ticket, filename) WHERE deleted_at IS NULL;",
             post_fn: Some(seed_v6),
         },
+        Migration {
+            // TCK-0106: question revision. `questions.revised_at` is the
+            // last `reopen` stamp (NULL = never reopened) — the marker that
+            // a decision changed after it was resolved. One nullable
+            // column, no backfill; append-only.
+            version: 7,
+            sql: "ALTER TABLE questions ADD COLUMN revised_at TEXT;",
+            post_fn: None,
+        },
     ]
 }
 

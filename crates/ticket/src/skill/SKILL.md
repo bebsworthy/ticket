@@ -50,6 +50,7 @@ ticket task <ID> question list
 ticket task <ID> question answer
 ticket task <ID> question approve
 ticket task <ID> question resolve
+ticket task <ID> question reopen
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
@@ -109,6 +110,11 @@ Exit codes:
 3. When a question shows `answered` (`question list --status answered`),
    act on the answer, then `ticket task <ID> question resolve <qid>` so it
    leaves the open loop.
+   If the human later reverses a decision you already resolved, never leave
+   the old answer standing as the decision of record:
+   `ticket task <ID> question reopen <qid>` (clears approvals), record the
+   new decision with `question answer`/`approve`, act on it, then resolve
+   again.
 4. Keep status honest: `move doing` when you start, `move done` only when
    the acceptance criteria hold.
 5. Spec changes go through `ticket task <ID> spec set|append` — never edit

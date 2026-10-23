@@ -40,7 +40,8 @@
 //!   `2 (0 approved)`, bare `0` when none), and the shared updated-object
 //!   block `## <qid> · <status>` (checkbox suggestions, `> **Answer**
 //!   (<date>): <text>` blockquote) — the same block `questions.md` renders
-//!   per open/answered question.
+//!   per open/answered question. A reopened question's heading gains
+//!   ` · revised <YYYY-MM-DD HH:MM>` (TCK-0106, additive).
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Asset, Comment, Ticket, TicketStatus};
@@ -86,6 +87,10 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// move the revision (see `hashes.rs`: siblings never do), so no existing
 /// golden's values shift. MD_FMT_VERSION stays `2`, with this paragraph as
 /// the paired marker the governance grep looks for.
+/// TCK-0106's ` · revised <date>` question-heading suffix is likewise
+/// **additive** — it renders only on a reopened question, so every existing
+/// golden stays byte-identical and the new question-revised.md pins it;
+/// MD_FMT_VERSION stays `2` (this line is the paired marker).
 pub const MD_FMT_VERSION: u32 = 2;
 
 /// How many characters of a target's title render inline (show relations,
@@ -481,8 +486,12 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
 /// Suggestions render as markdown checkboxes by their `approved` flag; the
 /// answer blockquote appears only when an answer exists (its date is the
 /// `YYYY-MM-DD HH:MM` header form; a multi-line answer keeps every line
-/// inside the quote). The `questions.md` renderer emits this block per
-/// open/answered question and collapses resolved ones to an id list.
+/// inside the quote). A reopened question (TCK-0106) carries
+/// ` · revised <YYYY-MM-DD HH:MM>` after the status in the heading — the
+/// decision changed after it was resolved; never-reopened questions keep
+/// the exact pre-TCK-0106 bytes. The `questions.md` renderer emits this
+/// block per open/answered question and collapses resolved ones to an id
+/// list.
 pub fn question_block(view: &QuestionView) -> String {
     let question = &view.question;
     let mut body = question.question.clone();
@@ -517,7 +526,15 @@ pub fn question_block(view: &QuestionView) -> String {
         body.push_str("\n\n");
         body.push_str(&quote);
     }
-    format!("## {} · {}\n\n{body}", question.id, question.status)
+    let revised = question
+        .revised_at
+        .as_deref()
+        .map(|date| format!(" · revised {}", header_datetime(date)))
+        .unwrap_or_default();
+    format!(
+        "## {} · {}{revised}\n\n{body}",
+        question.id, question.status
+    )
 }
 
 /// The document name a comment target renders as in headings/summaries
