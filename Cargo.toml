@@ -13,6 +13,13 @@ edition = "2021"
 # the floor can actually build).
 rust-version = "1.95"
 
+# Dev builds carry no debuginfo: it was most of target/debug (~6.5 GB) and
+# link time, and the suites (cargo test, Playwright's target/debug/ticket)
+# never need a debugger. Panics still print messages; backtraces lose
+# file:line. Flip to "line-tables-only" locally when chasing a backtrace.
+[profile.dev]
+debug = false
+
 # cargo-dist packaging config (TCK-0031, Q-031: distribution POSTPONED —
 # this config is committed so it rots visibly in CI instead of in
 # someone's memory; the `dist-dry-run` CI job runs `cargo dist plan`
