@@ -1,13 +1,13 @@
 ---
 id: TCK-0104
 title: 'Git worktrees resolve to the canonical project (design)'
-status: todo
+status: done
 theme: core
 release:
 created: 2026-10-22T19:32:45Z
-modified: 2026-10-22T19:32:59Z
-closed:
-revision: 462792fecc5c90c0
+modified: 2026-10-23T04:31:06Z
+closed: 2026-10-23T04:31:06Z
+revision: 757c962dba6b646a
 blocks: []
 related: [TCK-0102, TCK-0103]
 ---

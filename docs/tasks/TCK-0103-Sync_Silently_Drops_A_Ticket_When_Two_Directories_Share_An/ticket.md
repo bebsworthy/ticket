@@ -1,13 +1,13 @@
 ---
 id: TCK-0103
 title: Sync silently drops a ticket when two directories share an id
-status: todo
+status: done
 theme: mirror-sync
 release:
 created: 2026-10-22T19:32:32Z
-modified: 2026-10-22T19:32:42Z
-closed:
-revision: 92820d359b5cdc42
+modified: 2026-10-23T04:31:06Z
+closed: 2026-10-23T04:31:06Z
+revision: 8ff61ad2f7458d70
 blocks: []
 related: [TCK-0102, TCK-0104]
 ---

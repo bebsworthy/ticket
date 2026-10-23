@@ -1,13 +1,13 @@
 ---
 id: TCK-0102
 title: 'Fresh-DB ID reuse renames a committed ticket''s directory (worktree corruption)'
-status: todo
+status: done
 theme: mirror-sync
 release:
 created: 2026-10-22T19:32:19Z
-modified: 2026-10-22T19:32:29Z
-closed:
-revision: ff6b8b1e248555b5
+modified: 2026-10-23T04:31:06Z
+closed: 2026-10-23T04:31:06Z
+revision: 05d53ad77ac6cff4
 blocks: []
 related: [TCK-0103, TCK-0104]
 ---
