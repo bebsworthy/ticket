@@ -1,7 +1,7 @@
 # Brief · TCK-0005 — Links between tickets
 
 theme: - · release: - · created 2026-08-20 · modified 2026-08-20 09:20
-revision: a3d06380a28f7085 · mirror: docs/tasks/TCK-0005-Links_Between_Tickets/
+revision: 13e55416980f2093 · mirror: docs/tasks/TCK-0005-Links_Between_Tickets/
 
 ## Description
 

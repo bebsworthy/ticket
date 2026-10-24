@@ -73,6 +73,7 @@ function ticket(id: string, title: string, status: string) {
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,
+    status_changed_at: "2026-08-24T18:00:00Z",
     desc_hash: "d1",
     spec_hash: "s1",
     revision: "r1",

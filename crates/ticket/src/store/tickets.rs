@@ -11,7 +11,9 @@
 //!
 //! **Lifecycle:** entering a Closed status sets `closed_at` (refreshed on a
 //! closed→closed transition, e.g. canceled→done), any transition out clears
-//! it; transitions are otherwise free-form (SPEC §4.1). `modified_at` is
+//! it; transitions are otherwise free-form (SPEC §4.1). Every status
+//! change (creation included) stamps `status_changed_at` (TCK-0108); a
+//! same-status write never touches it. `modified_at` is
 //! strictly monotonic per ticket via [`crate::clock::monotonic_after`].
 //! Soft delete sets `deleted_at` and restore clears it — deliberately
 //! without touching `modified_at`, so restore returns the *exact* prior
@@ -82,6 +84,9 @@ pub struct AdoptTicket {
     pub created_at: String,
     pub modified_at: String,
     pub closed_at: Option<String>,
+    /// TCK-0108: the frontmatter's `status_changed:`, already defaulted by
+    /// the caller when the file lacks it (`closed`, else `modified`).
+    pub status_changed_at: String,
     pub description: String,
     pub spec: String,
 }
@@ -365,7 +370,31 @@ impl Store {
         }
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = update_ticket_tx(conn, id, patch);
+        let result = update_ticket_tx(conn, id, patch, None);
+        finish_tx(conn, result)
+    }
+
+    /// [`Store::update_ticket`] for the mirror importer (TCK-0108): when the
+    /// patch changes the status, `status_changed_at` takes `status_stamp`
+    /// (the file's `status_changed:` — the moment the move happened in the
+    /// clone that made it) instead of `now`. Ignored when the status does
+    /// not change: the stamp only ever moves with the status. The caller
+    /// validates the stamp's shape; a `None` stamp is plain `update_ticket`.
+    pub fn update_ticket_with_status_stamp(
+        &self,
+        id: &str,
+        patch: &TicketPatch,
+        status_stamp: Option<&str>,
+    ) -> Result<(Ticket, Ticket), TicketError> {
+        if let Some(title) = &patch.title {
+            validate_title(title)?;
+        }
+        if let Some(Some(theme)) = &patch.theme {
+            validate_theme(&self.conn, theme)?;
+        }
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = update_ticket_tx(conn, id, patch, status_stamp);
         finish_tx(conn, result)
     }
 
@@ -633,8 +662,8 @@ impl Store {
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
-             deleted_at";
+             modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, \
+             description, spec, deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
         if !clauses.is_empty() {
@@ -670,8 +699,8 @@ impl Store {
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
-             deleted_at";
+             modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, \
+             description, spec, deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!(
             "SELECT {TICKET_COLUMNS}, \
@@ -894,6 +923,7 @@ fn create_ticket_tx(
         created_at: now.to_string(),
         modified_at: now.to_string(),
         closed_at: closed_at.clone(),
+        status_changed_at: now.to_string(),
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
@@ -904,8 +934,9 @@ fn create_ticket_tx(
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
-         modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
+         modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, description, \
+         spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, ?10, ?11, ?12, ?13, ?14, NULL)",
         params![
             draft.id,
             draft.num,
@@ -978,6 +1009,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         created_at: input.created_at,
         modified_at: input.modified_at,
         closed_at: input.closed_at,
+        status_changed_at: input.status_changed_at,
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
@@ -988,8 +1020,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
-         modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL)",
+         modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, description, \
+         spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL)",
         params![
             draft.id,
             draft.num,
@@ -1001,6 +1034,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.created_at,
             draft.modified_at,
             draft.closed_at,
+            draft.status_changed_at,
             draft.desc_hash,
             draft.spec_hash,
             draft.revision,
@@ -1020,6 +1054,7 @@ fn update_ticket_tx(
     conn: &Connection,
     id: &str,
     patch: &TicketPatch,
+    status_stamp: Option<&str>,
 ) -> Result<(Ticket, Ticket), TicketError> {
     let old = require_ticket(conn, id)?;
     if old.deleted_at.is_some() {
@@ -1139,6 +1174,15 @@ fn update_ticket_tx(
     } else {
         None
     };
+    // TCK-0108: entering a status — any status change, closed→closed
+    // included — stamps when it happened; everything else keeps the stamp.
+    // An import carries the file's stamp (the move's time in the clone
+    // that made it); every other path stamps now, like closed_at.
+    let status_changed_at = if status_changed {
+        status_stamp.map_or_else(|| modified_at.clone(), str::to_string)
+    } else {
+        old.status_changed_at.clone()
+    };
 
     // Metadata changed → the revision changes; the document hashes are
     // recomputed by the same helper and reproduce their previous values
@@ -1155,11 +1199,12 @@ fn update_ticket_tx(
     next.card_rank = card_rank;
     next.modified_at = modified_at;
     next.closed_at = closed_at;
+    next.status_changed_at = status_changed_at;
     recompute_hashes(&mut next);
     conn.execute(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
-         modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10 \
-         WHERE id = ?11",
+         modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10, \
+         status_changed_at = ?12 WHERE id = ?11",
         params![
             next.title,
             next.status,
@@ -1171,7 +1216,8 @@ fn update_ticket_tx(
             next.desc_hash,
             next.spec_hash,
             next.revision,
-            id
+            id,
+            next.status_changed_at
         ],
     )?;
     // TCK-0016: blanket reindex on every applied patch (title is the only
@@ -1187,8 +1233,8 @@ fn update_ticket_tx(
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
-         closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
-         WHERE id = ?1",
+         closed_at, status_changed_at, desc_hash, spec_hash, revision, description, spec, \
+         deleted_at FROM tickets WHERE id = ?1",
         params![id],
         map_ticket,
     )

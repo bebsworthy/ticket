@@ -33,7 +33,8 @@
 //! - `revision` = sha256(desc_hash ‖ `0x1f` ‖ spec_hash ‖ `0x1f` ‖ meta),
 //!   lowercase hex, first [`HASH_LEN`] chars, where
 //!   `meta` = title ‖ `0x1f` ‖ status ‖ `0x1f` ‖ theme-or-`-` ‖ `0x1f` ‖
-//!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖ id.
+//!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖
+//!   status_changed_at ‖ `0x1f` ‖ id.
 //!
 //! TCK-0041 widened `meta` by inserting a `priority` slot between `release`
 //! and `closed_at`; TCK-0080 removed that slot again (the field is gone
@@ -44,7 +45,12 @@
 //! ordering is workflow state, not content; hashing it would churn the
 //! revision (and through it `embedded_revision`, re-embedding vectors) on
 //! every board drag. The SSE watcher announces rank-only deltas through
-//! its order fingerprint instead (server::events).
+//! its order fingerprint instead (server::events). TCK-0108 inserted the
+//! `status_changed_at` slot after `closed_at`: the stamp is a mirrored,
+//! importable field, and every importable field must be revision-covered
+//! (sync's both-sides-changed detection leans on it). It moves only with
+//! `status`, so it adds no churn — and stored revisions self-heal on each
+//! ticket's next write, as before.
 //!
 //! `0x1f` (ASCII unit separator) delimits fields, so no concatenation of
 //! adjacent values can collide with a single longer value.
@@ -102,11 +108,11 @@ pub fn doc_hash(content: &str) -> String {
 /// The composite ticket revision (SPEC §4.1) over the document hashes plus
 /// the identity/state metadata. The exact byte stream is a frozen contract —
 /// see the module docs (TCK-0041 inserted a `priority` slot; TCK-0080
-/// removed it again — both changes self-heal stored revisions on next
-/// write).
+/// removed it again; TCK-0108 added `status_changed_at` — each change
+/// self-heals stored revisions on next write).
 pub fn revision(ticket: &Ticket) -> String {
     let meta = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         ticket.title,
         ticket.status,
         ticket.theme.as_deref().unwrap_or("-"),
@@ -115,6 +121,7 @@ pub fn revision(ticket: &Ticket) -> String {
             .map(|release| release.to_string())
             .unwrap_or_else(|| "-".to_string()),
         ticket.closed_at.as_deref().unwrap_or("-"),
+        ticket.status_changed_at,
         ticket.id,
     );
     let mut hasher = Sha256::new();

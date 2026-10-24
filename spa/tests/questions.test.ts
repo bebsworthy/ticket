@@ -227,6 +227,7 @@ function baseTicket(): Ticket {
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,
+    status_changed_at: "2026-08-24T18:00:00Z",
     desc_hash: "aaaa1111aaaa1111",
     spec_hash: "bbbb2222bbbb2222",
     revision: "77bd0231e0f5aa42",

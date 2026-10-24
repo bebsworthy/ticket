@@ -1,13 +1,14 @@
 ---
 id: TCK-0108
 title: 'Time in status — cards show how long a ticket has been in its current status'
-status: todo
+status: done
 theme: web-ui
 release:
 created: 2026-10-24T16:26:34Z
-modified: 2026-10-24T16:33:56Z
-closed:
-revision: 38f8809994dc6625
+modified: 2026-10-24T18:19:02Z
+closed: 2026-10-24T18:19:02Z
+status_changed: 2026-10-24T18:19:02Z
+revision: 566cb124db5626d7
 blocks: []
 related: []
 ---
@@ -36,4 +37,4 @@ Nothing records when a ticket entered its current status: the `tickets` row has 
 3. **CLI (q-000030): board + JSON rows only** in v1 — markdown output unchanged, no contract change.
 4. **`closed_at` (q-000031): keep both** — `closed_at` keeps its sort/semantic role; `status_changed_at` is stamped on every move (they coincide on close).
 
-Done when: cards in every column show time in current status; the stamp survives every status-change path (tests per path, incl. sync import); `just check`, embeddings leg, Playwright, and `scripts/e2e-loop.sh` (if mirrored) green; SPEC + CHANGELOG in the same commit.
+Done when: cards in every column show time in current status; the stamp survives every status-change path (tests per path, incl. sync import); `just check`, embeddings leg, Playwright, and `scripts/e2e-loop.sh` green (mirrored — q-000028); SPEC + CHANGELOG in the same commit.

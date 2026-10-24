@@ -11,7 +11,8 @@
 //! EOF before the close is a parse error), parses the frontmatter with
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
 //! rendered set (`id, title, status, theme, release, priority, created,
-//! modified, closed, revision, blocks, related, deleted`); an unknown key
+//! modified, closed, status_changed, revision, blocks, related, deleted`;
+//! `status_changed` since TCK-0108 — older files lack it); an unknown key
 //! is an error naming the line, because silently dropping a human edit is
 //! the one failure this engine must never make — and requires the
 //! frontmatter `id` to match the directory's id (catches moved files). The
@@ -51,7 +52,11 @@
 //! mutations from import; SPEC §5.2.1 narrow surface) and `revision`/
 //! `deleted` frontmatter keys are never trusted as data (recomputed /
 //! ignored). Imported mutations set `modified_at = now` like any other
-//! write.
+//! write. `status_changed` (TCK-0108) applies only together with a status
+//! change: a file that moved both (a pull of another clone's move) keeps
+//! the file's stamp; a status edit that left the stamp alone stamps the
+//! import time; a stamp-only edit is ignored (the stamp never moves
+//! without the status).
 //!
 //! ## Adoption (no-row directories)
 //!
@@ -231,6 +236,9 @@ pub struct ParsedTicketMd {
     pub created: Option<String>,
     pub modified: Option<String>,
     pub closed: Option<String>,
+    /// TCK-0108: applied only alongside a status change (see Apply rules);
+    /// absent in pre-TCK-0108 files.
+    pub status_changed: Option<String>,
     /// Parsed for strictness, never trusted as data (recomputed on write).
     pub revision: Option<String>,
     /// Read-only in v1: parsed for strictness, never applied as links.
@@ -266,6 +274,7 @@ struct RawFrontmatter {
     created: Option<String>,
     modified: Option<String>,
     closed: Option<String>,
+    status_changed: Option<String>,
     revision: Option<String>,
     blocks: Option<Vec<String>>,
     related: Option<Vec<String>>,
@@ -308,6 +317,7 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         created: raw.created,
         modified: raw.modified,
         closed: raw.closed,
+        status_changed: raw.status_changed,
         revision: raw.revision,
         blocks: raw.blocks.unwrap_or_default(),
         related: raw.related.unwrap_or_default(),
@@ -711,9 +721,31 @@ fn apply_ticket_md(
         patch.title = Some(parsed.title.clone());
         fields.push("title");
     }
+    // TCK-0108: the file's stamp rides a status change only when the file
+    // moved it too (the edit came from a clone that made the move); a stamp
+    // left at the DB's value means a hand edit of `status:` alone → now.
+    let mut status_stamp: Option<String> = None;
     if status.as_str() != ticket.status {
         patch.status = Some(status);
         fields.push("status");
+        if let Some(stamp) = &parsed.status_changed {
+            if *stamp != ticket.status_changed_at {
+                if !is_canonical_timestamp(stamp) {
+                    let err = TicketError::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "status_changed timestamp {stamp:?} is not in the canonical \
+                             format 2026-08-24T18:00:00Z"
+                        ),
+                    );
+                    if force {
+                        return Err(err);
+                    }
+                    return Ok(conflict(err.message));
+                }
+                status_stamp = Some(stamp.clone());
+            }
+        }
     }
     if parsed.theme != ticket.theme {
         patch.theme = Some(parsed.theme.clone());
@@ -724,7 +756,11 @@ fn apply_ticket_md(
         fields.push("release");
     }
     if !patch.is_empty() {
-        if let Err(err) = resolved.store.update_ticket(&ticket.id, &patch) {
+        if let Err(err) = resolved.store.update_ticket_with_status_stamp(
+            &ticket.id,
+            &patch,
+            status_stamp.as_deref(),
+        ) {
             if force {
                 return Err(err);
             }
@@ -970,7 +1006,7 @@ pub(crate) fn adopt_dir(
     let timestamp = |field: &str, value: &Option<String>| -> Result<String, String> {
         match value {
             Some(value) => {
-                if chrono::NaiveDateTime::parse_from_str(value, crate::clock::TS_FORMAT).is_ok() {
+                if is_canonical_timestamp(value) {
                     Ok(value.clone())
                 } else {
                     Err(format!(
@@ -1000,6 +1036,15 @@ pub(crate) fn adopt_dir(
         },
         None => None,
     };
+    // TCK-0108: optional — pre-TCK-0108 files lack the line and default
+    // like the v8 backfill (`closed`, else `modified`; q-000029).
+    let status_changed_at = match &parsed.status_changed {
+        Some(_) => match timestamp("status_changed", &parsed.status_changed) {
+            Ok(value) => value,
+            Err(reason) => return Ok(conflict(reason)),
+        },
+        None => closed_at.clone().unwrap_or_else(|| modified_at.clone()),
+    };
 
     // The spec rides along when the directory carries one.
     let spec = match std::fs::read(abs_dir.join("spec.md")) {
@@ -1028,6 +1073,7 @@ pub(crate) fn adopt_dir(
         created_at,
         modified_at,
         closed_at,
+        status_changed_at,
         description: canonicalize_document(&parsed.description),
         spec,
     };
@@ -1064,4 +1110,12 @@ fn id_number(shortcode: &str, id: &str) -> Option<i64> {
     }
     let num: i64 = digits.parse().ok()?;
     (crate::store::format_ticket_id(shortcode, num) == id).then_some(num)
+}
+
+/// The canonical second-precision UTC timestamp shape
+/// (`2026-08-24T18:00:00Z`, [`crate::clock::TS_FORMAT`]) every
+/// frontmatter-preserved stamp must carry — `monotonic_after` and the
+/// sorts downstream lean on it.
+fn is_canonical_timestamp(value: &str) -> bool {
+    chrono::NaiveDateTime::parse_from_str(value, crate::clock::TS_FORMAT).is_ok()
 }

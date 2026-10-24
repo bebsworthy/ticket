@@ -424,6 +424,12 @@ pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) 
     out.push_str(&format!("created: {}\n", yaml_scalar(&ticket.created_at)));
     out.push_str(&format!("modified: {}\n", yaml_scalar(&ticket.modified_at)));
     out.push_str(&optional_text("closed", &ticket.closed_at));
+    // TCK-0108: when the ticket entered its current status — mirrored so
+    // the time-in-status survives git round-trips (q-000028).
+    out.push_str(&format!(
+        "status_changed: {}\n",
+        yaml_scalar(&ticket.status_changed_at)
+    ));
     out.push_str(&format!("revision: {}\n", yaml_scalar(&ticket.revision)));
     out.push_str(&flow_list("blocks", blocks));
     out.push_str(&flow_list("related", related));

@@ -1,7 +1,7 @@
 # Brief · TCK-0006 — Markdown output contract and list
 
 theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 09:15
-revision: 8c0df786e8b172a2 · mirror: docs/tasks/TCK-0006-Markdown_Output_Contract_And_List/
+revision: fa28c7b03ae6cbff · mirror: docs/tasks/TCK-0006-Markdown_Output_Contract_And_List/
 
 ## Description
 

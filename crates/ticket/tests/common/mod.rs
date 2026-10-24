@@ -6,8 +6,10 @@
 //!   (which stamp `now_utc()` first) — the fixture then rewrites the
 //!   `created_at`/`modified_at`/`closed_at`/`deleted_at` columns and
 //!   recomputes the revision through the same `recompute_hashes` helper the
-//!   write path uses (the revision hashes `closed_at`, so fixing that
-//!   column without recomputing would leave hash and state disagreeing);
+//!   write path uses (the revision hashes `closed_at` and, since TCK-0108,
+//!   `status_changed_at` — fixed to `closed`-else-`modified`, the v8
+//!   backfill rule — so fixing them without recomputing would leave hash
+//!   and state disagreeing);
 //! - all titles/themes/descriptions/specs are constants; no clock, map
 //!   iteration order, or environment value feeds a render;
 //! - comment/question rows are seeded with raw SQL (their CLIs land in
@@ -461,10 +463,12 @@ impl Fixture {
             ticket.created_at = created.to_string();
             ticket.modified_at = modified.to_string();
             ticket.closed_at = closed.map(str::to_string);
+            ticket.status_changed_at = closed.unwrap_or(modified).to_string();
             recompute_hashes(&mut ticket);
             conn.execute(
                 "UPDATE tickets SET created_at = ?1, modified_at = ?2, closed_at = ?3, \
-                 desc_hash = ?4, spec_hash = ?5, revision = ?6 WHERE id = ?7",
+                 desc_hash = ?4, spec_hash = ?5, revision = ?6, status_changed_at = ?8 \
+                 WHERE id = ?7",
                 params![
                     ticket.created_at,
                     ticket.modified_at,
@@ -472,7 +476,8 @@ impl Fixture {
                     ticket.desc_hash,
                     ticket.spec_hash,
                     ticket.revision,
-                    id
+                    id,
+                    ticket.status_changed_at
                 ],
             )
             .expect("fixture timestamp fix");

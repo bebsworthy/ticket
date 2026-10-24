@@ -17,7 +17,9 @@
   // (nowrap — it never breaks across lines); the theme chip moved to the
   // footer beside the badges (hidden while the board groups by theme —
   // the group header already says it), and the age reads as a compact
-  // relative age with the absolute stamps in its tooltip.
+  // relative age with the absolute stamps in its tooltip. TCK-0108: that
+  // age is TIME IN STATUS — since `status_changed_at` (how long a todo
+  // has waited, how long ago a done card closed), not since creation.
   //
   // Badges render from the ROW (TCK-0097): every `GET /api/tasks` row
   // carries `open_questions` + the blocker counts, so a board load is two
@@ -92,9 +94,17 @@
   } = $props();
 
   let href = $derived(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
+  // TCK-0108: a row from before the server knew the stamp falls back to
+  // creation — the pre-TCK-0108 card age — rather than rendering nothing.
+  let statusSince = $derived(ticket.status_changed_at || ticket.created_at);
   let ageTitle = $derived(
-    `Created ${absoluteStamp(ticket.created_at)} · updated ${absoluteStamp(ticket.modified_at)}`,
+    `${statusLabel(ticket.status)} since ${absoluteStamp(statusSince)} · created ` +
+      `${absoluteStamp(ticket.created_at)} · updated ${absoluteStamp(ticket.modified_at)}`,
   );
+
+  function statusLabel(status: string): string {
+    return status.charAt(0).toUpperCase() + status.slice(1);
+  }
 
   let openQuestions = $derived(ticket.open_questions ?? 0);
   // TCK-0093: blocked means an OPEN blocker remains — a ticket whose
@@ -262,10 +272,11 @@
           ⛓ blocked
         </span>
       {/if}
-      <!-- TCK-0059 / TCK-0098: the card's age since creation — always an
-           AGE ("3w", never a bare date), right-aligned muted text, with
-           the absolute created/updated stamps on the tooltip. -->
-      <span class="age" data-testid="card-age" title={ageTitle}>{compactAge(ticket.created_at)}</span>
+      <!-- TCK-0059 / TCK-0098 / TCK-0108: the card's time in its current
+           status — always an AGE ("3w", never a bare date), right-aligned
+           muted text, with the absolute since/created/updated stamps on
+           the tooltip. -->
+      <span class="age" data-testid="card-age" title={ageTitle}>{compactAge(statusSince)}</span>
     </span>
   </a>
   <CardMenu

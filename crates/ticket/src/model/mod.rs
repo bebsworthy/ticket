@@ -88,6 +88,10 @@ pub struct Ticket {
     pub modified_at: String,
     /// Set when entering a Closed status; cleared on reopen.
     pub closed_at: Option<String>,
+    /// When the ticket entered its current status (TCK-0108): stamped by
+    /// every status change (creation included), untouched by same-status
+    /// writes. Mirrored (`status_changed:`) and revision-covered.
+    pub status_changed_at: String,
     /// Content hash of `description` ([`crate::hashes::doc_hash`], TCK-0005).
     pub desc_hash: String,
     /// Content hash of `spec` ([`crate::hashes::doc_hash`]).

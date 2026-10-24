@@ -33,6 +33,9 @@ export interface Ticket {
   created_at: string;
   modified_at: string;
   closed_at: string | null;
+  /** TCK-0108: when the ticket entered its current status — the board
+   * card's age counts from here (time in status, not since creation). */
+  status_changed_at: string;
   desc_hash: string;
   spec_hash: string;
   revision: string;

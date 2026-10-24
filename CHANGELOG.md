@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0108 — board cards show time in status.**
+  A card's age counted from creation, which says little about a `doing`
+  card that has waited for weeks or a `done` card that closed yesterday.
+  Tickets now record `status_changed_at`, set by every status change
+  (creation, move, closed→closed, reopen) and by nothing else, and the
+  card's age counts from it (tooltip: `Doing since … · created … ·
+  updated …`). Mirrored as the `status_changed:` frontmatter line and
+  covered by the revision, so a move pulled from another clone keeps the
+  time it happened. Existing tickets are backfilled from `closed_at`, else
+  `modified_at`. Storage schema 8; additive JSON; markdown output
+  unchanged.
+
 - **TCK-0107 — web UI timestamps in the viewer's local time.**
   Absolute stamps rendered as UTC: `absoluteStamp` sliced the wire string
   and appended `UTC` without parsing it, and several tooltips showed the

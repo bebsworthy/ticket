@@ -28,6 +28,7 @@ function row(id: string, status: string, title: string, theme: string | null, re
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : null,
+    status_changed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : "2026-08-24T18:00:00Z",
     desc_hash: "d",
     spec_hash: "s",
     revision: "r1",

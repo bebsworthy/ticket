@@ -462,7 +462,7 @@ fn resolution_walks_up_from_nested_directories() {
         resolved.task_dir,
         proj.canonicalize().unwrap().join("docs").join("tasks")
     );
-    assert_eq!(resolved.store.schema_version().unwrap(), 7);
+    assert_eq!(resolved.store.schema_version().unwrap(), 8);
 }
 
 #[test]

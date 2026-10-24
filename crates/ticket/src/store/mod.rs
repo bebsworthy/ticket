@@ -256,8 +256,8 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, desc_hash, spec_hash, revision, description, spec, deleted_at, \
-             card_rank FROM tickets WHERE id = ?1",
+             closed_at, status_changed_at, desc_hash, spec_hash, revision, description, spec, \
+             deleted_at, card_rank FROM tickets WHERE id = ?1",
         )?;
         let mut rows = stmt.query([id])?;
         match rows.next()? {
@@ -364,6 +364,13 @@ fn enable_wal(conn: &Connection, db_path: &Path) -> Result<(), TicketError> {
 /// Map a `tickets` row onto [`Ticket`] (column names are looked up, so the
 /// mapping fails loudly if the SELECT and the struct drift apart).
 fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
+    let modified_at: String = row.get("modified_at")?;
+    // TCK-0108: every write path and the v8 backfill populate the stamp; a
+    // NULL only survives a raw insert (fixtures, a hand-edited database) —
+    // read it as the backfill would have written it.
+    let status_changed_at = row
+        .get::<_, Option<String>>("status_changed_at")?
+        .unwrap_or_else(|| modified_at.clone());
     Ok(Ticket {
         id: row.get("id")?,
         num: row.get("num")?,
@@ -373,8 +380,9 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         release: row.get("release")?,
         card_rank: row.get("card_rank")?,
         created_at: row.get("created_at")?,
-        modified_at: row.get("modified_at")?,
+        modified_at,
         closed_at: row.get("closed_at")?,
+        status_changed_at,
         desc_hash: row.get("desc_hash")?,
         spec_hash: row.get("spec_hash")?,
         revision: row.get("revision")?,

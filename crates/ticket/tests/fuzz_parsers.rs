@@ -135,6 +135,7 @@ fn seed_ticket(index: u64) -> Vec<u8> {
         created_at: "2026-08-24T10:00:00Z".to_string(),
         modified_at: "2026-08-24T11:00:00Z".to_string(),
         closed_at: None,
+        status_changed_at: "2026-08-24T10:30:00Z".to_string(),
         desc_hash: "0123456789abcdef".to_string(),
         spec_hash: "fedcba9876543210".to_string(),
         revision: "0123456789abcdef".to_string(),

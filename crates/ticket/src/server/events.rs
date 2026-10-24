@@ -45,9 +45,9 @@
 //!   the consumed loser never surfaces — no self-heal, since the feed
 //!   stays "connected").
 //! - **Unattributable commits** (TCK-0073): the ticket diff keys on the
-//!   revision, a CONTENT hash — a cross-process status round trip that
-//!   completes inside one watcher window (board drag todo→backlog, CLI
-//!   move back before the next tick) returns the row to its byte-level
+//!   revision, a CONTENT hash — a cross-process round trip that
+//!   completes inside one watcher window (a rename in the browser, a CLI
+//!   rename back before the next tick) returns the row to its byte-level
 //!   baselined revision and nets to ZERO nameable delta, even though
 //!   `data_version` proved a commit. The watcher cannot reconstruct
 //!   intermediate revisions (no history), so such a bump announces
@@ -161,8 +161,8 @@ const EMIT_GRACE: Duration = Duration::from_millis(25);
 
 /// The `reason` line on the watcher's unattributed-change gap frame
 /// (TCK-0073): a `data_version` bump whose reconcile found no nameable
-/// delta — canonically a cross-process status round trip landing back on
-/// the baselined revision inside one watcher window.
+/// delta — canonically a cross-process round trip (a rename and back)
+/// landing back on the baselined revision inside one watcher window.
 const UNATTRIBUTED_GAP_REASON: &str =
     "external commit with no attributable ticket, child, theme, or link delta";
 
@@ -205,10 +205,10 @@ pub(crate) enum ChangeType {
     Asset,
     Sync,
     /// The watcher observed a commit it could not attribute to any
-    /// ticket/child/theme/link delta (TCK-0073: a cross-process status
-    /// round trip landing back on the baselined revision inside one
-    /// watcher window nets to zero revision delta — e.g. a board drag
-    /// followed by a CLI move back within ~250 ms). Rendered like the
+    /// ticket/child/theme/link delta (TCK-0073: a cross-process round
+    /// trip landing back on the baselined revision inside one watcher
+    /// window nets to zero revision delta — e.g. a rename followed by a
+    /// CLI rename back within ~250 ms). Rendered like the
     /// stream-level `gap` frames: the client refetches everything.
     Gap,
 }
@@ -370,9 +370,9 @@ impl Change {
     /// The watcher's "a commit landed that I cannot attribute" event
     /// (TCK-0073): the `data_version` bump proved a cross-process write,
     /// but the full diff found nothing nameable — the canonical case is
-    /// a status round trip (board drag todo→backlog, CLI move back)
-    /// completing inside one watcher window, which returns the row to
-    /// its byte-identical baselined revision. The payload rides the
+    /// a round trip (a rename, a CLI rename back) completing inside one
+    /// watcher window, which returns the row to its byte-identical
+    /// baselined revision. The payload rides the
     /// stream-level gap shape (`{"type":"gap","reason":…}`) — the
     /// client's remedy is the same: refetch everything visible.
     fn unattributed_external_change() -> Self {
@@ -2585,9 +2585,12 @@ mod tests {
         assert_eq!(events[0].change.id, late.id);
     }
 
-    /// TCK-0073 regression: a cross-process status round trip completed
-    /// inside one watcher window — the board e2e's drag + CLI move-back
-    /// tail — returns the row to its byte-identical baselined revision,
+    /// TCK-0073 regression: a cross-process round trip completed inside
+    /// one watcher window returns the row to its byte-identical baselined
+    /// revision (TCK-0108: a STATUS round trip no longer does — the
+    /// revision covers `status_changed_at`, so the board e2e's drag + CLI
+    /// move-back tail is now a named task delta; a rename and back is the
+    /// surviving case),
     /// so the ticket diff finds ZERO nameable delta even though
     /// `data_version` proved a commit. The poll tick must surface the
     /// unattributed `gap` (client remedy: refetch everything) instead of
@@ -2608,27 +2611,26 @@ mod tests {
                 },
             )
             .expect("ticket");
-        // The hub boot baselines the ticket at todo; the revision is a
-        // CONTENT hash, so moving back to todo reproduces it byte for
+        // The hub boot baselines the ticket as "t"; the revision is a
+        // CONTENT hash, so renaming back to "t" reproduces it byte for
         // byte — exactly the blind spot.
         let hub = EventHub::new(dir.path()).expect("hub");
 
-        // The in-process half: the board's drag PATCH commits and emits
-        // its own event (the emit-hook shape).
-        let (_, dragged) = store
+        // The in-process half: the browser's rename PATCH commits and
+        // emits its own event (the emit-hook shape).
+        let (_, renamed) = store
             .update_ticket(
                 &ticket.id,
                 &TicketPatch {
-                    status: Some(TicketStatus::Backlog),
+                    title: Some("t2".into()),
                     ..TicketPatch::default()
                 },
             )
-            .expect("drag");
-        hub.emit(Change::task("updated", &dragged));
+            .expect("rename");
+        hub.emit(Change::task("updated", &renamed));
 
         // The external half lands in the SAME watcher window (no tick in
-        // between — the e2e's drag tail runs ~10 ms after the drag): the
-        // CLI moves the card back. The row hashes back to the todo
+        // between): the CLI renames it back. The row hashes back to the
         // baseline, so the ONE poll that consumes both bumps diffs
         // against the pre-drag world and finds no nameable delta — it
         // must announce the unattributed gap, not silently absorb the
@@ -2637,11 +2639,11 @@ mod tests {
             .update_ticket(
                 &ticket.id,
                 &TicketPatch {
-                    status: Some(TicketStatus::Todo),
+                    title: Some("t".into()),
                     ..TicketPatch::default()
                 },
             )
-            .expect("move back");
+            .expect("rename back");
         let before = hub.latest_seq();
         hub.poll_external_changes();
         let events = hub.ring_after(before);

@@ -222,7 +222,8 @@ v1 base · v2 FTS5 table + backfill (TCK-0016) · v3 `idx_tickets_num`
 (TCK-0031 perf) · v4 `priority` (TCK-0041; orphaned since v5 — its
 column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 + partial index, the per-column board order (TCK-0080) · v6 `assets`
-(TCK-0086) · v7 `questions.revised_at`, the reopen stamp (TCK-0106). Mirror
+(TCK-0086) · v7 `questions.revised_at`, the reopen stamp (TCK-0106) · v8
+`tickets.status_changed_at`, time in status (TCK-0108). Mirror
 directory names follow title changes via `git mv` in git repos (plain
 rename otherwise); the ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the

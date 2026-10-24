@@ -91,6 +91,11 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// **additive** — it renders only on a reopened question, so every existing
 /// golden stays byte-identical and the new question-revised.md pins it;
 /// MD_FMT_VERSION stays `2` (this line is the paired marker).
+/// TCK-0108 is the TCK-0041 case again — **values, not shape**: no render
+/// changes (q-000030: time-in-status is board + JSON only), but the
+/// revision hash gained a `status_changed_at` slot (see `hashes.rs`), so
+/// the 16-hex `revision:` values inside existing goldens were re-pinned.
+/// MD_FMT_VERSION stays `2`, with this paragraph as the paired marker.
 pub const MD_FMT_VERSION: u32 = 2;
 
 /// How many characters of a target's title render inline (show relations,

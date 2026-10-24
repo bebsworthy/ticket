@@ -217,6 +217,20 @@ pub(crate) fn migrations() -> &'static [Migration] {
             sql: "ALTER TABLE questions ADD COLUMN revised_at TEXT;",
             post_fn: None,
         },
+        Migration {
+            // TCK-0108: time in status. `tickets.status_changed_at` is when
+            // the ticket entered its current status — stamped by every
+            // status change, mirrored and revision-covered (q-000028). The
+            // backfill (q-000029) uses `modified_at`, except closed rows,
+            // whose `closed_at` IS the moment they entered their status
+            // (the two coincide on close — q-000031). Nullable at the DDL
+            // level only (ADD COLUMN cannot carry a non-constant default);
+            // every write path populates it.
+            version: 8,
+            sql: "ALTER TABLE tickets ADD COLUMN status_changed_at TEXT; \
+                  UPDATE tickets SET status_changed_at = COALESCE(closed_at, modified_at);",
+            post_fn: None,
+        },
     ]
 }
 

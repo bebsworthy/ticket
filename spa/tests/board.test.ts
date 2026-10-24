@@ -32,6 +32,7 @@ function row(id: string, status: string, title: string, theme: string | null, re
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : null,
+    status_changed_at: status === "done" || status === "canceled" ? "2026-08-24T18:30:00Z" : "2026-08-24T18:00:00Z",
     desc_hash: "d",
     spec_hash: "s",
     revision: "r1",
@@ -636,11 +637,38 @@ describe("board grouping + card age (TCK-0059)", () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
     const age = target.querySelector('[data-id="TCK-0001"] [data-testid="card-age"]') as HTMLElement;
-    // TCK-0098: the tooltip names what the stamp IS — created + updated.
-    expect(age.getAttribute("title")).toBe("Created 2026-08-24 14:00 EDT · updated 2026-08-24 14:00 EDT");
+    // TCK-0098 / TCK-0108: the tooltip names what each stamp IS — in-status
+    // since, created, updated (local time, TCK-0107).
+    expect(age.getAttribute("title")).toBe(
+      "Todo since 2026-08-24 14:00 EDT · created 2026-08-24 14:00 EDT · updated 2026-08-24 14:00 EDT",
+    );
     expect(age.textContent).toBe(compactAge("2026-08-24T18:00:00Z"));
     expect(age.textContent).toMatch(/^\d+(m|h|d|w|mo|y)$/); // weeks past the inbox's 7-day date cutoff
     expect(target.querySelectorAll('[data-testid="card-age"]')).toHaveLength(3); // every mounted card (closed is collapsed)
+  });
+
+  it("card age is time in status (TCK-0108): since status_changed_at, not creation — open and closed", async () => {
+    const old = "2025-01-10T09:00:00Z"; // created long before either move
+    listOverride = [
+      { ...row("TCK-0001", "doing", "Waiting", null, null), created_at: old, status_changed_at: "2026-08-20T12:00:00Z" },
+      {
+        ...row("TCK-0004", "done", "Shipped", null, null),
+        created_at: old,
+        closed_at: "2026-08-23T16:00:00Z",
+        status_changed_at: "2026-08-23T16:00:00Z",
+      },
+    ];
+    localStorage.setItem("ticket.spa.board.TCK.closedExpanded", "1");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0004");
+    const ageOf = (id: string) =>
+      target.querySelector(`[data-id="${id}"] [data-testid="card-age"]`) as HTMLElement;
+    expect(ageOf("TCK-0001").textContent).toBe(compactAge("2026-08-20T12:00:00Z"));
+    expect(ageOf("TCK-0001").textContent).not.toBe(compactAge(old));
+    expect(ageOf("TCK-0001").getAttribute("title")).toMatch(/^Doing since 2026-08-20 08:00 EDT · created 2025-01-10 04:00 EST/);
+    // A closed card reads how long ago it closed.
+    expect(ageOf("TCK-0004").textContent).toBe(compactAge("2026-08-23T16:00:00Z"));
+    expect(ageOf("TCK-0004").getAttribute("title")).toMatch(/^Done since 2026-08-23 12:00 EDT/);
   });
 
   it("group select: toggling rides the URL (?group=theme), absence is the default, no refetch", async () => {

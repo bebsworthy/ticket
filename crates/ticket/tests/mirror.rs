@@ -91,10 +91,11 @@ fn fix_timestamps(
     ticket.created_at = created.to_string();
     ticket.modified_at = modified.to_string();
     ticket.closed_at = closed.map(str::to_string);
+    ticket.status_changed_at = closed.unwrap_or(modified).to_string();
     recompute_hashes(&mut ticket);
     conn.execute(
         "UPDATE tickets SET created_at = ?1, modified_at = ?2, closed_at = ?3, desc_hash = ?4, \
-         spec_hash = ?5, revision = ?6 WHERE id = ?7",
+         spec_hash = ?5, revision = ?6, status_changed_at = ?8 WHERE id = ?7",
         params![
             ticket.created_at,
             ticket.modified_at,
@@ -102,7 +103,8 @@ fn fix_timestamps(
             ticket.desc_hash,
             ticket.spec_hash,
             ticket.revision,
-            id
+            id,
+            ticket.status_changed_at
         ],
     )
     .expect("timestamp fix");
@@ -113,8 +115,8 @@ fn fix_timestamps(
 fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-         desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank FROM tickets \
-         WHERE id = ?1",
+         desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank, \
+         status_changed_at FROM tickets WHERE id = ?1",
         params![id],
         |row| {
             Ok(ticket::model::Ticket {
@@ -128,6 +130,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 created_at: row.get(6)?,
                 modified_at: row.get(7)?,
                 closed_at: row.get(8)?,
+                status_changed_at: row.get(16)?,
                 desc_hash: row.get(9)?,
                 spec_hash: row.get(10)?,
                 revision: row.get(11)?,
@@ -325,6 +328,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T12:30:00Z\n\
          closed: 2026-08-24T12:30:00Z\n\
+         status_changed: 2026-08-24T12:30:00Z\n\
          revision: {revision}\n\
          blocks: [{other}]\n\
          related: [{other2}]\n\
@@ -375,6 +379,7 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          created: 2026-08-24T10:00:00Z\n\
          modified: 2026-08-24T10:00:00Z\n\
          closed:\n\
+         status_changed: 2026-08-24T10:00:00Z\n\
          revision: {revision}\n\
          blocks: []\n\
          related: []\n\

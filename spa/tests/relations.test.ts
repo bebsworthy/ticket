@@ -29,6 +29,7 @@ function ticketRow(id: string, title: string, status = "todo"): Ticket {
     created_at: "2026-08-24T18:00:00Z",
     modified_at: "2026-08-24T18:00:00Z",
     closed_at: null,
+    status_changed_at: "2026-08-24T18:00:00Z",
     desc_hash: "d",
     spec_hash: "s",
     revision: "r1",
