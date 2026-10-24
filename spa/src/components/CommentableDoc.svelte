@@ -26,7 +26,7 @@
   import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
   import { RenderContext } from "../lib/markdown/anchor.ts";
-  import { ageAgo } from "../lib/questions.ts";
+  import { absoluteStamp, ageAgo } from "../lib/questions.ts";
   import {
     applyOverlays,
     buildCommentBody,
@@ -513,12 +513,13 @@
       >
       <header class="cdoc-head">
         <!-- D5 (TCK-0036): humans read "1h ago · description"; the anchor
-             coordinates + ISO stamp ride the tooltip for CLI round-trips.
+             coordinates + absolute stamp ride the tooltip for CLI round-trips
+             (TCK-0107: the stamp in the viewer's local zone).
              TCK-0096: ageAgo — past a week the date stands unsuffixed. -->
         <span
           class="cdoc-meta"
           data-testid="thread-meta"
-          title="{threadRow.id} · {threadRow.date} · {threadRow.target} {threadRow.from}→{threadRow.to}"
+          title="{threadRow.id} · {absoluteStamp(threadRow.date)} · {threadRow.target} {threadRow.from}→{threadRow.to}"
         >
           {ageAgo(threadRow.date)} · {threadRow.target === "desc" ? "description" : threadRow.target}
         </span>

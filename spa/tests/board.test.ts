@@ -637,7 +637,7 @@ describe("board grouping + card age (TCK-0059)", () => {
     await cardIn(target, "TCK-0001");
     const age = target.querySelector('[data-id="TCK-0001"] [data-testid="card-age"]') as HTMLElement;
     // TCK-0098: the tooltip names what the stamp IS — created + updated.
-    expect(age.getAttribute("title")).toBe("Created 2026-08-24 18:00 UTC · updated 2026-08-24 18:00 UTC");
+    expect(age.getAttribute("title")).toBe("Created 2026-08-24 14:00 EDT · updated 2026-08-24 14:00 EDT");
     expect(age.textContent).toBe(compactAge("2026-08-24T18:00:00Z"));
     expect(age.textContent).toMatch(/^\d+(m|h|d|w|mo|y)$/); // weeks past the inbox's 7-day date cutoff
     expect(target.querySelectorAll('[data-testid="card-age"]')).toHaveLength(3); // every mounted card (closed is collapsed)

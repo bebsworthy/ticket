@@ -47,6 +47,7 @@
   import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
   import {
+    absoluteStamp,
     ageAgo,
     ageOf,
     groupQuestions,
@@ -1208,7 +1209,7 @@
                       <span class="thread-status" data-status={row.status}>{row.status === "closed" ? "resolved" : row.status}</span>
                       {#if row.drifted}<span class="thread-flag">drifted</span>{/if}
                       {#if row.deleted_at}<span class="thread-flag">removed</span>{/if}
-                      <span class="thread-age" title={row.date}>{ageAgo(row.date)}</span>
+                      <span class="thread-age" title={absoluteStamp(row.date)}>{ageAgo(row.date)}</span>
                     </p>
                     <button
                       type="button"
@@ -1245,7 +1246,7 @@
                     data-testid="question-expand"
                     data-qid={view.id}
                     aria-expanded={isOpen}
-                    title={view.answer?.date}
+                    title={view.answer ? absoluteStamp(view.answer.date) : undefined}
                     onclick={() => toggleExpand(view.id)}
                   >
                     {isOpen ? "▾" : "▸"} {view.id} · {view.status.toUpperCase()}
@@ -1257,11 +1258,11 @@
                   <span class="qstatus" data-status={view.status}>{view.status.toUpperCase()}</span>
                   <!-- TCK-0054: relative age at a glance, the absolute
                        timestamp riding the tooltip (the house rule). -->
-                  <span class="qdate" title={view.date}>{ageOf(view.date)}</span>
+                  <span class="qdate" title={absoluteStamp(view.date)}>{ageOf(view.date)}</span>
                 {/if}
                 {#if view.revised}
                   <!-- TCK-0106: the decision changed after it was resolved. -->
-                  <span class="qrevised" data-testid="question-revised" title={view.revised}
+                  <span class="qrevised" data-testid="question-revised" title={absoluteStamp(view.revised)}
                     >revised {ageOf(view.revised)}</span
                   >
                 {/if}
@@ -1331,7 +1332,7 @@
 
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
-                    <strong>Answer</strong> (<span title={view.answer.date}>{ageOf(view.answer.date)}</span>):
+                    <strong>Answer</strong> (<span title={absoluteStamp(view.answer.date)}>{ageOf(view.answer.date)}</span>):
                     {view.answer.text}
                   </blockquote>
                 {/if}
@@ -1462,11 +1463,11 @@
                disclosure — loud only when a conflict actually exists. -->
           <div>
             <dt>Created</dt>
-            <dd title={ticket.created_at}>{ageOf(ticket.created_at)}</dd>
+            <dd title={absoluteStamp(ticket.created_at)}>{ageOf(ticket.created_at)}</dd>
           </div>
           <div>
             <dt>Modified</dt>
-            <dd title={ticket.modified_at}>{ageOf(ticket.modified_at)}</dd>
+            <dd title={absoluteStamp(ticket.modified_at)}>{ageOf(ticket.modified_at)}</dd>
           </div>
         </dl>
 

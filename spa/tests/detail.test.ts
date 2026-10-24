@@ -1030,7 +1030,7 @@ describe("the detail UX pass (TCK-0099)", () => {
     expect(first.querySelector('[data-testid="comment-row-text"]')?.textContent).toContain("words about the body");
     expect(first.textContent).toContain("Description");
     expect(first.textContent).toContain("open");
-    expect(first.querySelector(".thread-age")?.getAttribute("title")).toBe("2026-08-24T19:00:00Z");
+    expect(first.querySelector(".thread-age")?.getAttribute("title")).toBe("2026-08-24 15:00 EDT"); // TCK-0107: local
     // The body is rendered markdown.
     const spec = target.querySelector('[data-testid="comment-row"][data-comment-id="c-000003"]') as HTMLElement;
     expect(spec.querySelector("strong")?.textContent).toBe("note");

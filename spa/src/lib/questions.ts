@@ -97,7 +97,7 @@ function age(dateIso: string, now: number): { text: string; relative: boolean } 
   if (hours < 24) return { text: `${hours}h`, relative: true };
   const days = Math.floor(hours / 24);
   if (days <= 7) return { text: `${days}d`, relative: true };
-  return { text: dateIso.slice(0, 10), relative: false };
+  return { text: localDay(new Date(then)), relative: false };
 }
 
 /** The inbox row's age: "just now" under a minute, then m/h/d, falling
@@ -131,11 +131,29 @@ export function compactAge(dateIso: string, now = Date.now()): string {
   return `${Math.floor(days / 365)}y`;
 }
 
-/** TCK-0098: an ISO-8601 UTC stamp as a tooltip-readable absolute —
- * `2026-08-24 18:00 UTC` (the wire value passes through unparsed). */
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** TCK-0107: the viewer's LOCAL calendar day as `YYYY-MM-DD` — never the
+ * UTC day sliced off the wire string (which is the wrong date for half
+ * the evening/morning in any non-UTC zone). */
+function localDay(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+// The zone label only (`EDT`, `GMT+2`): en-US keeps the label short and
+// stable across browser locales; the zone itself is the viewer's.
+const ZONE_LABEL = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
+
+/** TCK-0098 / TCK-0107: an ISO-8601 UTC wire stamp as a tooltip-readable
+ * absolute in the viewer's LOCAL zone — `2026-08-24 14:00 EDT`. Display
+ * only: the wire and storage stay UTC. Unparseable input passes through. */
 export function absoluteStamp(dateIso: string): string {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(dateIso);
-  return match ? `${match[1]} ${match[2]} UTC` : dateIso;
+  const then = Date.parse(dateIso);
+  if (Number.isNaN(then)) return dateIso;
+  const date = new Date(then);
+  const zone = ZONE_LABEL.formatToParts(date).find((part) => part.type === "timeZoneName")?.value;
+  const stamp = `${localDay(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  return zone ? `${stamp} ${zone}` : stamp;
 }
 
 /** The confirm-on-overwrite decision (v1 keeps ONE answer slot): confirm

@@ -26,7 +26,7 @@
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import { ageAgo, ageOf, detailFocusLink } from "../lib/questions.ts";
+  import { absoluteStamp, ageAgo, ageOf, detailFocusLink } from "../lib/questions.ts";
   import { inboxKey, type InboxKeyRow } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
@@ -383,7 +383,7 @@
               <span class="deleted-chip" data-testid="inbox-deleted-chip">deleted</span>
             {/if}
             <span class="status" data-status={row.status}>{row.status}</span>
-            <span class="age" title={row.date}>{ageOf(row.date)}</span>
+            <span class="age" title={absoluteStamp(row.date)}>{ageOf(row.date)}</span>
           </header>
 
           {#if !isOpen}

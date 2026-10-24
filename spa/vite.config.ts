@@ -80,5 +80,8 @@ export default defineConfig({
     // jsdom has no layout; give tabbable (bits-ui) visible rects — see
     // tests/setup-dom.ts.
     setupFiles: ['tests/setup-dom.ts'],
+    // TCK-0107: display stamps are LOCAL time — pin a non-UTC zone (with
+    // DST) so the suite is deterministic and actually proves conversion.
+    env: { TZ: 'America/New_York' },
   },
 });

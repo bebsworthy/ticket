@@ -154,6 +154,8 @@ describe("badge + inbox row math", () => {
     expect(ageOf("2026-08-24T15:00:00Z", now)).toBe("3h");
     expect(ageOf("2026-08-22T18:00:00Z", now)).toBe("2d");
     expect(ageOf("2026-08-01T18:00:00Z", now)).toBe("2026-08-01");
+    // TCK-0107: the fallback date is the LOCAL day (02:00Z is the 1st's evening in New York).
+    expect(ageOf("2026-08-02T02:00:00Z", now)).toBe("2026-08-01");
     expect(ageOf("not-a-date", now)).toBe("not-a-date");
   });
 
@@ -182,8 +184,12 @@ describe("badge + inbox row math", () => {
     expect(compactAge("not-a-date", now)).toBe("not-a-date");
   });
 
-  it("absoluteStamp reads a UTC wire stamp for tooltips (TCK-0098)", () => {
-    expect(absoluteStamp("2026-08-24T18:05:09Z")).toBe("2026-08-24 18:05 UTC");
+  it("absoluteStamp renders a UTC wire stamp in the viewer's local zone (TCK-0107)", () => {
+    // vitest pins TZ=America/New_York (vite.config.ts).
+    expect(absoluteStamp("2026-08-24T18:05:09Z")).toBe("2026-08-24 14:05 EDT");
+    expect(absoluteStamp("2026-01-10T18:05:09Z")).toBe("2026-01-10 13:05 EST");
+    // Crossing local midnight moves the DATE too, not just the clock.
+    expect(absoluteStamp("2026-08-25T02:30:00Z")).toBe("2026-08-24 22:30 EDT");
     expect(absoluteStamp("garbage")).toBe("garbage");
   });
 });
@@ -458,14 +464,14 @@ describe("the Detail Questions tab", () => {
     ) as HTMLElement;
     const qdate = open.querySelector(".qdate") as HTMLElement;
     expect(qdate.textContent).toBe("3h");
-    expect(qdate.getAttribute("title")).toBe(world.open[0]!.date); // the absolute lives in the tooltip
+    expect(qdate.getAttribute("title")).toBe(absoluteStamp(world.open[0]!.date)); // the absolute (local, TCK-0107) lives in the tooltip
     // …the collapsed answered card carries the ANSWER's age on its toggle…
     const answered = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000002"]',
     ) as HTMLElement;
     const toggle = answered.querySelector('[data-testid="question-expand"]') as HTMLButtonElement;
     expect(toggle.textContent).toContain("(20h)");
-    expect(toggle.getAttribute("title")).toBe(world.answered[0]!.answer!.date);
+    expect(toggle.getAttribute("title")).toBe(absoluteStamp(world.answered[0]!.answer!.date));
     // …and the answer blockquote stays relative once expanded.
     toggle.click();
     await waitFor(() => {
@@ -473,7 +479,7 @@ describe("the Detail Questions tab", () => {
     });
     const stamp = answered.querySelector('[data-testid="question-answer"] span') as HTMLElement;
     expect(stamp.textContent).toBe("20h");
-    expect(stamp.getAttribute("title")).toBe(world.answered[0]!.answer!.date);
+    expect(stamp.getAttribute("title")).toBe(absoluteStamp(world.answered[0]!.answer!.date));
     // No absolute timestamp renders anywhere in the tab.
     expect(target.querySelector('[data-testid="questions-tab"]')?.textContent).not.toMatch(/20\d\d-/);
   });

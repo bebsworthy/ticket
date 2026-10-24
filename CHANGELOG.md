@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0107 — web UI timestamps in the viewer's local time.**
+  Absolute stamps rendered as UTC: `absoluteStamp` sliced the wire string
+  and appended `UTC` without parsing it, and several tooltips showed the
+  raw ISO value. Every absolute stamp (card age, ticket created/modified,
+  question date/answer/`revised`, comment thread ages) now renders as
+  `YYYY-MM-DD HH:MM <zone>` in the browser's zone, and the inbox's
+  past-a-week date is the local day. Display only: wire, storage, mirror
+  and CLI stay UTC.
+
 - **TCK-0106 — reopen a resolved question to change its decision.**
   Resolved questions were final: when the owner reversed a decision the
   agent had already acted on, the question log kept the old answer as the
