@@ -228,7 +228,7 @@
       {#if route.name === "root"}
         <Root />
       {:else if route.name === "board"}
-        <Board code={route.code} />
+        <Board code={route.code} {feed} />
       {:else if route.name === "detail"}
         <Detail code={route.code} id={route.id} {feed} />
       {:else if route.name === "themes"}

@@ -54,6 +54,7 @@
     onSetTheme,
     onCopyBrief,
     onDelete,
+    onPeek,
   }: {
     /** A list row; the badge counts are optional because a row merged
      * from a bare PATCH Ticket may briefly lack them (render: no badge). */
@@ -91,6 +92,9 @@
     onSetTheme?: (slug: string | null) => void;
     onCopyBrief?: () => void;
     onDelete?: () => void;
+    /** TCK-0111: when present, a plain click opens the board's peek
+     * drawer instead of routing (the menu's "Open" still routes). */
+    onPeek?: (ticket: Ticket) => void;
   } = $props();
 
   let href = $derived(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
@@ -209,7 +213,8 @@
     // the href opens a new tab natively. Plain clicks route in-app.
     if (!isPlainClick(event)) return;
     event.preventDefault();
-    open();
+    if (onPeek) onPeek(ticket);
+    else open();
   }
 
   // Imperative wiring (an action, not template handlers): the card root
@@ -249,7 +254,8 @@
       <span class="dot" style={`background:${statusColor(ticket.status)}`} aria-hidden="true"></span>
       <span class="id">{ticket.id}</span>
     </span>
-    <span class="title" data-testid="card-title">{ticket.title}</span>
+    <!-- TCK-0109: the full title on hover — the clamp can cut it. -->
+    <span class="title" data-testid="card-title" title={ticket.title}>{ticket.title}</span>
     <span class="badges">
       {#if ticket.theme && showTheme}
         <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
@@ -279,19 +285,24 @@
       <span class="age" data-testid="card-age" title={ageTitle}>{compactAge(statusSince)}</span>
     </span>
   </a>
-  <CardMenu
-    currentStatus={ticket.status}
-    currentTheme={ticket.theme}
-    {themes}
-    onMove={onMove}
-    onOpen={open}
-    onCopyId={() => onCopyId(ticket)}
-    {onMoveTop}
-    {onMoveBottom}
-    {onSetTheme}
-    {onCopyBrief}
-    {onDelete}
-  />
+  <!-- TCK-0109: the kebab floats in the top-right corner (on the id row)
+       instead of claiming a full-height column — the title and footer run
+       to the card's padding. -->
+  <span class="menu-slot">
+    <CardMenu
+      currentStatus={ticket.status}
+      currentTheme={ticket.theme}
+      {themes}
+      onMove={onMove}
+      onOpen={open}
+      onCopyId={() => onCopyId(ticket)}
+      {onMoveTop}
+      {onMoveBottom}
+      {onSetTheme}
+      {onCopyBrief}
+      {onDelete}
+    />
+  </span>
 </div>
 
 <style>
@@ -301,8 +312,8 @@
     border-radius: var(--tk-radius);
     cursor: grab;
     display: flex;
-    /* relative is vestigial (CardMenu's popover anchors to its own .wrap),
-       but it documents the TCK-0039 trap: this scoped rule out-specifies
+    /* relative anchors the floating kebab (TCK-0109) — and documents the
+       TCK-0039 trap: this scoped rule out-specifies
        Board's unscoped .drag-ghost class, so the ghost's fixed positioning
        is applied INLINE by Board — never rely on the class cascade here. */
     position: relative;
@@ -339,6 +350,7 @@
   }
   .head {
     align-items: center;
+    padding-right: 1.5rem; /* the floating kebab's corner */
     color: var(--tk-text-muted);
     display: flex;
     font-size: var(--tk-font-size-sm);
@@ -363,6 +375,30 @@
     display: -webkit-box;
     font-size: var(--tk-font-size);
     overflow: hidden;
+    /* TCK-0109: an unbroken token (a test name, a path) wraps instead of
+       running off the edge — so the clamp's ellipsis actually shows. */
+    overflow-wrap: anywhere;
+  }
+  /* TCK-0109: hover/focus reveal on fine pointers; the cursor's card, an
+     open menu and touch screens (the kebab is the touch move path,
+     TCK-0078) always show it. */
+  .menu-slot {
+    opacity: 0;
+    position: absolute;
+    right: var(--tk-space-1);
+    top: var(--tk-space-2);
+    transition: opacity 0.1s;
+  }
+  .card:hover .menu-slot,
+  .card:focus-within .menu-slot,
+  .card.selected .menu-slot,
+  .menu-slot:has([aria-expanded="true"]) {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .menu-slot {
+      opacity: 1;
+    }
   }
   .badges {
     align-items: center;

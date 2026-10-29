@@ -70,8 +70,12 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     expect(await cards.count()).toBeGreaterThanOrEqual(1);
     const columns = page.getByTestId("board-column");
     expect(await columns.count()).toBeGreaterThanOrEqual(1);
-    // A card deep-links into the detail route.
+    // A card opens the peek drawer (TCK-0111); its "Open full page"
+    // deep-links into the detail route.
     await cards.first().click();
+    await expect(page.getByTestId("peek").getByTestId("detail")).toBeVisible();
+    expect(page.url()).toContain("?peek=");
+    await page.getByTestId("peek-full").click();
     await expect(page.getByTestId("detail")).toBeVisible();
     expect(page.url()).toContain("/t/");
   });

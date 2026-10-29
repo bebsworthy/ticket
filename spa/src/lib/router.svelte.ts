@@ -137,13 +137,24 @@ class Router {
 
   constructor() {
     window.addEventListener("popstate", () => {
-      this.route = current();
+      // TCK-0111: a history step that lands on the SAME route (the board's
+      // `?peek=` entry) keeps the route object, so the shell's
+      // `{#key route}` does not remount the view — the view reads its own
+      // query state on popstate instead.
+      const next = current();
+      if (JSON.stringify(next) !== JSON.stringify(this.route)) this.route = next;
     });
   }
 
   /** Install/replace the leave guard (null clears — route teardown). */
   setLeaveGuard(guard: (() => boolean) | null): void {
     this.leaveGuard = guard;
+  }
+
+  /** TCK-0111: would the leave guard let the current view go? (Board's
+   * peek consults it before swapping or closing an embedded detail.) */
+  canLeave(): boolean {
+    return this.leaveGuard === null || this.leaveGuard();
   }
 
   /** Programmatic navigation (pushState + notify). */

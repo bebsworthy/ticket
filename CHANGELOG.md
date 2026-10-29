@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0109 / TCK-0110 / TCK-0111 — easier-to-read board: wider lanes,
+  folding lanes, and a peek drawer.**
+  Lanes cap at ~420px instead of 320px, so a wide screen no longer leaves
+  a band empty when Closed is collapsed. The card kebab floats in the top-right corner
+  (shown on hover, focus, the cursor card, and always on touch), so
+  titles and footers use the card's full width. Long single-token titles
+  now wrap and clamp with an ellipsis, and the full title shows as a tooltip. Any open
+  lane folds into a rail from its header; the rail is still a drop target
+  and the setting is remembered per project. A plain card click (or
+  `Space`) opens the ticket in a right-hand peek drawer (`?peek=<ID>`)
+  that follows `j`/`k`/`h`/`l` and closes on `Esc` or Back; `Open full
+  page`, `Enter`, and ⌘/ctrl-click still reach the detail page. UI only.
+
 - **TCK-0108 — board cards show time in status.**
   A card's age counted from creation, which says little about a `doing`
   card that has waited for weeks or a `done` card that closed yesterday.

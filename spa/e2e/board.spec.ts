@@ -692,7 +692,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   // the multi-select test todo = [BRD-0008, BRD-0009], doing = [BRD-0003,
   // BRD-0001, BRD-0002, BRD-0006, BRD-0007], idea + backlog are empty.
 
-  test("card links: plain click routes, ⌘/ctrl- and middle-click open a tab, a drag never navigates (TCK-0098)", async ({
+  test("card links: plain click peeks, ⌘/ctrl- and middle-click open a tab, a drag never navigates (TCK-0098/0111)", async ({
     page,
     context,
   }) => {
@@ -727,10 +727,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.waitForTimeout(150);
     await expect(page).toHaveURL(`${base}/BRD`);
 
-    // Plain click: the router (no reload — the SPA shell survives).
+    // Plain click: the peek drawer (TCK-0111); its "Open full page" is
+    // the router (no reload — the SPA shell survives).
     await page.evaluate(() => ((window as unknown as { __sameDoc: boolean }).__sameDoc = true));
     await link.click();
+    await expect(page.getByTestId("peek").getByTestId("detail")).toBeVisible();
+    await expect(page).toHaveURL(`${base}/BRD?peek=BRD-0008`);
+    await page.getByTestId("peek-full").click();
     await expect(page.getByTestId("detail")).toBeVisible();
+    await expect(page.getByTestId("peek")).toHaveCount(0);
     await expect(page).toHaveURL(`${base}/BRD/t/BRD-0008`);
     expect(await page.evaluate(() => (window as unknown as { __sameDoc?: boolean }).__sameDoc)).toBe(true);
   });
@@ -846,5 +851,70 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await rail.click();
     cli(["task", "BRD-0009", "move", "todo"]);
     await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toBeVisible({ timeout: 4000 });
+  });
+
+  // TCK-0110: backlog = [BRD-0010], todo = [BRD-0008, BRD-0009],
+  // doing = [BRD-0003, …].
+  test("an open lane folds into a rail: persisted, skipped by h/l, still a drop target (TCK-0110)", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    await page.locator('[data-status="todo"] [data-testid="lane-collapse"]').click();
+    const rail = page.locator('[data-testid="lane-rail"][data-status="todo"]');
+    await expect(rail).toContainText("todo (2)");
+    await expect(page.locator('[data-id="BRD-0008"]')).toHaveCount(0);
+    await page.reload();
+    await expect(rail).toBeVisible();
+
+    // h/l skip the folded lane: j seats on backlog's BRD-0010 (restored
+    // by the delete/undo test), l crosses the folded todo into doing.
+    await page.keyboard.press("j");
+    await expect(page.locator('[data-id="BRD-0010"]')).toHaveClass(/selected/);
+    await page.keyboard.press("l");
+    await expect(page.locator('[data-id="BRD-0003"]')).toHaveClass(/selected/);
+
+    // Drop a doing card onto the folded todo rail.
+    const card = page.locator('[data-id="BRD-0003"]');
+    const from = await card.boundingBox();
+    const to = await rail.boundingBox();
+    if (!from || !to) throw new Error("missing card or rail box");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    await expect(rail).toHaveClass(/drop-target/);
+    await page.mouse.up();
+    await expect(rail).toContainText("todo (3)");
+
+    // State-neutral tail: unfold (persisted) and put the card back.
+    await rail.click();
+    await expect(page.locator('[data-status="todo"] [data-id="BRD-0003"]')).toBeVisible();
+    cli(["task", "BRD-0003", "move", "doing"]);
+    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible({ timeout: 4000 });
+    await page.reload();
+    await expect(page.locator('[data-testid="lane-rail"]')).toHaveCount(0);
+  });
+
+  test("the peek drawer follows the cursor, closes on Esc and Back, deep-links (TCK-0111)", async ({ page }) => {
+    await page.goto(`${base}/BRD`);
+    const peekId = page.getByTestId("peek").getByTestId("copy-id");
+    await page.locator('[data-id="BRD-0008"] [data-testid="card-title"]').click();
+    await expect(peekId).toHaveText("BRD-0008");
+    // j follows (replace — no new history entry), Space toggles.
+    await page.keyboard.press("j");
+    await expect(peekId).toHaveText("BRD-0009");
+    await expect(page).toHaveURL(`${base}/BRD?peek=BRD-0009`);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("peek")).toHaveCount(0);
+    await expect(page).toHaveURL(`${base}/BRD`);
+    await expect(page.locator('[data-id="BRD-0009"]')).toHaveClass(/selected/); // cursor kept
+    await page.keyboard.press(" ");
+    await expect(peekId).toHaveText("BRD-0009");
+    // Back closes it without remounting the board (the cursor survives).
+    await page.goBack();
+    await expect(page.getByTestId("peek")).toHaveCount(0);
+    await expect(page.locator('[data-id="BRD-0009"]')).toHaveClass(/selected/);
+    // Deep link + the close button.
+    await page.goto(`${base}/BRD?peek=BRD-0001`);
+    await expect(peekId).toHaveText("BRD-0001");
+    await page.getByTestId("peek-close").click();
+    await expect(page.getByTestId("peek")).toHaveCount(0);
   });
 });

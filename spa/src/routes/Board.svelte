@@ -13,6 +13,14 @@
   // per-column "+" creation into a popover composer, card links, the
   // grown card menu (top/bottom, theme, brief, delete), and h/l + c.
   //
+  // TCK-0110: any open lane folds into a rail (still a drop target).
+  // TCK-0111: the PEEK — a plain card click (or Space on the cursor)
+  // opens the ticket's detail in a floating right-hand drawer over the
+  // board; j/k/h/l keep driving the cursor and the peek follows it. Its
+  // id lives in `?peek=` (opening pushes one history entry, so Back
+  // closes it; following replaces), Esc closes it, Enter / "Open full
+  // page" still route to the detail page.
+  //
   // Data: TWO list fetches — `status=open` and `status=closed` (the group
   // words). The GET default scope is open-only and repeated `status`
   // params intersect, so one request cannot cover all six columns.
@@ -22,6 +30,8 @@
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
   import type { TaskListData, ThemeRow, Ticket } from "../api/types.ts";
+  import type { ProjectFeed } from "../events/feed.svelte.ts";
+  import Detail from "./Detail.svelte";
   import {
     LIST_WINDOW,
     activeFilterCount,
@@ -57,12 +67,12 @@
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
-  import { router } from "../lib/router.svelte.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
 
-  let { code }: { code: string } = $props();
+  let { code, feed }: { code: string; feed: ProjectFeed } = $props();
 
   // Captured ONCE: the shell remounts the board per navigation
   // (`{#key route}`), so a same-instance code change is not a supported
@@ -75,9 +85,18 @@
   // state, not a view preference; there is nothing left to seed.
   const filters = $state(parseBoardFilters(location.search));
 
+  // TCK-0111: the peeked ticket rides the URL beside the filters.
+  let peekId = $state<string | null>(new URLSearchParams(location.search).get("peek"));
+
+  function boardUrl(): string {
+    const params = new URLSearchParams(boardFiltersSearch(filters));
+    if (peekId !== null) params.set("peek", peekId);
+    const search = params.toString();
+    return search ? `/${projectCode}?${search}` : `/${projectCode}`;
+  }
+
   function syncUrl(): void {
-    const search = boardFiltersSearch(filters);
-    history.replaceState(null, "", search ? `/${projectCode}?${search}` : `/${projectCode}`);
+    history.replaceState(null, "", boardUrl());
   }
 
   function setFilter<K extends keyof BoardFilters>(key: K, value: BoardFilters[K]): void {
@@ -615,6 +634,87 @@
     }
   }
 
+  // --- collapsible open lanes (TCK-0110, localStorage per project) ---------------------
+  // Any open lane folds into a narrow rail (the Closed rail's look) that
+  // stays a drop target for its status. Collapsed lanes are out of the
+  // cursor's reach (cursorColumns walks them as empty — h/l skip them).
+
+  const lanesKey = `ticket.spa.board.${projectCode}.collapsedLanes`;
+
+  function readCollapsedLanes(): Record<string, boolean> {
+    try {
+      const raw = JSON.parse(localStorage.getItem(lanesKey) ?? "[]");
+      return Array.isArray(raw) ? Object.fromEntries(raw.map((status) => [String(status), true])) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  let collapsedLanes = $state<Record<string, boolean>>(readCollapsedLanes());
+
+  function toggleLane(status: string): void {
+    collapsedLanes[status] = !collapsedLanes[status];
+    try {
+      const folded = Object.keys(collapsedLanes).filter((key) => collapsedLanes[key]);
+      localStorage.setItem(lanesKey, JSON.stringify(folded));
+    } catch {
+      // storage unavailable (private mode) — the toggle still works in-memory
+    }
+  }
+
+  // --- peek drawer (TCK-0111) ------------------------------------------------------------
+  // Opening from closed PUSHES (Back closes it); swapping the peeked
+  // ticket REPLACES. Both ask the embedded detail's leave guard first —
+  // a dirty description must never vanish under a j/k.
+
+  // True while the current history entry is the one this board pushed
+  // for the peek: closing then steps BACK over it (no dangling entry).
+  let peekPushed = false;
+
+  function showPeek(id: string): void {
+    if (peekId === id) return;
+    if (peekId !== null && !router.canLeave()) return;
+    const opening = peekId === null;
+    peekId = id;
+    if (opening) {
+      history.pushState(null, "", boardUrl());
+      peekPushed = true;
+    } else syncUrl();
+  }
+
+  function closePeek(): void {
+    if (peekId === null || !router.canLeave()) return;
+    peekId = null;
+    if (peekPushed) {
+      peekPushed = false;
+      history.back(); // lands on the pre-peek entry (same route: no remount)
+    } else syncUrl();
+  }
+
+  function onCardPeek(ticket: Ticket): void {
+    selectedId = ticket.id;
+    anchorId = ticket.id;
+    showPeek(ticket.id);
+  }
+
+  // Back/forward between the peek entries: the router keeps the board
+  // mounted (same route), so read the param here.
+  function onPopState(): void {
+    peekPushed = false;
+    peekId = new URLSearchParams(location.search).get("peek");
+    // Filters are replaceState-only (never history entries): re-assert
+    // the live ones over whatever the older entry carried.
+    syncUrl();
+  }
+
+  // The peek follows the cursor (j/k/h/l, clicks).
+  $effect(() => {
+    const id = selectedId;
+    untrack(() => {
+      if (peekId !== null && id !== null && id !== peekId) showPeek(id);
+    });
+  });
+
   // --- creation (G1, TCK-0033) -----------------------------------------------------------
 
   // TCK-0098: the composer carries a status preset (a column's "+", or
@@ -829,6 +929,7 @@
   let cursorColumns = $derived.by(() => {
     const walk = (col: Column): string[] => {
       const ids: string[] = [];
+      if (collapsedLanes[col.status]) return ids;
       if (col.groups) {
         for (const group of col.groups) {
           if (collapsedGroups[group.key]) continue;
@@ -980,7 +1081,28 @@
         event.preventDefault();
         void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]);
       }
+    } else if (
+      event.key === " " &&
+      selectedId !== null &&
+      !drag &&
+      // A focused button owns Space (it activates); a card link does not
+      // (links ignore Space), and a clicked card leaves focus on one.
+      !(event.target as Element | null)?.closest?.("button, a:not([data-testid='card-open'])")
+    ) {
+      // TCK-0111: Space toggles the peek on the cursor card.
+      event.preventDefault();
+      if (peekId === selectedId) closePeek();
+      else showPeek(selectedId);
     } else if (event.key === "Escape") {
+      if (event.defaultPrevented) return; // a focused surface consumed it
+      // TCK-0111: the peek closes first (a floating menu inside it owns
+      // its own Esc — never close the drawer from under it).
+      if (peekId !== null) {
+        if (document.querySelector("[data-bits-floating-content-wrapper]")) return;
+        event.preventDefault();
+        closePeek();
+        return;
+      }
       // TCK-0058: two-stage clear — the bulk set first, then the cursor.
       if (selectedIds.size > 0) clearSelection();
       else if (selectedId !== null) selectedId = null;
@@ -988,7 +1110,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onBoardKeydown} />
+<svelte:window onkeydown={onBoardKeydown} onpopstate={onPopState} />
 
 <section class="board" data-testid="board">
   <h1 class="tk-page-title">{code} board</h1>
@@ -997,107 +1119,140 @@
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
     {#snippet columnView(col: Column, droppable: boolean, creatable: boolean)}
-      <!-- TCK-0098: lanes cap at ~320px (wide screens no longer stretch
-           them) and an EMPTY lane shrinks to a narrow drop lane — still a
-           full-height data-drop target, its hint arming while a drag is
-           live. -->
-      <section
-        class="column"
-        class:empty={col.tickets.length === 0}
-        data-testid="board-column"
-        data-status={col.status}
-        data-drop={droppable ? col.status : undefined}
-        class:drop-target={drag?.over === col.status}
-      >
-        <h2>
-          <!-- B1 (TCK-0035): the column header wears its status token, so
-               the color system is visible even before reading. -->
+      {#if creatable && collapsedLanes[col.status]}
+        <!-- TCK-0110: a folded open lane — the Closed rail's anatomy, and
+             still this status's drop target. -->
+        <button
+          type="button"
+          class="lane-rail"
+          class:drop-target={drag?.over === col.status}
+          class:armed={drag !== null}
+          data-testid="lane-rail"
+          data-status={col.status}
+          data-drop={col.status}
+          aria-expanded="false"
+          title={`Show ${col.status} — or drop a card here to move it to ${col.status}`}
+          onclick={() => toggleLane(col.status)}
+        >
           <span class="hdot" style={`background:${statusColor(col.status)}`} aria-hidden="true"></span>
-          {col.status} <span class="count">{col.tickets.length}</span>
-          {#if creatable}
-            <!-- TCK-0098: create straight into this lane (the composer
-                 opens preset to the status + the active theme filter). -->
-            <button
-              type="button"
-              class="tk-btn tk-btn-ghost tk-btn-sm col-new"
-              data-testid="column-new"
-              aria-label={`New ticket in ${col.status}`}
-              title={`New ticket in ${col.status}`}
-              onclick={() => openComposer(col.status)}
-            >
-              +
-            </button>
-          {/if}
-        </h2>
-        <div class="body">
-          {#snippet card(ticket: Ticket)}
-            <TicketCard
-              {ticket}
-              themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
-              themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
-              selected={selectedId === ticket.id}
-              picked={selectedIds.has(ticket.id)}
-              showTheme={filters.group !== "theme"}
-              themes={themeOptions}
-              onDragStart={onDragStart}
-              onDragMove={onDragMove}
-              onDragEnd={onDragEnd}
-              onMove={(status) => void moveTicket(ticket.id, status)}
-              onCopyId={(ticket) => void copyId(ticket)}
-              onCardSelect={onCardSelect}
-              onMoveTop={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "top") : undefined}
-              onMoveBottom={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "bottom") : undefined}
-              onSetTheme={(slug) => void setTicketTheme(ticket, slug)}
-              onCopyBrief={() => void copyBrief(ticket)}
-              onDelete={() => void deleteTicket(ticket)}
-            />
-          {/snippet}
-          {#if col.tickets.length === 0}
-            <p class="drop-hint" class:armed={drag !== null && droppable} data-testid="column-empty">
-              {drag !== null && droppable ? "Drop here" : "Empty"}
-            </p>
-          {:else if col.groups}
-            <!-- TCK-0059: grouped body — sections under small headers
-                 (non-empty only; the model never emits empty groups).
-                 Headers carry NO data-drop: the hit target for a drag is
-                 still the status-keyed column around them. TCK-0098: the
-                 cards drop their theme chip here — the header names it. -->
-            {#each col.groups as group (group.key)}
-              <section class="group" data-group={group.key}>
-                <button
-                  type="button"
-                  class="group-head"
-                  data-testid="group-head"
-                  aria-expanded={!collapsedGroups[group.key]}
-                  onclick={() => toggleGroup(group.key)}
-                >
-                  {#if group.key === ""}
-                    <span class="gname">No theme</span>
-                  {:else}
-                    <span
-                      class="hdot"
-                      style={`background:${themeRows.get(group.key)?.color ?? "var(--tk-border)"}`}
-                      aria-hidden="true"
-                    ></span>
-                    <span class="gname">{themeRows.get(group.key)?.name ?? group.key}</span>
+          <span class="rail-label">{col.status} ({col.tickets.length})</span>
+          <span class="chev" aria-hidden="true">▸</span>
+        </button>
+      {:else}
+        <!-- TCK-0098 / TCK-0109: lanes cap at ~420px (wide screens no longer stretch
+             them) and an EMPTY lane shrinks to a narrow drop lane — still a
+             full-height data-drop target, its hint arming while a drag is
+             live. -->
+        <section
+          class="column"
+          class:empty={col.tickets.length === 0}
+          data-testid="board-column"
+          data-status={col.status}
+          data-drop={droppable ? col.status : undefined}
+          class:drop-target={drag?.over === col.status}
+        >
+          <h2>
+            <!-- B1 (TCK-0035): the column header wears its status token, so
+                 the color system is visible even before reading. -->
+            <span class="hdot" style={`background:${statusColor(col.status)}`} aria-hidden="true"></span>
+            {col.status} <span class="count">{col.tickets.length}</span>
+            {#if creatable}
+              <!-- TCK-0098: create straight into this lane (the composer
+                   opens preset to the status + the active theme filter). -->
+              <button
+                type="button"
+                class="tk-btn tk-btn-ghost tk-btn-sm col-new"
+                data-testid="column-new"
+                aria-label={`New ticket in ${col.status}`}
+                title={`New ticket in ${col.status}`}
+                onclick={() => openComposer(col.status)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                class="tk-btn tk-btn-ghost tk-btn-sm col-fold"
+                data-testid="lane-collapse"
+                aria-expanded="true"
+                aria-label={`Collapse ${col.status}`}
+                title={`Collapse ${col.status}`}
+                onclick={() => toggleLane(col.status)}
+              >
+                ◂
+              </button>
+            {/if}
+          </h2>
+          <div class="body">
+            {#snippet card(ticket: Ticket)}
+              <TicketCard
+                {ticket}
+                themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
+                themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
+                selected={selectedId === ticket.id}
+                picked={selectedIds.has(ticket.id)}
+                showTheme={filters.group !== "theme"}
+                themes={themeOptions}
+                onDragStart={onDragStart}
+                onDragMove={onDragMove}
+                onDragEnd={onDragEnd}
+                onMove={(status) => void moveTicket(ticket.id, status)}
+                onCopyId={(ticket) => void copyId(ticket)}
+                onCardSelect={onCardSelect}
+                onMoveTop={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "top") : undefined}
+                onMoveBottom={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "bottom") : undefined}
+                onSetTheme={(slug) => void setTicketTheme(ticket, slug)}
+                onCopyBrief={() => void copyBrief(ticket)}
+                onDelete={() => void deleteTicket(ticket)}
+                onPeek={onCardPeek}
+              />
+            {/snippet}
+            {#if col.tickets.length === 0}
+              <p class="drop-hint" class:armed={drag !== null && droppable} data-testid="column-empty">
+                {drag !== null && droppable ? "Drop here" : "Empty"}
+              </p>
+            {:else if col.groups}
+              <!-- TCK-0059: grouped body — sections under small headers
+                   (non-empty only; the model never emits empty groups).
+                   Headers carry NO data-drop: the hit target for a drag is
+                   still the status-keyed column around them. TCK-0098: the
+                   cards drop their theme chip here — the header names it. -->
+              {#each col.groups as group (group.key)}
+                <section class="group" data-group={group.key}>
+                  <button
+                    type="button"
+                    class="group-head"
+                    data-testid="group-head"
+                    aria-expanded={!collapsedGroups[group.key]}
+                    onclick={() => toggleGroup(group.key)}
+                  >
+                    {#if group.key === ""}
+                      <span class="gname">No theme</span>
+                    {:else}
+                      <span
+                        class="hdot"
+                        style={`background:${themeRows.get(group.key)?.color ?? "var(--tk-border)"}`}
+                        aria-hidden="true"
+                      ></span>
+                      <span class="gname">{themeRows.get(group.key)?.name ?? group.key}</span>
+                    {/if}
+                    <span class="count">{group.tickets.length}</span>
+                    <span class="chev" aria-hidden="true">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
+                  </button>
+                  {#if !collapsedGroups[group.key]}
+                    {#each group.tickets as ticket (ticket.id)}
+                      {@render card(ticket)}
+                    {/each}
                   {/if}
-                  <span class="count">{group.tickets.length}</span>
-                  <span class="chev" aria-hidden="true">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
-                </button>
-                {#if !collapsedGroups[group.key]}
-                  {#each group.tickets as ticket (ticket.id)}
-                    {@render card(ticket)}
-                  {/each}
-                {/if}
-              </section>
-            {/each}
-          {:else}
-            {#each col.tickets as ticket (ticket.id)}
-              {@render card(ticket)}
-            {/each}
-          {/if}
-        </div>
-      </section>
+                </section>
+              {/each}
+            {:else}
+              {#each col.tickets as ticket (ticket.id)}
+                {@render card(ticket)}
+              {/each}
+            {/if}
+          </div>
+        </section>
+      {/if}
     {/snippet}
 
     {#snippet truncationView(group: "open" | "closed", cut: Truncation, offerMore: boolean = true)}
@@ -1400,6 +1555,36 @@
       </p>
     {/each}
   </div>
+
+  {#if peekId !== null}
+    <!-- TCK-0111: the peek drawer — floating over the board (no backdrop:
+         the board stays live under it, the cursor keeps driving it). -->
+    <aside class="peek" data-testid="peek" aria-label={`Peek ${peekId}`}>
+      <div class="peek-bar">
+        <a
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          href={`/${projectCode}/t/${encodeURIComponent(peekId)}`}
+          data-testid="peek-full"
+          onclick={(event) => {
+            if (!isPlainClick(event)) return;
+            event.preventDefault();
+            if (peekId) router.go(`/${projectCode}/t/${encodeURIComponent(peekId)}`);
+          }}
+        >Open full page ↗</a>
+        <button
+          type="button"
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          data-testid="peek-close"
+          aria-label="Close peek"
+          title="Close (Esc)"
+          onclick={closePeek}
+        >✕</button>
+      </div>
+      {#key peekId}
+        <Detail code={projectCode} id={peekId} {feed} embedded />
+      {/key}
+    </aside>
+  {/if}
 </section>
 
 <style>
@@ -1422,6 +1607,38 @@
     flex: none;
     height: 8px;
     width: 8px;
+  }
+  /* TCK-0111: the peek drawer — a fixed right-hand panel over the
+     board; full screen on phones. */
+  .peek {
+    background: var(--tk-bg);
+    border-left: 1px solid var(--tk-border);
+    bottom: 0;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.12);
+    box-sizing: border-box;
+    overflow-y: auto;
+    padding: 0 var(--tk-space-5) var(--tk-space-5);
+    position: fixed;
+    right: 0;
+    top: 0;
+    width: min(44rem, 92vw);
+    z-index: 40;
+  }
+  .peek-bar {
+    background: var(--tk-bg);
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: flex-end;
+    padding: var(--tk-space-3) 0;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  @media (max-width: 48rem) {
+    .peek {
+      padding: 0 var(--tk-space-4) var(--tk-space-4);
+      width: 100vw;
+    }
   }
   .board {
     /* B2 (TCK-0035): the open workspace fills the viewport under the
@@ -1525,8 +1742,8 @@
     transform: translateY(-50%);
   }
   /* B2 → TCK-0098: one flex row of lanes. A lane with cards grows to
-     share the width but CAPS at 320px (a wide screen leaves the slack on
-     the right instead of stretching every card); an empty lane shrinks
+     share the width but CAPS at 420px (TCK-0109: 320 left a wide band
+     empty with Closed collapsed; uncapped cards read worse); an empty lane shrinks
      to a narrow drop lane. Lanes fill the workspace height and their
      bodies scroll inside it. */
   .columns {
@@ -1548,7 +1765,7 @@
     flex-direction: column;
     gap: var(--tk-space-2);
     max-height: 100%;
-    max-width: 320px;
+    max-width: 420px;
     min-width: 230px;
     padding: var(--tk-space-3);
   }
@@ -1608,6 +1825,36 @@
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2);
     padding: var(--tk-space-3) 0;
+  }
+  /* TCK-0110: a folded open lane wears the same rail (solid border —
+     it is a live lane, not the collapsed archive). */
+  .lane-rail {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    display: flex;
+    flex: 0 0 2.25rem;
+    flex-direction: column;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    font-weight: 600;
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-3) 0;
+  }
+  .lane-rail:hover,
+  .lane-rail.armed {
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
+  }
+  .lane-rail.drop-target {
+    box-shadow: 0 0 0 1px var(--tk-accent) inset;
+    color: var(--tk-accent);
+  }
+  .col-fold {
+    color: var(--tk-text-muted);
   }
   .closed-rail:hover {
     border-color: var(--tk-accent);

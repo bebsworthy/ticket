@@ -91,7 +91,15 @@
     code,
     id,
     feed,
-  }: { code: string; id: string; feed: ProjectFeed } = $props();
+    embedded = false,
+  }: {
+    code: string;
+    id: string;
+    feed: ProjectFeed;
+    /** TCK-0111: rendered inside the board's peek drawer — single-column
+     * layout, and Esc belongs to the board (it closes the peek). */
+    embedded?: boolean;
+  } = $props();
 
   // Query keys capture the id and project ONCE (the shell remounts this
   // component per navigation via `{#key route}`); `untrack` keeps the
@@ -452,6 +460,7 @@
     // TCK-0048: esc (detail) — back to the board, per the `?` sheet. One
     // function on purpose (TCK-0069 rewraps these surfaces with Bits UI).
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (embedded) return; // TCK-0111: the board's Esc closes the peek
     if (event.defaultPrevented) return; // a focused surface consumed it (palette input, picker search, editor blur)
     if (typingInto(event)) return; // typing targets win (house rule, Board.svelte)
     if (palette.open || help.open) return; // the global overlays close themselves on their own Esc
@@ -817,7 +826,7 @@
   onpaste={pasteAttach}
 />
 
-<section class="detail" data-testid="detail">
+<section class="detail" class:peek={embedded} data-testid="detail">
   {#if show.error && !show.data}
     <p class="error" data-testid="detail-error">{(show.error as Error).message}</p>
   {:else if ticket && show.data}
@@ -1561,6 +1570,19 @@
 </section>
 
 <style>
+  /* TCK-0111: the peek drawer is narrow whatever the viewport — the
+     stacked (≤60rem / ≤45rem) layout, applied by class. */
+  .detail.peek .grid,
+  .detail.peek .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail.peek .side {
+    border-left: none;
+    max-height: none;
+    overflow-y: visible;
+    padding-left: 0;
+    position: static;
+  }
   .grid {
     align-items: start;
     display: grid;

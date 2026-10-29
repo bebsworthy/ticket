@@ -13,6 +13,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
+import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { BadgeCounts, Ticket } from "../src/api/types.ts";
 import { compactAge } from "../src/lib/questions.ts";
@@ -184,6 +185,26 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     return Promise.resolve(ok({ id: ticket.id, ticket }));
   }
   if (/^\/api\/tasks\/[^/]+/.test(path)) showCalls.push(path);
+  // TCK-0111: a plain click opens the peek, whose embedded Detail loads
+  // the ticket — answer with a show-shaped body (the board's own rows
+  // never fetch it; showCalls still records the call).
+  const shown = /^\/api\/tasks\/([^/]+)$/.exec(path);
+  if (shown && (init?.method ?? "GET") === "GET") {
+    const ticket = row(decodeURIComponent(shown[1]!), "todo", "Peeked", null, null);
+    return Promise.resolve(
+      ok({
+        ticket,
+        links: { blocks: [], blocked_by: [], related: [] },
+        open_comments: 0,
+        open_questions: 0,
+        open_question_ids: [],
+        open_comment_ids: [],
+        comments: [],
+        assets: [],
+        deleted: false,
+      }),
+    );
+  }
   return Promise.resolve(ok({ unexpected: path }));
 }
 
@@ -192,7 +213,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
 let cleanup: (() => void) | null = null;
 
 function mountBoard(code = "TCK"): HTMLElement {
-  const harness = mountInto(Board, { code });
+  const harness = mountInto(Board, { code, feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }
@@ -968,10 +989,13 @@ describe("board multi-select (TCK-0058)", () => {
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
     expect(target.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
 
-    // Plain click: the open path (detail route), the set untouched.
+    // Plain click: the open path (TCK-0111: the peek drawer), the set
+    // untouched.
     click("TCK-0003", {});
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
-    expect(location.pathname).toBe("/TCK/t/TCK-0003");
+    expect(location.pathname).toBe("/TCK");
+    expect(location.search).toBe("?peek=TCK-0003");
+    expect(target.querySelector('[data-testid="peek"]')).not.toBeNull();
   });
 });
 
@@ -1043,7 +1067,9 @@ describe("board UX pass (TCK-0098)", () => {
     }
     expect(target.querySelectorAll(".card.picked")).toHaveLength(0); // ⌘/ctrl never select now
     expect(click({}).defaultPrevented).toBe(true);
-    expect(location.pathname).toBe("/TCK/t/TCK-0001");
+    // TCK-0111: a plain click peeks (in-app, no route change).
+    expect(location.pathname).toBe("/TCK");
+    expect(location.search).toBe("?peek=TCK-0001");
   });
 
   it("a completed drag swallows its click: no navigation after a drop", async () => {
