@@ -399,8 +399,18 @@
   .card:hover .menu-slot,
   .card:focus-within .menu-slot,
   .card.selected .menu-slot,
-  .menu-slot:has([aria-expanded="true"]) {
+  .menu-slot:has(:global([aria-expanded="true"])) {
     opacity: 1;
+  }
+  /* The open menu's fixed layer lives inside this slot, so the slot must
+     outrank its neighbours: while the fade runs (opacity < 1) the slot is
+     its own stacking context, and later cards/rows and the list's sticky
+     headers (z 1) would paint over the menu. Open = on top, no fade.
+     :global — the trigger is bits-rendered (no Svelte scope class), so a
+     scoped `[aria-expanded]` inside :has() would never match. */
+  .menu-slot:has(:global([aria-expanded="true"])) {
+    transition: none;
+    z-index: 20;
   }
   @media (hover: none) {
     .menu-slot {
@@ -453,9 +463,14 @@
     min-width: 2.5rem;
     text-align: right;
   }
+  /* Centered by flex, never a transform: a transformed ancestor becomes
+     the containing block (and stacking context) of the menu's fixed
+     layer, which then paints under the next rows. */
   .card.row .menu-slot {
-    top: 50%;
-    transform: translateY(-50%);
+    align-items: center;
+    bottom: 0;
+    display: flex;
+    top: 0;
   }
   .badges {
     align-items: center;

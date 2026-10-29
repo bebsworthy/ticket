@@ -952,6 +952,20 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await list.locator('[data-status="todo"] [data-testid="list-group-head"]').click();
     await expect(list.locator('[data-id="BRD-0008"]')).toBeVisible();
 
+    // The row menu paints over the rows and sticky section headers below
+    // it (a transformed kebab slot once trapped its fixed layer).
+    await list.locator('[data-id="BRD-0008"] [data-testid="card-menu-button"]').click();
+    await expect(page.getByTestId("card-menu")).toBeVisible();
+    const allHit = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('[data-testid="card-menu"] [data-menu-item]')].every((item) => {
+        const r = item.getBoundingClientRect();
+        return item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }),
+    );
+    expect(allHit, "every row-menu item is on top where it paints").toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("card-menu")).toHaveCount(0);
+
     await page.getByTestId("view-board").click();
     await expect(page.locator(".columns")).toBeVisible();
   });
