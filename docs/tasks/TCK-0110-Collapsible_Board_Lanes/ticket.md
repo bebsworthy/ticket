@@ -1,14 +1,14 @@
 ---
 id: TCK-0110
 title: Collapsible board lanes
-status: backlog
+status: done
 theme: web-ui
 release:
 created: 2026-10-29T21:57:33Z
-modified: 2026-10-29T21:57:39Z
-closed:
-status_changed: 2026-10-29T21:57:33Z
-revision: 82af693a160fb7e9
+modified: 2026-10-29T22:16:31Z
+closed: 2026-10-29T22:16:31Z
+status_changed: 2026-10-29T22:16:31Z
+revision: 255c74eeaa8aac5f
 blocks: []
 related: [TCK-0098]
 ---

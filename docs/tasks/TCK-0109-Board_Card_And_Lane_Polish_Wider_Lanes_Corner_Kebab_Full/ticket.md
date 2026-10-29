@@ -1,14 +1,14 @@
 ---
 id: TCK-0109
 title: 'Board card and lane polish — wider lanes, corner kebab, full titles'
-status: backlog
+status: done
 theme: web-ui
 release:
 created: 2026-10-29T21:57:33Z
-modified: 2026-10-29T21:57:39Z
-closed:
-status_changed: 2026-10-29T21:57:33Z
-revision: b9bbdafecbf8cc97
+modified: 2026-10-29T22:16:31Z
+closed: 2026-10-29T22:16:31Z
+status_changed: 2026-10-29T22:16:31Z
+revision: ba4489f4186dc58a
 blocks: []
 related: [TCK-0098]
 ---
