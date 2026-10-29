@@ -55,6 +55,7 @@
     onCopyBrief,
     onDelete,
     onPeek,
+    variant = "card",
   }: {
     /** A list row; the badge counts are optional because a row merged
      * from a bare PATCH Ticket may briefly lack them (render: no badge). */
@@ -95,6 +96,10 @@
     /** TCK-0111: when present, a plain click opens the board's peek
      * drawer instead of routing (the menu's "Open" still routes). */
     onPeek?: (ticket: Ticket) => void;
+    /** TCK-0112: "row" = the list view's dense one-line anatomy (same
+     * link, selection, peek and menu semantics; no pointer DnD — the list
+     * moves status through the menu and the digit keys). */
+    variant?: "card" | "row";
   } = $props();
 
   let href = $derived(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
@@ -138,6 +143,7 @@
     // card is handed straight to the browser (the ghost can never fight a
     // scroll gesture). The kebab menu is the touch move path.
     if (!isDragPointer(event.pointerType)) return;
+    if (variant === "row") return; // TCK-0112: list rows never drag
     if (event.button !== 0) return;
     if ((event.target as Element).closest("[data-no-drag]")) return;
     if (!root) return;
@@ -240,6 +246,7 @@
 
 <div
   class="card"
+  class:row={variant === "row"}
   class:selected
   class:picked
   data-testid="ticket-card"
@@ -399,6 +406,56 @@
     .menu-slot {
       opacity: 1;
     }
+  }
+  /* TCK-0112: the list row — id · title (one line) · chips · age, a
+     hairline between rows instead of a card frame. */
+  .card.row {
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--tk-border);
+    border-radius: 0;
+    cursor: default;
+  }
+  .card.row:hover {
+    background: color-mix(in srgb, var(--tk-accent) 5%, transparent);
+  }
+  .card.row.selected {
+    background: color-mix(in srgb, var(--tk-accent) 8%, transparent);
+    box-shadow: inset 2px 0 0 var(--tk-accent);
+  }
+  .card.row.picked {
+    background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
+  }
+  .card.row .open {
+    align-items: center;
+    flex-direction: row;
+    gap: var(--tk-space-3);
+    padding: var(--tk-space-2) 2.25rem var(--tk-space-2) var(--tk-space-3);
+  }
+  .card.row .head {
+    flex: none;
+    padding-right: 0;
+  }
+  .card.row .title {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card.row .badges {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .card.row .age {
+    margin-left: 0;
+    min-width: 2.5rem;
+    text-align: right;
+  }
+  .card.row .menu-slot {
+    top: 50%;
+    transform: translateY(-50%);
   }
   .badges {
     align-items: center;

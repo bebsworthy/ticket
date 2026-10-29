@@ -1301,3 +1301,68 @@ describe("board UX pass (TCK-0098)", () => {
     expect(rail.hasAttribute("data-drop")).toBe(false); // expanded: the columns are the targets
   });
 });
+
+describe("board list view (TCK-0110 / TCK-0112)", () => {
+  // jsdom has no scrollIntoView (the cursor's scroll effect calls it).
+  const realScroll = Element.prototype.scrollIntoView;
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = () => {};
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = realScroll;
+  });
+
+  const press = (key: string): void => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    flushSync();
+  };
+
+  it("a folded lane persists per project and h/l skip it", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    (target.querySelector('[data-status="todo"] [data-testid="lane-collapse"]') as HTMLElement).click();
+    flushSync();
+    expect(target.querySelector('[data-testid="lane-rail"][data-status="todo"]')?.textContent).toContain("todo (2)");
+    expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull();
+    expect(JSON.parse(localStorage.getItem("ticket.spa.board.TCK.collapsedLanes") ?? "[]")).toEqual(["todo"]);
+    press("j"); // the folded lane is out of the cursor's reach
+    expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0003");
+  });
+
+  it("List renders status sections of rows, persists, folds closed by default, walks top to bottom", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    (target.querySelector('[data-testid="view-list"]') as HTMLElement).click();
+    flushSync();
+    expect(localStorage.getItem("ticket.spa.board.TCK.view")).toBe('"list"');
+    const list = target.querySelector('[data-testid="board-list"]') as HTMLElement;
+    expect(list).not.toBeNull();
+    expect(target.querySelector(".columns")).toBeNull();
+    const sections = [...list.querySelectorAll('[data-testid="list-group"]')].map((el) => el.getAttribute("data-status"));
+    expect(sections).toEqual(["idea", "backlog", "todo", "doing", "done", "canceled"]);
+    expect(list.querySelectorAll(".card.row")).toHaveLength(3); // done/canceled start folded
+    expect(list.querySelector('[data-status="todo"] [data-id="TCK-0002"]')).not.toBeNull();
+
+    // j walks the rows in list order (no lanes to step across: h/l idle).
+    press("j");
+    press("j");
+    expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0002");
+    press("l");
+    expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0002");
+
+    // Unfolding done adds its rows and the walk reaches them.
+    const head = list.querySelector('[data-status="done"] [data-testid="list-group-head"]') as HTMLElement;
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    head.click();
+    flushSync();
+    expect(list.querySelector('[data-id="TCK-0004"]')).not.toBeNull();
+    press("j");
+    press("j");
+    expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0004");
+
+    // A remount keeps the view.
+    cleanup?.();
+    const again = mountBoard();
+    await settled(() => again.querySelector('[data-testid="board-list"] [data-id="TCK-0001"]'));
+  });
+});

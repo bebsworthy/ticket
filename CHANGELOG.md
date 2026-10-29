@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0112 — list view grouped by status, with a split-view peek.**
+  A `Board | List` switch on the board page (remembered per project)
+  shows the same tickets, filters and grouping as dense one-line rows
+  under collapsible status headers — done and canceled folded by default.
+  `j`/`k` walk the rows, digits change status, and the peek opens beside
+  the list instead of over it on wide screens. No drag in the list. UI
+  only.
+
 - **TCK-0109 / TCK-0110 / TCK-0111 — easier-to-read board: wider lanes,
   folding lanes, and a peek drawer.**
   Lanes cap at ~420px instead of 320px, so a wide screen no longer leaves

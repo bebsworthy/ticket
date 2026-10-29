@@ -715,6 +715,59 @@
     });
   });
 
+  // --- list view (TCK-0112, localStorage per project) -----------------------------------
+  // The same model as the lanes, rendered as status sections of one-line
+  // rows (open statuses, the unknown-status bucket, then done/canceled).
+  // Section folds are list-only: done/canceled start folded, the rest
+  // open; an explicit toggle is remembered.
+
+  const viewKey = `ticket.spa.board.${projectCode}.view`;
+  const listFoldKey = `ticket.spa.board.${projectCode}.listFolds`;
+
+  function readStored<T>(key: string, fallback: T, accept: (raw: unknown) => T | null): T {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return fallback;
+      return accept(JSON.parse(raw)) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeStored(key: string, value: unknown): void {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // storage unavailable (private mode) — the toggle still works in-memory
+    }
+  }
+
+  type BoardView = "board" | "list";
+  let view = $state<BoardView>(
+    readStored<BoardView>(viewKey, "board", (raw) => (raw === "list" || raw === "board" ? raw : null)),
+  );
+  let listFolds = $state<Record<string, boolean>>(
+    readStored<Record<string, boolean>>(listFoldKey, {}, (raw) =>
+      raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, boolean>) : null,
+    ),
+  );
+
+  function setView(next: BoardView): void {
+    view = next;
+    writeStored(viewKey, next);
+  }
+
+  function listFolded(status: string): boolean {
+    return listFolds[status] ?? !OPEN_STATUSES.includes(status);
+  }
+
+  function toggleListFold(status: string): void {
+    listFolds[status] = !listFolded(status);
+    writeStored(listFoldKey, listFolds);
+  }
+
+  let listSections = $derived([...model.open, ...(model.other ? [model.other] : []), ...model.closed]);
+
   // --- creation (G1, TCK-0033) -----------------------------------------------------------
 
   // TCK-0098: the composer carries a status preset (a column's "+", or
@@ -940,6 +993,13 @@
       }
       return ids;
     };
+    if (view === "list") {
+      // TCK-0112: the list walks its unfolded sections top to bottom
+      // (theme sub-headers there are labels, never folds).
+      return listSections
+        .filter((col) => !listFolded(col.status))
+        .map((col) => col.tickets.map((ticket) => ticket.id));
+    }
     const columns = model.open.map(walk);
     if (model.other) columns.push(walk(model.other));
     return columns;
@@ -1029,7 +1089,7 @@
     } else if (event.key === "k" || event.key === "K") {
       event.preventDefault();
       moveSelection(-1, event.shiftKey);
-    } else if ((event.key === "h" || event.key === "l") && !event.shiftKey) {
+    } else if ((event.key === "h" || event.key === "l") && !event.shiftKey && view === "board") {
       // TCK-0098: the column step — same row in the previous/next
       // non-empty column (clamped). A plain step, like j/k: the
       // shift-run anchor re-seats on the new cursor.
@@ -1112,12 +1172,39 @@
 
 <svelte:window onkeydown={onBoardKeydown} onpopstate={onPopState} />
 
-<section class="board" data-testid="board">
+<section class="board" class:split={view === "list" && peekId !== null} data-testid="board">
   <h1 class="tk-page-title">{code} board</h1>
 
   {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
+    <!-- TCK-0112: one card snippet for both views — the list renders
+         the same component in its "row" variant. -->
+    {#snippet card(ticket: Ticket, variant: "card" | "row" = "card")}
+        <TicketCard
+          {ticket}
+          themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
+          themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
+          selected={selectedId === ticket.id}
+          picked={selectedIds.has(ticket.id)}
+          showTheme={filters.group !== "theme"}
+          themes={themeOptions}
+          onDragStart={onDragStart}
+          onDragMove={onDragMove}
+          onDragEnd={onDragEnd}
+          onMove={(status) => void moveTicket(ticket.id, status)}
+          onCopyId={(ticket) => void copyId(ticket)}
+          onCardSelect={onCardSelect}
+          onMoveTop={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "top") : undefined}
+          onMoveBottom={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "bottom") : undefined}
+          onSetTheme={(slug) => void setTicketTheme(ticket, slug)}
+          onCopyBrief={() => void copyBrief(ticket)}
+          onDelete={() => void deleteTicket(ticket)}
+          onPeek={onCardPeek}
+          {variant}
+        />
+      {/snippet}
+
     {#snippet columnView(col: Column, droppable: boolean, creatable: boolean)}
       {#if creatable && collapsedLanes[col.status]}
         <!-- TCK-0110: a folded open lane — the Closed rail's anatomy, and
@@ -1183,30 +1270,7 @@
             {/if}
           </h2>
           <div class="body">
-            {#snippet card(ticket: Ticket)}
-              <TicketCard
-                {ticket}
-                themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}
-                themeColor={ticket.theme ? (themeRows.get(ticket.theme)?.color ?? null) : null}
-                selected={selectedId === ticket.id}
-                picked={selectedIds.has(ticket.id)}
-                showTheme={filters.group !== "theme"}
-                themes={themeOptions}
-                onDragStart={onDragStart}
-                onDragMove={onDragMove}
-                onDragEnd={onDragEnd}
-                onMove={(status) => void moveTicket(ticket.id, status)}
-                onCopyId={(ticket) => void copyId(ticket)}
-                onCardSelect={onCardSelect}
-                onMoveTop={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "top") : undefined}
-                onMoveBottom={OPEN_STATUSES.includes(ticket.status) ? () => void moveToEdge(ticket, "bottom") : undefined}
-                onSetTheme={(slug) => void setTicketTheme(ticket, slug)}
-                onCopyBrief={() => void copyBrief(ticket)}
-                onDelete={() => void deleteTicket(ticket)}
-                onPeek={onCardPeek}
-              />
-            {/snippet}
-            {#if col.tickets.length === 0}
+              {#if col.tickets.length === 0}
               <p class="drop-hint" class:armed={drag !== null && droppable} data-testid="column-empty">
                 {drag !== null && droppable ? "Drop here" : "Empty"}
               </p>
@@ -1350,6 +1414,23 @@
         <option value="none">No grouping</option>
         <option value="theme">Group by theme</option>
       </select>
+      <!-- TCK-0112: Board | List — the same filters, data and keys. -->
+      <span class="viewswitch" role="group" aria-label="View">
+        <button
+          type="button"
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          data-testid="view-board"
+          aria-pressed={view === "board"}
+          onclick={() => setView("board")}
+        >Board</button>
+        <button
+          type="button"
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          data-testid="view-list"
+          aria-pressed={view === "list"}
+          onclick={() => setView("list")}
+        >List</button>
+      </span>
       {#if filterCount > 0}
         <span class="filter-count" data-testid="filter-count">
           {filterCount} {filterCount === 1 ? "filter" : "filters"}
@@ -1407,43 +1488,97 @@
         <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear filters</button>
       </div>
     {:else}
-      <div class="workspace">
-        <div class="columns">
-          {#each model.open as col (col.status)}
-            {@render columnView(col, true, true)}
-          {/each}
-          {#if model.other}
-            {@render columnView(model.other, false, false)}
-          {/if}
-          <!-- TCK-0098: done/canceled live on the RIGHT of the open lanes
-               (no more below-the-fold section): a narrow Closed rail,
-               collapsed by default (localStorage per project, as before),
-               expands into the two closed columns beside it. Collapsed,
-               the rail is itself a drop target — a drop closes the card
-               as done. display:contents: rail and columns are lanes of
-               the one row. -->
-          <div class="closed" data-testid="closed-group">
-            <button
-              type="button"
-              class="closed-rail"
-              class:drop-target={!closedExpanded && drag?.over === "done"}
-              class:armed={!closedExpanded && drag !== null}
-              data-testid="closed-toggle"
-              data-drop={closedExpanded ? undefined : "done"}
-              aria-expanded={closedExpanded}
-              title={closedExpanded ? "Collapse the closed columns" : "Show done and canceled — or drop a card here to mark it done"}
-              onclick={toggleClosed}
-            >
-              <span class="rail-label">Closed ({model.closedCount})</span>
-              <span class="chev" aria-hidden="true">{closedExpanded ? "◂" : "▸"}</span>
-            </button>
-            {#if closedExpanded}
-              {#each model.closed as col (col.status)}
-                {@render columnView(col, true, false)}
-              {/each}
-            {/if}
+      <div class="workspace" class:listing={view === "list"}>
+        {#if view === "list"}
+          <!-- TCK-0112: the list — status sections of one-line rows; the
+               peek opens beside it (split view on wide screens). -->
+          <div class="list" data-testid="board-list">
+            {#each listSections as col (col.status)}
+              {@const folded = listFolded(col.status)}
+              <section class="lgroup" data-testid="list-group" data-status={col.status}>
+                <div class="lhead">
+                  <button
+                    type="button"
+                    class="lfold"
+                    data-testid="list-group-head"
+                    aria-expanded={!folded}
+                    onclick={() => toggleListFold(col.status)}
+                  >
+                    <span class="chev" aria-hidden="true">{folded ? "▸" : "▾"}</span>
+                    <span class="hdot" style={`background:${statusColor(col.status)}`} aria-hidden="true"></span>
+                    {col.status} <span class="count">{col.tickets.length}</span>
+                  </button>
+                  {#if OPEN_STATUSES.includes(col.status)}
+                    <button
+                      type="button"
+                      class="tk-btn tk-btn-ghost tk-btn-sm col-new"
+                      data-testid="column-new"
+                      aria-label={`New ticket in ${col.status}`}
+                      title={`New ticket in ${col.status}`}
+                      onclick={() => openComposer(col.status)}
+                    >+</button>
+                  {/if}
+                </div>
+                {#if !folded}
+                  {#if col.tickets.length === 0}
+                    <p class="lempty" data-testid="list-empty">No tickets</p>
+                  {:else if col.groups}
+                    {#each col.groups as group (group.key)}
+                      <p class="lsub" data-group={group.key}>
+                        {group.key === "" ? "No theme" : (themeRows.get(group.key)?.name ?? group.key)}
+                        <span class="count">{group.tickets.length}</span>
+                      </p>
+                      {#each group.tickets as ticket (ticket.id)}
+                        {@render card(ticket, "row")}
+                      {/each}
+                    {/each}
+                  {:else}
+                    {#each col.tickets as ticket (ticket.id)}
+                      {@render card(ticket, "row")}
+                    {/each}
+                  {/if}
+                {/if}
+              </section>
+            {/each}
           </div>
-        </div>
+        {:else}
+          <div class="columns">
+            {#each model.open as col (col.status)}
+              {@render columnView(col, true, true)}
+            {/each}
+            {#if model.other}
+              {@render columnView(model.other, false, false)}
+            {/if}
+            <!-- TCK-0098: done/canceled live on the RIGHT of the open lanes
+                 (no more below-the-fold section): a narrow Closed rail,
+                 collapsed by default (localStorage per project, as before),
+                 expands into the two closed columns beside it. Collapsed,
+                 the rail is itself a drop target — a drop closes the card
+                 as done. display:contents: rail and columns are lanes of
+                 the one row. -->
+            <div class="closed" data-testid="closed-group">
+              <button
+                type="button"
+                class="closed-rail"
+                class:drop-target={!closedExpanded && drag?.over === "done"}
+                class:armed={!closedExpanded && drag !== null}
+                data-testid="closed-toggle"
+                data-drop={closedExpanded ? undefined : "done"}
+                aria-expanded={closedExpanded}
+                title={closedExpanded ? "Collapse the closed columns" : "Show done and canceled — or drop a card here to mark it done"}
+                onclick={toggleClosed}
+              >
+                <span class="rail-label">Closed ({model.closedCount})</span>
+                <span class="chev" aria-hidden="true">{closedExpanded ? "◂" : "▸"}</span>
+              </button>
+              {#if closedExpanded}
+                {#each model.closed as col (col.status)}
+                  {@render columnView(col, true, false)}
+                {/each}
+              {/if}
+            </div>
+          </div>
+        {/if}
         {#if openTruncation || closedTruncation}
           <div class="footnotes">
             {#if openTruncation}
@@ -1453,7 +1588,11 @@
               <!-- TCK-0092: the window holds the NEWEST closes (server
                    order); "show more" reaches further back — only while
                    expanded, the collapsed rail states the cut alone. -->
-              {@render truncationView("closed", closedTruncation, closedExpanded)}
+              {@render truncationView(
+                "closed",
+                closedTruncation,
+                view === "list" ? !listFolded("done") || !listFolded("canceled") : closedExpanded,
+              )}
             {/if}
           </div>
         {/if}
@@ -1661,6 +1800,78 @@
       min-height: 0;
     }
   }
+  /* TCK-0112: the list view — status sections of one-line rows,
+     scrolling inside the workspace like the lanes do. */
+  .list {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .lhead {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-text) 4%, var(--tk-surface));
+    border-bottom: 1px solid var(--tk-border);
+    display: flex;
+    padding-right: var(--tk-space-2);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  .lfold {
+    align-items: center;
+    background: none;
+    border: none;
+    color: var(--tk-text);
+    cursor: pointer;
+    display: flex;
+    flex: 1;
+    font: inherit;
+    font-size: var(--tk-font-size-sm);
+    font-weight: 600;
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-2) var(--tk-space-3);
+    text-align: left;
+  }
+  .lfold .chev {
+    color: var(--tk-text-muted);
+    width: 0.75rem;
+  }
+  .lfold .count,
+  .lsub .count {
+    color: var(--tk-text-muted);
+    font-weight: 400;
+  }
+  .lempty,
+  .lsub {
+    border-bottom: 1px solid var(--tk-border);
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    padding: var(--tk-space-2) var(--tk-space-3) var(--tk-space-2) 2.25rem;
+  }
+  .lsub {
+    font-size: var(--tk-font-size-xs);
+  }
+  .viewswitch {
+    display: inline-flex;
+    gap: 2px;
+    margin-left: auto;
+  }
+  .viewswitch [aria-pressed="true"] {
+    background: var(--tk-surface);
+    box-shadow: inset 0 0 0 1px var(--tk-border);
+    color: var(--tk-text);
+  }
+  /* Split view: on wide screens the list yields the peek's width instead
+     of sliding under it (the drawer is fixed to the viewport's right). */
+  @media (min-width: 64rem) {
+    .board.split {
+      padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
+    }
+  }
   .workspace {
     display: flex;
     flex: 1;
@@ -1682,6 +1893,10 @@
       top: 0;
       bottom: 0;
       width: 1.25rem;
+    }
+    /* TCK-0112: the list never scrolls sideways — no fade. */
+    .workspace.listing::after {
+      content: none;
     }
     /* Gentle lane snapping: a swipe settles a lane into view instead of
        parking between columns. */

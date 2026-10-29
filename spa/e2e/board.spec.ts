@@ -917,4 +917,42 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.getByTestId("peek-close").click();
     await expect(page.getByTestId("peek")).toHaveCount(0);
   });
+
+  // TCK-0112: todo = [BRD-0008, BRD-0009] at this point of the flow.
+  test("list view: status sections of rows, persisted, split-view peek, digit moves, folds (TCK-0112)", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${base}/BRD`);
+    await page.getByTestId("view-list").click();
+    const list = page.getByTestId("board-list");
+    await expect(list.locator('[data-status="todo"] [data-id="BRD-0008"]')).toBeVisible();
+    await expect(page.locator(".columns")).toHaveCount(0);
+    await expect(list.locator('[data-status="done"] [data-testid="list-group-head"]')).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(list).toBeVisible(); // the view is remembered
+
+    // Split view: the peek opens BESIDE the list, not over it.
+    await list.locator('[data-id="BRD-0008"] [data-testid="card-title"]').click();
+    await expect(page.getByTestId("peek").getByTestId("copy-id")).toHaveText("BRD-0008");
+    const listBox = await list.boundingBox();
+    const peekBox = await page.getByTestId("peek").boundingBox();
+    if (!listBox || !peekBox) throw new Error("missing list or peek box");
+    expect(listBox.x + listBox.width).toBeLessThanOrEqual(peekBox.x + 1);
+
+    // Digits move the cursor row (4 = doing), and back (3 = todo).
+    await page.keyboard.press("4");
+    await expect(list.locator('[data-status="doing"] [data-id="BRD-0008"]')).toBeVisible();
+    await page.keyboard.press("3");
+    await expect(list.locator('[data-status="todo"] [data-id="BRD-0008"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("peek")).toHaveCount(0);
+
+    // Folding a section hides its rows.
+    await list.locator('[data-status="todo"] [data-testid="list-group-head"]').click();
+    await expect(list.locator('[data-id="BRD-0008"]')).toHaveCount(0);
+    await list.locator('[data-status="todo"] [data-testid="list-group-head"]').click();
+    await expect(list.locator('[data-id="BRD-0008"]')).toBeVisible();
+
+    await page.getByTestId("view-board").click();
+    await expect(page.locator(".columns")).toBeVisible();
+  });
 });
