@@ -18,6 +18,7 @@ import {
   matchesFilters,
   noFilters,
   parseBoardFilters,
+  textMatches,
   type BoardFilters,
 } from "../src/lib/boardFilters.ts";
 
@@ -36,13 +37,28 @@ describe("text filter threshold", () => {
   });
 
   it("client matching is a case-insensitive substring over titles", () => {
-    expect(clientTextMatch("Smurf in the mine", "sm")).toBe(true);
-    expect(clientTextMatch("Smurf in the mine", "MI")).toBe(true);
-    expect(clientTextMatch("Serve loop", "xx")).toBe(false);
+    const t = (title: string) => ({ id: "TCK-0001", title });
+    expect(clientTextMatch(t("Smurf in the mine"), "sm")).toBe(true);
+    expect(clientTextMatch(t("Smurf in the mine"), "MI")).toBe(true);
+    expect(clientTextMatch(t("Serve loop"), "xx")).toBe(false);
     // Server-side lengths are a no-op client-side (the server filtered).
-    expect(clientTextMatch("anything", "smurfs!")).toBe(true);
-    expect(clientTextMatch("anything", "")).toBe(true);
-    expect(clientTextMatch("pad", " p")).toBe(true); // trimmed needle
+    expect(clientTextMatch(t("anything"), "smurfs!")).toBe(true);
+    expect(clientTextMatch(t("anything"), "")).toBe(true);
+    expect(clientTextMatch(t("pad"), " p")).toBe(true); // trimmed needle
+  });
+
+  it("TCK-0113: a partial ticket number matches the id (the server's `q` rule)", () => {
+    const row = { id: "TCK-0091", title: "Question editing" };
+    for (const q of ["91", "0091", "#0091", "009", "tck-009", "TCK-0091", "tck-"]) {
+      expect(textMatches(row, q), q).toBe(true);
+    }
+    for (const q of ["tck", "92", "tck-1", "abc-0091", "#"]) {
+      expect(textMatches(row, q), q).toBe(false);
+    }
+    expect(clientTextMatch(row, "91")).toBe(true); // sub-threshold: client-side
+    expect(clientTextMatch(row, "9")).toBe(true);
+    expect(clientTextMatch({ id: "TCK-0012", title: "x" }, "9")).toBe(false);
+    expect(matchesFilters({ ...row, theme: null, release: null }, { ...noFilters(), q: "#0091" })).toBe(true);
   });
 });
 

@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0113 — the board filter finds tickets by number.**
+  The find field (board and list) now matches a partial ticket number as
+  well as title text: `91`, `#0091` and `TCK-009` all find TCK-0091
+  (a bare `TCK` does not match every ticket). Same rule on the server's
+  `GET /api/tasks?q=` for 3+ characters.
+
 - **TCK-0112 — list view grouped by status, with a split-view peek.**
   A `Board | List` switch on the board page (remembered per project)
   shows the same tickets, filters and grouping as dense one-line rows

@@ -422,6 +422,15 @@ fn links_themes_list_and_search() {
     let filtered = ok(port, "GET", "/api/tasks?q=beta", None);
     assert_eq!(filtered["total"], json!(1));
     assert_eq!(filtered["rows"][0]["id"], json!("TCK-0002"));
+    // TCK-0113: q also matches a partial ticket number (digits in the id's
+    // number, or a PREFIX-digits id prefix) — never a bare prefix.
+    let by_number = ok(port, "GET", "/api/tasks?q=%230002", None);
+    assert_eq!(by_number["total"], json!(1));
+    assert_eq!(by_number["rows"][0]["id"], json!("TCK-0002"));
+    let by_prefix = ok(port, "GET", "/api/tasks?q=tck-0002", None);
+    assert_eq!(by_prefix["rows"][0]["id"], json!("TCK-0002"));
+    let bare = ok(port, "GET", "/api/tasks?q=tck", None);
+    assert_eq!(bare["total"], json!(0));
 
     // search (scope + limit)
     let hits = ok(port, "GET", "/api/search?q=searchneedle&scope=spec", None);

@@ -209,7 +209,7 @@ export function buildBoard(
   const statusOf = (ticket: Ticket): string => overrides[ticket.id] ?? ticket.status;
   const place = (ticket: Ticket): void => {
     const effective = statusOf(ticket);
-    if (!clientTextMatch(ticket.title, q)) return;
+    if (!clientTextMatch(ticket, q)) return;
     bucket(isKnownStatus(effective) ? effective : "other").push({ ...ticket, status: effective });
   };
   for (const ticket of openRows) place(ticket);

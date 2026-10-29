@@ -578,7 +578,7 @@ async fn tasks_list(
         // With `q` the core fetch is unlimited (Some(0)): every row has to
         // pass the title filter before the window is cut — the core's own
         // limit would filter only the first `limit` rows. The window is
-        // applied by [`filter_rows_by_title`] instead.
+        // applied by [`filter_rows_by_text`] instead.
         limit: if needle.is_some() { Some(0) } else { limit },
         recent_closed_first: true,
     };
@@ -590,7 +590,7 @@ async fn tasks_list(
     {
         Ok(mut out) => {
             if let Some(needle) = needle {
-                filter_rows_by_title(&mut out.data, &needle, window);
+                filter_rows_by_text(&mut out.data, &needle, window);
             }
             output_response(&out)
         }
@@ -614,13 +614,13 @@ fn query_u32(value: &str, name: &str) -> Result<u32, TicketError> {
     }
 }
 
-/// The `q` filter: keep `data.rows` whose title contains the needle
-/// (case-insensitive) across the WHOLE filter result, then cut the limit
-/// window — filtering before pagination, so `total` counts every match in
-/// the project (not just the ones the limit happened to show first) and
-/// `shown`/`truncated`/`limit` describe the window honestly.
-fn filter_rows_by_title(data: &mut Value, needle: &str, limit: usize) {
-    let needle = needle.to_lowercase();
+/// The `q` filter: keep `data.rows` that [`row_matches_text`] across the
+/// WHOLE filter result, then cut the limit window — filtering before
+/// pagination, so `total` counts every match in the project (not just the
+/// ones the limit happened to show first) and `shown`/`truncated`/`limit`
+/// describe the window honestly.
+fn filter_rows_by_text(data: &mut Value, needle: &str, limit: usize) {
+    let needle = needle.trim().to_lowercase();
     let Value::Object(map) = data else {
         return;
     };
@@ -629,9 +629,8 @@ fn filter_rows_by_title(data: &mut Value, needle: &str, limit: usize) {
         None => return,
     };
     rows.retain(|row| {
-        row.get("title")
-            .and_then(Value::as_str)
-            .is_some_and(|title| title.to_lowercase().contains(&needle))
+        let field = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("");
+        row_matches_text(field("id"), field("title"), &needle)
     });
     let total = rows.len();
     rows.truncate(limit);
@@ -642,6 +641,36 @@ fn filter_rows_by_title(data: &mut Value, needle: &str, limit: usize) {
         map.insert("truncated".into(), json!(shown < total));
         map.insert("limit".into(), json!(limit));
     }
+}
+
+/// The `q` match (`needle` already trimmed + lowercased): a title
+/// substring, OR (TCK-0113) a partial ticket number — digits (an optional
+/// leading `#`) found in the id's number (`91`, `#0091` → TCK-0091), or
+/// `PREFIX-digits` as an id prefix (`tck-009` → TCK-0090..0099). A bare
+/// prefix (`tck`) never matches by id: it would match every row. The SPA
+/// mirrors this rule for its sub-threshold client-side filter
+/// (`spa/src/lib/boardFilters.ts` `textMatches`).
+fn row_matches_text(id: &str, title: &str, needle: &str) -> bool {
+    if needle.is_empty() || title.to_lowercase().contains(needle) {
+        return true;
+    }
+    let id = id.to_lowercase();
+    let digits = needle.strip_prefix('#').unwrap_or(needle);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let number = id.rsplit('-').next().unwrap_or("");
+        return number.contains(digits);
+    }
+    let Some((prefix, number)) = needle.split_once('-') else {
+        return false;
+    };
+    let prefix_ok = prefix
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase())
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    prefix_ok && number.bytes().all(|b| b.is_ascii_digit()) && id.starts_with(needle)
 }
 
 /// `POST /api/tasks {title,status?,theme?,release?}` — validated by the
@@ -2065,6 +2094,17 @@ pub(super) fn stub_delay_from_env() -> Option<std::time::Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn q_matches_titles_and_partial_ticket_numbers() {
+        let hit = |needle: &str| row_matches_text("TCK-0091", "Question editing", needle);
+        assert!(hit("question edit")); // title substring
+        assert!(hit("91") && hit("0091") && hit("#0091") && hit("009")); // digits in the number
+        assert!(hit("tck-009") && hit("tck-0091") && hit("tck-")); // id prefix
+        assert!(!hit("tck")); // a bare prefix would match every row
+        assert!(!hit("92") && !hit("tck-1") && !hit("abc-0091") && !hit("#"));
+        assert!(!row_matches_text("TCK-0010", "x", "0091"));
+    }
 
     #[test]
     fn stub_delay_env_parsing() {

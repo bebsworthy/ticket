@@ -634,7 +634,7 @@ describe("Board (jsdom)", () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
     const input = target.querySelector('[data-testid="filter-text"]') as HTMLInputElement;
-    expect(input.getAttribute("placeholder")).toBe("Filter titles…");
+    expect(input.getAttribute("placeholder")).toBe("Filter titles or IDs…");
     expect(target.querySelector(".findhint")?.textContent).toBe("/");
     input.value = "sm";
     input.dispatchEvent(new Event("input", { bubbles: true }));

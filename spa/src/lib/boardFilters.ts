@@ -79,13 +79,29 @@ export function activeFilterCount(filters: BoardFilters): number {
  * — Board clears the filters only when it would not.) Text is matched
  * the way either side of the threshold does: a title substring. */
 export function matchesFilters(
-  ticket: { title: string; theme: string | null; release: number | null },
+  ticket: { id?: string; title: string; theme: string | null; release: number | null },
   filters: BoardFilters,
 ): boolean {
   if (filters.theme !== null && ticket.theme !== filters.theme) return false;
   if (filters.release !== null && ticket.release !== filters.release) return false;
-  const needle = filters.q.trim().toLowerCase();
-  return needle.length === 0 || ticket.title.toLowerCase().includes(needle);
+  return filters.q.trim().length === 0 || textMatches(ticket, filters.q);
+}
+
+/** The text filter's predicate — the server's `q` rule (api.rs
+ * `row_matches_text`), mirrored: a case-insensitive title substring, OR
+ * (TCK-0113) a partial ticket number — digits (an optional leading `#`)
+ * found in the id's number (`91`, `#0091` → TCK-0091), or `PREFIX-digits`
+ * as an id prefix (`tck-009` → TCK-0090..0099). A bare prefix (`tck`)
+ * never matches by id: it would match every ticket. */
+export function textMatches(ticket: { id?: string; title: string }, q: string): boolean {
+  const needle = q.trim().toLowerCase();
+  if (needle.length === 0) return true;
+  if (ticket.title.toLowerCase().includes(needle)) return true;
+  const id = ticket.id?.toLowerCase();
+  if (!id) return false;
+  const digits = /^#?(\d+)$/.exec(needle);
+  if (digits) return id.slice(id.lastIndexOf("-") + 1).includes(digits[1]!);
+  return /^[a-z][a-z0-9]*-\d*$/.test(needle) && id.startsWith(needle);
 }
 
 /** Is the text filter long enough to ride the server's `q` param? */
@@ -129,9 +145,9 @@ export function boardListKey(
   return withQuery("/api/tasks", { ...boardListQuery(filters, group, window) });
 }
 
-/** The client-side text predicate for sub-threshold filters. */
-export function clientTextMatch(title: string, q: string): boolean {
-  const needle = q.trim().toLowerCase();
-  if (needle.length === 0 || isServerSideText(q)) return true;
-  return title.toLowerCase().includes(needle);
+/** The client-side text predicate for sub-threshold filters (at or
+ * past the threshold the server already filtered the rows). */
+export function clientTextMatch(ticket: { id: string; title: string }, q: string): boolean {
+  if (q.trim().length === 0 || isServerSideText(q)) return true;
+  return textMatches(ticket, q);
 }

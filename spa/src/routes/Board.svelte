@@ -1364,8 +1364,8 @@
           data-testid="filter-text"
           type="search"
           aria-label="Find"
-          placeholder="Filter titles…"
-          title="3+ chars goes server-side"
+          placeholder="Filter titles or IDs…"
+          title="Title text, or a ticket number (91, #0091, TCK-009) — 3+ chars goes server-side"
           class:active={filters.q.length > 0}
           value={filters.q}
           oninput={(event) => setFilter("q", event.currentTarget.value)}
