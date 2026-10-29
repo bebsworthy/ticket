@@ -1339,11 +1339,14 @@ describe("board list view (TCK-0110 / TCK-0112)", () => {
     expect(list).not.toBeNull();
     expect(target.querySelector(".columns")).toBeNull();
     const sections = [...list.querySelectorAll('[data-testid="list-group"]')].map((el) => el.getAttribute("data-status"));
-    expect(sections).toEqual(["idea", "backlog", "todo", "doing", "done", "canceled"]);
+    expect(sections).toEqual(["doing", "todo", "backlog", "idea", "done", "canceled"]); // most active first
     expect(list.querySelectorAll(".card.row")).toHaveLength(3); // done/canceled start folded
     expect(list.querySelector('[data-status="todo"] [data-id="TCK-0002"]')).not.toBeNull();
 
-    // j walks the rows in list order (no lanes to step across: h/l idle).
+    // j walks the rows in list order — doing's TCK-0003 first (no lanes
+    // to step across: h/l idle).
+    press("j");
+    expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0003");
     press("j");
     press("j");
     expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0002");
@@ -1356,7 +1359,6 @@ describe("board list view (TCK-0110 / TCK-0112)", () => {
     head.click();
     flushSync();
     expect(list.querySelector('[data-id="TCK-0004"]')).not.toBeNull();
-    press("j");
     press("j");
     expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0004");
 

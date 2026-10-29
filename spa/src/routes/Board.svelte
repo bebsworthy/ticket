@@ -717,7 +717,8 @@
 
   // --- list view (TCK-0112, localStorage per project) -----------------------------------
   // The same model as the lanes, rendered as status sections of one-line
-  // rows (open statuses, the unknown-status bucket, then done/canceled).
+  // rows: the open statuses most-active first (doing → idea, the lanes'
+  // order reversed), the unknown-status bucket, then done/canceled.
   // Section folds are list-only: done/canceled start folded, the rest
   // open; an explicit toggle is remembered.
 
@@ -766,7 +767,7 @@
     writeStored(listFoldKey, listFolds);
   }
 
-  let listSections = $derived([...model.open, ...(model.other ? [model.other] : []), ...model.closed]);
+  let listSections = $derived([...model.open].reverse().concat(model.other ? [model.other] : [], model.closed));
 
   // --- creation (G1, TCK-0033) -----------------------------------------------------------
 

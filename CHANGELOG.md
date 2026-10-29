@@ -8,7 +8,8 @@ lives in `docs/SPEC.md`; this file tracks the product.
 - **TCK-0112 — list view grouped by status, with a split-view peek.**
   A `Board | List` switch on the board page (remembered per project)
   shows the same tickets, filters and grouping as dense one-line rows
-  under collapsible status headers — done and canceled folded by default.
+  under collapsible status headers, most active first (doing → idea), with
+  done and canceled last and folded by default.
   `j`/`k` walk the rows, digits change status, and the peek opens beside
   the list instead of over it on wide screens. No drag in the list. UI
   only.
