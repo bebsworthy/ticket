@@ -7,9 +7,10 @@ release:
 created: 2026-10-22T19:21:58Z
 modified: 2026-10-22T21:37:27Z
 closed: 2026-10-22T21:37:27Z
+status_changed: 2026-10-22T21:37:27Z
 revision: 15827dedd1d1f152
 blocks: []
-related: [TCK-0101]
+related: [TCK-0101, TCK-0109, TCK-0110, TCK-0111, TCK-0112]
 ---
 
 # Description
