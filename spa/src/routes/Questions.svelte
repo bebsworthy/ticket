@@ -138,6 +138,10 @@
   function focusRow(id: string, scroll: boolean): void {
     if (focusId !== id) pick = null;
     focusId = id;
+    // The effect above reads focusId untracked, so a move by j/k or a
+    // click must record its position itself (TCK-0115) — otherwise the
+    // handover lands on wherever the focus sat at the last list change.
+    focusIndex = Math.max(0, visible.findIndex((row) => row.id === id));
     if (!scroll) return;
     void tick().then(() => {
       const el = document.querySelector(`[data-testid="inbox-row"][data-qid="${CSS.escape(id)}"]`);

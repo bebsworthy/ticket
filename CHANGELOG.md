@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0115 — inbox keyboard focus moves to the next question after an approve.**
+  Approving a question further down the questions inbox sent the
+  focus back to the top row instead of the one below it.
+
 - **TCK-0114 — many open tabs no longer stall the web UI.**
   Each tab's live-update stream held one of the browser's 6 connections
   to the server, so about 6 open tabs stalled every page load. A hidden

@@ -836,8 +836,9 @@ describe("the inbox route", () => {
   });
 
   /** TCK-0100: a two-question inbox whose POSTs flip the approved row to
-   * answered (the refetch drops it from the open view). */
-  function interactiveInbox(): { posts: Array<{ path: string; body: string }> } {
+   * answered (the refetch drops it from the open view); `third` appends a
+   * third question (the mid-list focus handover). */
+  function interactiveInbox(third = false): { posts: Array<{ path: string; body: string }> } {
     const localPosts: Array<{ path: string; body: string }> = [];
     const make = (id: string, ticket: string, question: string) => ({
       ...view({
@@ -854,6 +855,7 @@ describe("the inbox route", () => {
       ticket_deleted: false,
     });
     const rows = [make("q-000009", "TCK-0009", "pick one"), make("q-000010", "TCK-0010", "and this")];
+    if (third) rows.push(make("q-000011", "TCK-0011", "and the last"));
     const answered = new Set<string>();
     vi.stubGlobal(
       "fetch",
@@ -954,6 +956,28 @@ describe("the inbox route", () => {
     });
     expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
     expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
+  });
+
+  it("approving a mid-list question hands the focus to the row after it, not the top (TCK-0115)", async () => {
+    const { posts: localPosts } = interactiveInbox(true);
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    const row = (qid: string) => harness.target.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`);
+    await waitFor(() => {
+      if (row("q-000009")?.getAttribute("data-focused") !== "true") throw new Error("no initial focus");
+    });
+    press("j");
+    expect(row("q-000010")?.getAttribute("data-focused")).toBe("true");
+    press("1");
+    press("Enter");
+    await waitFor(() => {
+      if (localPosts.length !== 1) throw new Error("no POST");
+    });
+    await waitFor(() => {
+      if (row("q-000010")) throw new Error("still open");
+    });
+    expect(row("q-000011")?.getAttribute("data-focused")).toBe("true");
+    expect(row("q-000009")?.getAttribute("data-focused")).toBeNull();
   });
 
   it("TCK-0100: Enter (no pick) and o open the focused question's ticket", async () => {
