@@ -17,6 +17,14 @@
 // updates paused" banner and poll-refetch every `fallback.poll_ms` (10 s)
 // while retrying the stream; a received `hello` clears the banner.
 //
+// Hidden tabs (TCK-0114): browsers cap HTTP/1.1 at 6 connections per host
+// ACROSS tabs, and this stream holds one forever — ~6 open tabs starved
+// every other request. While `document.hidden` the feed releases its
+// stream (no polling either) and resumes with `Last-Event-ID` on show; the
+// replay ring catches it up, an older id answers `gap`. A tab that never
+// connected (opened in the background) refetches visible data on its
+// first `hello` instead, since there is no id to resume from.
+//
 // Invalidation map (journal): task -> the ticket family + the board list
 // (+ the registry counts on created/deleted/restored, TCK-0053: the
 // switcher's /api/projects rows and Root's /api/health carry per-project
@@ -139,6 +147,11 @@ export class ProjectFeed {
   private controller: AbortController | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Released while hidden (TCK-0114); the visibility handler resumes it. */
+  private suspended = false;
+  /** Events may have been missed with no id to replay from: refetch on hello. */
+  private refetchOnHello = false;
+  private readonly onVisibility = (): void => this.visibilityChanged();
   // Live-view observers (TCK-0025: the editor's external-change etiquette
   // needs the raw identity events for the open ticket, which invalidation
   // alone cannot distinguish from the view's own writes). Invalidation
@@ -176,16 +189,42 @@ export class ProjectFeed {
     this.aborted = false;
     this.code = code;
     this.lastEventId = null;
+    this.refetchOnHello = false;
+    document.addEventListener("visibilitychange", this.onVisibility);
+    if (document.hidden) {
+      this.suspended = true;
+      this.refetchOnHello = true;
+      return;
+    }
+    this.suspended = false;
     void this.connect();
   }
 
   /** Stop everything (component teardown). */
   stop(): void {
     this.stopStream();
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.aborted = true;
+    this.suspended = false;
     this.code = null;
     this.connected = false;
     this.paused = false;
+  }
+
+  /** Hide -> release the connection; show -> resume after `lastEventId`. */
+  private visibilityChanged(): void {
+    if (this.code === null || this.aborted) return;
+    if (document.hidden) {
+      if (this.suspended) return;
+      this.suspended = true;
+      this.stopStream();
+      // Resuming re-decides the banner; a hidden tab shows none.
+      this.paused = false;
+      if (this.lastEventId === null) this.refetchOnHello = true;
+    } else if (this.suspended) {
+      this.suspended = false;
+      void this.connect();
+    }
   }
 
   private stopStream(): void {
@@ -224,7 +263,10 @@ export class ProjectFeed {
       }
       throw new Error("events stream ended");
     } catch {
-      if (this.aborted) return;
+      // A deliberate abort (stop, project switch, hidden tab) is not a
+      // failure: this connection's own signal says so, whatever `aborted`
+      // reads by now (a switch has already reset it for the next stream).
+      if (controller.signal.aborted || this.aborted) return;
       this.onFailure();
     }
   }
@@ -263,6 +305,10 @@ export class ProjectFeed {
       this.pollMs = parsed.fallback?.poll_ms ?? this.pollMs;
       this.paused = false;
       this.stopPolling();
+      if (this.refetchOnHello) {
+        this.refetchOnHello = false;
+        refetchVisible();
+      }
       this.onEvent?.(parsed);
       this.notify(parsed);
       return;

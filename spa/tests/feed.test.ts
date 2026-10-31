@@ -414,3 +414,123 @@ describe("queries cache: invalidation semantics", () => {
     expect(board.calls()).toBe(1); // the PREFIX key is untouched
   });
 });
+
+/** Flip `document.hidden` and announce it the way a tab switch does. */
+function setHidden(hidden: boolean): void {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** A held stream that errors when its request aborts (as real fetch does),
+ * recording each request's headers and signal. */
+function abortableFeed(chunksFor: (call: number) => string[], options: { retryMs?: number; pollMsDefault?: number } = {}) {
+  const requests: Array<{ headers: Record<string, string>; signal: AbortSignal }> = [];
+  const feed = new ProjectFeed({
+    fetchImpl: async (_url, init) => {
+      const signal = init!.signal as AbortSignal;
+      requests.push({ headers: { ...(init!.headers as Record<string, string>) }, signal });
+      const encoder = new TextEncoder();
+      const chunks = chunksFor(requests.length);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+          signal.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    },
+    retryMs: options.retryMs ?? 60_000,
+    pollMsDefault: options.pollMsDefault ?? 60_000,
+  });
+  return { feed, requests };
+}
+
+describe("ProjectFeed: hidden tabs release the connection (TCK-0114)", () => {
+  afterEach(() => {
+    setHidden(false);
+  });
+
+  it("hide aborts the stream without the failure path; show resumes after the last id", async () => {
+    const { feed, requests } = abortableFeed(() => [
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 4),
+      frame("task", { type: "task", kind: "edit", id: "TCK-0001" }, 5),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(feed.connected).toBe(true);
+
+    setHidden(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests[0]!.signal.aborted).toBe(true);
+    expect(feed.connected).toBe(false);
+    expect(feed.paused).toBe(false); // a release, not an outage
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(requests).toHaveLength(1); // no retry while hidden
+
+    setHidden(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.headers["Last-Event-ID"]).toBe("5");
+    expect(feed.connected).toBe(true);
+    feed.stop();
+  });
+
+  it("a tab opened hidden connects only when shown, then refetches what is visible", async () => {
+    const tasks = probe("/api/tasks");
+    setHidden(true);
+    const { feed, requests } = abortableFeed(() => [frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 1)]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests).toHaveLength(0);
+
+    setHidden(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.headers["Last-Event-ID"]).toBeUndefined();
+    expect(tasks.calls()).toBe(2); // no id to replay from -> refetch on hello
+    feed.stop();
+  });
+
+  it("a paused (down) feed stops polling and retrying while hidden", async () => {
+    const tasks = probe("/api/tasks");
+    let calls = 0;
+    const feed = new ProjectFeed({
+      fetchImpl: async () => {
+        calls += 1;
+        throw new TypeError("down");
+      },
+      pollMsDefault: 100,
+      retryMs: 100,
+    });
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(feed.paused).toBe(true);
+
+    setHidden(true);
+    const polled = tasks.calls();
+    const tried = calls;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(tasks.calls()).toBe(polled);
+    expect(calls).toBe(tried);
+
+    setHidden(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toBe(tried + 1); // shown -> tries again at once
+    feed.stop();
+  });
+
+  it("a project switch's aborted stream is not reported as an outage", async () => {
+    const { feed, requests } = abortableFeed(() => [frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 1)]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(10);
+    feed.start("KITE");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.headers["X-Ticket-Project"]).toBe("KITE");
+    expect(feed.paused).toBe(false);
+    expect(feed.connected).toBe(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(requests).toHaveLength(2); // no stray retry stream
+    feed.stop();
+  });
+});

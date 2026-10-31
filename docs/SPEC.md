@@ -453,6 +453,12 @@ announces a `gap` frame (same shape as the replay/lag gaps, with a
 `reason`), whose client remedy is refetch-everything-visible. Server data
 is always correct on fetch.
 
+Hidden tabs (TCK-0114): browsers cap HTTP/1.1 connections per host
+across tabs, so the SPA releases its stream while the tab is hidden (no
+fallback polling either) and reconnects with `Last-Event-ID` when it is
+shown again; a tab opened in the background connects on first show and
+refetches everything visible on that `hello`.
+
 ---
 
 ## 8. Init & idempotency
@@ -503,6 +509,7 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## Changelog
 
+- **0.6.20 (2026-10-31, TCK-0114):** §7 live updates: a hidden tab releases its `/api/events` stream (no fallback polling while hidden) and resumes with `Last-Event-ID` when shown — about 6 open tabs no longer use up the browser's per-host HTTP/1.1 connections and stall every other request. A tab opened in the background connects on first show and refetches what is visible. Client-only: no wire, CLI, markdown, or storage change.
 - **0.6.19 (2026-10-30, TCK-0113):** §7: `GET /api/tasks?q=` (and the board/list find field below 3 chars) also matches a partial ticket number — digits (optional leading `#`) in the id's number, or a `PREFIX-digits` id prefix; a bare prefix never matches by id. Rows matched only by title are unchanged. API-only parameter; no CLI, markdown, or storage change.
 
 - **0.6.18 (2026-10-29, TCK-0112):** §7 Kanban: the list view — a `Board | List` toolbar switch (per project, localStorage) renders the board's model as collapsible status sections of one-line rows (open statuses most active first — doing → idea —, then done/canceled, folded by default; folds remembered), same filters/grouping/keys minus drag and `h`/`l`; the peek opens beside it as a split view on wide screens. UI-only: no wire, CLI, markdown, or storage change.

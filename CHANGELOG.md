@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0114 — many open tabs no longer stall the web UI.**
+  Each tab's live-update stream held one of the browser's 6 connections
+  to the server, so about 6 open tabs stalled every page load. A hidden
+  tab now lets go of its stream and catches up on the missed events when
+  you come back to it. Switching projects no longer briefly flags
+  "live updates paused" or opens a second, leaked stream.
+
 - **TCK-0113 — the board filter finds tickets by number.**
   The find field (board and list) now matches a partial ticket number as
   well as title text: `91`, `#0091` and `TCK-009` all find TCK-0091
