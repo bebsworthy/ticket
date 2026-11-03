@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 9);
+    assert_eq!(first.schema_version().unwrap(), 10);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 9);
+        assert_eq!(second.schema_version().unwrap(), 10);
     }
     // Seeds ran once, not per open: exactly 4 counters at 0, 9 themes
     // (v1 seeds ticket/comment/question; the v6 step adds asset).
@@ -140,9 +140,9 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        9,
-        "version must bump 0 → 9 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
-         v6 assets, v7 question revised_at, v8 status_changed_at, v9 parents)"
+        10,
+        "version must bump 0 → 10 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
+         v6 assets, v7 question revised_at, v8 status_changed_at, v9 parents, v10 mirror_parents)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -158,7 +158,29 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 9);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 10);
+}
+
+/// TCK-0116: a pre-release v9 shipped `parents` without `mirror_parents`;
+/// such a database must gain the table on its next open (v10), and a v9
+/// that already has it must migrate as a no-op.
+#[test]
+fn v9_without_mirror_parents_gains_it_at_v10() {
+    for had_table in [false, true] {
+        let tmp = tempdir().unwrap();
+        drop(Store::open(tmp.path()).unwrap());
+        let db_path = tmp.path().join(".ticket").join("ticket.db");
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            if !had_table {
+                raw.execute_batch("DROP TABLE mirror_parents;").unwrap();
+            }
+            raw.execute_batch("PRAGMA user_version = 9;").unwrap();
+        }
+        let store = Store::open(tmp.path()).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 10, "had_table={had_table}");
+        assert_eq!(count(&store, "mirror_parents"), 0, "had_table={had_table}");
+    }
 }
 
 #[test]
@@ -345,7 +367,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 10, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 4, "round {round}");
     }
 }

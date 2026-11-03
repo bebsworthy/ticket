@@ -245,7 +245,7 @@ impl Store {
     }
 
     /// The `parent:` value last written to `ticket`'s ticket.md: `None`
-    /// when nothing was recorded (a pre-v9 generation, an adopted file),
+    /// when nothing was recorded (a pre-v10 generation, an adopted file),
     /// `Some(None)` for a bare line, `Some(Some(id))` otherwise.
     pub fn mirror_parent_generated(
         &self,

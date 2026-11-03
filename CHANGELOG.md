@@ -5,7 +5,7 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
-- **TCK-0116 — parent tickets group a feature's implementation tickets (backend).**
+- **TCK-0116 — parent tickets group a feature's implementation tickets.**
   `ticket task <ID> link add parent <FEATURE>` (or `task new --parent
   <FEATURE> <title>`) files a ticket under its feature; one parent per
   ticket, cycles refused, `list --parent <ID>` lists the children. The
@@ -13,9 +13,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
   the parent's status (the most advanced open child; done when all are
   closed), and closing a parent with open children warns — exit code
   unchanged. Show, links and brief output gain the parent and children;
-  the mirror gains a `parent:` frontmatter line; the API and list rows
-  carry the parent fields for the upcoming board UI. Storage schema 9,
-  markdown format 3.
+  the mirror gains a `parent:` frontmatter line. The board shows a
+  parent chip on children and a progress line plus a mismatch badge on
+  parents; toasts offer a one-click fix for the parent; the detail panel
+  lists the parent and children with a "New child" action, and the board
+  filters to one feature's children. Storage schema 10, markdown
+  format 3.
 
 - **TCK-0115 — inbox keyboard focus moves to the next question after an approve.**
   Approving a question further down the questions inbox sent the

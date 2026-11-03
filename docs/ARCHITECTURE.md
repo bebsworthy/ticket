@@ -226,9 +226,9 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 + partial index, the per-column board order (TCK-0080) · v6 `assets`
 (TCK-0086) · v7 `questions.revised_at`, the reopen stamp (TCK-0106) · v8
 `tickets.status_changed_at`, time in status (TCK-0108) · v9
-`parents` (child PK → parent, + parent index) and `mirror_parents`
-(the `parent:` value last generated per ticket.md), parent tickets
-(TCK-0116). Mirror
+`parents` (child PK → parent, + parent index), parent tickets
+(TCK-0116) · v10 `mirror_parents` (the `parent:` value last generated
+per ticket.md, TCK-0116). Mirror
 directory names follow title changes via `git mv` in git repos (plain
 rename otherwise); the ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the

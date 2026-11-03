@@ -19,7 +19,7 @@
 /// `status_changed_at` column + backfill); `9` since TCK-0116 (the
 /// `parents` table — one parent per ticket, stored on the child);
 /// migrations are append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 9;
+pub const STORAGE_SCHEMA_VERSION: u32 = 10;
 
 /// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly

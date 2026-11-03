@@ -35,7 +35,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .code(0)
         .stdout(contains("initialized project TCK"))
         .stdout(contains(".ticket/config.toml"))
-        .stdout(contains("schema 9"));
+        .stdout(contains("schema 10"));
     assert!(path.join(".ticket").join("config.toml").is_file());
     assert!(path.join(".ticket").join("ticket.db").is_file());
     assert!(path.join("docs").join("tasks").is_dir());

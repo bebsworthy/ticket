@@ -236,18 +236,25 @@ pub(crate) fn migrations() -> &'static [Migration] {
             // on the child (`child` PRIMARY KEY); `children` is derived on
             // read through the `parent` index (the list rows aggregate by
             // it). Links live outside the revision, so no backfill and no
-            // ticket-row change; append-only. `mirror_parents` is mirror
-            // bookkeeping beside `mirror_state`: the `parent:` value last
-            // WRITTEN to each ticket's ticket.md ('' = bare line), so the
-            // importer can tell a hand edit of the line from a DB-side
-            // parent change the file has not caught up with yet.
+            // ticket-row change; append-only.
             version: 9,
             sql: "CREATE TABLE IF NOT EXISTS parents (\n\
                   \x20 child TEXT PRIMARY KEY REFERENCES tickets(id),\n\
                   \x20 parent TEXT NOT NULL REFERENCES tickets(id)\n\
                   );\n\
-                  CREATE INDEX IF NOT EXISTS idx_parents_parent ON parents(parent);\n\
-                  CREATE TABLE IF NOT EXISTS mirror_parents (\n\
+                  CREATE INDEX IF NOT EXISTS idx_parents_parent ON parents(parent);",
+            post_fn: None,
+        },
+        Migration {
+            // TCK-0116: `mirror_parents` is mirror bookkeeping beside
+            // `mirror_state`: the `parent:` value last WRITTEN to each
+            // ticket's ticket.md ('' = bare line), so the importer can tell
+            // a hand edit of the line from a DB-side parent change the file
+            // has not caught up with yet. Its own step because databases
+            // already reached v9 without it; IF NOT EXISTS keeps it a no-op
+            // where a pre-release v9 created it.
+            version: 10,
+            sql: "CREATE TABLE IF NOT EXISTS mirror_parents (\n\
                   \x20 ticket TEXT PRIMARY KEY,\n\
                   \x20 parent TEXT NOT NULL\n\
                   );",

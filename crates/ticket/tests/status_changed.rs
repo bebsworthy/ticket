@@ -425,7 +425,7 @@ fn the_v8_backfill_uses_closed_else_modified() {
         .unwrap();
     }
     let store = Store::open(tmp.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 9);
+    assert_eq!(store.schema_version().unwrap(), 10);
     let open = store.get_ticket(&open.id).unwrap().unwrap();
     let closed = store.get_ticket(&closed.id).unwrap().unwrap();
     assert_eq!(

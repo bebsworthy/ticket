@@ -790,7 +790,7 @@ fn apply_ticket_md(
     // (`mirror_parents`) — parent ops never move the revision, so a
     // DB-side change (a purge, a replace) the file has not caught up with
     // must not read as the human re-asserting the old value. Without a
-    // record (pre-v9 generation, keep-file on an adopted file) the DB's
+    // record (pre-v10 generation, keep-file on an adopted file) the DB's
     // current parent is the baseline.
     let current_parent = resolved.store.parent_of(&ticket.id)?;
     let baseline = match resolved.store.mirror_parent_generated(&ticket.id)? {
