@@ -78,6 +78,26 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         mirror::relative_task_dir(resolved)?,
         sync::expected_dir_name(&ticket)
     );
+    // TCK-0116: a child's brief carries its (live) parent's context and
+    // the sibling children with their statuses.
+    let parent = match &links.parent {
+        Some(entry) => match resolved.store.get_ticket(&entry.id)? {
+            Some(parent) if parent.deleted_at.is_none() => {
+                let siblings = resolved
+                    .store
+                    .children_of(&parent.id)?
+                    .into_iter()
+                    .filter(|child| !child.deleted && child.id != ticket.id)
+                    .collect();
+                Some(render::BriefParent {
+                    ticket: parent,
+                    siblings,
+                })
+            }
+            _ => None,
+        },
+        None => None,
+    };
     let brief = render::task_brief(
         &ticket,
         &links,
@@ -86,6 +106,7 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         &resolved_ids,
         &open_comments,
         &mirror_dir,
+        parent.as_ref(),
     );
     Ok(Output::raw(
         brief.clone(),

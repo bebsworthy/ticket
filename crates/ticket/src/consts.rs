@@ -16,9 +16,10 @@
 /// column, so it stays at its `none` default and no surface reads or writes
 /// it); `6` since TCK-0086 (the `assets` table); `7` since TCK-0106 (the
 /// questions `revised_at` column); `8` since TCK-0108 (the tickets
-/// `status_changed_at` column + backfill); migrations are append-only, so
-/// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 8;
+/// `status_changed_at` column + backfill); `9` since TCK-0116 (the
+/// `parents` table — one parent per ticket, stored on the child);
+/// migrations are append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 9;
 
 /// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly

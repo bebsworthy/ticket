@@ -547,7 +547,7 @@ async fn tasks_list(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "limit"]) {
+    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "limit", "parent"]) {
         return error_response(err);
     }
     let release = match parsed
@@ -568,6 +568,11 @@ async fn tasks_list(
         Ok(needle) => needle,
         Err(err) => return error_response(err),
     };
+    // TCK-0116: direct children of one parent (`ticket list --parent`).
+    let parent = match parsed.one("parent") {
+        Ok(parent) => parent,
+        Err(err) => return error_response(err),
+    };
     let query = ListQuery {
         statuses: parsed.many("status"),
         themes: parsed.many("theme"),
@@ -581,6 +586,7 @@ async fn tasks_list(
         // applied by [`filter_rows_by_text`] instead.
         limit: if needle.is_some() { Some(0) } else { limit },
         recent_closed_first: true,
+        parent,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
     match run_core(&state, &headers, move |resolved| {
@@ -700,12 +706,13 @@ async fn tasks_create(
         Err(err) => return error_response(err),
     };
     respond_with(&state, &headers, move |resolved| {
-        task::new_with(
+        task::new_with_parent(
             resolved,
             &init.title,
             init.status,
             init.theme.as_deref(),
             init.release,
+            init.parent.as_deref(),
         )
     })
     .await
@@ -718,11 +725,17 @@ struct NewTicketBody {
     status: TicketStatus,
     theme: Option<String>,
     release: Option<u32>,
+    /// TCK-0116: the new ticket's parent (`task new --parent`).
+    parent: Option<String>,
 }
 
 /// Validate through the shared patch parser, then impose create rules.
+/// `parent` (TCK-0116) is create-only — the PATCH whitelist never gains it
+/// (parents change through the link endpoints) — so it is lifted out of
+/// the object before the shared parser sees the rest.
 fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
-    let patch = task::parse_patch(text)?;
+    let (text, parent) = take_create_parent(text)?;
+    let patch = task::parse_patch(&text)?;
     let title = patch
         .title
         .filter(|title| !title.trim().is_empty())
@@ -752,7 +765,28 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
         status: patch.status.unwrap_or(TicketStatus::Todo),
         theme: patch.theme.flatten(),
         release,
+        parent,
     })
+}
+
+/// Split `parent` off a `POST /api/tasks` body: `null`/absent → none, a
+/// non-empty string → the id, anything else Invalid. Bodies that are not a
+/// JSON object pass through untouched (the shared parser owns that error).
+fn take_create_parent(text: &str) -> Result<(String, Option<String>), TicketError> {
+    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text.trim()) else {
+        return Ok((text.to_string(), None));
+    };
+    let parent = match map.remove("parent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.trim().is_empty() => Some(id),
+        Some(_) => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                "parent must be a ticket id string or null",
+            ))
+        }
+    };
+    Ok((Value::Object(map).to_string(), parent))
 }
 
 /// `GET /api/tasks/{id}` — the full `task show` payload (meta, desc,

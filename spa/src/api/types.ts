@@ -56,8 +56,20 @@ export interface BadgeCounts {
   open_blockers: number;
 }
 
+/** TCK-0116: the parent-ticket fields every `GET /api/tasks` row carries
+ * (optional: a row merged from a bare PATCH Ticket lacks them). */
+export interface ParentCounts {
+  /** The stored parent's id, or null. */
+  parent?: string | null;
+  /** Live children still open / all live children. */
+  children_open?: number;
+  children_total?: number;
+  /** The §4.4 suggestion; null without live children. */
+  suggested_status?: string | null;
+}
+
 /** One `GET /api/tasks` row. */
-export type TicketRow = Ticket & BadgeCounts;
+export type TicketRow = Ticket & BadgeCounts & ParentCounts;
 
 /** `GET /api/tasks` data. */
 export interface TaskListData {
@@ -75,6 +87,17 @@ export interface LinkIds {
   blocks: string[];
   blocked_by: string[];
   related: string[];
+  /** TCK-0116: the parent id (null when none) and the live children ids
+   * (optional — absent on an older server). */
+  parent?: string | null;
+  children?: string[];
+}
+
+/** TCK-0116: a parent / child entry of the show payload. */
+export interface FamilyRef {
+  id: string;
+  title: string;
+  status: string;
 }
 
 /** `GET /api/tasks/{id}` data. */
@@ -88,6 +111,10 @@ export interface TaskShowData {
   comments: CommentView[];
   /** TCK-0086/0087: the live assets (metadata; bytes via the byte route). */
   assets?: AssetRow[];
+  /** TCK-0116: the parent (also when tombstoned) and the live children
+   * in `num` order (optional — absent on an older server). */
+  parent?: FamilyRef | null;
+  children?: FamilyRef[];
   deleted: boolean;
 }
 

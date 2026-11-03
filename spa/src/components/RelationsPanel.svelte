@@ -30,15 +30,31 @@
   // `⚠ blocks cycle detected: A → B → A`, the TCK-0007 bytes, never
   // re-formatted. Errors (self-link, duplicate, missing ticket) render
   // inline as the server worded them.
+  //
+  // TCK-0116 (parent tickets): a single Parent row (chip + Change + remove
+  // — a change is the server's replace), a Children group (status dots,
+  // an `n/m done` heading, the same fold after five, `+ New child` (on a
+  // ticket without children: the card menu / palette — no empty group), a
+  // "Show children" link to the board's `?parent=` filter), the picker's
+  // fourth kind ("Parent of this ticket" — own children excluded up front,
+  // deeper cycles refused by the server inline), and a one-line mismatch
+  // banner when this ticket's status differs from what its children
+  // suggest, with a one-click fix. Parent link ops hand their advisory
+  // hints to the host (`onHints` → the host's toast with a fix button).
   import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
   import type { LinkIds, Ticket } from "../api/types.ts";
-  import { router } from "../lib/router.svelte.ts";
+  import type { FamilyRef } from "../api/types.ts";
+  import { untrack } from "svelte";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import { consumeParentPicker, relationsCommands } from "../lib/relationsCommands.svelte.ts";
+  import { hintsOf, isClosedStatus, suggestedStatus } from "../lib/parents.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import {
     buildSuggestions,
     combinePickerEntries,
     isSatisfiedBlocker,
+    isOwnChild,
     isTombstone,
     moveActive,
     pickerExcluded,
@@ -52,6 +68,12 @@
     chain = [],
     code = "",
     onChanged = undefined,
+    parent = null,
+    children = [],
+    status = null,
+    onHints = undefined,
+    onSetStatus = undefined,
+    onNewChild = undefined,
   }: {
     id: string;
     /** The show payload's link id arrays, verbatim (LinkIds). */
@@ -69,9 +91,25 @@
     code?: string;
     /** Host refresh hook — called after every successful mutation. */
     onChanged?: () => void;
+    /** TCK-0116: the show payload's parent (shown even when tombstoned)
+     * and live children (`num` order). */
+    parent?: FamilyRef | null;
+    children?: FamilyRef[];
+    /** TCK-0116: this ticket's (effective) status — drives the mismatch
+     * banner against the children's suggestion. */
+    status?: string | null;
+    /** TCK-0116: a link op's response carried parent hints — the host
+     * toasts them with a fix button. */
+    onHints?: (data: unknown) => void;
+    /** TCK-0116: the mismatch banner's fix (the host's status PATCH). */
+    onSetStatus?: (status: string) => void;
+    /** TCK-0116: `+ New child` — the host opens the composer preset. */
+    onNewChild?: () => void;
   } = $props();
 
-  const LISTS: Array<{ key: keyof LinkIds; label: string; kind: LinkKindName }> = [
+  type ListKey = "blocks" | "blocked_by" | "related";
+
+  const LISTS: Array<{ key: ListKey; label: string; kind: LinkKindName }> = [
     // TCK-0101: sentence-case headings; `kind` stays the CLI's spelling.
     { key: "blocks", label: "Blocks", kind: "blocks" },
     { key: "blocked_by", label: "Blocked by", kind: "blocked-by" },
@@ -90,7 +128,7 @@
   // removable) so the list reads as history, not a live block. Unresolved
   // rows stay neutral. When every direct blocker is satisfied the chain
   // line dims too: the path is topology, not a current block.
-  function satisfied(key: keyof LinkIds, entry: string): boolean {
+  function satisfied(key: ListKey | "children", entry: string): boolean {
     const row = known[entry];
     return key === "blocked_by" && row !== undefined && row !== null && isSatisfiedBlocker(row);
   }
@@ -101,9 +139,27 @@
     links.blocked_by.length > 0 && links.blocked_by.every((entry) => satisfied("blocked_by", entry)),
   );
 
-  function toggleList(key: keyof LinkIds): void {
+  function toggleList(key: ListKey | "children"): void {
     expandedLists = { ...expandedLists, [key]: !expandedLists[key] };
   }
+
+  // --- parent / children (TCK-0116) ---------------------------------------------------
+
+  let childrenDone = $derived(children.filter((row) => isClosedStatus(row.status)).length);
+  let suggestion = $derived(suggestedStatus(children.map((row) => row.status)));
+  let mismatch = $derived(
+    children.length > 0 && suggestion !== null && status !== null && status !== suggestion,
+  );
+  let shownChildren = $derived(expandedLists.children ? children : children.slice(0, CAP));
+
+  // "Set parent…" from the card menu / palette: open the picker on the
+  // Parent kind once this panel is the one asked for.
+  $effect(() => {
+    if (relationsCommands.pickParentFor === null) return;
+    untrack(() => {
+      if (consumeParentPicker(id)) openPicker("parent");
+    });
+  });
 
   // --- target tickets (id -> row, resolved lazily, kept for life) -----------------------
 
@@ -150,9 +206,11 @@
     error = null;
     notice = null;
     try {
-      renderCycle(await linkAdd(id, kind, other));
+      const change = await linkAdd(id, kind, other);
+      renderCycle(change);
       closePicker(); // the one close path that clears the debounce + stales flights
       onChanged?.();
+      if (hintsOf(change).length > 0) onHints?.(change);
     } catch (cause) {
       error = (cause as Error).message;
     } finally {
@@ -160,14 +218,17 @@
     }
   }
 
-  async function removeLink(kind: LinkKindName, other: string): Promise<void> {
+  async function removeLink(kind: LinkKindName, other: string, from: string = id): Promise<void> {
     if (busy) return;
     busy = true;
     error = null;
     notice = null;
     try {
-      await linkRemove(id, kind, other);
+      // `from` differs only for a child's × (TCK-0116): the parent edge
+      // lives on the CHILD's route.
+      const change = await linkRemove(from, kind, other);
       onChanged?.();
+      if (hintsOf(change).length > 0) onHints?.(change);
     } catch (cause) {
       error = (cause as Error).message;
     } finally {
@@ -225,7 +286,8 @@
     }
   }
 
-  function openPicker(): void {
+  function openPicker(kind?: LinkKindName): void {
+    if (kind) pickerKind = kind;
     pickerOpen = true;
     error = null;
     notice = null;
@@ -263,7 +325,13 @@
     }
     if (row.id === id) return { disabled: true, hint: "this ticket" };
     if (pickerExcluded(row.id, pickerKind, links, id)) {
-      return { disabled: true, hint: `already linked as ${pickerKind}` };
+      return {
+        disabled: true,
+        hint: pickerKind === "parent" ? "already this ticket's parent" : `already linked as ${pickerKind}`,
+      };
+    }
+    if (pickerKind === "parent" && isOwnChild(row.id, links)) {
+      return { disabled: true, hint: "a child of this ticket — it cannot also be its parent" };
     }
     return { disabled: false, hint: row.title };
   }
@@ -350,7 +418,7 @@
       class="tk-btn tk-btn-secondary tk-btn-sm"
       data-testid="relations-add"
       aria-expanded={pickerOpen}
-      onclick={pickerOpen ? closePicker : openPicker}
+      onclick={pickerOpen ? closePicker : () => openPicker()}
     >
       {pickerOpen ? "Close" : "+ Add"}
     </button>
@@ -375,7 +443,151 @@
     <p class="error" data-testid="links-error">{error}</p>
   {/if}
 
-  {#if links.blocks.length + links.blocked_by.length + links.related.length === 0}
+  {#if mismatch && suggestion}
+    <!-- TCK-0116: the parent's one-line mismatch banner — the children
+         suggest another status; one click applies it (status stays
+         manual: nothing moves until the human says so). -->
+    <p class="mismatch" data-testid="parent-mismatch">
+      <span>Children suggest <strong>{suggestion}</strong> — this ticket is in {status}.</span>
+      {#if onSetStatus}
+        <button
+          type="button"
+          class="tk-btn tk-btn-secondary tk-btn-sm"
+          data-testid="parent-mismatch-fix"
+          onclick={() => onSetStatus?.(suggestion!)}
+        >
+          Move to {suggestion}
+        </button>
+      {/if}
+    </p>
+  {/if}
+
+  {#if parent}
+    <!-- TCK-0116: the single Parent row — chip (navigates), Change (the
+         picker on the Parent kind; picking replaces), × (unlink). -->
+    <section class="group" data-testid="relations-parent">
+      <h4 class="tk-field-label">Parent</h4>
+      <ul>
+        <li>
+          <button
+            type="button"
+            class="chip"
+            data-testid="relations-parent-chip"
+            data-id={parent.id}
+            title={`${parent.id} · ${parent.title} — ${parent.status}`}
+            onclick={() => {
+              if (code) router.go(`/${code}/t/${parent!.id}`);
+            }}
+          >
+            <span class="dot" style={`--st:${statusColor(parent.status)}`} aria-hidden="true"></span>
+            <span class="chip-text">{parent.id} · {parent.title}</span>
+          </button>
+          <span class="row-actions">
+            <button
+              type="button"
+              class="tk-btn tk-btn-ghost tk-btn-sm"
+              data-testid="relations-parent-change"
+              disabled={busy}
+              onclick={() => openPicker("parent")}
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              class="remove"
+              data-testid="relations-parent-remove"
+              data-id={parent.id}
+              disabled={busy}
+              aria-label={`remove parent ${parent.id}`}
+              title="remove the parent link"
+              onclick={() => void removeLink("parent", parent!.id)}
+            >
+              ×
+            </button>
+          </span>
+        </li>
+      </ul>
+    </section>
+  {/if}
+
+  {#if children.length > 0}
+    <!-- TCK-0116: the Children group — status dots, `n/m done`, the
+         TCK-0081 fold after five, `+ New child`, and the board filter. -->
+    <section class="group" data-testid="relations-children">
+      <h4 class="tk-field-label children-head">
+        <span>
+          Children<span class="count" data-testid="relations-children-count">{childrenDone}/{children.length} done</span>
+        </span>
+        <span class="head-actions">
+          {#if code}
+            <a
+              class="tk-btn tk-btn-ghost tk-btn-sm"
+              data-testid="relations-show-children"
+              href={`/${code}?parent=${encodeURIComponent(id)}`}
+              onclick={(event) => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                router.go(`/${code}?parent=${encodeURIComponent(id)}`);
+              }}
+            >Show children</a>
+          {/if}
+          {#if onNewChild}
+            <button
+              type="button"
+              class="tk-btn tk-btn-ghost tk-btn-sm"
+              data-testid="relations-new-child"
+              onclick={() => onNewChild?.()}
+            >+ New child</button>
+          {/if}
+        </span>
+      </h4>
+      <ul>
+        {#each shownChildren as child (child.id)}
+          <li>
+            <button
+              type="button"
+              class="chip"
+              class:satisfied={isClosedStatus(child.status)}
+              data-testid="relations-child-chip"
+              data-id={child.id}
+              data-status={child.status}
+              title={`${child.id} · ${child.title} — ${child.status}`}
+              onclick={() => {
+                if (code) router.go(`/${code}/t/${child.id}`);
+              }}
+            >
+              <span class="dot" style={`--st:${statusColor(child.status)}`} aria-hidden="true"></span>
+              <span class="chip-text">{child.id} · {child.title}</span>
+            </button>
+            <button
+              type="button"
+              class="remove"
+              data-testid="relations-child-remove"
+              data-id={child.id}
+              disabled={busy}
+              aria-label={`unlink child ${child.id}`}
+              title="make it no longer a child of this ticket"
+              onclick={() => void removeLink("parent", id, child.id)}
+            >
+              ×
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if children.length > CAP}
+        <button
+          type="button"
+          class="tk-btn tk-btn-ghost tk-btn-sm more"
+          data-testid="relations-toggle"
+          onclick={() => toggleList("children")}
+        >
+          {expandedLists.children ? "Show less" : `Show all ${children.length}`}
+        </button>
+      {/if}
+    </section>
+  {/if}
+
+  {#if links.blocks.length + links.blocked_by.length + links.related.length === 0 && !parent && children.length === 0}
     <!-- TCK-0083: a bare `none` line per list is zero-information noise
          (the TCK-0052 zero-chip precedent) — empty groups stay home, and
          an all-empty panel invites instead. -->
@@ -473,6 +685,7 @@
           <option value="blocks">Blocks</option>
           <option value="blocked-by">Blocked by</option>
           <option value="related">Related</option>
+          <option value="parent">Parent of this ticket</option>
         </select>
       </label>
       <label class="tk-field-label">
@@ -662,6 +875,37 @@
     cursor: pointer;
     font: inherit;
     padding: 0;
+  }
+  /* TCK-0116: the Children heading carries its actions at the right. */
+  .children-head {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-1);
+    justify-content: space-between;
+  }
+  .head-actions,
+  .row-actions {
+    align-items: center;
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: var(--tk-space-1);
+  }
+  /* TCK-0116: the mismatch banner — the amber advisory skin (it warns,
+     never blocks), one line that wraps on phones. */
+  .mismatch {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--tk-status-doing) 55%, transparent);
+    border-radius: var(--tk-radius);
+    color: var(--tk-status-doing-ink);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    justify-content: space-between;
+    margin: 0;
+    padding: var(--tk-space-1) var(--tk-space-2);
   }
   .error {
     color: var(--tk-danger);

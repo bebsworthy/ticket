@@ -14,8 +14,10 @@
 // — so no extra fetches, and no dead commands: a theme that does not
 // exist never lists.
 
-import type { ProjectRow, ThemeRow } from "../api/types.ts";
-import { requestBoardCommand } from "./boardCommands.svelte.ts";
+import type { ProjectRow, TaskShowData, ThemeRow } from "../api/types.ts";
+import { peekQuery, projectKey } from "../state/queries.svelte.ts";
+import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
+import { requestParentPicker } from "./relationsCommands.svelte.ts";
 import { help } from "./help.svelte.ts";
 import { requestNewTicket } from "./newTicket.svelte.ts";
 import { router } from "./router.svelte.ts";
@@ -110,6 +112,38 @@ export function buildPaletteCommands(
         void navigator.clipboard?.writeText(url).catch(() => undefined);
       },
     });
+    // TCK-0116: the parent verbs on this ticket (Open parent only when
+    // the mounted detail's payload names one).
+    const shown = peekQuery<TaskShowData>(projectKey(code, `/api/tasks/${id}`));
+    commands.push(
+      {
+        id: "cmd-set-parent",
+        label: shown?.parent ? "Change parent…" : "Set parent…",
+        hint: id,
+        scope: "detail",
+        run: () => requestParentPicker(id),
+      },
+      {
+        id: "cmd-new-child",
+        label: "New child",
+        hint: `of ${id}`,
+        scope: "detail",
+        run: () => {
+          router.go(`/${code}`);
+          requestNewTicket({ parent: id });
+        },
+      },
+    );
+    if (shown?.parent) {
+      const parentId = shown.parent.id;
+      commands.push({
+        id: "cmd-open-parent",
+        label: "Open parent",
+        hint: parentId,
+        scope: "detail",
+        run: () => router.go(`/${code}/t/${encodeURIComponent(parentId)}`),
+      });
+    }
   }
 
   commands.push({
@@ -144,6 +178,35 @@ export function buildPaletteCommands(
         run: () => requestBoardCommand({ kind: "clear-filters" }),
       },
     );
+    // TCK-0116: the parent verbs on the cursor card.
+    const cursor = boardCommands.selectedId;
+    if (cursor) {
+      commands.push(
+        {
+          id: "cmd-set-parent",
+          label: "Set parent…",
+          hint: cursor,
+          scope: "board",
+          run: () => requestBoardCommand({ kind: "set-parent" }),
+        },
+        {
+          id: "cmd-new-child",
+          label: "New child",
+          hint: `of ${cursor}`,
+          scope: "board",
+          run: () => requestBoardCommand({ kind: "new-child" }),
+        },
+      );
+      if (boardCommands.selectedParent) {
+        commands.push({
+          id: "cmd-open-parent",
+          label: "Open parent",
+          hint: boardCommands.selectedParent,
+          scope: "board",
+          run: () => requestBoardCommand({ kind: "open-parent" }),
+        });
+      }
+    }
     for (const t of themes) {
       commands.push({
         id: `cmd-filter-theme-${t.slug}`,

@@ -13,14 +13,29 @@
 // board's j/k cursor that the palette will label those commands from —
 // the board writes it, nobody consumes it yet.
 
-export type BoardCommand =
-  | { kind: "set-filter"; theme?: string | null; release?: number | null }
-  | { kind: "clear-filters" }
-  | { kind: "toggle-closed" };
+//
+// TCK-0116: the parent verbs act on the cursor card — Set parent… (the
+// peek's relations picker, preset to the Parent kind), New child (the
+// composer, preset) and Open parent (peek the parent). `selectedParent`
+// mirrors the cursor card's parent id so the palette lists Open parent
+// only when there is one.
 
-export const boardCommands = $state<{ pending: BoardCommand[]; selectedId: string | null }>({
+export type BoardCommand =
+  | { kind: "set-filter"; theme?: string | null; release?: number | null; parent?: string | null }
+  | { kind: "clear-filters" }
+  | { kind: "toggle-closed" }
+  | { kind: "set-parent" }
+  | { kind: "new-child" }
+  | { kind: "open-parent" };
+
+export const boardCommands = $state<{
+  pending: BoardCommand[];
+  selectedId: string | null;
+  selectedParent: string | null;
+}>({
   pending: [],
   selectedId: null,
+  selectedParent: null,
 });
 
 /** Any surface may enqueue; the next mounted Board drains in order. */

@@ -287,7 +287,7 @@ fn links_view_renders_in_markdown_and_json() {
     assert_eq!(
         text,
         format!(
-            "# TCK-0001 · links\n\nblocks:      {}\nblocked-by:  {}\nrelated:     {}\n",
+            "# TCK-0001 · links\n\nblocks:      {}\nblocked-by:  {}\nrelated:     {}\nparent:      -\nchildren:    -\n",
             "TCK-0002 (Drift detection between the database and…)",
             "TCK-0003 (Third)",
             "TCK-0003 (Third)",

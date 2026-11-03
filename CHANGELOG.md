@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0116 — parent tickets group a feature's implementation tickets (backend).**
+  `ticket task <ID> link add parent <FEATURE>` (or `task new --parent
+  <FEATURE> <title>`) files a ticket under its feature; one parent per
+  ticket, cycles refused, `list --parent <ID>` lists the children. The
+  parent's status stays manual: moving children prints a note suggesting
+  the parent's status (the most advanced open child; done when all are
+  closed), and closing a parent with open children warns — exit code
+  unchanged. Show, links and brief output gain the parent and children;
+  the mirror gains a `parent:` frontmatter line; the API and list rows
+  carry the parent fields for the upcoming board UI. Storage schema 9,
+  markdown format 3.
+
 - **TCK-0115 — inbox keyboard focus moves to the next question after an approve.**
   Approving a question further down the questions inbox sent the
   focus back to the top row instead of the one below it.

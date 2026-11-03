@@ -30,6 +30,11 @@ export interface BoardFilters {
    * only — never a fetch param — and a per-session lens: URL-synced,
    * never localStorage-persisted. */
   group: GroupMode;
+  /** TCK-0116: direct children of this parent id (`?parent=`), null or
+   * absent = no parent filter. A fetch param (the server keeps the
+   * children), counted and cleared like the others; optional so the
+   * default filter object stays the pre-TCK-0116 shape. */
+  parent?: string | null;
 }
 
 /** Text shorter than this never leaves the client. */
@@ -50,7 +55,14 @@ export function parseBoardFilters(search: string): BoardFilters {
   // bogus word is the default (TCK-0059).
   const groupRaw = params.get("group");
   const group: GroupMode = groupRaw === "theme" ? groupRaw : "none";
-  return { theme: theme && theme.length > 0 ? theme : null, release, q: params.get("q") ?? "", group };
+  const parent = params.get("parent");
+  return {
+    theme: theme && theme.length > 0 ? theme : null,
+    release,
+    q: params.get("q") ?? "",
+    group,
+    ...(parent && parent.length > 0 ? { parent } : {}),
+  };
 }
 
 /** The canonical querystring for `filters` (empty/default params omitted). */
@@ -59,18 +71,21 @@ export function boardFiltersSearch(filters: BoardFilters): string {
   if (filters.theme) params.set("theme", filters.theme);
   if (filters.release !== null) params.set("release", String(filters.release));
   if (filters.q) params.set("q", filters.q);
+  if (filters.parent) params.set("parent", filters.parent);
   if (filters.group !== "none") params.set("group", filters.group);
   return params.toString();
 }
 
-/** TCK-0098: how many FILTERS narrow the board (theme, release, text) —
+/** TCK-0098: how many FILTERS narrow the board (theme, release, text,
+ * and TCK-0116's parent) —
  * the toolbar's active-filter count. The group lens is a view, not a
  * filter: it never counts and survives Clear. */
 export function activeFilterCount(filters: BoardFilters): number {
   return (
     (filters.theme !== null ? 1 : 0) +
     (filters.release !== null ? 1 : 0) +
-    (filters.q.trim().length > 0 ? 1 : 0)
+    (filters.q.trim().length > 0 ? 1 : 0) +
+    (filters.parent ? 1 : 0)
   );
 }
 
@@ -79,10 +94,17 @@ export function activeFilterCount(filters: BoardFilters): number {
  * — Board clears the filters only when it would not.) Text is matched
  * the way either side of the threshold does: a title substring. */
 export function matchesFilters(
-  ticket: { id?: string; title: string; theme: string | null; release: number | null },
+  ticket: {
+    id?: string;
+    title: string;
+    theme: string | null;
+    release: number | null;
+    parent?: string | null;
+  },
   filters: BoardFilters,
 ): boolean {
   if (filters.theme !== null && ticket.theme !== filters.theme) return false;
+  if (filters.parent && (ticket.parent ?? null) !== filters.parent) return false;
   if (filters.release !== null && ticket.release !== filters.release) return false;
   return filters.q.trim().length === 0 || textMatches(ticket, filters.q);
 }
@@ -127,6 +149,7 @@ export function boardListQuery(
     theme: filters.theme ? [filters.theme] : undefined,
     release: filters.release ?? undefined,
     q: isServerSideText(filters.q) ? filters.q.trim() : undefined,
+    parent: filters.parent ? filters.parent : undefined,
     // The default window rides the API's own default (no `limit` param —
     // the key stays the plain filter key); a "show more" widened window
     // (TCK-0092) asks explicitly. Unlimited is not expressible over the

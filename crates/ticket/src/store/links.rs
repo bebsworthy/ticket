@@ -1,7 +1,9 @@
 //! Link storage ops (TCK-0007, SPEC §4.4): `blocks` edges stored once on
 //! the *blocking* ticket (the `blocked-by` CLI spelling is pure sugar that
 //! inserts the reversed edge — one table, two views), `related` symmetric
-//! and normalized so `a < b` lexicographically at insert.
+//! and normalized so `a < b` lexicographically at insert. TCK-0116's
+//! `parent` kind dispatches to `store/parents.rs` (one parent per ticket,
+//! stored on the child, cycles refused).
 //!
 //! **Invariance (TCK-0005, MUST hold): link mutations never touch the
 //! ticket row.** `link_add`/`link_remove` only INSERT/DELETE rows in
@@ -23,7 +25,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Ticket;
@@ -40,11 +42,14 @@ pub enum LinkKind {
     BlockedBy,
     /// Loose association: stored normalized `(min, max)`.
     Related,
+    /// TCK-0116: OTHER is this ticket's parent — stored once on the child
+    /// in the `parents` table (`store/parents.rs`); `children` is derived.
+    Parent,
 }
 
 impl LinkKind {
     /// The `|`-joined name list used in error messages and help text.
-    pub const NAMES: &str = "blocks|blocked-by|related";
+    pub const NAMES: &str = "blocks|blocked-by|related|parent";
 
     /// The command/JSON spelling.
     pub fn as_str(self) -> &'static str {
@@ -52,6 +57,7 @@ impl LinkKind {
             LinkKind::Blocks => "blocks",
             LinkKind::BlockedBy => "blocked-by",
             LinkKind::Related => "related",
+            LinkKind::Parent => "parent",
         }
     }
 
@@ -61,6 +67,7 @@ impl LinkKind {
             "blocks" => Some(LinkKind::Blocks),
             "blocked-by" => Some(LinkKind::BlockedBy),
             "related" => Some(LinkKind::Related),
+            "parent" => Some(LinkKind::Parent),
             _ => None,
         }
     }
@@ -76,14 +83,15 @@ impl LinkKind {
 }
 
 /// A completed link mutation, expressed in **stored-edge terms**: `from` is
-/// the stored tail (the blocker, or the lower id of a `related` pair), `to`
-/// the stored head. The mutation output renders exactly these, so the two
+/// the stored tail (the blocker, the lower id of a `related` pair, or the
+/// child of a `parent` edge), `to` the stored head (the parent, for
+/// `parent`). The mutation output renders exactly these, so the two
 /// sugar spellings of one edge print identical summaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkChange {
     /// Stored edge tail: the blocker, or the lower id of a `related` pair.
     pub from: String,
-    /// The stored kind — always `Blocks` or `Related` (see
+    /// The stored kind — `Blocks`, `Related` or `Parent` (see
     /// [`LinkKind::stored`]). This is the `kind` the JSON payload carries.
     pub kind: LinkKind,
     /// Stored edge head: the blocked ticket, or the higher id.
@@ -91,8 +99,11 @@ pub struct LinkChange {
     /// When a `blocks` add closed a cycle: the path, first == last id
     /// (rotated to start at its lexicographically smallest id — the spec's
     /// `TCK-0001 → TCK-0004 → TCK-0001` shape). Always `None` for removes
-    /// and `related`.
+    /// and `related` (and for `parent`, whose cycles are refused).
     pub cycle: Option<Vec<String>>,
+    /// TCK-0116: the parent a `parent` add replaced (one parent per
+    /// ticket). Always `None` for the other kinds and for removes.
+    pub replaced: Option<String>,
 }
 
 /// One `{id, title}` row of the `task <ID> links` view (titles inline so
@@ -103,12 +114,32 @@ pub struct LinkEntry {
     pub title: String,
 }
 
-/// The three link lists of the `links` view, with titles joined in.
+/// The link lists of the `links` view, with titles joined in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkEntries {
     pub blocks: Vec<LinkEntry>,
     pub blocked_by: Vec<LinkEntry>,
     pub related: Vec<LinkEntry>,
+    /// TCK-0116: the stored parent (tombstoned parents included — soft
+    /// delete keeps links), with its status.
+    pub parent: Option<super::parents::ChildEntry>,
+    /// TCK-0116: the derived LIVE children, `num` order (tombstoned
+    /// children keep their edge but leave every view and count).
+    pub children: Vec<super::parents::ChildEntry>,
+}
+
+impl LinkEntries {
+    /// `(closed, total)` over the live children — the `k/n done` count.
+    pub fn children_done(&self) -> (usize, usize) {
+        let closed = self
+            .children
+            .iter()
+            .filter(|child| {
+                crate::model::TicketStatus::parse(&child.status).is_some_and(|s| s.is_closed())
+            })
+            .count();
+        (closed, self.children.len())
+    }
 }
 
 impl Store {
@@ -124,6 +155,9 @@ impl Store {
         kind: LinkKind,
         other: &str,
     ) -> Result<LinkChange, TicketError> {
+        if kind == LinkKind::Parent {
+            return self.parent_set(id, other);
+        }
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = link_add_tx(conn, id, kind, other);
@@ -140,6 +174,9 @@ impl Store {
         kind: LinkKind,
         other: &str,
     ) -> Result<LinkChange, TicketError> {
+        if kind == LinkKind::Parent {
+            return self.parent_clear(id, other);
+        }
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = link_remove_tx(conn, id, kind, other);
@@ -171,10 +208,34 @@ impl Store {
              ORDER BY other",
             id,
         )?;
+        let parent = match super::parents::parent_of(conn, id)? {
+            Some(parent) => conn
+                .query_row(
+                    "SELECT id, title, status, deleted_at IS NOT NULL FROM tickets WHERE id = ?1",
+                    [&parent],
+                    |row| {
+                        Ok(super::parents::ChildEntry {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            status: row.get(2)?,
+                            deleted: row.get(3)?,
+                        })
+                    },
+                )
+                .optional()?,
+            None => None,
+        };
+        let children = self
+            .children_of(id)?
+            .into_iter()
+            .filter(|child| !child.deleted)
+            .collect();
         Ok(LinkEntries {
             blocks,
             blocked_by,
             related,
+            parent,
+            children,
         })
     }
 
@@ -273,6 +334,7 @@ fn link_add_tx(
         kind: stored_kind,
         to,
         cycle,
+        replaced: None,
     })
 }
 
@@ -307,6 +369,7 @@ fn link_remove_tx(
         kind: stored_kind,
         to,
         cycle: None,
+        replaced: None,
     })
 }
 
@@ -318,6 +381,7 @@ fn stored_edge(id: &str, kind: LinkKind, other: &str) -> (String, String, LinkKi
     match kind {
         LinkKind::Blocks => (id.to_string(), other.to_string(), stored_kind),
         LinkKind::BlockedBy => (other.to_string(), id.to_string(), stored_kind),
+        LinkKind::Parent => (id.to_string(), other.to_string(), stored_kind),
         LinkKind::Related => {
             if id < other {
                 (id.to_string(), other.to_string(), stored_kind)
@@ -502,7 +566,7 @@ fn link_entries(conn: &Connection, sql: &str, id: &str) -> Result<Vec<LinkEntry>
 /// The shortcode prefix of a ticket id (`TCK-0042` → `TCK`): strip the
 /// trailing digits, then the separating `-`. `None` when the id is not
 /// `<prefix>-<digits>`-shaped (only possible in hand-seeded test rows).
-fn shortcode_prefix(id: &str) -> Option<&str> {
+pub(super) fn shortcode_prefix(id: &str) -> Option<&str> {
     let stem = id.trim_end_matches(|c: char| c.is_ascii_digit());
     let prefix = stem.strip_suffix('-')?;
     if prefix.is_empty() {
@@ -514,7 +578,7 @@ fn shortcode_prefix(id: &str) -> Option<&str> {
 
 /// "Cannot link to/from a soft-deleted ticket" — with the `--all`/restore
 /// hint the TCK-0007 spec requires.
-fn deleted_link_error(id: &str, ticket: &Ticket) -> TicketError {
+pub(super) fn deleted_link_error(id: &str, ticket: &Ticket) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!(
@@ -527,7 +591,7 @@ fn deleted_link_error(id: &str, ticket: &Ticket) -> TicketError {
 }
 
 /// `A != B` (SPEC §4.4/TCK-0007 spec validation list).
-fn self_link_error(id: &str) -> TicketError {
+pub(super) fn self_link_error(id: &str) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!("cannot link ticket {id} to itself — link targets must be other tickets"),
@@ -539,7 +603,7 @@ fn self_link_error(id: &str) -> TicketError {
 /// prefix-less junk, which cannot be a ticket id here). Invalid, not
 /// NotFound: the id is (probably) real somewhere else — a project mix-up,
 /// not a missing row (journal pointer: kind choice logged in TCK-0007).
-fn cross_project_error(other: &str, prefix: &str) -> TicketError {
+pub(super) fn cross_project_error(other: &str, prefix: &str) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!(
@@ -553,7 +617,7 @@ fn cross_project_error(other: &str, prefix: &str) -> TicketError {
 
 /// The same edge asked twice (a `related` duplicate asked with reversed
 /// arguments normalizes onto the stored row and lands here too).
-fn duplicate_link_error(from: &str, kind: LinkKind, to: &str) -> TicketError {
+pub(super) fn duplicate_link_error(from: &str, kind: LinkKind, to: &str) -> TicketError {
     TicketError::new(
         ErrorKind::Conflict,
         format!(
@@ -566,7 +630,7 @@ fn duplicate_link_error(from: &str, kind: LinkKind, to: &str) -> TicketError {
 
 /// Removing an edge that does not exist — names the edge exactly as the
 /// caller asked it (for `blocked-by` that phrasing IS the edge, derived).
-fn no_such_link_error(id: &str, kind: LinkKind, other: &str) -> TicketError {
+pub(super) fn no_such_link_error(id: &str, kind: LinkKind, other: &str) -> TicketError {
     TicketError::new(
         ErrorKind::NotFound,
         format!(

@@ -11,6 +11,10 @@
   // preset: the per-column "+" seeds the status, and the board's active
   // theme filter seeds the theme, so a create lands where the user was
   // looking.
+  //
+  // TCK-0116: a Parent field (a ticket id, optional) — `+ New child`
+  // opens the composer with it filled (and the board's `?parent=` filter
+  // seeds it too). The server validates it before creating anything.
   import { untrack } from "svelte";
   import { taskCreate } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
@@ -23,6 +27,7 @@
     code,
     initialStatus = "todo",
     initialTheme = null,
+    initialParent = null,
     onCreated,
     onCancel,
   }: {
@@ -31,9 +36,12 @@
     initialStatus?: string;
     /** TCK-0098: the theme preset (the board's theme filter); read once. */
     initialTheme?: string | null;
+    /** TCK-0116: the parent preset (`+ New child`); read once. */
+    initialParent?: string | null;
     /** The new id + row (Board toasts, and clears filters only when the
-     * new ticket would not show under them). */
-    onCreated: (id: string, ticket: Ticket) => void;
+     * new ticket would not show under them); TCK-0116: plus the whole
+     * response (its parent hints) and the parent it was created under. */
+    onCreated: (id: string, ticket: Ticket, data?: unknown, parent?: string | null) => void;
     onCancel: () => void;
   } = $props();
 
@@ -55,6 +63,7 @@
   let status = $state(untrack(() => initialStatus));
   let theme = $state(untrack(() => initialTheme ?? ""));
   let release = $state("");
+  let parent = $state(untrack(() => initialParent ?? ""));
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -71,14 +80,16 @@
     // TCK-0054: the shared twin takes "3" or "R3"; junk stays undefined
     // and simply omits the field (the server default).
     const releaseNumber = parseRelease(release);
+    const parentId = parent.trim().toUpperCase();
     try {
       const created = await taskCreate({
         title: name,
         status,
         ...(theme ? { theme } : {}),
         ...(releaseNumber !== undefined ? { release: releaseNumber } : {}),
+        ...(parentId ? { parent: parentId } : {}),
       });
-      onCreated(created.id, created.ticket);
+      onCreated(created.id, created.ticket, created, parentId || null);
     } catch (cause) {
       error = (cause as Error).message;
     } finally {
@@ -150,6 +161,19 @@
         bind:value={release}
       />
     </label>
+    <label class="tk-field-label">
+      Parent
+      <input
+        data-testid="composer-parent"
+        class="parent"
+        type="text"
+        placeholder="none"
+        title="The parent ticket's ID — this ticket becomes its child"
+        autocomplete="off"
+        spellcheck="false"
+        bind:value={parent}
+      />
+    </label>
   </div>
   {#if error}
     <p class="error" data-testid="composer-error">{error}</p>
@@ -193,6 +217,10 @@
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  input.parent {
+    font-family: var(--tk-font-mono);
+    width: 7.5rem;
   }
   input[aria-label="title"] {
     flex: 1;

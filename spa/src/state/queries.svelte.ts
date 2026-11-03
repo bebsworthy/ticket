@@ -81,6 +81,13 @@ export function useQuery<T>(key: string, fetcher: () => Promise<T>): QueryEntry<
   return q;
 }
 
+/** The cached data for `key` WITHOUT fetching (undefined when absent) —
+ * TCK-0116: the palette labels detail-scope commands from the mounted
+ * detail's payload. */
+export function peekQuery<T>(key: string): T | undefined {
+  return cache.get(key)?.data as T | undefined;
+}
+
 /** Mark a mounted entry: register on mount, unregister on destroy. */
 export function trackMounted<T>(q: QueryEntry<T>, isMounted: boolean): void {
   q.mounted = isMounted;

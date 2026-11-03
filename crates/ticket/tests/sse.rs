@@ -1953,6 +1953,46 @@ fn external_link_writes_reach_connected_views() {
     );
 }
 
+/// TCK-0116: the watcher's link fingerprint covers the `parents` table —
+/// an external CLI parent REPLACE (an in-place update of the child's row:
+/// same rowid, same edge count) still surfaces a `changed` event for the
+/// child, the old parent and the new parent.
+#[test]
+fn external_parent_replace_reaches_connected_views() {
+    let server = spawn_server(&[]);
+    for title in ["Old feature", "New feature", "Slice"] {
+        cli(&server, &["task", "new", title], None);
+    }
+    cli(
+        &server,
+        &["task", "TCK-0003", "link", "add", "parent", "TCK-0001"],
+        None,
+    );
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+                                                       // Drain whatever the setup writes still announce.
+    while client.next_frame(Duration::from_millis(700)).is_some() {}
+    cli(
+        &server,
+        &["task", "TCK-0003", "link", "add", "parent", "TCK-0002"],
+        None,
+    );
+    let mut moved = Vec::new();
+    while moved.len() < 3 {
+        let frame = client
+            .next_named("link", Duration::from_secs(2))
+            .expect("link events for child, old and new parent");
+        moved.push(
+            frame.data_json()["ticket"]
+                .as_str()
+                .expect("ticket")
+                .to_string(),
+        );
+    }
+    moved.sort();
+    assert_eq!(moved, vec!["TCK-0001", "TCK-0002", "TCK-0003"]);
+}
+
 /// API parity holds for the new fingerprints: an in-process theme rename
 /// and an in-process link add stay SINGLE events (one per endpoint for
 /// the link) — the watcher's synthetic is deduped against the ring twin.

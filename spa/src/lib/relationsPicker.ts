@@ -17,12 +17,21 @@ import type { LinkKindName } from "../api/links.ts";
 export function linkedForKind(id: string, kind: LinkKindName, links: LinkIds): boolean {
   if (kind === "blocks") return links.blocks.includes(id);
   if (kind === "blocked-by") return links.blocked_by.includes(id);
+  // TCK-0116: the current parent is the one duplicate edge of its kind.
+  if (kind === "parent") return (links.parent ?? null) === id;
   return links.related.includes(id);
 }
 
 /** True when the entry cannot be added as `kind` (self or duplicate edge). */
 export function pickerExcluded(id: string, kind: LinkKindName, links: LinkIds, selfId: string): boolean {
   return id === selfId || linkedForKind(id, kind, links);
+}
+
+/** TCK-0116: a parent candidate the store would refuse as a cycle that is
+ * already visible here — one of this ticket's own direct children (deeper
+ * descendants are the server's cycle refusal, rendered inline). */
+export function isOwnChild(id: string, links: LinkIds): boolean {
+  return (links.children ?? []).includes(id);
 }
 
 /** A soft-deleted ticket — never a link target (the store guard refuses

@@ -86,6 +86,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             closed,
             all,
             limit,
+            parent,
         } => cmd_list(
             &ListQuery {
                 statuses: status.clone(),
@@ -96,6 +97,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 all: *all,
                 limit: *limit,
                 recent_closed_first: false,
+                parent: parent.clone(),
             },
             ctx,
         ),
@@ -144,7 +146,15 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             status,
             theme,
             release,
-        } => ticket::task::cmd_new(title, status.as_deref(), theme.as_deref(), *release, ctx),
+            parent,
+        } => ticket::task::cmd_new(
+            title,
+            status.as_deref(),
+            theme.as_deref(),
+            *release,
+            parent.as_deref(),
+            ctx,
+        ),
         TaskCommand::Other(tokens) => {
             let target = cli::parse_task_target(tokens);
             // Merge the stage-two copies of the global flags

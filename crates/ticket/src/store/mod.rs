@@ -12,6 +12,7 @@ mod assets;
 mod fts;
 mod links;
 mod mirror_state;
+mod parents;
 mod rank;
 mod schema;
 mod seeds;
@@ -47,6 +48,7 @@ pub use fts::{
     SOURCE_SPEC, SOURCE_TITLE,
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
 pub use questions::{
     format_question_id, NewQuestion, ProjectQuestion, QuestionFilter, QuestionView,
 };

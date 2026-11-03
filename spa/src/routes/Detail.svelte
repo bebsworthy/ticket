@@ -68,6 +68,8 @@
     type MetaOverrides,
     type MetaValue,
   } from "../lib/editor.svelte.ts";
+  import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
+  import { requestNewTicket } from "../lib/newTicket.svelte.ts";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
@@ -275,15 +277,66 @@
 
   // --- toasts ------------------------------------------------------------------------
 
-  let toasts = $state<{ id: number; text: string }[]>([]);
+  // TCK-0116: a toast may carry up to two actions (the parent-hint fix).
+  type ToastAction = { label: string; run: () => void; testid?: string };
+  let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
 
-  function toast(text: string): void {
-    const entry = { id: ++toastSeq, text };
+  function toast(text: string, actions: ToastAction[] = []): void {
+    const entry = { id: ++toastSeq, text, actions: actions.slice(0, 2) };
     toasts = [...toasts, entry];
     setTimeout(() => {
       toasts = toasts.filter((row) => row.id !== entry.id);
-    }, 6000);
+    }, actions.length > 0 ? 9000 : 6000);
+  }
+
+  function dismissToast(id: number): void {
+    toasts = toasts.filter((row) => row.id !== id);
+  }
+
+  // --- parent hints (TCK-0116) ------------------------------------------------------------
+
+  /** A mutation response carried §4.4 parent hints: toast the message
+   * with a one-click fix built from the first hint. */
+  function showHints(data: unknown): void {
+    const hints = hintsOf(data);
+    if (hints.length === 0) return;
+    const fix = fixFor(hints[0]!);
+    toast(hintTexts(data).join("\n"), [
+      { label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" },
+    ]);
+  }
+
+  /** The fix: move the parent to the suggestion — through patchMeta when
+   * the parent is THIS ticket (optimistic, guarded), else a plain PATCH
+   * plus the refreshes a parent move needs here (the family + lists). */
+  async function applyFix(fix: FixAction): Promise<void> {
+    if (fix.parent === ticketId) {
+      await patchMeta("status", fix.to);
+      return;
+    }
+    try {
+      const result = await taskUpdate(fix.parent, JSON.stringify({ status: fix.to }));
+      invalidate(`/api/tasks/${fix.parent}`);
+      invalidate(`/api/tasks/${ticketId}`);
+      invalidateTaskLists();
+      if (hintsOf(result).length > 0) showHints(result);
+      else toast(`${fix.parent} → ${fix.to}`);
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        invalidate(`/api/tasks/${fix.parent}`);
+        toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
+      } else {
+        toast((error as Error).message);
+      }
+    }
+  }
+
+  /** `+ New child`: the board's composer, preset to this parent (inside
+   * the peek the board is already mounted; the full page navigates). */
+  function newChild(): void {
+    if (!embedded) router.go(`/${projectCode}`);
+    requestNewTicket({ parent: ticketId });
   }
 
   // --- the agent brief (TCK-0064) ------------------------------------------------------
@@ -623,6 +676,15 @@
       if (!applied) return; // superseded: the newer PATCH owns the merge
       metaOverrides = applied.overrides;
       if (show.data) show.data = { ...show.data, ticket: applied.ticket };
+      // TCK-0116: a status move may fire the parent rule — the family
+      // changed (this ticket's parent's children, or its own children's
+      // banner), so refresh the payload and toast the hint.
+      if (field === "status") {
+        if (show.data?.parent || (show.data?.children?.length ?? 0) > 0) {
+          invalidate(`/api/tasks/${ticketId}`);
+        }
+        showHints(result);
+      }
     } catch (error) {
       if (!isCurrentMetaPatch(metaSeqs, field, seq)) return;
       metaOverrides = rollbackMetaPatch(metaOverrides, field); // snap back
@@ -1487,6 +1549,12 @@
           chain={chain.data?.chain ?? []}
           code={projectCode}
           onChanged={refreshLinks}
+          parent={show.data.parent ?? null}
+          children={show.data.children ?? []}
+          status={ticket.status}
+          onHints={showHints}
+          onSetStatus={(next) => void patchMeta("status", next)}
+          onNewChild={newChild}
         />
 
         <!-- TCK-0088: the assets panel — upload (button/drop), copy-
@@ -1564,7 +1632,8 @@
 
   <div class="toasts" aria-live="polite">
     {#each toasts as entry (entry.id)}
-      <p class="toast" data-testid="editor-toast">{entry.text}</p>
+      <!-- One line on purpose: no template whitespace in the toast's text. -->
+      <p class="toast" data-testid="editor-toast"><span class="toast-text">{entry.text}</span>{#each entry.actions as action (action.label)}<button type="button" data-testid={action.testid} onclick={() => { dismissToast(entry.id); action.run(); }}>{action.label}</button>{/each}</p>
     {/each}
   </div>
 </section>
@@ -2301,6 +2370,28 @@
     max-width: min(34rem, calc(100vw - 2 * var(--tk-space-4)));
     overflow-wrap: anywhere;
     padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  /* TCK-0116: action buttons (the parent-hint fix) sit after the text and
+     wrap under it on narrow screens. */
+  .toast:has(button) {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-2);
+  }
+  .toast-text {
+    flex: 1 1 14rem;
+    white-space: pre-line;
+  }
+  .toast button {
+    background: none;
+    border: 1px solid currentcolor;
+    border-radius: var(--tk-radius);
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0 var(--tk-space-2);
+    white-space: nowrap;
   }
   .error {
     color: var(--tk-danger);

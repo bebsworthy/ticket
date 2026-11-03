@@ -164,8 +164,35 @@ Revision (TCK-0106): `resolved` refuses `answer`/`approve`; `reopen` is the one 
 | `blocks` | This ticket blocks the other. | Stored once, on the *blocking* ticket; the inverse is derived. |
 | `blocked_by` | Inverse of `blocks`. | Derived on read. |
 | `related` | Loose association. | Symmetric; stored once under the lower id. |
+| `parent` | The other ticket is this ticket's parent (TCK-0116: a feature split into implementation tickets). | Stored once, on the *child* (`parents` table, `child` primary key — schema v9); mirrored as `parent:` on the child. |
+| `children` | Inverse of `parent`. | Derived on read; never stored, never mirrored. |
 
 Cycles in `blocks` are permitted but produce a warning in output.
+
+**Parent tickets (TCK-0116).** A feature is a parent *ticket*, not a separate epic object.
+
+- At most one parent per ticket. `link add parent <OTHER>` on a ticket that already has one **replaces** it; the output says `replaced parent <OLD>` (markdown line; `--json` `replaced`). Adding the current parent again is the shared duplicate Conflict; `link remove parent <OTHER>` when OTHER is not the parent is the shared "no such link" NotFound.
+- Validation runs the `blocks` order — ticket exists and is live, not itself, same project, OTHER exists and is live — then the **cycle refusal**: walking up from OTHER through stored parents must not reach the ticket (Invalid, exit 1, the path in the message: `… parent cycle C → P → G → C`). Unlike `blocks`, a parent cycle is never stored. Nesting is allowed (a parent can itself have a parent); views show direct children only.
+- Like every link op, parent ops never touch either ticket row (no `modified_at` bump, no revision change). Soft delete keeps the edge; purge removes it on both sides.
+- "Closed" = `done` | `canceled`. Counts and the rule below take **live children only** (tombstoned children keep their edge but never count — the TCK-0093 blocker rule). The `children` views (show, links, detail, brief) list live children only, in `num` order; a ticket's `parent` is shown even when that parent is tombstoned (links keep their targets).
+- **Suggested status:** `null` without live children; otherwise the most advanced status among the open live children, in board lane order `idea < backlog < todo < doing`; with no open child, `done` when any child is done, else `canceled`. A status outside the six never counts. **Mismatch** = the parent has live children and `status != suggested_status`.
+- **Parent status stays manual: the rule warns, never blocks, never moves anything.** Four messages (exit code untouched — 0 stays 0; 2 stays reserved for drift/sync):
+  1. The parent itself moved into a closed status while it has open children (`kind: "open_children"`):
+     ```
+     warning: P closed with N open children: C1, C2.
+       Reopen it if the feature is incomplete: ticket task P move <suggested>
+       Or make a child a plain relation:       ticket task C1 link remove parent P
+                                               ticket task C1 link add related P
+     ```
+     (`1 open child` in the singular.)
+  2. A child-side change leaves an OPEN parent with no open children (`kind: "close"`, suggesting `done` or `canceled`): `note: C closed — P has no open children left (k/n closed). Close it if the feature is complete: ticket task P move done`. Like every child-side message it fires whenever the suggestion CHANGED — including a shift between the closed suggestions (an open parent whose only child is canceled gets the note again, suggesting `done`, when a done child is linked). A CLOSED parent never gets message 2: a done ↔ canceled shift under it is quiet (message 4 covers a child that opens).
+  3. A child-side change moves the suggestion to an open status that differs from an OPEN parent's status (`kind: "match"`), in either direction: `note: C moved to S — its parent P is in PS. Move it to match: ticket task P move S`. When the child's own status is not the suggestion (it closed, left, or was deleted), the line names what drives it: `…its parent P is in PS, and its most advanced open child is now S. Move it to match: …`.
+  4. A child opens under a CLOSED parent — reopened, created open, linked or restored while open (`kind: "reopen"`): `warning: C is open but its parent P is PS. Reopen it: ticket task P move S`. Only when this very child became open (another open child moving under a closed parent is quiet).
+
+  The subject phrase follows the change: `C moved to S` / `C closed` (status move), `C created as S` (`task new --parent`), `C linked as a S child` / `C unlinked` (parent link add / remove or replace — an unlinked child's line reads `its former parent`), `C deleted`, `C restored` / `C restored as S`.
+- **What fires:** child-side changes only — a status move (`move`, an `update`/PATCH carrying a status change), `task new --parent`, `link add|remove parent` (both the old and the new parent are evaluated on a replace), child soft delete, purge and restore. A child-side message fires only when that parent's suggestion **changed** and no longer matches the parent's status — a move that does not change the suggestion prints nothing. **Moving the parent itself** fires only message 1 (a ticket that is both a parent and a child also gets the child-side rule for its own parent). Tombstoned parents never message. Mirror imports (hand edits) never message — the board's lasting mismatch badge covers them.
+- **Channels:** markdown mode prints each message to stderr verbatim (it carries its own `warning:` / `note:` prefix; message 1 is multi-line). `--json` and the API append the same strings to `data.warnings` (after any drift warnings) and add the structured twin `data.parent_hint` = `{parent, parent_status, suggested_status, kind, open_children}` for the first fired message plus `data.parent_hints` = every fired one in order (a parent close and a child-side rule can both fire on one move; a replace can fire for both parents). Both keys are absent when nothing fired. Advisory lines never turn an exit 0 into 2 nor an HTTP 200 into 409.
+- **Bulk moves** are a UI concern (the server has no batch endpoint): the SPA collects at most one hint per parent from the individual responses, and drops a parent's hint when the batch closed that parent and all its children together (§7).
 
 ### 4.5 Theme
 
@@ -258,6 +285,7 @@ status_changed: 2026-08-24T11:00:00Z
 revision: a1b2c3d
 blocks: [PRJ-0031]
 related: [PRJ-0007]
+parent: PRJ-0040
 ---
 
 # Description
@@ -265,6 +293,7 @@ related: [PRJ-0007]
 The zorglub needs a smurf because …
 ```
 
+- `parent:` (TCK-0116) is the ticket's stored parent id, or a bare `parent:` when it has none (the `closed:` convention); it follows `related:`. Children are derived and never written to the parent's file. Files written before 0.6.21 lack the line and read as "no parent"; each file gains it on its next regeneration.
 - `ticket.md` ends on the canonical description bytes — exactly one terminating newline. When the description is **empty** the file ends at the `# Description` heading plus that single newline: the heading's separator blank line only ever precedes content, so a lone separator would read as a blank line at EOF and fail `git diff --check` (TCK-0040). The import path strips at most one newline after the heading, so both shapes round-trip to the same stored description.
 - Mirror writes are atomic (temp file + rename) so git never observes partial states.
 
@@ -282,6 +311,8 @@ Direction: **DB → files** on every write; **files → DB** on detected hand-ed
 4. `ticket sync` with no arguments: audit all projects/tickets — perform safe auto-imports, list conflicts. Exit code is non-zero while conflicts remain (agents can detect); `--json` supported.
 
 Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, and `spec.md` body. Everything else (comments, questions, ids, counters) is DB-owned.
+
+**`parent:` on import (TCK-0116).** Unlike `blocks:`/`related:` (parsed for strictness, never applied), a hand-edited `parent:` line IS imported: a changed id sets or replaces the parent, a bare `parent:` (or a removed line) clears it — through the same store ops and validation as `link add|remove parent`. A bad id (unknown, tombstoned, another project's, the ticket itself, or one that would close a cycle) is a **conflict** (`parent: <ID> cannot be imported: …`), checked before any field applies, never a silent drop. **Baseline:** the line counts as hand-edited only when it differs from the value last GENERATED into that file (recorded per ticket in `mirror_parents`, schema v9) and from the database's current parent — parent ops never move the revision, so a database-side parent change the file has not caught up with (a purge, a replace, a remove, an out-of-band writer or crash window) is never mistaken for the human re-asserting the old value; the regeneration simply rewrites the line. Files generated before 0.6.21 have no record and diff against the database's current parent. Mutations that change a parent edge from the other side (purge) import the affected tickets' drifted files first, like link ops. The read-only audit (`GET /api/sync`, which has no store access to its decision) cannot validate a `parent:` id: it previews such an edit as an import, and the mutating `ticket sync` / `POST /api/sync` may then report the conflict. The import note lists `parent` among the changed fields. Imports never print the parent-status messages (§4.4). **Adoption** (fresh clone, hand-authored directory) applies `parent:` after every directory of the run has adopted, so a child may sort before its parent; a parent that still cannot be set leaves that `ticket.md` unregenerated and reports the same conflict (later runs report it as a `ticket.md` with no recorded generation state) — `--keep-file` re-imports it once the id is fixed, `--keep-db` drops the line. Its `spec.md` and `questions.md` land and record exactly as on a clean adoption: only `ticket.md` conflicts.
 
 **`status_changed:` on import (TCK-0108).** The stamp applies only together with a status change. When the file changed both `status:` and `status_changed:` (a pull of a move another clone made), the file's stamp wins — the move keeps the time it happened, not the time it arrived. A `status:` edit that leaves the stamp at the database's value stamps the import time. A stamp-only edit is ignored (the stamp never moves without the status), like `closed:`. A malformed stamp on a status change is a conflict. Files without the line (pre-TCK-0108) import cleanly; adoption takes the line when present, else `closed`, else `modified`.
 
@@ -346,7 +377,7 @@ ticket serve [--port N] [--no-open]
 
 ticket project list|show|register|unregister
 
-ticket task new <title> [--status S] [--theme T] [--release N] [--json]   # prints new ID
+ticket task new <title> [--status S] [--theme T] [--release N] [--parent ID] [--json]   # prints new ID
 ticket task <ID>                                              # show (desc+meta+links+comments)
 ticket task <ID> update              # merge JSON patch from stdin → {title,status,theme,release,position} (TCK-0080: position = "top" | "bottom" | {"after"|"before": "<ID>"}; board-only in v1 — q-000020)
 ticket task <ID> edit                # $EDITOR on description (humans)
@@ -371,7 +402,7 @@ ticket task <ID> question approve <qid> --suggestion N
 ticket task <ID> question resolve <qid>
 ticket task <ID> question reopen <qid>   # resolved → answered, approvals cleared (TCK-0106)
 
-ticket task <ID> link add|remove <blocks|blocked-by|related> <OTHER-ID>
+ticket task <ID> link add|remove <blocks|blocked-by|related|parent> <OTHER-ID>   # parent: OTHER is this ticket's parent (TCK-0116)
 ticket task <ID> links
 ticket task <ID> asset add <PATH>|- [--name FILE] [--caption TEXT]   # bytes land in <dir>/assets/ (TCK-0086)
 ticket task <ID> asset list
@@ -379,7 +410,7 @@ ticket task <ID> asset get <aid> -o FILE     # bytes to a file; never a terminal
 ticket task <ID> asset remove <aid>          # soft delete; mirror file deleted
 ticket task <ID> brief                # paste-ready agent briefing (TCK-0064)
 
-ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N]
+ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N] [--parent ID]
 ticket search <query> [--scope title|desc|spec|comments|questions|assets|all]   # FTS
 ticket similar <ID>                      # M4, embedding similarity
 
@@ -400,6 +431,16 @@ ticket task PRJ-1234 question add      <<< {"question":"You want A or B?","sugge
 ticket task PRJ-1234 question list --status open
 ticket task PRJ-1234 question resolve q-000045
 ```
+
+Parent tickets (TCK-0116, §4.4):
+
+- `task new --parent <ID>` pre-checks the parent (exists, live, this project), then commits the ticket and its parent edge in ONE transaction — a refused parent creates nothing; the parent-status rule runs as for any child-side change.
+- `link add parent <OTHER>` prints `link added: <ID> parent <OTHER>` (the stored edge: child, kind, parent) plus `replaced parent <OLD>` on a replace; `--json` gains `replaced`.
+- `list --parent <ID>` keeps direct children only, composing with every other filter (the default open scope included; an unknown id is NotFound). The `Rel` column counts the parent edge and every child edge too. `--json` rows gain `parent` (id or null), `children_open`, `children_total` (live children) and `suggested_status` (§4.4 rule, null without live children) — the TCK-0097 badge-field approach, one core with the API.
+- `task show`: one additive relations line after `related:` — `parent: P (Title…)` and `children: C1, C2 (k/n done)` joined by ` · `, each omitted when empty (children ids only; `k/n` counts closed = done|canceled live children). `--json` gains `parent: {id,title,status}|null` and `children: [{id,title,status}]` (live, `num` order), and `links` gains `parent` (id|null) and `children` (ids).
+- `task <ID> links`: two more lines, `parent:` and `children:` (`-` when empty; `ID (Title…) [status]` items, children closed by `(k/n done)`); `--json` gains `parent`, `children`, `children_done`, `children_total`.
+- `brief`: a child's brief gains a `## Parent` section before `## Links` — `<ID> · <title> · status: <status>`, `### Parent description` and `### Parent spec` (each capped at 4,000 chars, cut with a `… (truncated)` line; empty ones omitted), and `### Sibling children` (`- <ID> · <Title…> · <status>`, live, `num` order). A tombstoned parent adds no section. The briefed ticket's own parent/children ride its `## Links` section (the show line).
+- Mutations print the four §4.4 messages on stderr (exit unchanged); `--json` carries them in `data.warnings` plus `data.parent_hint` / `data.parent_hints`.
 
 ### Markdown output sketch
 
@@ -437,6 +478,7 @@ open questions: 2 (q-000045, q-000049) · open comments: 1
 - **Agent briefing** (TCK-0064) — `GET /api/tasks/{id}/brief` serves the paste-ready markdown brief the CLI's `ticket task <ID> brief` prints: `data = {id, revision, brief}` with the brief string verbatim, through the one shared Rust core (route/CLI byte parity by construction). Unknown or soft-deleted ids answer the shared 404 envelope. The detail page's Copy brief button writes the brief to the clipboard.
 - **Copy the id line** (TCK-0076) — the detail page's ticket id is a click-to-copy control: the clipboard gets the one-line `<ID> — <title>` agent-prompt header, and a denied clipboard falls back to a toast carrying the same bytes. Copy brief stays the whole-briefing option. UI-only; no wire change.
 - **Editable title** (TCK-0077) — the detail page's title is a rename affordance (a pencil button beside it, or clicking the title): a single-line editor with the composer's keyboard contract (Enter saves, Escape cancels, blur saves) PATCHing `title` through the shared merge-patch path; board cards re-render via the SSE refetch. UI-only — CLI title semantics (non-blank single line, revision bump, mirror regen) unchanged.
+- **Parent tickets** (TCK-0116, §4.4) — wire: every `GET /api/tasks` row (one core with `ticket list --json`) gains `parent` (id|null), `children_open`, `children_total` (live children) and `suggested_status` (string|null) beside the TCK-0097 badge fields, from two pre-grouped aggregates (no per-row query) — a board load stays the two group fetches. `GET /api/tasks?parent=<ID>` keeps that parent's direct children (composes with `status`/`theme`/`release`/`q`/`limit`; unknown id → 404). `GET /api/tasks/{id}` gains `parent: {id,title,status}|null` and `children: [{id,title,status}]` (live, `num` order) and `links.parent`/`links.children` ids. `POST /api/tasks` accepts `parent` (id string or null; create-only — PATCH never takes it); `POST|DELETE /api/tasks/{id}/links` accept `kind: "parent"` (`{kind:"parent", other:<parent id>}` on the CHILD's route; the response's `from` is the child, `to` the parent, plus `replaced` on a replace). Mutation responses — PATCH with a status change, create, link add/remove, DELETE (soft and purge), restore — carry the §4.4 messages in `data.warnings` and the structured `data.parent_hint` (+ `data.parent_hints`); they stay HTTP 200 (only drift makes a 409). SSE: parent link ops publish `link` events for the child, the new parent and a replaced parent; the watcher's link fingerprint covers the `parents` table (a content mass over each `(child, parent)` pair, so a replace — an in-place row update — still moves all three prints), so CLI parent writes reach open browsers as id-less `link` events; no new event kind. UI (the SPA leg): **cards and list rows** — a child shows a parent chip (the parent's id; its title in the tooltip), a parent shows a progress line (`k/n` closed + a thin bar over `children_total`), and a parent whose `status != suggested_status` (with children) shows a lasting mismatch badge — it covers CLI changes and markdown hand edits, which never toast; the crowded footer gets a design pass. **Toasts** (Board, Detail) gain a second action slot: after a child move the toast renders the `data.warnings` parent text with Undo plus one action built from `parent_hint` (`kind` `match` → "Move P to S", `close` → "Close P" (moves to `suggested_status`), `reopen` / `open_children` → "Reopen P" (moves to `suggested_status`)); a bulk move appends at most one suggestion per parent to its summary toast, and none for a parent closed together with all its children in that batch. **RelationsPanel** (detail page and peek): a single Parent row (set / change / remove through the relations picker — a change is a replace), a Children group with status dots, an `n/m done` heading, the existing fold after five items and `+ New child`; a one-line mismatch banner on the parent with a one-click fix. **NewTicketComposer** gains a parent field; `+ New child` opens it with the parent filled. **CardMenu + command palette**: Set parent…, New child, Open parent. **Filter**: `parent=<ID>` in the URL (rides `?parent=`; offered as a "show children" link on the parent rather than another toolbar dropdown). Grouping the board by parent is later. Unchanged: questions page, themes, assets, SSE kinds (link/task events already refetch the lists), the bundle budget (no new dependency).
 
 Cross-process staleness (closed in M4 hardening, TCK-0031): SSE
 announcements cover ticket/comment/question mutations directly, and the
@@ -508,6 +550,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.6.21 (2026-11-03, TCK-0116):** §4.4 / §5.2 / §5.2.1 / §6 / §7: parent tickets — new link kind `parent` (one parent per ticket, stored on the child in the `parents` table, storage schema 9; `children` derived; replace-on-set reporting `replaced parent <OLD>`; cycles refused with the path; soft delete keeps the edge, purge removes it). `task new --parent`, `list --parent`; the suggested-status rule (most advanced open live child, else done/canceled) and its four exit-neutral messages on stderr / `data.warnings` with the structured `data.parent_hint`(`s`). Mirror: `parent:` frontmatter on the child (bare when none), imported on hand edits — diffed against the last-generated value (`mirror_parents`), so a database-side parent change is never read as an edit; bad id → conflict — and applied after adoption. Markdown: show gains a `parent: … · children: … (k/n done)` line, the links view gains `parent:`/`children:` lines, the brief a `## Parent` section; `Rel` counts parent/child edges — `MD_FMT_VERSION` 3. JSON/API: list rows gain `parent`/`children_open`/`children_total`/`suggested_status`, `?parent=`, detail `parent`/`children`, create `parent`, link kind `parent`; the SSE link fingerprint covers the new table. The SPA behaviour is specified in §7 (built in a follow-up leg).
 
 - **0.6.20 (2026-10-31, TCK-0114):** §7 live updates: a hidden tab releases its `/api/events` stream (no fallback polling while hidden) and resumes with `Last-Event-ID` when shown — about 6 open tabs no longer use up the browser's per-host HTTP/1.1 connections and stall every other request. A tab opened in the background connects on first show and refetches what is visible. Client-only: no wire, CLI, markdown, or storage change.
 - **0.6.19 (2026-10-30, TCK-0113):** §7: `GET /api/tasks?q=` (and the board/list find field below 3 chars) also matches a partial ticket number — digits (optional leading `#`) in the id's number, or a `PREFIX-digits` id prefix; a bare prefix never matches by id. Rows matched only by title are unchanged. API-only parameter; no CLI, markdown, or storage change.

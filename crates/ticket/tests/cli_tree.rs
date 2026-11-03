@@ -116,6 +116,8 @@ fn task_new_parses_with_all_flags() {
         "ux",
         "--release",
         "2",
+        "--parent",
+        "PRJ-0001",
     ]);
     let Commands::Task {
         command:
@@ -124,6 +126,7 @@ fn task_new_parses_with_all_flags() {
                 status,
                 theme,
                 release,
+                parent,
             },
     } = &cli.command
     else {
@@ -133,6 +136,7 @@ fn task_new_parses_with_all_flags() {
     assert_eq!(status.as_deref(), Some("backlog"));
     assert_eq!(theme.as_deref(), Some("ux"));
     assert_eq!(*release, Some(2));
+    assert_eq!(parent.as_deref(), Some("PRJ-0001"));
 }
 
 #[test]
@@ -396,6 +400,15 @@ fn task_id_link_commands_parse() {
         }) if kind == "blocked-by" && other_id == "PRJ-0031"
     ));
     assert!(matches!(
+        parse_task(&["PRJ-0001", "link", "add", "parent", "PRJ-0002"]).command,
+        Some(TaskIdCommand::Link {
+            command: LinkCommand::Add {
+                ref kind,
+                ref other_id
+            }
+        }) if kind == "parent" && other_id == "PRJ-0002"
+    ));
+    assert!(matches!(
         parse_task(&["PRJ-0001", "link", "remove", "related", "PRJ-0007"]).command,
         Some(TaskIdCommand::Link {
             command: LinkCommand::Remove {
@@ -439,6 +452,8 @@ fn list_parses_with_all_flags() {
         "--open",
         "--limit",
         "10",
+        "--parent",
+        "PRJ-0001",
     ]);
     let Commands::List {
         status,
@@ -448,6 +463,7 @@ fn list_parses_with_all_flags() {
         closed,
         all,
         limit,
+        parent,
     } = &cli.command
     else {
         panic!("expected list");
@@ -459,6 +475,7 @@ fn list_parses_with_all_flags() {
     assert!(!closed);
     assert!(!all);
     assert_eq!(*limit, Some(10));
+    assert_eq!(parent.as_deref(), Some("PRJ-0001"));
 
     assert!(matches!(
         parse(&["list", "--closed"]).command,

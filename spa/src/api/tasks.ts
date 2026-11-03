@@ -12,6 +12,7 @@ import type {
   TaskShowData,
   Ticket,
 } from "./types.ts";
+import type { HintedData } from "../lib/parents.ts";
 
 export interface TaskListQuery {
   status?: string[];
@@ -19,6 +20,8 @@ export interface TaskListQuery {
   release?: number;
   q?: string;
   limit?: number;
+  /** TCK-0116: direct children of this parent id. */
+  parent?: string;
 }
 
 export function tasksList(query: TaskListQuery = {}): Promise<TaskListData> {
@@ -33,7 +36,9 @@ export function taskCreate(body: {
   status?: string;
   theme?: string;
   release?: number;
-}): Promise<{ id: string; ticket: Ticket }> {
+  /** TCK-0116: the new ticket's parent (create-only). */
+  parent?: string | null;
+}): Promise<{ id: string; ticket: Ticket } & HintedData> {
   // The created payload is `{id, ticket}` (task::new_with) — TCK-0098
   // types it honestly (the composer hands the row to the board).
   return request("POST", "/api/tasks", body);
@@ -64,18 +69,21 @@ export function taskSimilar(id: string): Promise<SimilarData> {
 }
 
 /** The raw merge-patch body IS the CLI patch (JSON string, stdin shape). */
-export function taskUpdate(id: string, patch: string): Promise<{ ticket: Ticket; changed: unknown }> {
+export function taskUpdate(
+  id: string,
+  patch: string,
+): Promise<{ ticket: Ticket; changed: unknown } & HintedData> {
   return request("PATCH", `/api/tasks/${encodeURIComponent(id)}`, patch);
 }
 
-export function taskDelete(id: string, purge = false): Promise<unknown> {
+export function taskDelete(id: string, purge = false): Promise<HintedData> {
   const path = purge
     ? withQuery(`/api/tasks/${encodeURIComponent(id)}`, { purge: 1 })
     : `/api/tasks/${encodeURIComponent(id)}`;
   return request("DELETE", path, purge ? { confirm: `purge ${id}` } : undefined);
 }
 
-export function taskRestore(id: string): Promise<unknown> {
+export function taskRestore(id: string): Promise<HintedData> {
   return request("POST", `/api/tasks/${encodeURIComponent(id)}/restore`, undefined);
 }
 

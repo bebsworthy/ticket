@@ -382,6 +382,38 @@ fn brief_full_is_pinned() {
     check_or_bless("brief-full.md", &out.markdown);
 }
 
+/// TCK-0116: the parent/children renders on top of the fixture — TCK-0006
+/// gets parent TCK-0005 and children TCK-0002/0003/0004 (one done). Parent
+/// ops never touch ticket rows, so every fixed timestamp holds. Pins show's
+/// family line, the links view's `parent:`/`children:` lines, and a child's
+/// `## Parent` brief section (the parent's desc + spec, siblings).
+#[test]
+fn family_renders_are_pinned() {
+    let fixture = Fixture::new();
+    let mut resolved = fixture.resolved();
+    resolved
+        .store
+        .parent_set("TCK-0006", "TCK-0005")
+        .expect("parent");
+    for child in ["TCK-0002", "TCK-0003", "TCK-0004"] {
+        resolved.store.parent_set(child, "TCK-0006").expect("child");
+    }
+    let show = show_with(&mut resolved, "TCK-0006").expect("show");
+    assert!(show.markdown.contains(
+        "\nparent: TCK-0005 (Links between tickets) · children: TCK-0002, TCK-0003, TCK-0004 \
+         (1/3 done)\n"
+    ));
+    check_or_bless("show-family.md", &show.markdown);
+    let links = ticket::task::links_with(&mut resolved, "TCK-0006").expect("links");
+    check_or_bless("links-family.md", &links.markdown);
+    let brief = ticket::brief::brief_with(&mut resolved, "TCK-0003").expect("brief");
+    assert!(brief
+        .markdown
+        .contains("## Parent\n\nTCK-0006 · Markdown output contract and list · status: todo"));
+    assert!(brief.markdown.contains("### Sibling children"));
+    check_or_bless("brief-parent.md", &brief.markdown);
+}
+
 /// The minimal case (TCK-0005: no desc, no spec, no relations, no
 /// questions, no comments) — only header, meta, the `(no description)`
 /// placeholder, and the footer survive; every optional section is absent.
@@ -486,6 +518,7 @@ fn show_relation_titles_truncate_at_40_chars() {
         }],
         blocked_by: vec![],
         related: vec![],
+        ..Default::default()
     };
     let ticket = Ticket {
         id: "TCK-0002".to_string(),

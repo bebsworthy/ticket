@@ -139,6 +139,11 @@ pub struct TicketLinks {
     /// Derived inverse of `blocks`.
     pub blocked_by: Vec<String>,
     pub related: Vec<String>,
+    /// TCK-0116: the stored parent (mirrored as `parent:` on the child).
+    pub parent: Option<String>,
+    /// TCK-0116: the derived children (tombstoned ones included — purge
+    /// regenerates every one of them), `num` order. Never mirrored.
+    pub children: Vec<String>,
 }
 
 /// Open-item counts for one ticket's `show` (comments TCK-0013, questions
@@ -177,6 +182,8 @@ pub struct TicketFilter {
     pub themes: Vec<String>,
     /// Exact release match.
     pub release: Option<i64>,
+    /// TCK-0116: direct children of this parent id only.
+    pub parent: Option<String>,
     /// Only Open statuses (idea|backlog|todo|doing).
     pub open_only: bool,
     /// Only Closed statuses (done|canceled).
@@ -242,6 +249,15 @@ pub struct ListedTicket {
     /// doing) and not soft-deleted — a done/canceled (or tombstoned)
     /// blocker no longer blocks (TCK-0093's badge semantics).
     pub open_blockers: i64,
+    /// TCK-0116: the stored parent id (tombstoned parents included).
+    pub parent: Option<String>,
+    /// TCK-0116: live children in an Open status.
+    pub children_open: i64,
+    /// TCK-0116: live children (tombstones excluded, the TCK-0093 rule).
+    pub children_total: i64,
+    /// TCK-0116: the suggested parent status over the live children
+    /// (`None` without any) — SPEC §4.4's rule.
+    pub suggested_status: Option<String>,
 }
 
 /// Which markdown body a content write targets (`desc`/`spec` commands,
@@ -316,11 +332,32 @@ impl Store {
         floor: i64,
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
     ) -> Result<Ticket, TicketError> {
+        self.create_ticket_with_parent(shortcode, input, floor, vacant, None)
+    }
+
+    /// [`Store::create_ticket_floored`] plus TCK-0116's `--parent`: the
+    /// parent edge is inserted (and validated — exists, live, this
+    /// project) in the SAME transaction as the ticket, so a refused parent
+    /// creates nothing.
+    pub fn create_ticket_with_parent(
+        &self,
+        shortcode: &str,
+        input: NewTicket,
+        floor: i64,
+        vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+        parent: Option<&str>,
+    ) -> Result<Ticket, TicketError> {
         validate_title(&input.title)?;
         let now = now_utc();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = create_ticket_tx(conn, shortcode, input, &now, floor, vacant);
+        let result =
+            create_ticket_tx(conn, shortcode, input, &now, floor, vacant).and_then(|ticket| {
+                if let Some(parent) = parent {
+                    super::parents::parent_set_tx(conn, &ticket.id, parent)?;
+                }
+                Ok(ticket)
+            });
         finish_tx(conn, result)
     }
 
@@ -570,7 +607,14 @@ impl Store {
                 "DELETE FROM blocks WHERE blocker = ?1 OR blocked = ?1",
                 params![id],
             )? + conn
-                .execute("DELETE FROM related WHERE a = ?1 OR b = ?1", params![id])?;
+                .execute("DELETE FROM related WHERE a = ?1 OR b = ?1", params![id])?
+                // TCK-0116: the parent edge on either side.
+                + conn.execute(
+                    "DELETE FROM parents WHERE child = ?1 OR parent = ?1",
+                    params![id],
+                )?;
+            // Its mirror bookkeeping goes with the directory.
+            conn.execute("DELETE FROM mirror_parents WHERE ticket = ?1", params![id])?;
             // TCK-0086: the asset rows die with the ticket (their mirror
             // files go with the task directory in `mirror::purge_ticket`).
             let assets = conn.execute("DELETE FROM assets WHERE ticket = ?1", params![id])?;
@@ -610,10 +654,20 @@ impl Store {
         let related = stmt
             .query_map([id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let parent = super::parents::parent_of(conn, id)?;
+        let mut stmt = conn.prepare(
+            "SELECT p.child FROM parents p JOIN tickets t ON t.id = p.child \
+             WHERE p.parent = ?1 ORDER BY t.num",
+        )?;
+        let children = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(TicketLinks {
             blocks,
             blocked_by,
             related,
+            parent,
+            children,
         })
     }
 
@@ -707,11 +761,29 @@ impl Store {
              (SELECT COUNT(*) FROM blocks WHERE blocker = tickets.id) \
              + (SELECT COUNT(*) FROM blocks WHERE blocked = tickets.id) \
              + (SELECT COUNT(*) FROM related WHERE a = tickets.id OR b = tickets.id) \
+             + (pa.parent IS NOT NULL) + COALESCE(ch.edges, 0) \
              AS rel_count, \
              COALESCE(oq.n, 0) AS open_questions, \
              COALESCE(bk.total, 0) AS total_blockers, \
-             COALESCE(bk.open_n, 0) AS open_blockers \
+             COALESCE(bk.open_n, 0) AS open_blockers, \
+             pa.parent AS parent, \
+             COALESCE(ch.open_n, 0) AS children_open, \
+             COALESCE(ch.live, 0) AS children_total, \
+             COALESCE(ch.top_open, 0) AS children_top_open, \
+             COALESCE(ch.done_n, 0) AS children_done \
              FROM tickets \
+             LEFT JOIN parents pa ON pa.child = tickets.id \
+             LEFT JOIN (SELECT p.parent, COUNT(*) AS edges, \
+              SUM(t.deleted_at IS NULL) AS live, \
+              SUM(t.deleted_at IS NULL AND t.status IN ('idea','backlog','todo','doing')) \
+              AS open_n, \
+              MAX(CASE WHEN t.deleted_at IS NOT NULL THEN 0 \
+               WHEN t.status = 'idea' THEN 1 WHEN t.status = 'backlog' THEN 2 \
+               WHEN t.status = 'todo' THEN 3 WHEN t.status = 'doing' THEN 4 ELSE 0 END) \
+              AS top_open, \
+              SUM(t.deleted_at IS NULL AND t.status = 'done') AS done_n \
+              FROM parents p JOIN tickets t ON t.id = p.child \
+              GROUP BY p.parent) ch ON ch.parent = tickets.id \
              LEFT JOIN (SELECT ticket, COUNT(*) AS n FROM questions \
               WHERE status = 'open' GROUP BY ticket) oq ON oq.ticket = tickets.id \
              LEFT JOIN (SELECT b.blocked, COUNT(*) AS total, \
@@ -739,6 +811,14 @@ impl Store {
                     open_questions: row.get("open_questions")?,
                     total_blockers: row.get("total_blockers")?,
                     open_blockers: row.get("open_blockers")?,
+                    parent: row.get("parent")?,
+                    children_open: row.get("children_open")?,
+                    children_total: row.get("children_total")?,
+                    suggested_status: super::parents::suggested_from_counts(
+                        row.get("children_total")?,
+                        row.get("children_top_open")?,
+                        row.get("children_done")?,
+                    ),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1368,6 +1448,13 @@ fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
     if let Some(release) = filter.release {
         values.push(SqlValue::from(release));
         clauses.push(format!("release = ?{}", values.len()));
+    }
+    if let Some(parent) = &filter.parent {
+        values.push(SqlValue::Text(parent.clone()));
+        clauses.push(format!(
+            "id IN (SELECT child FROM parents WHERE parent = ?{})",
+            values.len()
+        ));
     }
     if filter.open_only {
         clauses.push("status IN ('idea','backlog','todo','doing')".to_string());

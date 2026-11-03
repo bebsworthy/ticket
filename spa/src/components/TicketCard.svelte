@@ -27,7 +27,19 @@
   // old `/api/badges/<id>` queries were an N+1). Freshness rides the
   // lists: the feed's invalidation map refetches them on question/link/
   // task events (events/feed.svelte.ts).
-  import type { BadgeCounts, Ticket } from "../api/types.ts";
+  //
+  // TCK-0116 (parent tickets), also from the row: a child shows a parent
+  // chip on its id row (`↑ PARENT-ID`, the parent's title in the tooltip;
+  // a plain click opens the parent the way the card itself opens — peek
+  // on the board); a parent shows a progress line under the title (a thin
+  // bar + `k/n` closed children — a click filters the board to them) and,
+  // while its status differs from the children's suggestion, a lasting
+  // `→ S` mismatch badge (it covers CLI moves and hand edits, which never
+  // toast). The chip and the progress line live INSIDE the card link, so
+  // they are pointer shortcuts only; the kebab menu's Open parent / Show
+  // children are their keyboard/AT path (the TCK-0024 split).
+  import type { BadgeCounts, ParentCounts, Ticket } from "../api/types.ts";
+  import { childProgress, isMismatch } from "../lib/parents.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { absoluteStamp, compactAge } from "../lib/questions.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
@@ -56,10 +68,15 @@
     onDelete,
     onPeek,
     variant = "card",
+    parentTitle = null,
+    onOpenParent,
+    onShowChildren,
+    onSetParent,
+    onNewChild,
   }: {
     /** A list row; the badge counts are optional because a row merged
      * from a bare PATCH Ticket may briefly lack them (render: no badge). */
-    ticket: Ticket & Partial<BadgeCounts>;
+    ticket: Ticket & Partial<BadgeCounts> & ParentCounts;
     /** The theme row's display fields (Board's registry lookup); the chip
      * labels with the NAME so renames show immediately (SSE refetch),
      * falling back to the slug when the registry has not loaded. */
@@ -100,7 +117,27 @@
      * link, selection, peek and menu semantics; no pointer DnD — the list
      * moves status through the menu and the digit keys). */
     variant?: "card" | "row";
+    /** TCK-0116: the parent's title for the chip's tooltip (Board's row
+     * lookup — null when the parent is not on the board). */
+    parentTitle?: string | null;
+    /** TCK-0116: open the parent (chip click + menu). */
+    onOpenParent?: (parentId: string) => void;
+    /** TCK-0116: filter the board to this card's children. */
+    onShowChildren?: () => void;
+    /** TCK-0116: the menu's Set parent… / New child. */
+    onSetParent?: () => void;
+    onNewChild?: () => void;
   } = $props();
+
+  let parentId = $derived(ticket.parent ?? null);
+  let progress = $derived(childProgress(ticket));
+  let mismatch = $derived(isMismatch(ticket));
+  let progressTitle = $derived(
+    progress
+      ? `${progress.closed} of ${progress.total} child${progress.total === 1 ? "" : "ren"} closed` +
+          (onShowChildren ? " — click to show them" : "")
+      : "",
+  );
 
   let href = $derived(`/${ticket.id.split("-")[0]}/t/${encodeURIComponent(ticket.id)}`);
   // TCK-0108: a row from before the server knew the stamp falls back to
@@ -207,6 +244,20 @@
       return;
     }
     if ((event.target as Element).closest("[data-menu-root]")) return;
+    // TCK-0116: the parent chip / progress line are pointer shortcuts
+    // inside the link — a plain click takes them instead of the card.
+    if (isPlainClick(event)) {
+      if (parentId && onOpenParent && (event.target as Element).closest("[data-parent-chip]")) {
+        event.preventDefault();
+        onOpenParent(parentId);
+        return;
+      }
+      if (progress && onShowChildren && (event.target as Element).closest("[data-show-children]")) {
+        event.preventDefault();
+        onShowChildren();
+        return;
+      }
+    }
     // TCK-0058: selection clicks select (Board owns the set semantics);
     // they must never open the card — preventDefault also stops the
     // link's native shift (new window) / alt (download) default.
@@ -260,9 +311,42 @@
            column (or the viewport) is off-screen. -->
       <span class="dot" style={`background:${statusColor(ticket.status)}`} aria-hidden="true"></span>
       <span class="id">{ticket.id}</span>
+      {#if parentId}
+        <span
+          class="parent-chip"
+          data-parent-chip
+          data-testid="card-parent"
+          data-parent={parentId}
+          title={parentTitle ? `Parent: ${parentId} · ${parentTitle}` : `Parent: ${parentId}`}
+        ><span aria-hidden="true">↑</span><span class="sr">parent</span> <span class="pfx"
+            >{parentId.slice(0, parentId.lastIndexOf("-") + 1)}</span
+          >{parentId.slice(parentId.lastIndexOf("-") + 1)}</span>
+      {/if}
     </span>
     <!-- TCK-0109: the full title on hover — the clamp can cut it. -->
     <span class="title" data-testid="card-title" title={ticket.title}>{ticket.title}</span>
+    {#if progress}
+      <span class="family">
+        <span
+          class="progress"
+          data-show-children
+          data-testid="card-progress"
+          title={progressTitle}
+        >
+          <span class="bar" aria-hidden="true"
+            ><span class="fill" style={`width:${Math.round((progress.closed / progress.total) * 100)}%`}></span></span
+          >
+          <span class="frac">{progress.closed}/{progress.total}<span class="sr"> children closed</span></span>
+        </span>
+        {#if mismatch && ticket.suggested_status}
+          <span
+            class="badge mismatch"
+            data-testid="card-mismatch"
+            title={`Children suggest ${ticket.suggested_status} — this ticket is in ${ticket.status}`}
+          ><span aria-hidden="true">→</span><span class="sr">children suggest</span> {ticket.suggested_status}</span>
+        {/if}
+      </span>
+    {/if}
     <span class="badges">
       {#if ticket.theme && showTheme}
         <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
@@ -308,6 +392,11 @@
       {onSetTheme}
       {onCopyBrief}
       {onDelete}
+      hasParent={parentId !== null}
+      {onSetParent}
+      {onNewChild}
+      onOpenParent={parentId && onOpenParent ? () => onOpenParent(parentId!) : undefined}
+      onShowChildren={progress ? onShowChildren : undefined}
     />
   </span>
 </div>
@@ -485,6 +574,102 @@
     line-height: 1;
     margin-left: auto; /* the footer's right edge */
     white-space: nowrap;
+  }
+  /* TCK-0116: the parent chip — a muted mono id on the id row (it never
+     wraps; it yields with an ellipsis before the kebab's corner). */
+  .parent-chip {
+    border: 1px solid var(--tk-border);
+    border-radius: 999px;
+    color: var(--tk-text-muted);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-xs);
+    line-height: 1;
+    min-width: 0;
+    overflow: hidden;
+    padding: 2px 6px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .parent-chip:hover {
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
+  }
+  /* TCK-0116: a parent's progress line — thin bar + k/n, then the
+     mismatch badge; its own row on cards (the footer stays as it was). */
+  .family {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-2);
+    min-width: 0;
+  }
+  .progress {
+    align-items: center;
+    display: inline-flex;
+    flex: 1;
+    gap: var(--tk-space-2);
+    max-width: 12rem;
+    min-width: 0;
+  }
+  .progress .bar {
+    background: color-mix(in srgb, var(--tk-text-muted) 22%, transparent);
+    border-radius: 999px;
+    flex: 1;
+    height: 4px;
+    min-width: 2rem;
+    overflow: hidden;
+  }
+  .progress .fill {
+    background: var(--tk-status-done);
+    display: block;
+    height: 100%;
+  }
+  .progress:hover .bar {
+    outline: 1px solid var(--tk-accent);
+  }
+  .frac {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .badge.mismatch {
+    background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--tk-status-doing) 60%, transparent);
+    border-radius: 999px;
+    color: var(--tk-status-doing-ink);
+    font-size: var(--tk-font-size-xs);
+    line-height: 1;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+  .sr {
+    clip: rect(0 0 0 0);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+  .card.row .family {
+    flex: none;
+  }
+  .card.row .progress {
+    flex: none;
+    width: 5.5rem;
+  }
+  /* TCK-0116: phone-width list rows — the title keeps the room: the
+     parent chip drops its project prefix (↑ 0116 — the tooltip has the
+     full id) and the progress line drops its bar (k/n stays). */
+  @media (max-width: 40rem) {
+    .card.row .parent-chip .pfx {
+      display: none;
+    }
+    .card.row .progress {
+      width: auto;
+    }
+    .card.row .progress .bar {
+      display: none;
+    }
   }
   .badge.questions {
     background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);

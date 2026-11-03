@@ -27,7 +27,8 @@
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
 //! order `id, title, status, theme, release, created, modified, closed,
-//! revision, blocks, related` (plus `deleted:` when tombstoned), flow-style
+//! status_changed, revision, blocks, related, parent` (plus `deleted:` when
+//! tombstoned; `parent:` since TCK-0116, bare when none), flow-style
 //! lists (`blocks: [TCK-0031]`, exactly the example's style), `closed:`
 //! rendered bare when null, and the body `blank line ·
 //! # Description · blank line · canonical description bytes` — with one
@@ -407,6 +408,30 @@ fn truncate_slug(slug: &str) -> String {
 /// canonical stored bytes (TCK-0005: database, hash input and mirror
 /// file hold the same bytes).
 pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) -> String {
+    render_ticket_md_with_parent(ticket, blocks, related, None)
+}
+
+/// [`render_ticket_md`] from the ticket's [`TicketLinks`] — the render
+/// every generation path uses (TCK-0116 adds the stored `parent:`).
+pub fn render_ticket_md_links(ticket: &Ticket, links: &crate::store::TicketLinks) -> String {
+    render_ticket_md_with_parent(
+        ticket,
+        &links.blocks,
+        &links.related,
+        links.parent.as_deref(),
+    )
+}
+
+/// The full `ticket.md` render: TCK-0116's `parent:` line follows
+/// `related:` — `parent: <ID>`, or a bare `parent:` when the ticket has
+/// none (the `closed:` null convention). Children are derived and never
+/// written to the parent's file.
+pub fn render_ticket_md_with_parent(
+    ticket: &Ticket,
+    blocks: &[String],
+    related: &[String],
+    parent: Option<&str>,
+) -> String {
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str(&format!("id: {}\n", yaml_scalar(&ticket.id)));
@@ -433,6 +458,7 @@ pub fn render_ticket_md(ticket: &Ticket, blocks: &[String], related: &[String]) 
     out.push_str(&format!("revision: {}\n", yaml_scalar(&ticket.revision)));
     out.push_str(&flow_list("blocks", blocks));
     out.push_str(&flow_list("related", related));
+    out.push_str(&optional_text("parent", &parent.map(str::to_string)));
     // Tombstone marker, present only when soft-deleted (soft delete keeps
     // the directory; SPEC §5.2/TCK-0010 spec "Edge cases"). Appended after
     // the fixed example sequence so live tickets' frontmatter is
@@ -816,7 +842,7 @@ pub fn regenerate_file_forced(
     let content = match name {
         "ticket.md" => {
             let links = resolved.store.ticket_links(id)?;
-            render_ticket_md(&ticket, &links.blocks, &links.related)
+            render_ticket_md_links(&ticket, &links)
         }
         "spec.md" => render_spec_md(&ticket),
         "questions.md" => render_questions_md(&ticket.id, &questions_for_render(resolved, id)?),
@@ -1136,10 +1162,7 @@ fn regenerate_ticket_impl(
 
     let rel_dir = target_dir;
     let files: [(&'static str, String); 3] = [
-        (
-            "ticket.md",
-            render_ticket_md(&ticket, &links.blocks, &links.related),
-        ),
+        ("ticket.md", render_ticket_md_links(&ticket, &links)),
         ("spec.md", render_spec_md(&ticket)),
         ("questions.md", render_questions_md(&ticket.id, &questions)),
     ];
@@ -1324,7 +1347,7 @@ pub fn repair_missing_files(
             continue;
         }
         let content = match name {
-            "ticket.md" => render_ticket_md(&ticket, &links.blocks, &links.related),
+            "ticket.md" => render_ticket_md_links(&ticket, &links),
             "spec.md" => render_spec_md(&ticket),
             _ => render_questions_md(&ticket.id, &questions),
         };
@@ -1613,6 +1636,18 @@ pub(crate) fn write_mirror_file(
     resolved
         .store
         .mirror_record(&rel_path, &file_hash(bytes), generated_at, ticket_revision)?;
+    // TCK-0116: remember the `parent:` value this ticket.md carries, so a
+    // later hand edit is diffed against what was GENERATED, never against
+    // a DB-side parent change the file has not caught up with.
+    if name == "ticket.md" {
+        let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
+        if let Some(id) = crate::sync::ticket_dir_id(dir) {
+            let parent = import::generated_parent_line(bytes);
+            resolved
+                .store
+                .mirror_parent_record(&id, parent.as_deref())?;
+        }
+    }
     Ok(())
 }
 

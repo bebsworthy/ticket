@@ -332,6 +332,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          revision: {revision}\n\
          blocks: [{other}]\n\
          related: [{other2}]\n\
+         parent:\n\
          ---\n\
          \n\
          # Description\n\
@@ -383,6 +384,7 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          revision: {revision}\n\
          blocks: []\n\
          related: []\n\
+         parent:\n\
          ---\n\
          \n\
          # Description\n",

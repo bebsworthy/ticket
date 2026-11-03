@@ -119,6 +119,12 @@ Exit codes:
    the acceptance criteria hold.
 5. Spec changes go through `ticket task <ID> spec set|append` — never edit
    the mirror files by hand.
+6. Splitting a feature: file each implementation ticket under it with
+   `ticket task new --parent <FEATURE-ID> <title>` (or
+   `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
+   `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
+   status stays yours to move: act on the `note:`/`warning:` lines a child
+   move prints (they carry the exact `ticket task … move …` fix).
 
 ## Mirror rule (for humans)
 

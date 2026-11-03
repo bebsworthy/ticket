@@ -605,7 +605,7 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
     };
     let database_side = match name {
         "ticket.md" => match resolved.store.ticket_links(&id) {
-            Ok(links) => mirror::render_ticket_md(&ticket, &links.blocks, &links.related),
+            Ok(links) => mirror::render_ticket_md_links(&ticket, &links),
             Err(_) => return format!("(cannot render the database side of {})", record.path),
         },
         "spec.md" => mirror::render_spec_md(&ticket),

@@ -11,8 +11,9 @@
 //! EOF before the close is a parse error), parses the frontmatter with
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
 //! rendered set (`id, title, status, theme, release, priority, created,
-//! modified, closed, status_changed, revision, blocks, related, deleted`;
-//! `status_changed` since TCK-0108 — older files lack it); an unknown key
+//! modified, closed, status_changed, revision, blocks, related, parent,
+//! deleted`; `status_changed` since TCK-0108, `parent` since TCK-0116 —
+//! older files lack them); an unknown key
 //! is an error naming the line, because silently dropping a human edit is
 //! the one failure this engine must never make — and requires the
 //! frontmatter `id` to match the directory's id (catches moved files). The
@@ -49,7 +50,9 @@
 //! Import applies **only diffs** (field-by-field compare parsed vs DB) —
 //! unchanged fields are untouched, which also protects against parser
 //! normalization noise. `blocks`/`related` are read-only in v1 (no link
-//! mutations from import; SPEC §5.2.1 narrow surface) and `revision`/
+//! mutations from import; SPEC §5.2.1 narrow surface) — except TCK-0116's
+//! `parent:`, which imports through the store's parent ops (a bad id is a
+//! conflict, validated before any field applies) — and `revision`/
 //! `deleted` frontmatter keys are never trusted as data (recomputed /
 //! ignored). Imported mutations set `modified_at = now` like any other
 //! write. `status_changed` (TCK-0108) applies only together with a status
@@ -244,6 +247,12 @@ pub struct ParsedTicketMd {
     /// Read-only in v1: parsed for strictness, never applied as links.
     pub blocks: Vec<String>,
     pub related: Vec<String>,
+    /// TCK-0116: the `parent:` line — IMPORTED (unlike `blocks`/`related`):
+    /// a hand edit sets, replaces or clears the parent through the store's
+    /// parent ops; a bad id (unknown, deleted, foreign, self, a cycle) is a
+    /// conflict, never a silent drop. `None` = bare `parent:` or no line
+    /// (pre-TCK-0116 files).
+    pub parent: Option<String>,
     /// Parsed for strictness, never trusted as data — tombstones are
     /// database state, not file state; a hand-added `deleted:` line is
     /// ignored and regeneration renders the true row.
@@ -278,6 +287,7 @@ struct RawFrontmatter {
     revision: Option<String>,
     blocks: Option<Vec<String>>,
     related: Option<Vec<String>>,
+    parent: Option<String>,
     deleted: Option<String>,
 }
 
@@ -321,9 +331,28 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         revision: raw.revision,
         blocks: raw.blocks.unwrap_or_default(),
         related: raw.related.unwrap_or_default(),
+        parent: raw
+            .parent
+            .map(|parent| parent.trim().to_string())
+            .filter(|parent| !parent.is_empty()),
         deleted: raw.deleted,
         description: description_of(body),
     })
+}
+
+/// The `parent:` value of a GENERATED ticket.md (TCK-0116 bookkeeping):
+/// the frontmatter's `parent:` line, `None` when bare or absent. Generated
+/// bytes are canonical (`parent: <ID>` or `parent:`), so a line scan
+/// suffices.
+pub(crate) fn generated_parent_line(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let front = text.strip_prefix("---\n")?;
+    let front = &front[..front.find("\n---\n").unwrap_or(front.len())];
+    front
+        .lines()
+        .find_map(|line| line.strip_prefix("parent:"))
+        .map(|value| value.trim().trim_matches('\'').to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Parse `spec.md` bytes: the entire file is the spec, canonicalized (the
@@ -755,6 +784,35 @@ fn apply_ticket_md(
         patch.release = Some(parsed.release);
         fields.push("release");
     }
+    // TCK-0116: the parent diff is validated BEFORE any write (a bad id
+    // conflicts with nothing applied) and applied last. A hand edit of the
+    // line is a difference from the value last GENERATED into the file
+    // (`mirror_parents`) — parent ops never move the revision, so a
+    // DB-side change (a purge, a replace) the file has not caught up with
+    // must not read as the human re-asserting the old value. Without a
+    // record (pre-v9 generation, keep-file on an adopted file) the DB's
+    // current parent is the baseline.
+    let current_parent = resolved.store.parent_of(&ticket.id)?;
+    let baseline = match resolved.store.mirror_parent_generated(&ticket.id)? {
+        Some(generated) => generated,
+        None => current_parent.clone(),
+    };
+    let parent_change = parsed.parent != baseline && parsed.parent != current_parent;
+    if parent_change {
+        if let Some(parent) = &parsed.parent {
+            if let Err(err) = resolved.store.parent_check(&ticket.id, parent) {
+                let err = TicketError::new(
+                    err.kind,
+                    format!("parent: {parent} cannot be imported: {}", err.message),
+                );
+                if force {
+                    return Err(err);
+                }
+                return map_store_error(err, conflict);
+            }
+        }
+        fields.push("parent");
+    }
     if !patch.is_empty() {
         if let Err(err) = resolved.store.update_ticket_with_status_stamp(
             &ticket.id,
@@ -798,6 +856,19 @@ fn apply_ticket_md(
                 }
                 return map_store_error(err, conflict);
             }
+        }
+    }
+    if parent_change {
+        let applied = match (&parsed.parent, &current_parent) {
+            (Some(parent), _) => resolved.store.parent_set(&ticket.id, parent).map(|_| ()),
+            (None, Some(old)) => resolved.store.parent_clear(&ticket.id, old).map(|_| ()),
+            (None, None) => Ok(()),
+        };
+        if let Err(err) = applied {
+            if force {
+                return Err(err);
+            }
+            return map_store_error(err, conflict);
         }
     }
     Ok(ImportOutcome::Imported(note))
@@ -947,6 +1018,11 @@ pub(crate) fn recorded_hash(mirror: &super::TicketMirror, name: &str) -> String 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AdoptOutcome {
     Adopted(AdoptionNote),
+    /// TCK-0116: adopted, but the file names a `parent:` — the parent may
+    /// be another directory of the same adoption run, so the edge, the
+    /// forced regeneration and the asset reconcile wait for
+    /// [`finish_adoption`] after every directory has adopted.
+    AdoptedPendingParent(AdoptionNote, String),
     Conflict(ConflictRecord),
 }
 
@@ -1084,6 +1160,15 @@ pub(crate) fn adopt_dir(
             _ => return Err(err),
         },
     };
+    if let Some(parent) = parsed.parent {
+        return Ok(AdoptOutcome::AdoptedPendingParent(
+            AdoptionNote {
+                path: rel_path,
+                id: adopted.id,
+            },
+            parent,
+        ));
+    }
     // Full canonical regeneration (forced — the guard has no recorded
     // state to consult for a just-adopted directory; overwriting the hand
     // bytes with the render of the just-adopted content IS the expected
@@ -1098,6 +1183,50 @@ pub(crate) fn adopt_dir(
         path: rel_path,
         id: adopted.id,
     }))
+}
+
+/// Finish an [`AdoptOutcome::AdoptedPendingParent`] (TCK-0116), once
+/// every directory of the run has adopted: set the parent edge, then the
+/// forced regeneration and asset reconcile [`adopt_dir`] deferred. A
+/// parent that cannot be set (unknown id, foreign, a cycle) is a CONFLICT
+/// on the adopted `ticket.md` — the file keeps its bytes (never a silent
+/// drop of the line): `--keep-file` re-imports it once the id is fixed,
+/// `--keep-db` regenerates without the parent.
+pub(crate) fn finish_adoption(
+    resolved: &ResolvedProject,
+    note: &AdoptionNote,
+    parent: &str,
+) -> Result<Option<ConflictRecord>, TicketError> {
+    if let Err(err) = resolved.store.parent_set(&note.id, parent) {
+        return match err.kind {
+            ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => {
+                let bytes = std::fs::read(resolved.root.join(&note.path)).unwrap_or_default();
+                let db_rev = resolved
+                    .store
+                    .get_ticket(&note.id)?
+                    .map(|ticket| ticket.revision)
+                    .unwrap_or_default();
+                // Only ticket.md is in doubt: spec.md/questions.md land
+                // (and record) exactly as on a clean adoption, so they
+                // never surface as unattributed drift.
+                for name in ["spec.md", "questions.md"] {
+                    super::regenerate_file_forced(resolved, &note.id, name)?;
+                }
+                super::assets::reconcile_ticket(resolved, &note.id)?;
+                Ok(Some(ConflictRecord {
+                    path: note.path.clone(),
+                    file_hash: file_hash(&bytes),
+                    db_rev,
+                    reason: format!("parent: {parent} cannot be imported: {}", err.message),
+                    duplicate: None,
+                }))
+            }
+            _ => Err(err),
+        };
+    }
+    super::regenerate_ticket_forced(resolved, &note.id)?;
+    super::assets::reconcile_ticket(resolved, &note.id)?;
+    Ok(None)
 }
 
 /// The ticket number an id carries for `shortcode`, when it has exactly the

@@ -30,6 +30,11 @@
   // Set theme… (a third page, same flip mechanics as Move to…), Copy
   // brief, and Delete… (danger-colored, behind Board's confirm). Each
   // optional verb renders only when its handler is passed.
+  //
+  // TCK-0116: the parent verbs — Set parent… (Change parent… when one is
+  // set), New child, Open parent (only when there is one) and Show
+  // children (only on a parent) — the keyboard/AT path for the card's
+  // parent chip and progress line.
   import { DropdownMenu } from "bits-ui";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
 
@@ -45,6 +50,11 @@
     onSetTheme,
     onCopyBrief,
     onDelete,
+    hasParent = false,
+    onSetParent,
+    onNewChild,
+    onOpenParent,
+    onShowChildren,
   }: {
     /** The card's effective status (disabled entry in the move list). */
     currentStatus: string;
@@ -62,6 +72,14 @@
     onSetTheme?: (slug: string | null) => void;
     onCopyBrief?: () => void;
     onDelete?: () => void;
+    /** TCK-0116: the card has a parent (Set → Change parent…). */
+    hasParent?: boolean;
+    onSetParent?: () => void;
+    onNewChild?: () => void;
+    /** Passed only when the card has a parent. */
+    onOpenParent?: () => void;
+    /** Passed only when the card has children. */
+    onShowChildren?: () => void;
   } = $props();
 
   let open = $state(false);
@@ -220,6 +238,29 @@
               data-testid="card-menu-theme"
             >
               Set theme…
+            </DropdownMenu.Item>
+          {/if}
+          {#if onSetParent || onNewChild || onOpenParent || onShowChildren}
+            <DropdownMenu.Separator class="sep" />
+          {/if}
+          {#if onSetParent}
+            <DropdownMenu.Item data-menu-item onSelect={onSetParent} data-testid="card-menu-set-parent">
+              {hasParent ? "Change parent…" : "Set parent…"}
+            </DropdownMenu.Item>
+          {/if}
+          {#if onOpenParent}
+            <DropdownMenu.Item data-menu-item onSelect={onOpenParent} data-testid="card-menu-open-parent">
+              Open parent
+            </DropdownMenu.Item>
+          {/if}
+          {#if onNewChild}
+            <DropdownMenu.Item data-menu-item onSelect={onNewChild} data-testid="card-menu-new-child">
+              New child
+            </DropdownMenu.Item>
+          {/if}
+          {#if onShowChildren}
+            <DropdownMenu.Item data-menu-item onSelect={onShowChildren} data-testid="card-menu-show-children">
+              Show children
             </DropdownMenu.Item>
           {/if}
           <DropdownMenu.Separator class="sep" />

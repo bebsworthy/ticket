@@ -24,13 +24,35 @@
   // Data: TWO list fetches — `status=open` and `status=closed` (the group
   // words). The GET default scope is open-only and repeated `status`
   // params intersect, so one request cannot cover all six columns.
+  //
+  // TCK-0116 (parent tickets): cards carry the parent chip / progress /
+  // mismatch badge from the rows; toasts hold up to two actions — a move
+  // whose response carries §4.4 parent hints toasts the hint text with
+  // Undo plus the fix ("Move P to S" / "Close P" / "Reopen P"); a bulk
+  // move appends at most one suggestion per parent to its summary toast,
+  // re-checked against each parent's state after the batch (a parent
+  // closed together with all its children says nothing). The `?parent=`
+  // filter keeps a parent's direct children (a removable chip in the
+  // toolbar, counted and cleared with the others).
   import { untrack } from "svelte";
-  import { taskBrief, taskDelete, taskRestore, taskUpdate, tasksList } from "../api/tasks.ts";
+  import { taskBrief, taskDelete, taskRestore, taskShow, taskUpdate, tasksList } from "../api/tasks.ts";
+  import {
+    bulkFixLabel,
+    dedupeHints,
+    describeHint,
+    fixFor,
+    hintsOf,
+    hintTexts,
+    reconcileHint,
+    type FixAction,
+    type ParentHint,
+  } from "../lib/parents.ts";
+  import { requestParentPicker } from "../lib/relationsCommands.svelte.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import type { TaskListData, ThemeRow, Ticket } from "../api/types.ts";
-  import type { ProjectFeed } from "../events/feed.svelte.ts";
+  import type { TaskListData, ThemeRow, Ticket, TicketRow } from "../api/types.ts";
+  import { invalidateTaskLists, type ProjectFeed } from "../events/feed.svelte.ts";
   import Detail from "./Detail.svelte";
   import {
     LIST_WINDOW,
@@ -105,7 +127,7 @@
   }
 
   let hasActiveFilters = $derived(
-    filters.theme !== null || filters.release !== null || filters.q.length > 0,
+    filters.theme !== null || filters.release !== null || filters.q.length > 0 || !!filters.parent,
   );
   // TCK-0098: the toolbar's "N filters" chip beside Clear (group excluded).
   let filterCount = $derived(activeFilterCount(filters));
@@ -114,6 +136,7 @@
     filters.theme = null;
     filters.release = null;
     filters.q = "";
+    filters.parent = null;
     // The group lens (TCK-0059) gets the courtesy of surviving "clear
     // filters" — it is a view preference, not a filter.
     syncUrl();
@@ -278,21 +301,83 @@
   );
 
   let conflict = $state<{ commands: string[]; reason: string } | null>(null);
-  // G4 (TCK-0034): toasts may carry one UNDO action — a move's counter-move.
-  let toasts = $state<
-    { id: number; text: string; action?: { label: string; run: () => void } }[]
-  >([]);
+  // G4 (TCK-0034): toasts may carry an UNDO action — a move's counter-move.
+  // TCK-0116: up to TWO actions (Undo + the parent-hint fix).
+  type ToastAction = { label: string; run: () => void; testid?: string };
+  let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
 
-  function toast(
-    text: string,
-    action?: { label: string; run: () => void },
-  ): void {
+  function toast(text: string, ...actions: Array<ToastAction | undefined>): void {
     const id = ++toastSeq;
-    toasts = [...toasts, { id, text, action }];
+    const kept = actions.filter((action): action is ToastAction => action !== undefined).slice(0, 2);
+    toasts = [...toasts, { id, text, actions: kept }];
     setTimeout(() => {
       toasts = toasts.filter((entry) => entry.id !== id);
-    }, 5000);
+    }, kept.some((action) => action.testid === "toast-fix") ? 9000 : 5000);
+  }
+
+  function dismissToast(id: number): void {
+    toasts = toasts.filter((entry) => entry.id !== id);
+  }
+
+  // --- parent hints (TCK-0116) -----------------------------------------------------------
+
+  /** The fix button for a hint (`undefined` when none fired). */
+  function fixAction(hints: ParentHint[]): ToastAction | undefined {
+    const first = hints[0];
+    if (!first) return undefined;
+    const fix = fixFor(first);
+    return { label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" };
+  }
+
+  /** `label` + the response's parent-hint lines (when any fired). */
+  function withHintText(label: string, data: unknown): string {
+    const lines = hintTexts(data);
+    return lines.length > 0 ? `${label}\n${lines.join("\n")}` : label;
+  }
+
+  /** Move a parent to its suggestion: the board's guarded move when the
+   * parent's card is on the board (its own toast + Undo), else a plain
+   * PATCH and a list refresh (a filtered board may not hold the parent). */
+  async function applyFix(fix: FixAction): Promise<void> {
+    if ([...openRows, ...closedRows].some((row) => row.id === fix.parent)) {
+      await moveTicket(fix.parent, fix.to);
+      return;
+    }
+    try {
+      const result = await taskUpdate(fix.parent, JSON.stringify({ status: fix.to }));
+      invalidateTaskLists();
+      invalidate(`/api/tasks/${fix.parent}`);
+      toast(withHintText(`${fix.parent} → ${fix.to}`, result), fixAction(hintsOf(result)));
+    } catch (error) {
+      if (error instanceof ConflictError) invalidate("/api/tasks");
+      toast((error as Error).message);
+    }
+  }
+
+  async function applyFixes(fixes: FixAction[]): Promise<void> {
+    for (const fix of fixes) await applyFix(fix);
+  }
+
+  /** After a bulk move: keep one hint per parent, then re-read each
+   * hinted parent and drop the ones the batch left consistent (e.g. the
+   * parent closed together with all its children). */
+  async function settleBulkHints(collected: ParentHint[]): Promise<ParentHint[]> {
+    const out: ParentHint[] = [];
+    for (const hint of dedupeHints(collected)) {
+      try {
+        const data = await taskShow(hint.parent);
+        if (data.deleted) continue;
+        const fresh = reconcileHint(hint, {
+          status: data.ticket.status,
+          children: (data.children ?? []).map((child) => child.status),
+        });
+        if (fresh) out.push(fresh);
+      } catch {
+        out.push(hint); // cannot re-check: the server's own hint stands
+      }
+    }
+    return out;
   }
 
   /**
@@ -337,7 +422,7 @@
    * null clears optionals — Detail's patchMeta precedent).
    */
   type PatchResult =
-    | { kind: "applied"; ticket: Ticket; seq: number }
+    | { kind: "applied"; ticket: Ticket; seq: number; data: unknown }
     | { kind: "stale" } // superseded: a newer move owns the card
     | { kind: "conflict" } // 409 ok:true — committed, panel surfaced
     | { kind: "failed"; error: unknown };
@@ -358,7 +443,10 @@
       // closed_at (SPEC §4.1) and the card_rank (TCK-0080).
       const result = await taskUpdate(id, JSON.stringify(patch));
       mergeIntoQueries(result.ticket, seq);
-      return { kind: "applied", ticket: result.ticket, seq };
+      // TCK-0116: a parent's counts / suggestion live on OTHER rows — a
+      // hinted move refreshes the lists (SSE would too, a beat later).
+      if (hintsOf(result).length > 0 || (to !== null && rowById.get(id)?.parent)) invalidateTaskLists();
+      return { kind: "applied", ticket: result.ticket, seq, data: result };
     } catch (error) {
       if (!isCurrentMove(moveSeqs, id, seq)) return { kind: "stale" }; // superseded: the newer move owns the rollback
       if (to !== null) delete overrides[id]; // revert: the card snaps back
@@ -399,7 +487,11 @@
       // lifetime — the counter-move rides the same guarded path.
       if (isCurrentMove(moveSeqs, id, result.seq)) {
         const label = `${result.ticket.id} → ${to}`;
-        toast(label, { label: "Undo", run: () => void moveTicket(id, from) });
+        toast(
+          withHintText(label, result.data),
+          { label: "Undo", run: () => void moveTicket(id, from) },
+          fixAction(hintsOf(result.data)),
+        );
       }
     } else if (result.kind === "failed") {
       toast((result.error as Error).message);
@@ -447,6 +539,7 @@
     bulkTotal = ids.length;
     conflict = null;
     const undo: UndoStep[] = [];
+    const hints: ParentHint[] = [];
     let failure: string | null = null;
     for (const id of ids) {
       const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
@@ -463,6 +556,7 @@
       if (result.kind === "applied" || result.kind === "conflict") {
         // A 409 counts as updated: the PATCH committed; the panel rides above.
         undo.push({ id, field, from });
+        if (result.kind === "applied") hints.push(...hintsOf(result.data));
       } else if (result.kind === "failed") {
         failure = (result.error as Error).message;
         break; // stop on first rejection — the rest stay selected for a retry
@@ -479,9 +573,17 @@
       return;
     }
     clearSelection();
+    // TCK-0116: at most one suggestion per parent, re-checked after the
+    // batch; one fix button (several parents → "Fix N parents").
+    const settledHints = hints.length > 0 ? await settleBulkHints(hints) : [];
+    const fixLabel = bulkFixLabel(settledHints);
+    const text = [summary(undo.length), ...settledHints.map(describeHint)].join("\n");
     toast(
-      summary(undo.length),
+      text,
       undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
+      fixLabel
+        ? { label: fixLabel, run: () => void applyFixes(settledHints.map(fixFor)), testid: "toast-fix" }
+        : undefined,
     );
   }
 
@@ -589,10 +691,14 @@
     );
     if (!sure) return;
     try {
-      await taskDelete(ticket.id);
+      const data = await taskDelete(ticket.id);
       dropRow(ticket.id);
       invalidate("/api/tasks");
-      toast(`deleted ${ticket.id}`, { label: "Undo", run: () => void restoreTicket(ticket.id) });
+      toast(
+        withHintText(`deleted ${ticket.id}`, data),
+        { label: "Undo", run: () => void restoreTicket(ticket.id) },
+        fixAction(hintsOf(data)),
+      );
     } catch (error) {
       toast((error as Error).message);
     }
@@ -600,9 +706,9 @@
 
   async function restoreTicket(id: string): Promise<void> {
     try {
-      await taskRestore(id);
+      const data = await taskRestore(id);
       invalidate("/api/tasks");
-      toast(`restored ${id}`);
+      toast(withHintText(`restored ${id}`, data), fixAction(hintsOf(data)));
     } catch (error) {
       toast((error as Error).message);
     }
@@ -774,16 +880,47 @@
   // TCK-0098: the composer carries a status preset (a column's "+", or
   // the `c` key from a cursor in an open column); the theme preset is
   // always the active theme filter. null = closed.
-  let composer = $state<{ status: string } | null>(null);
+  // TCK-0116: plus a parent preset (`+ New child`).
+  let composer = $state<{ status: string; parent: string | null } | null>(null);
   let composerOpen = $derived(composer !== null);
 
-  function openComposer(status = "todo"): void {
-    composer = { status };
+  function openComposer(status = "todo", parent: string | null = null): void {
+    composer = { status, parent };
   }
 
   $effect(() => {
-    if (consumeNewTicketRequest()) openComposer();
+    const request = consumeNewTicketRequest();
+    if (request) untrack(() => openComposer("todo", request.parent));
   });
+
+  // --- parent verbs (TCK-0116) ------------------------------------------------------------
+
+  let rowById = $derived.by(() => {
+    const map = new Map<string, TicketRow>();
+    for (const row of [...openRows, ...closedRows]) map.set(row.id, row);
+    return map;
+  });
+
+  /** Open a parent the way a card opens: peek on the board. */
+  function openParent(parentId: string): void {
+    if (rowById.has(parentId)) {
+      selectedId = parentId;
+      anchorId = parentId;
+    }
+    showPeek(parentId);
+  }
+
+  /** Set parent…: the peek's relations picker, preset to the Parent kind. */
+  function setParentFor(ticket: Ticket): void {
+    requestParentPicker(ticket.id);
+    selectedId = ticket.id;
+    anchorId = ticket.id;
+    showPeek(ticket.id);
+  }
+
+  function showChildren(parentId: string): void {
+    setFilter("parent", parentId);
+  }
 
   // The palette's board commands (TCK-0055) drain through the SAME
   // functions the pointer controls call below — setFilter / clearFilters
@@ -797,6 +934,7 @@
         case "set-filter":
           if (cmd.theme !== undefined) setFilter("theme", cmd.theme ?? null);
           if (cmd.release !== undefined) setFilter("release", cmd.release ?? null);
+          if (cmd.parent !== undefined) setFilter("parent", cmd.parent ?? null);
           break;
         case "clear-filters":
           clearFilters();
@@ -804,19 +942,33 @@
         case "toggle-closed":
           toggleClosed();
           break;
+        case "set-parent": {
+          const row = selectedId ? rowById.get(selectedId) : undefined;
+          if (row) setParentFor(row);
+          break;
+        }
+        case "new-child":
+          if (selectedId) openComposer("todo", selectedId);
+          break;
+        case "open-parent": {
+          const parent = selectedId ? rowById.get(selectedId)?.parent : null;
+          if (parent) openParent(parent);
+          break;
+        }
       }
     }
   });
 
   /** The composer landed one: reveal it if active filters would hide
    * it, then toast. The lists refetch via the tasks-family sweep. */
-  function onCreated(id: string, ticket: Ticket): void {
+  function onCreated(id: string, ticket: Ticket, data?: unknown, parent: string | null = null): void {
     composer = null;
     // TCK-0098: the composer inherits the theme filter, so a create
     // usually stays in view — clear only filters that would hide it.
-    if (hasActiveFilters && !matchesFilters(ticket, filters)) clearFilters();
+    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) clearFilters();
     invalidate("/api/tasks");
-    toast(`created ${id}`);
+    // TCK-0116: a child created under a parent may fire the parent rule.
+    toast(withHintText(`created ${id}`, data), fixAction(hintsOf(data)));
   }
 
   // --- pointer DnD ---------------------------------------------------------------------
@@ -1023,8 +1175,10 @@
     }
     if (anchorId !== null && !orderedIds.includes(anchorId)) anchorId = null;
     boardCommands.selectedId = selectedId;
+    boardCommands.selectedParent = selectedId ? (rowById.get(selectedId)?.parent ?? null) : null;
     return () => {
       boardCommands.selectedId = null;
+      boardCommands.selectedParent = null;
     };
   });
 
@@ -1203,6 +1357,11 @@
           onDelete={() => void deleteTicket(ticket)}
           onPeek={onCardPeek}
           {variant}
+          parentTitle={ticket.parent ? (rowById.get(ticket.parent)?.title ?? null) : null}
+          onOpenParent={openParent}
+          onShowChildren={() => showChildren(ticket.id)}
+          onSetParent={() => setParentFor(ticket)}
+          onNewChild={() => openComposer("todo", ticket.id)}
         />
       {/snippet}
 
@@ -1345,6 +1504,7 @@
           code={projectCode}
           initialStatus={composer.status}
           initialTheme={filters.theme}
+          initialParent={composer.parent ?? filters.parent ?? null}
           onCreated={onCreated}
           onCancel={() => (composer = null)}
         />
@@ -1432,6 +1592,20 @@
           onclick={() => setView("list")}
         >List</button>
       </span>
+      {#if filters.parent}
+        <!-- TCK-0116: the parent filter has no dropdown — it is entered
+             from a parent's "Show children" and shows as this chip. -->
+        <span class="parent-filter" data-testid="filter-parent">
+          <span title={rowById.get(filters.parent)?.title ?? filters.parent}>Children of {filters.parent}</span>
+          <button
+            type="button"
+            data-testid="filter-parent-clear"
+            aria-label={`Remove the children-of-${filters.parent} filter`}
+            title="Remove this filter"
+            onclick={() => setFilter("parent", null)}
+          >×</button>
+        </span>
+      {/if}
       {#if filterCount > 0}
         <span class="filter-count" data-testid="filter-count">
           {filterCount} {filterCount === 1 ? "filter" : "filters"}
@@ -1485,6 +1659,7 @@
           {#if filters.theme}theme “{filters.theme}”{/if}
           {#if filters.release}release {`R${filters.release}`}{/if}
           {#if filters.q}“{filters.q}”{/if}
+          {#if filters.parent}children of {filters.parent}{/if}
         </p>
         <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear filters</button>
       </div>
@@ -1687,11 +1862,20 @@
 
   <div class="toasts" aria-live="polite">
     {#each toasts as entry (entry.id)}
+      <!-- TCK-0116: up to two actions (Undo + the parent-hint fix); an
+           action dismisses its toast. -->
       <p class="toast" data-testid="board-toast">
-        {entry.text}
-        {#if entry.action}
-          <button type="button" onclick={entry.action.run}>{entry.action.label}</button>
-        {/if}
+        <span class="toast-text">{entry.text}</span>
+        {#each entry.actions as action (action.label)}
+          <button
+            type="button"
+            data-testid={action.testid}
+            onclick={() => {
+              if (action.testid === "toast-fix") dismissToast(entry.id);
+              action.run();
+            }}
+          >{action.label}</button>
+        {/each}
       </p>
     {/each}
   </div>
@@ -2283,6 +2467,41 @@
     margin: 0;
     max-width: min(28rem, calc(100vw - 2 * var(--tk-space-4)));
     padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .toast {
+    flex-wrap: wrap;
+  }
+  .toast-text {
+    flex: 1 1 12rem;
+    white-space: pre-line;
+  }
+  .toast button {
+    white-space: nowrap;
+  }
+  /* TCK-0116: the active parent filter's removable chip. */
+  .parent-filter {
+    align-items: center;
+    border: 1px solid var(--tk-accent);
+    border-radius: 999px;
+    color: var(--tk-text);
+    display: inline-flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1);
+    padding: 0 0 0 var(--tk-space-2);
+    white-space: nowrap;
+  }
+  .parent-filter button {
+    background: none;
+    border: none;
+    border-radius: 999px;
+    color: var(--tk-text-muted);
+    cursor: pointer;
+    font: inherit;
+    height: 24px;
+    width: 24px;
+  }
+  .parent-filter button:hover {
+    color: var(--tk-danger);
   }
   .toast button {
     background: none;

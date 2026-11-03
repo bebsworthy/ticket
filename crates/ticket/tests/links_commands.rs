@@ -304,14 +304,14 @@ fn links_view_renders_titles_inline_and_aligned() {
     assert_eq!(
         out.markdown,
         "# TCK-0001 · links\n\nblocks:      TCK-0002 (Ticket 2)\n\
-         blocked-by:  -\nrelated:     -"
+         blocked-by:  -\nrelated:     -\nparent:      -\nchildren:    -"
     );
     // The other side derives the inverse from the same row.
     let out = links_with(&mut resolved, "TCK-0002").unwrap();
     assert_eq!(
         out.markdown,
         "# TCK-0002 · links\n\nblocks:      -\n\
-         blocked-by:  TCK-0001 (Ticket 1)\nrelated:     -"
+         blocked-by:  TCK-0001 (Ticket 1)\nrelated:     -\nparent:      -\nchildren:    -"
     );
     // JSON: three arrays of {id, title}.
     let out = links_with(&mut resolved, "TCK-0002").unwrap();
@@ -322,6 +322,10 @@ fn links_view_renders_titles_inline_and_aligned() {
             "blocks": [],
             "blocked_by": [{ "id": "TCK-0001", "title": "Ticket 1" }],
             "related": [],
+            "parent": null,
+            "children": [],
+            "children_done": 0,
+            "children_total": 0,
         })
     );
 }

@@ -796,6 +796,7 @@ fn run_imports_and_adoptions(
     // else stays extra (reported by the audit), and a failed adoption
     // adds its conflict record on top.
     let rel_task = mirror::relative_task_dir(resolved)?;
+    let mut pending_parents: Vec<(AdoptionNote, String)> = Vec::new();
     for dir in &audit.extra {
         let Some(name) = dir.rsplit_once('/').map(|(_, name)| name.to_string()) else {
             continue;
@@ -818,8 +819,20 @@ fn run_imports_and_adoptions(
                 changed = true;
                 adopted.push(note);
             }
+            mirror::import::AdoptOutcome::AdoptedPendingParent(note, parent) => {
+                changed = true;
+                pending_parents.push((note, parent));
+            }
             mirror::import::AdoptOutcome::Conflict(record) => conflicts.push(record),
         }
+    }
+    // TCK-0116: parent edges once every directory of the run exists (a
+    // child may sort before its parent).
+    for (note, parent) in pending_parents {
+        if let Some(record) = mirror::import::finish_adoption(resolved, &note, &parent)? {
+            conflicts.push(record);
+        }
+        adopted.push(note);
     }
     Ok((conflicts, changed))
 }

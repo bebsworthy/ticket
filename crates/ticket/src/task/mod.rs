@@ -23,6 +23,8 @@
 //! needs-attention channel (stderr in markdown mode, `data.warnings` in
 //! JSON, exit 2), and the committed DB write is never rolled back.
 
+pub mod parent;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -98,17 +100,19 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
         .collect()
 }
 
-/// `task new <title> [--status] [--theme] [--release]` (env wrapper).
+/// `task new <title> [--status] [--theme] [--release] [--parent]` (env
+/// wrapper).
 pub fn cmd_new(
     title: &str,
     status: Option<&str>,
     theme: Option<&str>,
     release: Option<u32>,
+    parent: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let status = parse_status_arg(status)?;
     let mut resolved = resolve(ctx)?;
-    new_with(&mut resolved, title, status, theme, release)
+    new_with_parent(&mut resolved, title, status, theme, release, parent)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
@@ -121,6 +125,33 @@ pub fn new_with(
     theme: Option<&str>,
     release: Option<u32>,
 ) -> Result<Output, TicketError> {
+    new_with_parent(resolved, title, status, theme, release, None)
+}
+
+/// [`new_with`] plus TCK-0116's `--parent`: the parent is pre-checked
+/// (exists, live, this project — a new ticket cannot close a cycle), then
+/// the ticket and its parent edge commit in ONE transaction (a refused
+/// parent creates nothing); the parent-status rule runs as for any
+/// child-side change (`data.parent_hint`, advisories).
+pub fn new_with_parent(
+    resolved: &mut ResolvedProject,
+    title: &str,
+    status: TicketStatus,
+    theme: Option<&str>,
+    release: Option<u32>,
+    parent: Option<&str>,
+) -> Result<Output, TicketError> {
+    // The parent's own mirror never names its children (SPEC §5.2), so
+    // only the new child's files are written.
+    let before = match parent {
+        Some(parent_id) => {
+            resolved
+                .store
+                .parent_check_new(&resolved.shortcode, parent_id)?;
+            parent::snapshot(resolved, &[Some(parent_id.to_string())])?
+        }
+        None => Vec::new(),
+    };
     let input = NewTicket {
         title: title.to_string(),
         status,
@@ -134,19 +165,28 @@ pub fn new_with(
     let floor = mirror::highest_dir_number(resolved)?;
     let ticket = {
         let project: &ResolvedProject = resolved;
-        project
-            .store
-            .create_ticket_floored(&project.shortcode, input, floor, &|id| {
-                mirror::ensure_no_owned_dir(project, id)
-            })?
+        project.store.create_ticket_with_parent(
+            &project.shortcode,
+            input,
+            floor,
+            &|id| mirror::ensure_no_owned_dir(project, id),
+            parent,
+        )?
     };
     events::emit(resolved, events::Change::task("created", &ticket));
+    let mut hints = Vec::new();
+    if let Some(parent_id) = parent {
+        // The edge committed with the ticket (one transaction).
+        events::emit(resolved, events::Change::link(&ticket.id));
+        events::emit(resolved, events::Change::link(parent_id));
+        hints = parent::child_hints(resolved, &ticket.id, parent::ChildEvent::Created, &before)?;
+    }
     let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
     // A brand-new ticket cannot have comments — no query needed (the render
     // signature takes them so every caller shares one contract).
-    Ok(Output::new(
+    let out = Output::new(
         format!(
             "{}\n\n{}",
             ticket.id,
@@ -155,7 +195,40 @@ pub fn new_with(
         json!({ "id": ticket.id, "ticket": ticket }),
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-    .with_notes(import_notes(&[report])))
+    .with_notes(import_notes(&[report]));
+    Ok(parent::attach(out, hints))
+}
+
+/// The parent-status rule after a status-bearing write of `id`: message 1
+/// for its own children when IT closed, then the child-side rule for its
+/// parent (`before` = the pre-write snapshot). Nothing when the status did
+/// not change.
+fn status_hints(
+    resolved: &ResolvedProject,
+    old: &Ticket,
+    new: &Ticket,
+    before: &parent::Snapshot,
+) -> Result<Vec<parent::ParentHint>, TicketError> {
+    let mut hints = Vec::new();
+    if old.status == new.status {
+        return Ok(hints);
+    }
+    if let Some(hint) = parent::parent_close_hint(resolved, &new.id, &old.status, &new.status)? {
+        hints.push(hint);
+    }
+    hints.extend(parent::child_hints(
+        resolved,
+        &new.id,
+        parent::ChildEvent::Moved,
+        before,
+    )?);
+    Ok(hints)
+}
+
+/// The pre-write snapshot of `id`'s current parent (empty without one).
+fn parent_snapshot(resolved: &ResolvedProject, id: &str) -> Result<parent::Snapshot, TicketError> {
+    let current = parent::parent_of(resolved, id)?;
+    parent::snapshot(resolved, &[current])
 }
 
 // --- show ----------------------------------------------------------------------
@@ -190,6 +263,10 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
             "ticket": ticket,
             "assets": assets,
             "links": links_json(&links),
+            // TCK-0116: the parent chip and the children list, resolved
+            // (titles + statuses inline — the SPA renders them directly).
+            "parent": links.parent.as_ref().map(child_json),
+            "children": links.children.iter().map(child_json).collect::<Vec<_>>(),
             "open_comments": counts.open_comments,
             "open_questions": counts.open_questions,
             "open_question_ids": counts.open_question_ids,
@@ -241,14 +318,18 @@ pub fn update_with(
     // TCK-0017 single-op path: import drifted files BEFORE the patch
     // commits (the import decision needs the pre-mutation revision).
     let mut report = mirror::import_pass(resolved, id)?;
+    let before = parent_snapshot(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
     if old != new {
         events::emit(resolved, events::Change::task("updated", &new));
     }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    let hints = status_hints(resolved, &old, &new, &before)?;
     mutation_output(resolved, &old, &new).map(|out| {
-        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]))
+        let out = out
+            .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]));
+        parent::attach(out, hints)
     })
 }
 
@@ -270,14 +351,18 @@ pub fn move_with(
         ..TicketPatch::default()
     };
     let mut report = mirror::import_pass(resolved, id)?;
+    let before = parent_snapshot(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
     if old != new {
         events::emit(resolved, events::Change::task("updated", &new));
     }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    let hints = status_hints(resolved, &old, &new, &before)?;
     mutation_output(resolved, &old, &new).map(|out| {
-        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]))
+        let out = out
+            .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]));
+        parent::attach(out, hints)
     })
 }
 
@@ -697,6 +782,20 @@ pub fn delete_with(
         // the purge must leave no mirror reference to a nonexistent ticket
         // (the link ops regenerate both endpoints; purge owes the same).
         let linked = resolved.store.ticket_links(id)?;
+        // Import the survivors' drifted files FIRST (the link-op rule):
+        // their hand edits are judged against the pre-purge world.
+        let mut pre = mirror::RegenReport::default();
+        for survivor in linked
+            .blocks
+            .iter()
+            .chain(&linked.blocked_by)
+            .chain(&linked.related)
+            .chain(linked.parent.iter())
+            .chain(&linked.children)
+        {
+            pre.merge(&mirror::import_pass(resolved, survivor)?);
+        }
+        let before = parent::snapshot(resolved, std::slice::from_ref(&linked.parent))?;
         let report = resolved.store.purge_ticket(id)?;
         events::emit(resolved, events::Change::task_purged(id));
         mirror::purge_ticket(resolved, id)?;
@@ -705,6 +804,10 @@ pub fn delete_with(
             .iter()
             .chain(&linked.blocked_by)
             .chain(&linked.related)
+            // TCK-0116: the children's `parent:` frontmatter names the
+            // purged id; the parent's derived children view changed.
+            .chain(linked.parent.iter())
+            .chain(&linked.children)
             .cloned()
             .collect();
         survivors.sort();
@@ -713,12 +816,14 @@ pub fn delete_with(
         for survivor in &survivors {
             regen.merge(&mirror::regenerate_ticket(resolved, survivor)?);
         }
+        regen.imported.splice(0..0, pre.imported);
         // The purge's cascade removed the survivors' link edges — their
         // derived views changed, so they get link events too.
         for survivor in &survivors {
             events::emit(resolved, events::Change::link(survivor));
         }
-        return Ok(Output::new(
+        let hints = parent::child_hints(resolved, id, parent::ChildEvent::Deleted, &before)?;
+        let out = Output::new(
             format!(
                 "purged {} (removed {} comments, {} questions, {} suggestions, {} links)",
                 report.id, report.comments, report.questions, report.suggestions, report.links
@@ -734,11 +839,13 @@ pub fn delete_with(
             }),
         )
         .with_warnings(drift_warnings(std::slice::from_ref(&regen)))
-        .with_notes(import_notes(&[regen])));
+        .with_notes(import_notes(&[regen]));
+        return Ok(parent::attach(out, hints));
     }
 
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
+    let family_before = parent_snapshot(resolved, id)?;
     let ticket = resolved.store.soft_delete_ticket(id)?;
     events::emit(resolved, events::Change::task("deleted", &ticket));
     let mut report = mirror::regenerate_ticket(resolved, id)?;
@@ -748,7 +855,8 @@ pub fn delete_with(
         !changed.is_empty(),
         "a soft delete always changes deleted_at"
     );
-    Ok(Output::new(
+    let hints = parent::child_hints(resolved, id, parent::ChildEvent::Deleted, &family_before)?;
+    let out = Output::new(
         format!(
             "{}\n\n{}",
             render::tombstone(&ticket),
@@ -757,7 +865,8 @@ pub fn delete_with(
         json!({ "ticket": ticket, "changed": changed }),
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-    .with_notes(import_notes(&[report])))
+    .with_notes(import_notes(&[report]));
+    Ok(parent::attach(out, hints))
 }
 
 /// Confirmation must equal `purge <ID>` exactly (a trailing newline/CR from
@@ -785,13 +894,17 @@ pub fn cmd_restore(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
+    let family_before = parent_snapshot(resolved, id)?;
     let ticket = resolved.store.restore_ticket(id)?;
     events::emit(resolved, events::Change::task("restored", &ticket));
     let mut report = mirror::regenerate_ticket(resolved, id)?;
     report.imported.extend(pre.imported);
+    let hints = parent::child_hints(resolved, id, parent::ChildEvent::Restored, &family_before)?;
     mutation_output(resolved, &before, &ticket).map(|out| {
-        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]))
+        let out = out
+            .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]));
+        parent::attach(out, hints)
     })
 }
 
@@ -860,6 +973,14 @@ pub fn link_with(
     // edge changes both endpoints' future mirror frontmatter anyway).
     let mut regen = mirror::import_pass(resolved, id)?;
     regen.merge(&mirror::import_pass(resolved, other)?);
+    // TCK-0116: a parent edge change is a child-side change for both the
+    // old parent (a replace or remove) and the new one.
+    let family_before = if kind == LinkKind::Parent {
+        let current = parent::parent_of(resolved, id)?;
+        parent::snapshot(resolved, &[current, Some(other.to_string())])?
+    } else {
+        Vec::new()
+    };
     let change = match action {
         LinkAction::Add => resolved.store.link_add(id, kind, other)?,
         LinkAction::Remove => resolved.store.link_remove(id, kind, other)?,
@@ -870,6 +991,15 @@ pub fn link_with(
     if change.to != change.from {
         events::emit(resolved, events::Change::link(&change.to));
     }
+    // A replaced parent lost a child: its derived view changed too.
+    if let Some(old) = &change.replaced {
+        events::emit(resolved, events::Change::link(old));
+    }
+    let hints = if kind == LinkKind::Parent {
+        parent::child_hints(resolved, id, parent::ChildEvent::Link, &family_before)?
+    } else {
+        Vec::new()
+    };
     // Regenerate the seam for each side and fold BOTH reports: a conflict
     // on either endpoint's file warns and exits 2 (the DB edge itself
     // stays committed).
@@ -892,6 +1022,10 @@ pub fn link_with(
         "kind": change.kind.as_str(),
         "to": change.to,
     });
+    if let Some(old) = &change.replaced {
+        markdown.push_str(&format!("\nreplaced parent {old}"));
+        data["replaced"] = json!(old);
+    }
     if let Some(cycle) = &change.cycle {
         let warning = format!("⚠ blocks cycle detected: {}", cycle.join(" → "));
         markdown.push('\n');
@@ -902,9 +1036,10 @@ pub fn link_with(
         // re-deriving the CLI formatting — one source for the exact text.
         data["warning"] = json!(warning);
     }
-    Ok(Output::new(markdown, data)
+    let out = Output::new(markdown, data)
         .with_warnings(drift_warnings(std::slice::from_ref(&regen)))
-        .with_notes(import_notes(&[regen])))
+        .with_notes(import_notes(&[regen]));
+    Ok(parent::attach(out, hints))
 }
 
 /// `task <ID> links` (env wrapper).
@@ -926,6 +1061,7 @@ pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
             .map(|entry| json!({ "id": entry.id, "title": entry.title }))
             .collect::<Vec<_>>())
     };
+    let (done, total) = entries.children_done();
     Ok(Output::new(
         render::links_view(&ticket.id, &entries),
         json!({
@@ -933,6 +1069,10 @@ pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
             "blocks": list(&entries.blocks),
             "blocked_by": list(&entries.blocked_by),
             "related": list(&entries.related),
+            "parent": entries.parent.as_ref().map(child_json),
+            "children": entries.children.iter().map(child_json).collect::<Vec<_>>(),
+            "children_done": done,
+            "children_total": total,
         }),
     ))
 }
@@ -987,6 +1127,9 @@ pub struct ListQuery {
     /// keeps the newest closes instead of the oldest. Open or mixed scopes
     /// keep `num` order.
     pub recent_closed_first: bool,
+    /// TCK-0116 `--parent <ID>` / `?parent=`: direct children of this
+    /// ticket only (composes with every other filter; the id must exist).
+    pub parent: Option<String>,
 }
 
 /// `ticket list …` (env wrapper).
@@ -1005,6 +1148,9 @@ pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketErr
 /// the board-badge counts ([`list_row_json`], TCK-0097).
 pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output, TicketError> {
     let status_set = resolve_status_set(query)?;
+    if let Some(parent) = &query.parent {
+        require(resolved, parent)?;
+    }
     let limit = query.limit.unwrap_or(render::LIST_DEFAULT_LIMIT);
 
     // An explicit-but-empty status intersection (e.g. `--status todo
@@ -1026,6 +1172,7 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
         let mut filter = TicketFilter {
             themes: query.themes.clone(),
             release: query.release.map(i64::from),
+            parent: query.parent.clone(),
             deleted: if query.all {
                 DeletedFilter::Include
             } else {
@@ -1074,6 +1221,11 @@ fn list_row_json(row: &ListedTicket) -> Value {
         map.insert("open_questions".into(), json!(row.open_questions));
         map.insert("total_blockers".into(), json!(row.total_blockers));
         map.insert("open_blockers".into(), json!(row.open_blockers));
+        // TCK-0116: the parent chip, the progress line, the mismatch badge.
+        map.insert("parent".into(), json!(row.parent));
+        map.insert("children_open".into(), json!(row.children_open));
+        map.insert("children_total".into(), json!(row.children_total));
+        map.insert("suggested_status".into(), json!(row.suggested_status));
     }
     value
 }
@@ -1267,7 +1419,18 @@ fn links_json(links: &LinkEntries) -> Value {
         "blocks": ids(&links.blocks),
         "blocked_by": ids(&links.blocked_by),
         "related": ids(&links.related),
+        "parent": links.parent.as_ref().map(|parent| parent.id.clone()),
+        "children": links
+            .children
+            .iter()
+            .map(|child| child.id.clone())
+            .collect::<Vec<_>>(),
     })
+}
+
+/// One `{id, title, status}` parent/child object (TCK-0116 wire shape).
+fn child_json(entry: &crate::store::ChildEntry) -> Value {
+    json!({ "id": entry.id, "title": entry.title, "status": entry.status })
 }
 
 /// Parse and validate the stdin merge-patch (TCK-0004 spec "update"):

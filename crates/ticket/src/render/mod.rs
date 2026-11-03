@@ -96,7 +96,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// revision hash gained a `status_changed_at` slot (see `hashes.rs`), so
 /// the 16-hex `revision:` values inside existing goldens were re-pinned.
 /// MD_FMT_VERSION stays `2`, with this paragraph as the paired marker.
-pub const MD_FMT_VERSION: u32 = 2;
+/// TCK-0116 **changes the shape**: the `task <ID> links` view gains two
+/// always-present lines (`parent:` / `children:`, `-` when empty), so every
+/// links-view render changes — plus additive surfaces (show's family line
+/// and the brief's `## Parent` section render only when a ticket has a
+/// parent or children) and the list's `Rel` count now includes parent and
+/// child edges. MD_FMT_VERSION moves to `3` with the re-pinned goldens.
+pub const MD_FMT_VERSION: u32 = 3;
 
 /// How many characters of a target's title render inline (show relations,
 /// links view) before truncating to `…`. Char-boundary safe; JSON channels
@@ -171,6 +177,9 @@ pub fn ticket_show(
     }
     if !links.related.is_empty() {
         meta.push_str(&format!("\nrelated: {}", inline_list(&links.related)));
+    }
+    if let Some(line) = family_line(links) {
+        meta.push_str(&format!("\n{line}"));
     }
     let questions = if counts.open_questions > 0 {
         format!(
@@ -835,12 +844,83 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
             .join(", ");
         format!("{label}{items}")
     };
+    let parent = match &entries.parent {
+        Some(parent) => format!(
+            "{:<12} {} ({}) [{}]",
+            "parent:",
+            parent.id,
+            inline_title(&parent.title),
+            parent.status
+        ),
+        None => format!("{:<12} -", "parent:"),
+    };
+    let children = if entries.children.is_empty() {
+        format!("{:<12} -", "children:")
+    } else {
+        let (done, total) = entries.children_done();
+        format!(
+            "{:<12} {} ({done}/{total} done)",
+            "children:",
+            entries
+                .children
+                .iter()
+                .map(|child| format!(
+                    "{} ({}) [{}]",
+                    child.id,
+                    inline_title(&child.title),
+                    child.status
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     format!(
-        "# {id} · links\n\n{}\n{}\n{}",
+        "# {id} · links\n\n{}\n{}\n{}\n{parent}\n{children}",
         line("blocks:", &entries.blocks),
         line("blocked-by:", &entries.blocked_by),
         line("related:", &entries.related),
     )
+}
+
+/// TCK-0116: the show/brief family line — `parent: P (Title…)` and
+/// `children: C1, C2 (k/n done)` joined by ` · `, each part omitted when
+/// empty (the relations convention); `None` when both are. The children
+/// part is ids-only (a feature can have many slices); `k/n` counts the
+/// closed (done/canceled) live children.
+fn family_line(links: &LinkEntries) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(parent) = &links.parent {
+        parts.push(format!(
+            "parent: {} ({})",
+            parent.id,
+            inline_title(&parent.title)
+        ));
+    }
+    if !links.children.is_empty() {
+        let (done, total) = links.children_done();
+        parts.push(format!(
+            "children: {} ({done}/{total} done)",
+            links
+                .children
+                .iter()
+                .map(|child| child.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// TCK-0116: how many characters of the parent's description and spec a
+/// child's brief carries before cutting to `… (truncated)`.
+pub const BRIEF_PARENT_CAP: usize = 4000;
+
+/// The brief's parent context (TCK-0116): the parent ticket (live only)
+/// and its OTHER live children, `num` order.
+#[derive(Debug, Clone)]
+pub struct BriefParent {
+    pub ticket: Ticket,
+    pub siblings: Vec<crate::store::ChildEntry>,
 }
 
 /// The `task <ID> brief` agent briefing (TCK-0064) — one paste-ready
@@ -864,7 +944,11 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
 /// ## Open questions          — one `question_block` per open question, verbatim
 /// ## Answered questions      — verbatim blocks (the `> **Answer**` quote rides inside)
 /// resolved questions: q-000004   — one collapsed id line, only when any exist
-/// ## Links                   — `blocks:`/`blocked-by:`/`related:` inline lines,
+/// ## Parent                  — TCK-0116, only for a child of a live parent:
+///                              id · title · status, capped description/spec,
+///                              sibling children with status
+/// ## Links                   — `blocks:`/`blocked-by:`/`related:` inline lines
+///                              (+ TCK-0116's `parent: … · children: …` line),
 ///                              empty kinds omitted, section omitted when all are
 /// ## Open comments           — one `comment_block` per open comment, verbatim
 /// ## Reporting back          — the fixed four-line footer (wording frozen here)
@@ -877,6 +961,9 @@ pub fn links_view(id: &str, entries: &LinkEntries) -> String {
 /// empty (the show/comments additive convention); `mirror_dir` is the
 /// project-relative task dir + the `<ID>-<slug>` directory name (what
 /// regeneration would create), always rendered with a trailing `/`.
+// Every input is injected (the PURE-render rule above), so the argument
+// list grows with the brief's sections (TCK-0116 added the parent).
+#[allow(clippy::too_many_arguments)]
 pub fn task_brief(
     ticket: &Ticket,
     links: &LinkEntries,
@@ -885,6 +972,7 @@ pub fn task_brief(
     resolved: &[String],
     open_comments: &[Comment],
     mirror_dir: &str,
+    parent: Option<&BriefParent>,
 ) -> String {
     let release = ticket
         .release
@@ -935,6 +1023,12 @@ pub fn task_brief(
     if !links.related.is_empty() {
         link_lines.push(format!("related: {}", inline_list(&links.related)));
     }
+    if let Some(line) = family_line(links) {
+        link_lines.push(line);
+    }
+    if let Some(parent) = parent {
+        blocks.push(brief_parent_section(parent));
+    }
     if !link_lines.is_empty() {
         blocks.push(format!("## Links\n\n{}", link_lines.join("\n")));
     }
@@ -955,6 +1049,54 @@ pub fn task_brief(
         ticket.id, ticket.id, ticket.id, ticket.id
     ));
     blocks.join("\n\n")
+}
+
+/// The brief's `## Parent` section (TCK-0116): `<ID> · <title> · status:
+/// <status>`, the parent's description and spec (each capped at
+/// [`BRIEF_PARENT_CAP`] chars with a `… (truncated)` marker; an empty one
+/// is omitted), then the sibling children with their statuses.
+fn brief_parent_section(parent: &BriefParent) -> String {
+    let ticket = &parent.ticket;
+    let mut section = format!(
+        "## Parent\n\n{} · {} · status: {}",
+        ticket.id, ticket.title, ticket.status
+    );
+    for (label, body) in [("Description", &ticket.description), ("Spec", &ticket.spec)] {
+        if body.is_empty() {
+            continue;
+        }
+        section.push_str(&format!(
+            "\n\n### Parent {}\n\n{}",
+            label.to_lowercase(),
+            capped(body.trim_end_matches('\n'), BRIEF_PARENT_CAP)
+        ));
+    }
+    if !parent.siblings.is_empty() {
+        let lines = parent
+            .siblings
+            .iter()
+            .map(|child| {
+                format!(
+                    "- {} · {} · {}",
+                    child.id,
+                    inline_title(&child.title),
+                    child.status
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        section.push_str(&format!("\n\n### Sibling children\n\n{lines}"));
+    }
+    section
+}
+
+/// `text` cut at `cap` chars (char boundary) with a `… (truncated)` line.
+fn capped(text: &str, cap: usize) -> String {
+    if text.chars().count() <= cap {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(cap).collect();
+    format!("{}\n\n… (truncated)", cut.trim_end())
 }
 
 /// One brief questions section: the heading, then one [`question_block`]

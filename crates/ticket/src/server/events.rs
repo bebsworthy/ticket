@@ -1541,10 +1541,18 @@ fn scan_board_print(conn: &Connection) -> BoardPrint {
 /// edge inside one 250 ms window nets to an identical print — a true
 /// no-op — and stays silent; the per-ticket aggregate cannot name the
 /// other endpoint, so the client refetches the ticket family.
+///
+/// TCK-0116: the `parents` table contributes a separate order-independent
+/// mass (FNV-1a over each `(child, parent)` pair, summed into BOTH
+/// endpoints' prints) instead of rowids — a parent REPLACE is an in-place
+/// update of the child's row (same rowid, same count), which only a
+/// content-derived term can see. The old parent, the new parent and the
+/// child all move.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct LinkPrint {
     edges: i64,
     max_rowid: i64,
+    parent_mass: i64,
 }
 
 impl LinkPrint {
@@ -1575,6 +1583,7 @@ fn scan_link_prints(conn: &Connection) -> HashMap<String, LinkPrint> {
             LinkPrint {
                 edges: row.get(1)?,
                 max_rowid: row.get(2)?,
+                parent_mass: 0,
             },
         ))
     }) else {
@@ -1583,7 +1592,38 @@ fn scan_link_prints(conn: &Connection) -> HashMap<String, LinkPrint> {
     for (ticket, print) in rows.flatten() {
         prints.insert(ticket, print);
     }
+    // TCK-0116: parent edges (see the LinkPrint docs).
+    if let Ok(mut stmt) = conn.prepare("SELECT child, parent FROM parents") {
+        if let Ok(rows) = stmt.query_map((), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (child, parent) in rows.flatten() {
+                let mass = parent_pair_hash(&child, &parent);
+                for ticket in [child, parent] {
+                    let print = prints.entry(ticket).or_default();
+                    print.parent_mass = print.parent_mass.wrapping_add(mass);
+                }
+            }
+        }
+    }
     prints
+}
+
+/// FNV-1a 64 over one `(child, parent)` pair (the [`LinkPrint`] parent
+/// mass contribution) — the [`theme_row_hash`] mixer.
+fn parent_pair_hash(child: &str, parent: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in child
+        .as_bytes()
+        .iter()
+        .copied()
+        .chain([0x1f])
+        .chain(parent.as_bytes().iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash as i64
 }
 
 /// The per-ticket comment fingerprints over one rowid range

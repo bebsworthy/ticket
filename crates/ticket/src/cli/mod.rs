@@ -141,6 +141,9 @@ pub enum Commands {
         /// Maximum number of tickets to print (default: 50; 0 = unlimited)
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Only the direct children of this parent ticket
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
     },
 
     /// Full-text search across tickets (FTS5)
@@ -381,6 +384,9 @@ pub enum TaskCommand {
         /// Target application release
         #[arg(long, value_name = "N")]
         release: Option<u32>,
+        /// Parent ticket ID (the new ticket becomes its child)
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
     },
 
     /// `ticket task <ID> …` — operate on an existing ticket
@@ -656,8 +662,8 @@ pub enum QuestionCommand {
 pub enum LinkCommand {
     /// Add a link to another ticket
     Add {
-        /// Link kind
-        #[arg(value_name = "blocks|blocked-by|related")]
+        /// Link kind (parent: OTHER-ID becomes this ticket's parent, replacing any current one)
+        #[arg(value_name = "blocks|blocked-by|related|parent")]
         kind: String,
         /// The other ticket's ID (e.g. PRJ-0031)
         #[arg(value_name = "OTHER-ID")]
@@ -665,8 +671,8 @@ pub enum LinkCommand {
     },
     /// Remove a link to another ticket
     Remove {
-        /// Link kind
-        #[arg(value_name = "blocks|blocked-by|related")]
+        /// Link kind (parent: OTHER-ID is this ticket's parent)
+        #[arg(value_name = "blocks|blocked-by|related|parent")]
         kind: String,
         /// The other ticket's ID
         #[arg(value_name = "OTHER-ID")]

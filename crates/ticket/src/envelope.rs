@@ -69,6 +69,12 @@ pub struct Output {
     /// attention demand. First user: `ticket init` pointing at
     /// `ticket skill install` when no instruction block exists.
     pub hints: Vec<String>,
+    /// Advisory messages (TCK-0116, the parent-status rule): complete
+    /// lines that carry their own `warning:`/`note:` prefix (possibly
+    /// multi-line). Markdown mode prints them to stderr VERBATIM; `--json`
+    /// appends them to `data.warnings`. Never affect the exit code (or the
+    /// API's HTTP status) — exit 2 stays reserved for drift/sync.
+    pub advisories: Vec<String>,
 }
 
 impl Output {
@@ -82,6 +88,7 @@ impl Output {
             notes: Vec::new(),
             attention: false,
             hints: Vec::new(),
+            advisories: Vec::new(),
         }
     }
 
@@ -96,6 +103,7 @@ impl Output {
             notes: Vec::new(),
             attention: false,
             hints: Vec::new(),
+            advisories: Vec::new(),
         }
     }
 
@@ -169,8 +177,16 @@ pub fn success_json(data: &Value) -> String {
 /// this value inside [`success_json`], so the channels can never diverge.
 pub fn json_payload(out: &Output) -> Value {
     let mut data = out.data.clone();
-    if !out.warnings.is_empty() {
-        data = merge_warnings(&data, &out.warnings);
+    if !out.warnings.is_empty() || !out.advisories.is_empty() {
+        // TCK-0116: advisories ride `data.warnings` AFTER the drift lines
+        // (exit-neutral — `needs_attention_code` reads `warnings` only).
+        let lines: Vec<String> = out
+            .warnings
+            .iter()
+            .chain(&out.advisories)
+            .cloned()
+            .collect();
+        data = merge_warnings(&data, &lines);
     }
     if !out.notes.is_empty() {
         data = merge_notes(&data, &out.notes);
@@ -229,6 +245,13 @@ pub fn emit(out: &Output, json: bool) {
             let stderr = std::io::stderr();
             let mut lock = stderr.lock();
             let _ = writeln!(lock, "warning: {warning}");
+            let _ = lock.flush();
+        }
+        // TCK-0116 advisories: verbatim (they carry their own prefix).
+        for line in &out.advisories {
+            let stderr = std::io::stderr();
+            let mut lock = stderr.lock();
+            let _ = writeln!(lock, "{line}");
             let _ = lock.flush();
         }
     }
