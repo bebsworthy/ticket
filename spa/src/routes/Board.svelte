@@ -155,35 +155,31 @@
   let openQuery = $state<QueryEntry<TaskListData> | null>(null);
   let closedQuery = $state<QueryEntry<TaskListData> | null>(null);
 
-  // TCK-0092: each group's list window — the API default (50) until a
-  // truncated group's "show more" widens it by another LIST_WINDOW (a
-  // wider `limit` = a new cache key; SSE invalidation refetches whichever
-  // window is mounted). Per board instance, never persisted. The closed
-  // window is the newest closes: the API orders Closed-only scopes by
-  // `closed_at` DESC, so widening reaches further back in time.
-  const windows = $state({ open: LIST_WINDOW, closed: LIST_WINDOW });
+  // TCK-0092: the closed group's list window — the API default (50) until
+  // "show more" widens it by another LIST_WINDOW (a wider `limit` = a new
+  // cache key; SSE invalidation refetches whichever window is mounted).
+  // Per board instance, never persisted. The window is the newest closes:
+  // the API orders Closed-only scopes by `closed_at` DESC, so widening
+  // reaches further back in time. TCK-0117: the open group has no window.
+  let closedWindow = $state(LIST_WINDOW);
   // The entry a widening swapped OUT, held (with its window-free filter
   // key) so the columns keep rendering it until the wider fetch lands —
   // no empty-column flash. Only consulted while the filters still match.
   type HeldWindow = { base: string; entry: QueryEntry<TaskListData> };
-  let held = $state.raw<{ open: HeldWindow | null; closed: HeldWindow | null }>({
-    open: null,
-    closed: null,
-  });
+  let held = $state.raw<HeldWindow | null>(null);
 
   $effect(() => {
-    const openWindow = windows.open;
-    const closedWindow = windows.closed;
-    const openParams = boardListQuery(filters, "open", openWindow);
-    const closedParams = boardListQuery(filters, "closed", closedWindow);
+    const closedLimit = closedWindow;
+    const openParams = boardListQuery(filters, "open");
+    const closedParams = boardListQuery(filters, "closed", closedLimit);
     let cleanup = (): void => {};
     untrack(() => {
       const nextOpen = useQuery<TaskListData>(
-        projectKey(projectCode, boardListKey(filters, "open", openWindow)),
+        projectKey(projectCode, boardListKey(filters, "open")),
         () => tasksList(openParams),
       );
       const nextClosed = useQuery<TaskListData>(
-        projectKey(projectCode, boardListKey(filters, "closed", closedWindow)),
+        projectKey(projectCode, boardListKey(filters, "closed", closedLimit)),
         () => tasksList(closedParams),
       );
       openQuery = nextOpen;
@@ -205,31 +201,26 @@
     };
   });
 
-  /** A group's list data: the mounted window's, else (mid-widening) the
+  /** The closed list data: the mounted window's, else (mid-widening) the
    * held narrower window's while it still answers the same filters. */
-  function groupData(
-    query: QueryEntry<TaskListData> | null,
-    hold: HeldWindow | null,
-    group: "open" | "closed",
-  ): TaskListData | undefined {
-    if (query?.data) return query.data;
-    if (hold && hold.base === boardListKey(filters, group)) return hold.entry.data;
+  function closedGroupData(): TaskListData | undefined {
+    if (closedQuery?.data) return closedQuery.data;
+    if (held && held.base === boardListKey(filters, "closed")) return held.entry.data;
     return undefined;
   }
-  let openData = $derived(groupData(openQuery, held.open, "open"));
-  let closedData = $derived(groupData(closedQuery, held.closed, "closed"));
+  let openData = $derived(openQuery?.data);
+  let closedData = $derived(closedGroupData());
   let openRows = $derived(openData?.rows ?? []);
   let closedRows = $derived(closedData?.rows ?? []);
 
-  /** "show more" (TCK-0092): widen the group's window by LIST_WINDOW. */
-  function showMore(group: "open" | "closed"): void {
-    const current = group === "open" ? openQuery : closedQuery;
+  /** "show more" (TCK-0092): widen the closed window by LIST_WINDOW. */
+  function showMore(): void {
     // Hold the window being swapped out — unless it is itself still
     // loading (a quick double click), then keep the older hold.
-    if (current?.data) {
-      held = { ...held, [group]: { base: boardListKey(filters, group), entry: current } };
+    if (closedQuery?.data) {
+      held = { base: boardListKey(filters, "closed"), entry: closedQuery };
     }
-    windows[group] += LIST_WINDOW;
+    closedWindow += LIST_WINDOW;
   }
   // Slug -> registry row: cards render the theme's display name + color
   // (rename-safe identity — the slug stays the ticket's stored value), so
@@ -247,23 +238,21 @@
     return [...seen].sort((a, b) => b - a);
   });
 
-  // Truncation hints (the list window is 50/group until widened): when a
-  // group's response reports a cut, say so and offer "show more"
-  // (TCK-0092) — the columns only ever see the window. `pending` = a
-  // wider window is in flight (the held narrower one is rendering).
+  // Truncation hint (the closed window is 50 until widened): when its
+  // response reports a cut, say so and offer "show more" (TCK-0092) — the
+  // columns only ever see the window. `pending` = a wider window is in
+  // flight (the held narrower one is rendering).
   type Truncation = { shown: number; total: number; more: number; pending: boolean };
-  function truncationOf(data: TaskListData | undefined, query: QueryEntry<TaskListData> | null): Truncation | null {
-    if (!data?.truncated) return null;
+  let closedTruncation = $derived.by((): Truncation | null => {
+    if (!closedData?.truncated) return null;
     return {
-      shown: data.shown,
-      total: data.total,
-      more: Math.min(LIST_WINDOW, data.total - data.shown),
+      shown: closedData.shown,
+      total: closedData.total,
+      more: Math.min(LIST_WINDOW, closedData.total - closedData.shown),
       // In flight only — a failed wider fetch re-enables the control.
-      pending: !query?.data && query?.loading === true,
+      pending: !closedQuery?.data && closedQuery?.loading === true,
     };
-  }
-  let openTruncation = $derived(truncationOf(openData, openQuery));
-  let closedTruncation = $derived(truncationOf(closedData, closedQuery));
+  });
 
   // --- optimistic moves ----------------------------------------------------------------
 
@@ -1479,16 +1468,16 @@
       {/if}
     {/snippet}
 
-    {#snippet truncationView(group: "open" | "closed", cut: Truncation, offerMore: boolean = true)}
-      <p class="truncated" data-testid={`${group}-truncation`}>
-        Showing {cut.shown} of {cut.total} {group}
+    {#snippet truncationView(cut: Truncation, offerMore: boolean)}
+      <p class="truncated" data-testid="closed-truncation">
+        Showing {cut.shown} of {cut.total} closed
         {#if offerMore}
           — <button
             type="button"
             class="show-more"
-            data-testid={`${group}-show-more`}
+            data-testid="closed-show-more"
             disabled={cut.pending}
-            onclick={() => showMore(group)}
+            onclick={showMore}
           >
             {cut.pending ? "loading…" : `show ${cut.more} more`}
           </button>
@@ -1755,21 +1744,15 @@
             </div>
           </div>
         {/if}
-        {#if openTruncation || closedTruncation}
+        {#if closedTruncation}
           <div class="footnotes">
-            {#if openTruncation}
-              {@render truncationView("open", openTruncation)}
-            {/if}
-            {#if closedTruncation}
-              <!-- TCK-0092: the window holds the NEWEST closes (server
-                   order); "show more" reaches further back — only while
-                   expanded, the collapsed rail states the cut alone. -->
-              {@render truncationView(
-                "closed",
-                closedTruncation,
-                view === "list" ? !listFolded("done") || !listFolded("canceled") : closedExpanded,
-              )}
-            {/if}
+            <!-- TCK-0092: the window holds the NEWEST closes (server
+                 order); "show more" reaches further back — only while
+                 expanded, the collapsed rail states the cut alone. -->
+            {@render truncationView(
+              closedTruncation,
+              view === "list" ? !listFolded("done") || !listFolded("canceled") : closedExpanded,
+            )}
           </div>
         {/if}
       </div>

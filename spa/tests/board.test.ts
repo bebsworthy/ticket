@@ -128,15 +128,15 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     const rows = q
       ? source.filter((ticket) => !q || ticket.title.toLowerCase().includes(q.toLowerCase()))
       : source;
-    if (listWindow) {
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    if (listWindow && limit !== 0) {
       const shown = Math.min(listWindow.shown, rows.length);
       return Promise.resolve(
         ok({ rows: rows.slice(0, shown), total: listWindow.total, shown, truncated: true, limit: 50 }),
       );
     }
-    // The API's window (TCK-0092 show-more widens it via `limit`).
-    const limit = Number(url.searchParams.get("limit") ?? 50);
-    const page = rows.slice(0, limit);
+    // The API's window (TCK-0092 show-more widens it via `limit`; 0 = all).
+    const page = limit === 0 ? rows : rows.slice(0, limit);
     return Promise.resolve(
       ok({ rows: page, total: rows.length, shown: page.length, truncated: page.length < rows.length, limit }),
     );
@@ -441,12 +441,11 @@ describe("Board (jsdom)", () => {
     listWindow = { total: 58, shown: 2 };
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
-    const hint = (await settled(() => target.querySelector('[data-testid="open-truncation"]'))) as HTMLElement;
+    const hint = (await settled(() => target.querySelector('[data-testid="closed-truncation"]'))) as HTMLElement;
     expect(hint.textContent).toContain("Showing 2 of 58");
-    // TCK-0092: a working "show more", not the old "narrow the filters".
-    expect(hint.textContent).not.toContain("narrow the filters");
-    expect(target.querySelector('[data-testid="open-show-more"]')?.textContent).toContain("show 50 more");
-    expect(target.querySelector('[data-testid="closed-truncation"]')?.textContent).toContain("Showing 2 of 58");
+    // TCK-0117: the open group has no window, so no hint and no control.
+    expect(target.querySelector('[data-testid="open-truncation"]')).toBeNull();
+    expect(target.querySelector('[data-testid="open-show-more"]')).toBeNull();
     // The collapsed closed group states the cut but offers no show-more.
     expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
 
@@ -459,6 +458,18 @@ describe("Board (jsdom)", () => {
     await cardIn(second, "TCK-0001");
     expect(second.querySelector('[data-testid="open-truncation"]')).toBeNull();
     expect(second.querySelector('[data-testid="closed-truncation"]')).toBeNull();
+  });
+
+  it("every open ticket is on the board, past the closed group's 50-row window (TCK-0117)", async () => {
+    listOverride = Array.from({ length: 85 }, (_, index) =>
+      row(`TCK-${String(100 + index).padStart(4, "0")}`, "todo", `open ${index}`, null, null),
+    );
+    const target = mountBoard();
+    await until(() =>
+      expect(target.querySelectorAll('[data-status="todo"] [data-testid="ticket-card"]').length).toBe(85),
+    );
+    expect(target.querySelector('[data-testid="open-truncation"]')).toBeNull();
+    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
   });
 
   it("closed show-more (TCK-0092) widens the window by 50 without flashing the columns", async () => {
@@ -496,7 +507,7 @@ describe("Board (jsdom)", () => {
     expect(target.querySelector('[data-testid="closed-truncation"]')).toBeNull();
     expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
     // The open group's window never moved.
-    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open"]);
+    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
   });
 
   it("failed PATCH (422): revert + toast with the ApiError message", async () => {

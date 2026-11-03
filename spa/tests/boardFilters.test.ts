@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  LIST_ALL,
   LIST_WINDOW,
   SERVER_Q_MIN,
   activeFilterCount,
@@ -128,13 +129,18 @@ describe("list params + keys", () => {
         theme: ["web-ui"],
         release: 3,
         q: undefined,
+        limit: group === "open" ? LIST_ALL : undefined,
       });
     }
-    expect(boardListKey(filters, "open")).toBe("/api/tasks?status=open&theme=web-ui&release=3");
+    expect(boardListKey(filters, "open")).toBe("/api/tasks?status=open&theme=web-ui&release=3&limit=0");
     expect(boardListKey(filters, "closed")).toBe(
       "/api/tasks?status=closed&theme=web-ui&release=3",
     );
-    expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open");
+    expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open&limit=0");
+  });
+
+  it("the open group asks for every row by default (TCK-0117)", () => {
+    expect(boardListQuery(noFilters(), "open").limit).toBe(LIST_ALL);
   });
 
   it("the default window omits limit (plain key); a widened one asks explicitly (TCK-0092)", () => {
@@ -152,7 +158,7 @@ describe("list params + keys", () => {
     const none = boardListKey(noFilters(), "open");
     const long = boardListKey({ ...noFilters(), q: "smu" }, "open");
     expect(short).toBe(none);
-    expect(long).toBe("/api/tasks?status=open&q=smu");
+    expect(long).toBe("/api/tasks?status=open&q=smu&limit=0");
   });
 });
 

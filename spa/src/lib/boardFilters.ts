@@ -135,6 +135,11 @@ export function isServerSideText(q: string): boolean {
  * truncated group's "show more" widens by (TCK-0092). */
 export const LIST_WINDOW = 50;
 
+/** `limit=0`: no window. The open group always fetches this (TCK-0117) —
+ * a lane missing cards misreads the work; only the closed group, whose
+ * history grows without bound, is windowed. */
+export const LIST_ALL = 0;
+
 /** The list-query params for one status group under `filters`, fetching
  * `window` rows. Fields are picked explicitly: `group` (TCK-0059) is a
  * view-only lens and must never leak into the wire params (or, via the
@@ -142,7 +147,7 @@ export const LIST_WINDOW = 50;
 export function boardListQuery(
   filters: BoardFilters,
   group: "open" | "closed",
-  window: number = LIST_WINDOW,
+  window: number = group === "open" ? LIST_ALL : LIST_WINDOW,
 ): TaskListQuery {
   return {
     status: [group],
@@ -152,18 +157,17 @@ export function boardListQuery(
     parent: filters.parent ? filters.parent : undefined,
     // The default window rides the API's own default (no `limit` param —
     // the key stays the plain filter key); a "show more" widened window
-    // (TCK-0092) asks explicitly. Unlimited is not expressible over the
-    // API (`limit=0` means "absent").
-    limit: window > LIST_WINDOW ? window : undefined,
+    // (TCK-0092) and the open group's LIST_ALL ask explicitly.
+    limit: window === LIST_WINDOW ? undefined : window,
   };
 }
 
 /** The cache/query key for one group's list under `filters` (at the
- * default window unless `window` widens it). */
+ * group's default window unless `window` overrides it). */
 export function boardListKey(
   filters: BoardFilters,
   group: "open" | "closed",
-  window: number = LIST_WINDOW,
+  window: number = group === "open" ? LIST_ALL : LIST_WINDOW,
 ): string {
   return withQuery("/api/tasks", { ...boardListQuery(filters, group, window) });
 }

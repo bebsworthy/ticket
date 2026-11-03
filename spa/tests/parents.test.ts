@@ -194,8 +194,8 @@ describe("the ?parent= board filter", () => {
     const filters = { ...noFilters(), parent: "TCK-0116" };
     expect(activeFilterCount(filters)).toBe(1);
     expect(boardListQuery(filters, "open").parent).toBe("TCK-0116");
-    expect(boardListKey(filters, "open")).toBe("/api/tasks?status=open&parent=TCK-0116");
-    expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open");
+    expect(boardListKey(filters, "open")).toBe("/api/tasks?status=open&parent=TCK-0116&limit=0");
+    expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open&limit=0");
   });
 
   it("a created ticket matches only when it is that parent's child", () => {

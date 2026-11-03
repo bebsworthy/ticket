@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0117 — the board shows every open ticket.**
+  Open tickets were capped at 50 behind a "show more" link, with the
+  newest ones cut first. The board and list now load them all; only the
+  closed group keeps its window. `GET /api/tasks?limit=0` now means
+  unlimited, as `ticket list --limit 0` does.
+
 - **TCK-0116 — parent tickets group a feature's implementation tickets.**
   `ticket task <ID> link add parent <FEATURE>` (or `task new --parent
   <FEATURE> <title>`) files a ticket under its feature; one parent per

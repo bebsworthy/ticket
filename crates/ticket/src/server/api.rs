@@ -530,8 +530,9 @@ async fn projects_list(State(state): State<AppState>, headers: HeaderMap) -> Res
 /// `GET /api/tasks?status=&theme=&release=&q=&limit=` — `list`'s filter
 /// surface (status/theme repeatable like the flags, group words included)
 /// plus `q`, an API-only title-substring convenience filter (spec-named,
-/// no CLI twin — logged for adjudication), and `limit` (absent or 0 → the
-/// CLI's default 50). `q` runs BEFORE the limit window (filter, then
+/// no CLI twin — logged for adjudication), and `limit` (absent → the
+/// CLI's default 50; TCK-0117: 0 → unlimited, like `--limit 0`). `q` runs
+/// BEFORE the limit window (filter, then
 /// paginate): `total` counts every match, not just the ones the window
 /// happened to show first. TCK-0092: a Closed-only status scope
 /// (`status=closed`, `status=done`, …) orders most recently closed first
@@ -561,7 +562,7 @@ async fn tasks_list(
         .one("limit")
         .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
     {
-        Ok(limit) => limit.filter(|limit| *limit != 0),
+        Ok(limit) => limit,
         Err(err) => return error_response(err),
     };
     let needle = match parsed.one("q") {
@@ -624,7 +625,7 @@ fn query_u32(value: &str, name: &str) -> Result<u32, TicketError> {
 /// WHOLE filter result, then cut the limit window — filtering before
 /// pagination, so `total` counts every match in the project (not just the
 /// ones the limit happened to show first) and `shown`/`truncated`/`limit`
-/// describe the window honestly.
+/// describe the window honestly. `limit` 0 = unlimited.
 fn filter_rows_by_text(data: &mut Value, needle: &str, limit: usize) {
     let needle = needle.trim().to_lowercase();
     let Value::Object(map) = data else {
@@ -639,7 +640,9 @@ fn filter_rows_by_text(data: &mut Value, needle: &str, limit: usize) {
         row_matches_text(field("id"), field("title"), &needle)
     });
     let total = rows.len();
-    rows.truncate(limit);
+    if limit != 0 {
+        rows.truncate(limit);
+    }
     let shown = rows.len();
     if let Value::Object(map) = data {
         map.insert("total".into(), json!(total));

@@ -416,6 +416,25 @@ fn links_themes_list_and_search() {
     let rows = ok(port, "GET", "/api/tasks?status=open&limit=1", None);
     assert_eq!(rows["shown"], json!(1));
     assert_eq!(rows["truncated"], json!(true));
+    // TCK-0117: limit=0 is unlimited, with and without `q`.
+    let all = ok(port, "GET", "/api/tasks?status=open&limit=0", None);
+    assert_eq!(all["truncated"], json!(false));
+    assert_eq!(all["shown"], all["total"]);
+    assert_eq!(
+        all["rows"].as_array().map(Vec::len),
+        Some(all["total"].as_u64().unwrap_or(0) as usize)
+    );
+    let needle = rows["rows"][0]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let path = format!(
+        "/api/tasks?status=open&limit=0&q={}",
+        needle.replace(' ', "%20")
+    );
+    let found = ok(port, "GET", &path, None);
+    assert_eq!(found["truncated"], json!(false));
+    assert!(found["shown"].as_u64().unwrap_or(0) >= 1);
     let none = ok(port, "GET", "/api/tasks?status=done", None);
     assert_eq!(none["total"], json!(0));
     // q filter (API-only title substring)
