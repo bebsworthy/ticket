@@ -160,6 +160,13 @@ def main():
     args = parser.parse_args()
     root = os.path.abspath(args.root)
     task_dir = os.path.join(root, args.task_dir)
+    # Git paths are case-sensitive; a case-insensitive filesystem (macOS)
+    # can keep a directory under an older spelling than git tracks (a
+    # retitle that only changed case) — resolve each file to git's spelling.
+    tracked = {
+        path.lower(): path
+        for path in git(root, "ls-files", "--", args.task_dir).splitlines()
+    }
     seeded = skipped = 0
     for name in sorted(os.listdir(task_dir)):
         path = os.path.join(task_dir, name, "ticket.md")
@@ -171,6 +178,7 @@ def main():
             skipped += 1
             continue
         rel = os.path.relpath(path, root)
+        rel = tracked.get(rel.lower(), rel)
         entries, problem = plan(root, rel, text)
         if problem:
             print(f"skip  {rel}: {problem}", file=sys.stderr)
