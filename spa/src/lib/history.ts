@@ -11,8 +11,13 @@
 //   - time before the first recorded entry (a legacy ticket, or a history
 //     that starts after creation) is an "unknown" segment — drawn hatched,
 //     never colored as a status it may not have had;
-//   - cycle time = first work entry → final close (null while open, and
-//     for a legacy ticket whose one entry was synthesized);
+//   - cycle time = first work entry → final close, counted only when work
+//     time was actually OBSERVED: the first work entry comes before the
+//     close and the span is positive. Null while open, for a legacy ticket
+//     whose one entry was synthesized, and for a history that jumps from
+//     idea/backlog straight to the close (the git seed sees moves only at
+//     commit granularity) — "unknown", never a fake 0 that drags the
+//     median down;
 //   - filters are client-side (the feed answers every ticket in one fetch)
 //     and URL-synced like the board's.
 
@@ -105,8 +110,16 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
   });
   const workStart = firstWork === -1 ? null : (entries[firstWork] as { at: number }).at;
   const closed = close as CloseMarker | null;
+  // Observed work: the first work entry is not the close itself, and
+  // the span is positive.
   const cycleMs =
-    row.recorded && closed !== null && workStart !== null ? closed.at - workStart : null;
+    row.recorded &&
+    closed !== null &&
+    workStart !== null &&
+    firstWork < entries.length - 1 &&
+    closed.at > workStart
+      ? closed.at - workStart
+      : null;
   return { row, segments, close: closed, workStart, cycleMs, reopens };
 }
 

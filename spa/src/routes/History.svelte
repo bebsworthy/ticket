@@ -178,6 +178,8 @@
   function rowTitle(timeline: Timeline): string {
     const lines = [`${timeline.row.id} · ${timeline.row.title}`];
     if (timeline.cycleMs !== null) lines.push(`Cycle time ${formatDuration(timeline.cycleMs)} (todo → close)`);
+    else if (timeline.close !== null && timeline.row.recorded)
+      lines.push("Cycle time unknown (no time in todo or doing was recorded)");
     else if (timeline.close === null && timeline.workStart !== null)
       lines.push(`In progress for ${formatDuration(now - timeline.workStart)}`);
     if (timeline.reopens > 0) lines.push(`Reopened ${timeline.reopens}×`);

@@ -106,6 +106,19 @@ describe("buildTimeline: the rendering rules", () => {
     expect(t.cycleMs).toBeNull();
   });
 
+  it("cycle time counts only observed work time: a backlog → done jump or a zero span is unknown", () => {
+    const jump = buildTimeline(row("TCK-0006", [["backlog", 9], ["done", 2]]), NOW);
+    expect(jump.close?.status).toBe("done");
+    expect(jump.cycleMs).toBeNull();
+    // The bars are unchanged: the backlog stretch (pre) and the marker.
+    expect(jump.segments.map((s) => [s.status, s.pre])).toEqual([["backlog", true]]);
+    const instant = buildTimeline(row("TCK-0007", [["todo", 2], ["done", 2]]), NOW);
+    expect(instant.cycleMs).toBeNull();
+    // Unknown cycles stay out of the summary instead of dragging it to 0.
+    const real = buildTimeline(row("TCK-0008", [["todo", 6], ["done", 2]]), NOW);
+    expect(summarize([jump, instant, real]).medianCycleMs).toBe(4 * DAY_MS);
+  });
+
   it("an idea-only ticket draws nothing until the toggle is on", () => {
     const t = buildTimeline(row("TCK-0005", [["idea", 4]]), NOW);
     expect(drawsAnything(t, false)).toBe(false);
