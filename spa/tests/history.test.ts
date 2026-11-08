@@ -13,11 +13,15 @@ import {
   buildTimeline,
   clearHistoryFilters,
   defaultHistoryFilters,
+  forecastQueue,
+  formatDay,
+  formatRate,
   formatDuration,
   groupTimelines,
   historyFilterCount,
   historyFiltersSearch,
   parseHistoryFilters,
+  rowInScope,
   sortTimelines,
   summarize,
   timelineMatches,
@@ -171,14 +175,18 @@ describe("filters", () => {
     expect(historyFiltersSearch(none)).toBe("status=");
     expect(parseHistoryFilters(`?${historyFiltersSearch(none)}`).statuses).toEqual([]);
     expect(parseHistoryFilters("?range=forever&zoom=decade&release=R2")).toEqual(defaultHistoryFilters());
+    // The forecast toggle rides the URL as a view option, off by default.
+    expect(historyFiltersSearch(filters({ forecast: true }))).toBe("forecast=1");
+    expect(parseHistoryFilters("?forecast=1").forecast).toBe(true);
+    expect(parseHistoryFilters("?forecast=yes").forecast).toBe(false);
   });
 
   it("counts and clears only the narrowing filters (view options survive)", () => {
-    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", statuses: ["done"] });
+    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", statuses: ["done"], forecast: true });
     expect(historyFilterCount(f)).toBe(3);
     const cleared = clearHistoryFilters(f);
     expect(historyFilterCount(cleared)).toBe(0);
-    expect(cleared).toMatchObject({ zoom: "day", group: "theme", statuses: ["todo", "doing", "done", "canceled"] });
+    expect(cleared).toMatchObject({ zoom: "day", group: "theme", forecast: true, statuses: ["todo", "doing", "done", "canceled"] });
   });
 });
 
@@ -241,5 +249,76 @@ describe("formatting", () => {
       ["01:00", false],
       ["02:00", false],
     ]);
+  });
+});
+
+describe("forecastQueue (TCK-0120)", () => {
+  const timelines = (rows: HistoryRow[]) => rows.map((r) => buildTimeline(r, NOW));
+  const everything = () => true;
+  /** `perDay` done closes on each of the last `days` days (mid-day). */
+  const steady = (perDay: number, days: number, from = 100): HistoryRow[] =>
+    Array.from({ length: perDay * days }, (_, i) =>
+      row(`TCK-${String(from + i).padStart(4, "0")}`, [["todo", Math.floor(i / perDay) + 3], ["done", Math.floor(i / perDay) + 0.5]]),
+    );
+  const queue = (todo: number, doing = 0, from = 1): HistoryRow[] => [
+    ...Array.from({ length: todo }, (_, i) => row(`TCK-${String(from + i).padStart(4, "0")}`, [["todo", 2]])),
+    ...Array.from({ length: doing }, (_, i) =>
+      row(`TCK-${String(from + todo + i).padStart(4, "0")}`, [["todo", 4], ["doing", 1]]),
+    ),
+  ];
+
+  it("a steady pace clears the queue on a predictable day", () => {
+    // 2/day every day of the window; 7 todo + 3 doing = 10 → exactly 5 days.
+    const f = forecastQueue(timelines([...steady(2, 30), ...queue(7, 3)]), everything, NOW);
+    expect(f).toMatchObject({ remaining: 10, todo: 7, doing: 3, completions: 60, windowDays: 30, perDay: 2 });
+    expect(f.p50).toBe(NOW + 5 * DAY_MS);
+    expect(f.p85).toBe(NOW + 5 * DAY_MS);
+  });
+
+  it("a bursty pace spreads p50..p85 out, and is stable for the same inputs", () => {
+    // 10 done on ONE day out of 30: same mean as 1/3 per day, much wider spread.
+    const rows = [...Array.from({ length: 10 }, (_, i) => row(`TCK-${String(100 + i).padStart(4, "0")}`, [["todo", 9], ["done", 4.5]])), ...queue(5)];
+    const f = forecastQueue(timelines(rows), everything, NOW);
+    expect(f.completions).toBe(10);
+    expect(f.p50).not.toBeNull();
+    expect(f.p50!).toBeGreaterThan(NOW + DAY_MS);
+    expect(f.p85!).toBeGreaterThan(f.p50!);
+    expect(forecastQueue(timelines(rows), everything, NOW)).toEqual(f);
+  });
+
+  it("an empty queue is clear now; no completions in the window is 'not enough history'", () => {
+    expect(forecastQueue(timelines(steady(1, 5)), everything, NOW)).toMatchObject({ remaining: 0, p50: NOW, p85: NOW });
+    // Done 40 days ago: outside the 30-day window.
+    const stale = [row("TCK-0100", [["todo", 45], ["done", 40]]), ...queue(3)];
+    expect(forecastQueue(timelines(stale), everything, NOW)).toMatchObject({ remaining: 3, completions: 0, p50: null, p85: null });
+  });
+
+  it("cancels aren't throughput; parents with children count on neither side", () => {
+    const rows = [
+      row("TCK-0100", [["todo", 5], ["canceled", 1]]),
+      row("TCK-0101", [["todo", 5], ["done", 1]]),
+      // A done parent and its done child: only the child is throughput.
+      row("TCK-0102", [["todo", 6], ["done", 2]]),
+      row("TCK-0103", [["todo", 6], ["done", 2]], { parent: "TCK-0102" }),
+      // A todo parent with a todo child: only the child is queue.
+      row("TCK-0001", [["todo", 3]]),
+      row("TCK-0002", [["todo", 3]], { parent: "TCK-0001" }),
+    ];
+    expect(forecastQueue(timelines(rows), everything, NOW)).toMatchObject({ completions: 2, remaining: 1 });
+  });
+
+  it("the queue follows the scope filters; throughput stays whole-project", () => {
+    const rows = [...steady(1, 30), ...queue(4), row("TCK-0050", [["todo", 2]], { theme: "core" })];
+    const scope = filters({ theme: "core", statuses: ["done"] });
+    const f = forecastQueue(timelines(rows), (t) => rowInScope(t.row, scope), NOW);
+    expect(f).toMatchObject({ remaining: 1, completions: 30, p50: NOW + DAY_MS });
+  });
+
+  it("formats a forecast day, with the year only when it differs", () => {
+    const at = new Date(2026, 10, 15, 9).getTime();
+    expect(formatDay(at, NOW)).toBe("Nov 15");
+    expect(formatDay(new Date(2027, 0, 4).getTime(), NOW)).toBe("Jan 4 2027");
+    expect(formatRate(2.34)).toBe("2.3/day");
+    expect(formatRate(1 / 30)).toBe("0.2/wk");
   });
 });

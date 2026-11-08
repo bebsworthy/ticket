@@ -16,6 +16,9 @@
   //   closes); ⌘/ctrl/middle-click still open the detail page in a tab.
   // - The timeline runs about one screen past "now" and opens with "now"
   //   two-thirds across, so the latest bars never hug the right edge.
+  // - The optional forecast row (TCK-0120, `?forecast=1`) pins under the
+  //   axis: when the in-scope todo + doing queue clears at the project's
+  //   recent throughput — solid to p50, faded to p85.
   import { untrack } from "svelte";
   import { DropdownMenu } from "bits-ui";
   import Detail from "./Detail.svelte";
@@ -31,6 +34,9 @@
     buildTimeline,
     clearHistoryFilters,
     DAY_MS,
+    forecastQueue,
+    formatDay,
+    formatRate,
     formatDuration,
     groupTimelines,
     historyFilterCount,
@@ -38,6 +44,7 @@
     isDefaultStatuses,
     parseHistoryFilters,
     rangeFrom,
+    rowInScope,
     rowStart,
     sortTimelines,
     summarize,
@@ -177,6 +184,9 @@
   );
   const groups = $derived(groupTimelines(shown, filters.group));
   const summary = $derived(summarize(shown));
+  const forecast = $derived(
+    filters.forecast ? forecastQueue(timelines, (timeline) => rowInScope(timeline.row, filters), now) : null,
+  );
 
   // --- geometry ---------------------------------------------------------------------
 
@@ -196,7 +206,10 @@
   const viewport = $derived(Math.max(240, chartWidth - labelWidth));
   // About one screen of future past "now": the latest bars never hug the
   // right edge, and the track always fills the frame.
-  const domainEnd = $derived(now + (viewport / ppd) * DAY_MS);
+  // The forecast's p85 stays on the track, with a little air after it.
+  const domainEnd = $derived(
+    Math.max(now + (viewport / ppd) * DAY_MS, forecast?.p85 != null ? forecast.p85 + (viewport / ppd / 4) * DAY_MS : 0),
+  );
   const trackWidth = $derived(
     Math.max(viewport, Math.ceil(((domainEnd - domainStart) / DAY_MS) * ppd)),
   );
@@ -274,6 +287,18 @@
     return "";
   }
 
+  function forecastTitle(f: NonNullable<typeof forecast>): string {
+    const lines = [
+      `Forecast: ${f.remaining} to finish (${f.todo} todo, ${f.doing} doing) in the current scope`,
+      `Throughput ${formatRate(f.perDay)} — ${f.completions} done in the last ${f.windowDays} days, whole project`,
+    ];
+    if (f.p50 !== null && f.p85 !== null && f.remaining > 0)
+      lines.push(`50% likely by ${formatDay(f.p50, now)}, 85% likely by ${formatDay(f.p85, now)}`);
+    else if (f.remaining > 0) lines.push(`Not enough history: nothing was done in the last ${f.windowDays} days`);
+    lines.push("Monte Carlo over daily done counts; parents with children and cancels are left out");
+    return lines.join("\n");
+  }
+
   function groupLabel(key: string, label: string): string {
     if (filters.group === "parent" && key) {
       const title = titleById.get(key);
@@ -296,6 +321,10 @@
         {#if summary.medianCycleMs !== null}
           · cycle time median <strong>{formatDuration(summary.medianCycleMs)}</strong>, p85
           <strong>{formatDuration(summary.p85CycleMs ?? summary.medianCycleMs)}</strong>
+        {/if}
+        {#if forecast && forecast.remaining > 0 && forecast.p50 !== null && forecast.p85 !== null}
+          · forecast p50 <strong>{formatDay(forecast.p50, now)}</strong>, p85
+          <strong>{formatDay(forecast.p85, now)}</strong>
         {/if}
       </p>
     {/if}
@@ -438,6 +467,14 @@
       <option value="theme">Group by theme</option>
       <option value="parent">Group by parent</option>
     </select>
+    <button
+      type="button"
+      class="tk-btn tk-btn-ghost tk-btn-sm forecast-toggle"
+      data-testid="history-forecast-toggle"
+      aria-pressed={filters.forecast}
+      title="Project when the todo + doing queue clears, from recent throughput"
+      onclick={() => setFilter("forecast", !filters.forecast)}>Forecast</button
+    >
     <span class="viewswitch" role="group" aria-label="Zoom">
       {#each ["hour", "day", "week", "month"] as const as level (level)}
         <button
@@ -494,6 +531,39 @@
             <span class="tick" class:major={tick.major} style:left={`${x(tick.at)}px`}>{tick.label}</span>
           {/each}
         </div>
+        {#if forecast}
+          {@const f = forecast}
+          <div class="label forecast-label" title={forecastTitle(f)} data-testid="history-forecast">
+            <span class="dot forecast-dot"></span>
+            <span class="id">Forecast</span>
+            <span class="title" data-testid="history-forecast-text"
+              >{f.remaining} to go · {formatRate(f.perDay)}</span
+            >
+            <span class="metric"
+              >{#if f.remaining === 0}clear{:else if f.p50 !== null}p50 {formatDay(f.p50, now)}{/if}</span
+            >
+          </div>
+          <div class="track forecast-track" data-testid="history-forecast-track">
+            {#if f.remaining > 0 && f.p50 !== null && f.p85 !== null}
+              <span
+                class="bar forecast-bar"
+                data-testid="history-forecast-p50"
+                style:left={`${x(now)}px`}
+                style:width={`${Math.max(2, x(f.p50) - x(now))}px`}
+                title={`Now → ${formatDay(f.p50, now)} · 50% likely done by then`}
+              ></span>
+              <span
+                class="bar forecast-bar faded"
+                data-testid="history-forecast-p85"
+                style:left={`${x(f.p50)}px`}
+                style:width={`${Math.max(2, x(f.p85) - x(f.p50))}px`}
+                title={`${formatDay(f.p50, now)} → ${formatDay(f.p85, now)} · 85% likely done by then`}
+              ></span>
+            {:else if f.remaining > 0}
+              <span class="forecast-note" style:left={`${x(now) + 6}px`}>Not enough history</span>
+            {/if}
+          </div>
+        {/if}
         {#each groups as group (group.key)}
           {#if filters.group !== "none"}
             <div class="group-label" data-testid="history-group-label">
@@ -920,6 +990,47 @@
     position: absolute;
     top: 9.5px;
     z-index: 1;
+  }
+  /* The forecast row pins under the axis while the rows scroll. */
+  .forecast-label,
+  .forecast-track {
+    background: var(--tk-surface);
+    border-bottom: 1px solid var(--tk-border);
+    position: sticky;
+    top: 28px;
+  }
+  .forecast-label {
+    z-index: 4;
+  }
+  .forecast-track {
+    z-index: 3;
+  }
+  .forecast-dot {
+    background: var(--tk-accent);
+  }
+  .forecast-bar {
+    background: var(--tk-accent);
+  }
+  .forecast-bar:first-child {
+    border-bottom-right-radius: 0;
+    border-top-right-radius: 0;
+  }
+  .forecast-bar.faded {
+    border-bottom-left-radius: 0;
+    border-top-left-radius: 0;
+    opacity: 0.35;
+  }
+  .forecast-note {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    line-height: 28px;
+    position: absolute;
+    white-space: nowrap;
+  }
+  .forecast-toggle[aria-pressed="true"] {
+    background: var(--tk-surface);
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
   }
   .today {
     border-left: 1px dashed var(--tk-accent);

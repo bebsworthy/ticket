@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0120 — the History page forecasts when the todo queue clears.**
+  A Forecast toggle pins a row under the timeline's axis: from now, a
+  solid bar to the date the open todo + doing tickets are 50% likely done
+  and a faded one to 85%, projected from how many tickets the project
+  actually finished per day over the last 30 days (idle days included),
+  not from summed doing time. The queue follows the find/theme/release/
+  parent filters; the pace is the whole project's.
 - **TCK-0119 follow-ups — History page polish; aligned select chevrons.**
   The History page sorts by most recent close by default, runs about a
   screen past today and opens with today two-thirds across (the latest

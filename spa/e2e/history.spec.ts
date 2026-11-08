@@ -8,8 +8,9 @@
 // Covers: the nav tab + route, the rendering rules (main span from todo,
 // no bar for the final close but a marker, a reopened done keeps its bar,
 // idea-only tickets behind the toggle), the summary line, the URL-synced
-// filters (reload keeps them), the row link to the detail page, and a
-// live update (a CLI move lands on the open page through SSE).
+// filters (reload keeps them), the row link to the detail page, the
+// forecast row (TCK-0120), and a live update (a CLI move lands on the open
+// page through SSE).
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -232,6 +233,26 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     const onScreen = geometry.nowX - geometry.scrollLeft;
     expect(onScreen).toBeGreaterThan(geometry.visible * 0.5);
     expect(onScreen).toBeLessThan(geometry.visible * 0.8);
+  });
+
+  test("the forecast toggle pins a projection row and rides the URL", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    await expect(page.getByTestId("history-forecast")).toHaveCount(0); // off by default
+    await page.getByTestId("history-forecast-toggle").click();
+    await expect(page).toHaveURL(`${base}/HST/history?forecast=1`);
+    await expect(page.getByTestId("history-forecast-toggle")).toHaveAttribute("aria-pressed", "true");
+    // One doing ticket to finish; one done in the window (HST-0001).
+    await expect(page.getByTestId("history-forecast-text")).toHaveText("1 to go · 0.2/wk");
+    await expect(page.getByTestId("history-forecast-p50")).toHaveCount(1);
+    await expect(page.getByTestId("history-forecast-p85")).toHaveCount(1);
+    await expect(page.getByTestId("history-summary")).toContainText("forecast p50");
+    // Not a narrowing filter: no count, no Clear.
+    await expect(page.getByTestId("history-filter-count")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("history-forecast")).toBeVisible();
+    await page.getByTestId("history-forecast-toggle").click();
+    await expect(page.getByTestId("history-forecast")).toHaveCount(0);
+    await expect(page).toHaveURL(`${base}/HST/history`);
   });
 
   test("a CLI move lands on the open page (SSE)", async ({ page }) => {

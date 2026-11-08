@@ -154,7 +154,7 @@ SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
 | `src/api/` | typed fetch clients + the envelope unwrapper |
 | `src/state/queries.svelte.ts` | the query cache — **every project-scoped key goes through `projectKey(code, path)`** (`"CODE|path"`); warm project switch must never show another project's rows |
 | `src/events/feed.svelte.ts` | SSE subscription → cache invalidation |
-| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` · `History` (status timeline, TCK-0119 — model in `lib/history.ts`) |
+| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` · `History` (status timeline, TCK-0119; forecast row, TCK-0120 — model in `lib/history.ts`) |
 | `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions (+ the inbox keyboard reducer `inboxKeys`), markdown, theme slug + preset colors (`themeColors`), status color, color scheme (`theme`: system/light/dark), router (routes, the `/:code/:id` alias, `navSection`) |
 | `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
 | `src/design/tokens.css` | the visual system (TCK-0101): color/space/type tokens with a pure-override dark theme, plus the shared global classes — buttons `.tk-btn` + one of `-primary`/`-secondary`/`-ghost`/`-danger` (`-sm` modifier), headings `.tk-page-title` / `.tk-section-label` / `.tk-field-label`, skeletons `.tk-skel-*`. Copy is authored in sentence case; `tests/tokens.test.ts` pins the contrast math and the call-site rules |

@@ -21,7 +21,11 @@
 //   - filters are client-side (the feed answers every ticket in one fetch)
 //     and URL-synced like the board's; the status filter picks tickets by
 //     their CURRENT status (default: todo and later — idea/backlog-only
-//     tickets stay out unless picked).
+//     tickets stay out unless picked);
+//   - the optional forecast (TCK-0120) projects when the open queue
+//     (todo + doing) clears, by Monte Carlo over the project's recent
+//     daily throughput — never by summing doing time, which assumes
+//     serial, gap-free work.
 
 import type { HistoryRow } from "../api/types.ts";
 import { textMatches } from "./boardFilters.ts";
@@ -178,12 +182,13 @@ export interface HistoryFilters {
   parent: string | null;
   range: RangeKey;
   mode: RangeMode;
-  /** Show the pre-todo statuses (idea/backlog). */
   /** Current statuses to show (multi-select). */
   statuses: string[];
   sort: SortKey;
   group: GroupKey;
   zoom: Zoom;
+  /** Draw the forecast row (a view option, not a filter). */
+  forecast: boolean;
 }
 
 export function defaultHistoryFilters(): HistoryFilters {
@@ -198,6 +203,7 @@ export function defaultHistoryFilters(): HistoryFilters {
     sort: "closed",
     group: "none",
     zoom: "week",
+    forecast: false,
   };
 }
 
@@ -228,6 +234,7 @@ export function parseHistoryFilters(search: string): HistoryFilters {
     sort: pick(params.get("sort"), ["start", "closed", "id"], base.sort),
     group: pick(params.get("group"), ["none", "theme", "parent"], base.group),
     zoom: pick(params.get("zoom"), ["hour", "day", "week", "month"], base.zoom),
+    forecast: params.get("forecast") === "1",
   };
 }
 
@@ -248,6 +255,7 @@ export function historyFiltersSearch(filters: HistoryFilters): string {
   if (filters.sort !== base.sort) params.set("sort", filters.sort);
   if (filters.group !== base.group) params.set("group", filters.group);
   if (filters.zoom !== base.zoom) params.set("zoom", filters.zoom);
+  if (filters.forecast) params.set("forecast", "1");
   return params.toString();
 }
 
@@ -286,6 +294,16 @@ export function rangeFrom(range: RangeKey, now: number): number | null {
   return range === "all" ? null : now - RANGE_DAYS[range] * DAY_MS;
 }
 
+/** The scope filters (text, theme, release, parent) — what the forecast's
+ * queue follows; the status pick and the range don't apply to it. */
+export function rowInScope(row: HistoryRow, filters: HistoryFilters): boolean {
+  if (!textMatches(row, filters.q)) return false;
+  if (filters.theme && row.theme !== filters.theme) return false;
+  if (filters.release !== null && row.release !== filters.release) return false;
+  if (filters.parent && row.parent !== filters.parent) return false;
+  return true;
+}
+
 /** Does a timeline pass the filters? */
 export function timelineMatches(
   timeline: Timeline,
@@ -293,10 +311,7 @@ export function timelineMatches(
   now: number,
 ): boolean {
   const row = timeline.row;
-  if (!textMatches(row, filters.q)) return false;
-  if (filters.theme && row.theme !== filters.theme) return false;
-  if (filters.release !== null && row.release !== filters.release) return false;
-  if (filters.parent && row.parent !== filters.parent) return false;
+  if (!rowInScope(row, filters)) return false;
   if (!filters.statuses.includes(row.status)) return false;
   const from = rangeFrom(filters.range, now);
   if (filters.mode === "closed") {
@@ -348,6 +363,124 @@ export function groupTimelines(timelines: Timeline[], group: GroupKey): Timeline
   return [...buckets.entries()]
     .map(([key, rows]) => ({ key, label: key || none, timelines: rows }))
     .sort((a, b) => (a.key === "") === (b.key === "") ? a.label.localeCompare(b.label) : a.key === "" ? 1 : -1);
+}
+
+// --- forecast (TCK-0120) -------------------------------------------------------------
+
+/** Statuses the forecast counts as still to finish. */
+export const QUEUE_STATUSES: ReadonlySet<string> = new Set(["todo", "doing"]);
+/** Trailing window the throughput sample is drawn from. */
+export const FORECAST_WINDOW_DAYS = 30;
+const FORECAST_TRIALS = 2000;
+/** A run that would take longer than this many days is cut off there. */
+const FORECAST_HORIZON_DAYS = 3650;
+
+export interface Forecast {
+  /** Open tickets still to finish (todo + doing, in scope). */
+  remaining: number;
+  todo: number;
+  doing: number;
+  /** Done closes in the trailing window (whole project). */
+  completions: number;
+  windowDays: number;
+  /** Mean throughput over the window, tickets per day. */
+  perDay: number;
+  /** Projected clear dates (ms); null without enough history. */
+  p50: number | null;
+  p85: number | null;
+}
+
+/** Mulberry32: a tiny seeded PRNG, so the forecast is stable across
+ * re-renders (the minute tick must not make the dates jitter). */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+/** Project when the in-scope queue clears.
+ *
+ * Throughput comes from the WHOLE project (every timeline, so a narrow
+ * filter never starves the sample): done closes per trailing 24h day over
+ * the window, zero days included — idle days are part of the real pace.
+ * Each trial samples days with replacement until the queue is used up
+ * (the last day counts fractionally); p50/p85 are read off the trials.
+ *
+ * Out of both sides: canceled closes (not throughput), and parents that
+ * have children (they close with their children — counting them would
+ * double-count the work). */
+export function forecastQueue(
+  all: Timeline[],
+  inScope: (timeline: Timeline) => boolean,
+  now: number,
+  options: { windowDays?: number; trials?: number; seed?: number } = {},
+): Forecast {
+  const windowDays = options.windowDays ?? FORECAST_WINDOW_DAYS;
+  const trials = options.trials ?? FORECAST_TRIALS;
+  const parents = new Set(
+    all.map((timeline) => timeline.row.parent).filter((id): id is string => id !== null),
+  );
+  const leaf = (timeline: Timeline): boolean => !parents.has(timeline.row.id);
+
+  const daily = new Array<number>(windowDays).fill(0);
+  for (const timeline of all) {
+    const close = timeline.close;
+    if (!close || close.status !== "done" || !leaf(timeline)) continue;
+    const age = now - close.at;
+    if (age < 0 || age >= windowDays * DAY_MS) continue;
+    daily[Math.floor(age / DAY_MS)]! += 1;
+  }
+  const completions = daily.reduce((sum, count) => sum + count, 0);
+
+  let todo = 0;
+  let doing = 0;
+  for (const timeline of all) {
+    if (!leaf(timeline) || !inScope(timeline)) continue;
+    if (timeline.row.status === "todo") todo++;
+    else if (timeline.row.status === "doing") doing++;
+  }
+  const remaining = todo + doing;
+  const base = { remaining, todo, doing, completions, windowDays, perDay: completions / windowDays };
+  if (remaining === 0) return { ...base, p50: now, p85: now };
+  if (completions === 0) return { ...base, p50: null, p85: null };
+
+  const random = seededRandom(options.seed ?? 0x7c0120);
+  const days: number[] = [];
+  for (let trial = 0; trial < trials; trial++) {
+    let left = remaining;
+    let day = 0;
+    while (day < FORECAST_HORIZON_DAYS) {
+      const done = daily[Math.floor(random() * windowDays)] as number;
+      if (done >= left) {
+        day += left / done;
+        left = 0;
+        break;
+      }
+      left -= done;
+      day += 1;
+    }
+    days.push(day);
+  }
+  days.sort((a, b) => a - b);
+  const at = (p: number): number => now + (percentile(days, p) as number) * DAY_MS;
+  return { ...base, p50: at(0.5), p85: at(0.85) };
+}
+
+/** A throughput rate: `2.3/day`, or `0.4/wk` under one a day. */
+export function formatRate(perDay: number): string {
+  return perDay >= 1 ? `${perDay.toFixed(1)}/day` : `${(perDay * 7).toFixed(1)}/wk`;
+}
+
+/** A calendar date: `Nov 15` (with the year when it isn't `now`'s). */
+export function formatDay(at: number, now: number): string {
+  const date = new Date(at);
+  const label = `${MONTHS[date.getMonth()] as string} ${date.getDate()}`;
+  return date.getFullYear() === new Date(now).getFullYear() ? label : `${label} ${date.getFullYear()}`;
 }
 
 // --- summary + formatting ------------------------------------------------------------

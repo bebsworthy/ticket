@@ -1,16 +1,18 @@
 ---
 id: TCK-0120
 title: 'History forecast: projected completion of the todo queue'
-status: todo
+status: done
 theme: core
 release:
 created: 2026-11-08T12:19:49Z
-modified: 2026-11-08T12:20:08Z
-closed:
-status_changed: 2026-11-08T12:19:49Z
+modified: 2026-11-08T14:39:37Z
+closed: 2026-11-08T14:39:37Z
+status_changed: 2026-11-08T14:39:37Z
 history:
 - todo@2026-11-08T12:19:49Z
-revision: 99a4c1e4378b4a9b
+- doing@2026-11-08T14:32:39Z
+- done@2026-11-08T14:39:37Z
+revision: 3e7070b9a0beb7d2
 blocks: []
 related: [TCK-0118]
 parent:
@@ -43,3 +45,11 @@ Summing average doing time over N todo tickets assumes serial, gap-free work and
 ## Done when
 
 The forecast row toggles via toolbar and URL; numbers match a unit-tested reference; Playwright covers the toggle; SPEC/CHANGELOG updated.
+
+## As built
+
+- The queue is **todo + doing** (doing tickets still consume throughput); the label reads `N to go · rate`.
+- Throughput buckets are trailing 24-hour days ending now (no partial-day bias), seeded Mulberry32 so the dates don't jitter on the minute tick.
+- The rate shows `/wk` under one a day (`0.2/wk`, not `0.0/day`).
+- Empty queue → `clear`; no done close in the window → "Not enough history".
+- The row is sticky under the axis; the track extends so p85 stays in view; the summary line adds both dates.
