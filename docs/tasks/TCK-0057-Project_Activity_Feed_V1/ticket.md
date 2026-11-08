@@ -1,16 +1,17 @@
 ---
 id: TCK-0057
 title: Project activity feed v1
-status: backlog
+status: idea
 theme: core
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
-modified: 2026-08-28T17:07:49Z
+modified: 2026-10-29T21:19:34Z
 closed:
-revision: 54fcfbd25ca86404
+status_changed: 2026-10-29T21:19:34Z
+revision: 9205b6842bd96fc2
 blocks: []
-related: [TCK-0066]
+related: [TCK-0066, TCK-0118, TCK-0119]
+parent:
 ---
 
 # Description
