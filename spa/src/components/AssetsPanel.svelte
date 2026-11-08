@@ -127,7 +127,6 @@
 <section
   class="assets"
   data-testid="assets-panel"
-  role="region"
   aria-label="assets"
   class:drop={dropTarget}
   ondragover={(event) => {

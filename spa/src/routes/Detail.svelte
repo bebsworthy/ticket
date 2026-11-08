@@ -374,7 +374,7 @@
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let renamingTitle = $state(false);
-  let titleInputEl: HTMLInputElement | null = null;
+  let titleInputEl: HTMLInputElement | null = $state(null);
 
   function openTitleEdit(): void {
     if (!ticket) return;
