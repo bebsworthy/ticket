@@ -21,7 +21,12 @@ Rules:
   database applied), earlier stamps are clamped so the list never goes
   backwards, and consecutive repeats collapse.
 Granularity is per commit: moves between two commits collapse to the
-committed state.
+committed state. A ticket git only ever saw in its current status (filed
+and closed in one commit, or never moved) is skipped: a one-entry history
+says no more than the timeline already shows for an unrecorded ticket,
+and would claim a 0 cycle time. Importing a history-only edit keeps the
+ticket's `modified` stamp, so each seeded file changes by its `history:`
+block and its `revision:` line only.
 
 Usage (from the project root, or pass it):
     scripts/seed-history-from-git.py [ROOT] [--task-dir docs/tasks] [--write]
@@ -182,6 +187,10 @@ def main():
         entries, problem = plan(root, rel, text)
         if problem:
             print(f"skip  {rel}: {problem}", file=sys.stderr)
+            skipped += 1
+            continue
+        if len(entries) < 2:
+            print(f"skip  {rel}: git only saw it as {entries[0][0]}", file=sys.stderr)
             skipped += 1
             continue
         tokens = " ".join(f"{s}@{a}" for s, a in entries)

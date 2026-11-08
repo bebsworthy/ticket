@@ -1251,17 +1251,26 @@ fn update_ticket_tx(
     // `modified_at` and the mirror's board file, but never the revision —
     // ordering is not revision-covered (see hashes.rs).
     let rank_changed = card_rank != old.card_rank;
-    let changed = title != old.title
+    let fields_changed = title != old.title
         || status_changed
         || (patch.theme.is_some() && theme != old.theme)
         || (patch.release.is_some() && release != old.release)
-        || rank_changed
-        || history_override.is_some_and(|history| history != old.status_history.as_slice());
-    if !changed {
+        || rank_changed;
+    let history_changed =
+        history_override.is_some_and(|history| history != old.status_history.as_slice());
+    if !fields_changed && !history_changed {
         return Ok((old.clone(), old));
     }
 
-    let modified_at = monotonic_after(&old.modified_at, &now_utc());
+    // TCK-0118: an imported history that changes nothing else (the git
+    // seed, a backdated hand edit) is a record of PAST moves, not an edit
+    // of the ticket — `modified_at` keeps its value, so a seeding pass
+    // never reads as "every ticket updated just now".
+    let modified_at = if fields_changed {
+        monotonic_after(&old.modified_at, &now_utc())
+    } else {
+        old.modified_at.clone()
+    };
     // Closed semantics (SPEC §4.1 + TCK-0004 spec): entering Closed sets
     // closed_at (a closed→closed transition — e.g. canceled→done — refreshes
     // it); any transition out clears it; an unchanged closed status keeps

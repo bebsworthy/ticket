@@ -68,6 +68,11 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
     let root = tmp.path();
     git(root, &["init", "-q", "-b", "main"], None);
 
+    // A ticket git only ever sees closed (filed and closed in one commit):
+    // the seed must leave it alone.
+    let single =
+        ticket_md("Single", "done", " 2026-08-20T11:00:00Z", None).replace("TCK-0001", "TCK-0002");
+    write(root, "TCK-0002-Single", &single);
     // v1 (pre-TCK-0108: no stamp): created in todo.
     write(
         root,
@@ -170,6 +175,16 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         ],
         "{}",
         String::from_utf8_lossy(&bytes)
+    );
+
+    // The one-status ticket is untouched (its timeline already shows all
+    // git knows), and the run says why.
+    let single_path = root.join("docs/tasks/TCK-0002-Single/ticket.md");
+    assert_eq!(std::fs::read_to_string(&single_path).unwrap(), single);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("git only saw it as done"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 
     // Idempotent: a file that already has a history block is skipped.

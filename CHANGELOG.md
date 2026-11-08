@@ -22,7 +22,8 @@ lives in `docs/SPEC.md`; this file tracks the product.
   import on `ticket sync`; a broken list is a conflict, never dropped.
   Tickets moved before this change start recording on their next move;
   `scripts/seed-history-from-git.py` rebuilds their past from the
-  mirror's git log. Storage schema 11 — a binary older than this one
+  mirror's git log — it skips tickets git only saw in one status, and
+  importing a seeded history leaves each ticket's `modified` date alone. Storage schema 11 — a binary older than this one
   refuses the migrated database, so reinstall after upgrading.
 
 - **TCK-0117 — the board shows every open ticket.**

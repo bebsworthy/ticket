@@ -368,6 +368,7 @@ fn a_history_only_hand_edit_imports() {
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Backdated");
     let dir = owned_dir(&resolved, &id);
+    let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
     // The human records that it sat in the backlog before todo.
     edit_ticket_md(
         &dir,
@@ -380,6 +381,33 @@ fn a_history_only_hand_edit_imports() {
     assert_eq!(statuses(&resolved, &id), ["backlog", "todo"]);
     assert_eq!(ticket.status, "todo");
     assert_eq!(ticket.status_changed_at, "2026-08-05T09:00:00Z");
+    // A record of past moves is not an edit of the ticket: `modified`
+    // stays (the git seed must not read as "everything updated now").
+    assert_eq!(ticket.modified_at, modified_before);
+    let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
+    assert!(
+        text.contains(&format!("modified: {modified_before}\n")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_history_edit_beside_another_field_still_bumps_modified() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Both");
+    let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
+    edit_ticket_md(
+        &owned_dir(&resolved, &id),
+        &[("title", "Both edited")],
+        Some(&["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"]),
+    );
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(ticket.title, "Both edited");
+    assert_eq!(statuses(&resolved, &id), ["backlog", "todo"]);
+    assert_ne!(ticket.modified_at, modified_before);
 }
 
 /// (frontmatter field edits, history items, expected conflict reason).
