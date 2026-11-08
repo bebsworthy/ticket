@@ -4,13 +4,18 @@ title: Adopt Bits UI as the SPA primitive layer
 status: done
 theme: web-ui
 release:
-priority: high
 created: 2026-08-28T09:47:28Z
 modified: 2026-08-28T22:06:34Z
 closed: 2026-08-28T22:06:34Z
-revision: 24f2b0cb30a19f36
+status_changed: 2026-08-28T22:06:34Z
+history:
+- backlog@2026-08-28T09:47:28Z
+- todo@2026-08-28T16:59:56Z
+- done@2026-08-28T22:06:34Z
+revision: cda5d364a2cbdc1e
 blocks: []
 related: [TCK-0045, TCK-0048]
+parent:
 ---
 
 # Description

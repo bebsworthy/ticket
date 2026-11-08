@@ -4,13 +4,17 @@ title: Submit the new-ticket composer on Enter
 status: done
 theme: web-ui
 release:
-priority: urgent
 created: 2026-08-28T09:14:20Z
 modified: 2026-08-28T10:50:33Z
 closed: 2026-08-28T10:50:33Z
-revision: a2096b6a00abb0f5
+status_changed: 2026-08-28T10:50:33Z
+history:
+- todo@2026-08-28T09:14:20Z
+- done@2026-08-28T10:50:33Z
+revision: 199742fb75549b88
 blocks: []
 related: []
+parent:
 ---
 
 # Description

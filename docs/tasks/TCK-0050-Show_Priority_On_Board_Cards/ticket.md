@@ -4,13 +4,17 @@ title: Show priority on board cards
 status: done
 theme: web-ui
 release:
-priority: urgent
 created: 2026-08-28T09:14:20Z
 modified: 2026-08-28T11:09:33Z
 closed: 2026-08-28T11:09:33Z
-revision: 1b027154effaf602
+status_changed: 2026-08-28T11:09:33Z
+history:
+- todo@2026-08-28T09:14:20Z
+- done@2026-08-28T11:09:33Z
+revision: b05f4de270ccf158
 blocks: []
 related: []
+parent:
 ---
 
 # Description

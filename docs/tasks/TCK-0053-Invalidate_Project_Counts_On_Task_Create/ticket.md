@@ -4,13 +4,17 @@ title: Invalidate project counts on task create
 status: done
 theme: web-ui
 release:
-priority: urgent
 created: 2026-08-28T09:14:20Z
 modified: 2026-08-28T12:31:59Z
 closed: 2026-08-28T12:31:59Z
-revision: 8f6c1b98b37c674a
+status_changed: 2026-08-28T12:31:59Z
+history:
+- todo@2026-08-28T09:14:20Z
+- done@2026-08-28T12:31:59Z
+revision: d4efe59e6e01b29f
 blocks: []
 related: []
+parent:
 ---
 
 # Description

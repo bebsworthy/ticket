@@ -4,13 +4,17 @@ title: Similar-tickets panel on the detail page
 status: done
 theme: search
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
 modified: 2026-08-28T19:20:23Z
 closed: 2026-08-28T19:20:23Z
-revision: 62db1b3f5ec87bac
+status_changed: 2026-08-28T19:20:23Z
+history:
+- backlog@2026-08-28T09:14:37Z
+- done@2026-08-28T19:20:23Z
+revision: 3cd15c8a501943ce
 blocks: []
 related: []
+parent:
 ---
 
 # Description

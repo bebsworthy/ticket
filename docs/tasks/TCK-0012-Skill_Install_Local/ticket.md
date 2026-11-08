@@ -7,9 +7,14 @@ release: 1
 created: 2026-08-24T18:00:00Z
 modified: 2026-08-25T00:42:15Z
 closed: 2026-08-25T00:42:15Z
-revision: 50eb0c11e486dffe
+status_changed: 2026-08-25T00:42:15Z
+history:
+- todo@2026-08-24T18:00:00Z
+- done@2026-08-25T00:42:15Z
+revision: 286a9ff9481c46b2
 blocks: []
 related: []
+parent:
 ---
 
 # Description

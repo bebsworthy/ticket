@@ -4,13 +4,17 @@ title: Empty-state invitations for fresh tickets
 status: done
 theme: web-ui
 release:
-priority: urgent
 created: 2026-08-28T09:14:20Z
 modified: 2026-08-28T12:13:50Z
 closed: 2026-08-28T12:13:50Z
-revision: 42b92fe8b1f94426
+status_changed: 2026-08-28T12:13:50Z
+history:
+- todo@2026-08-28T09:14:20Z
+- done@2026-08-28T12:13:50Z
+revision: 7d7d82e5fe3688ab
 blocks: []
 related: []
+parent:
 ---
 
 # Description

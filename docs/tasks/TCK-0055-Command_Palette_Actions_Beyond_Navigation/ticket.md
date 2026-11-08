@@ -4,13 +4,17 @@ title: 'Command palette: actions beyond navigation'
 status: done
 theme: web-ui
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
 modified: 2026-08-28T16:18:01Z
 closed: 2026-08-28T16:18:01Z
-revision: a47537679f80118e
+status_changed: 2026-08-28T16:18:01Z
+history:
+- backlog@2026-08-28T09:14:37Z
+- done@2026-08-28T16:18:01Z
+revision: bae6d052820213f8
 blocks: []
 related: []
+parent:
 ---
 
 # Description

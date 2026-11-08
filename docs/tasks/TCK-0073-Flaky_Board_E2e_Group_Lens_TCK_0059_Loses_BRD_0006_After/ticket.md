@@ -4,13 +4,17 @@ title: 'Flaky board e2e — group lens (TCK-0059) loses BRD-0006 after the CLI m
 status: done
 theme:
 release:
-priority: high
 created: 2026-08-28T22:06:45Z
-modified: 2026-08-29T08:39:05Z
+modified: 2026-08-29T08:39:38Z
 closed: 2026-08-29T08:39:05Z
-revision: 42d94ac5c324b70b
+status_changed: 2026-08-29T08:39:05Z
+history:
+- todo@2026-08-28T22:06:45Z
+- done@2026-08-29T08:39:05Z
+revision: 375412df357297ee
 blocks: []
 related: []
+parent:
 ---
 
 # Description

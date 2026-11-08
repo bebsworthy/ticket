@@ -1,16 +1,20 @@
 ---
 id: TCK-0068
 title: Human-approval gate dependencies
-status: backlog
+status: idea
 theme: comments-questions
 release:
-priority: medium
 created: 2026-08-28T09:14:54Z
-modified: 2026-08-28T09:14:55Z
+modified: 2026-10-29T21:21:32Z
 closed:
-revision: 80932b5ba130943d
+status_changed: 2026-10-29T21:21:30Z
+history:
+- backlog@2026-08-28T09:14:54Z
+- idea@2026-10-29T21:21:30Z
+revision: 75f31a1f472ea0df
 blocks: []
 related: [TCK-0065]
+parent:
 ---
 
 # Description

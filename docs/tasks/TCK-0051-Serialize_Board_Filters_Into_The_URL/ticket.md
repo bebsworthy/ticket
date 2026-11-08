@@ -4,13 +4,17 @@ title: Serialize board filters into the URL
 status: done
 theme: web-ui
 release:
-priority: urgent
 created: 2026-08-28T09:14:20Z
 modified: 2026-08-28T13:26:44Z
 closed: 2026-08-28T13:26:44Z
-revision: 6206742c8fc264b9
+status_changed: 2026-08-28T13:26:44Z
+history:
+- todo@2026-08-28T09:14:20Z
+- done@2026-08-28T13:26:44Z
+revision: 8bc990e35d7d21f2
 blocks: []
 related: []
+parent:
 ---
 
 # Description

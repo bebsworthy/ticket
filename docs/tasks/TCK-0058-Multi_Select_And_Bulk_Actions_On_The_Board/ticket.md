@@ -4,13 +4,17 @@ title: Multi-select and bulk actions on the board
 status: done
 theme: web-ui
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
 modified: 2026-08-28T16:59:56Z
 closed: 2026-08-28T16:59:56Z
-revision: ab9774de427a803c
+status_changed: 2026-08-28T16:59:56Z
+history:
+- backlog@2026-08-28T09:14:37Z
+- done@2026-08-28T16:59:56Z
+revision: e129da964bf2e2a6
 blocks: []
 related: []
+parent:
 ---
 
 # Description

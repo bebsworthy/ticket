@@ -4,13 +4,17 @@ title: Board grouping by theme or release
 status: done
 theme: web-ui
 release:
-priority: high
 created: 2026-08-28T09:14:37Z
 modified: 2026-08-28T15:47:23Z
 closed: 2026-08-28T15:47:23Z
-revision: 94a337f1c7bb691a
+status_changed: 2026-08-28T15:47:23Z
+history:
+- backlog@2026-08-28T09:14:37Z
+- done@2026-08-28T15:47:23Z
+revision: db6d8e866fe0c8c2
 blocks: []
 related: []
+parent:
 ---
 
 # Description

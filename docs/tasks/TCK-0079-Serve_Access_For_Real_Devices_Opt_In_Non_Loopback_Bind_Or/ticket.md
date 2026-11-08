@@ -4,13 +4,17 @@ title: 'Serve access for real devices — opt-in non-loopback bind or documented
 status: idea
 theme: core
 release:
-priority: none
 created: 2026-08-29T12:44:53Z
 modified: 2026-08-29T16:47:10Z
 closed:
-revision: 8e5850dc85bb4aa4
+status_changed: 2026-08-29T16:47:10Z
+history:
+- todo@2026-08-29T12:44:53Z
+- idea@2026-08-29T16:47:10Z
+revision: e460fc3936cba0a0
 blocks: []
 related: []
+parent:
 ---
 
 # Description

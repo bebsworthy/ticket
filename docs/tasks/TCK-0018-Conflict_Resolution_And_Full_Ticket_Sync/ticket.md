@@ -7,9 +7,14 @@ release: 2
 created: 2026-08-24T18:00:00Z
 modified: 2026-08-25T15:04:12Z
 closed: 2026-08-25T15:04:12Z
-revision: 836443e625e2e498
+status_changed: 2026-08-25T15:04:12Z
+history:
+- backlog@2026-08-24T18:00:00Z
+- done@2026-08-25T15:04:12Z
+revision: 74df4d84bfed2667
 blocks: [TCK-0031]
 related: []
+parent:
 ---
 
 # Description
