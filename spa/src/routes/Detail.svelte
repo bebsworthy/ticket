@@ -1736,8 +1736,7 @@
     width: 8px;
   }
   .status-pill select {
-    appearance: auto;
-    background: color-mix(in srgb, var(--st) 13%, var(--tk-surface));
+    background-color: color-mix(in srgb, var(--st) 13%, var(--tk-surface));
     border: 1px solid color-mix(in srgb, var(--st) 55%, transparent);
     color: var(--tk-text);
     font-weight: 500;
@@ -1833,13 +1832,16 @@
   }
   select,
   .side input {
-    background: var(--tk-surface);
+    background-color: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     color: var(--tk-text);
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: 2px var(--tk-space-2);
+  }
+  select {
+    padding-right: var(--tk-select-pad-end);
   }
   .tabs {
     display: flex;

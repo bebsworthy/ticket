@@ -125,15 +125,17 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await expect(page).toHaveURL(`${base}/HST/history`);
     await expect(page.getByTestId("nav-history")).toHaveAttribute("aria-current", "page");
 
-    // Default: idea-only tickets stay hidden.
+    // Default status pick (todo and later): the idea ticket stays out.
     await expect(row(page, "HST-0001")).toBeVisible();
     await expect(row(page, "HST-0002")).toBeVisible();
     await expect(row(page, "HST-0004")).toBeVisible();
     await expect(row(page, "HST-0003")).toHaveCount(0);
 
-    // Shipped: todo + doing bars, no done bar, a done marker; idea hidden.
+    // Shipped: idea (faded, pre-todo) + todo + doing bars, no done bar, a
+    // done marker.
     const shipped = track(page, "HST-0001");
-    await expect(shipped.locator('[data-testid="history-bar"]')).toHaveCount(2);
+    await expect(shipped.locator('[data-testid="history-bar"]')).toHaveCount(3);
+    await expect(shipped.locator('[data-testid="history-bar"][data-status="idea"]')).toHaveClass(/pre/);
     await expect(shipped.locator('[data-status="todo"]')).toHaveCount(1);
     await expect(shipped.locator('[data-testid="history-bar"][data-status="done"]')).toHaveCount(0);
     await expect(shipped.locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1);
@@ -151,15 +153,30 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("history-summary")).toContainText("cycle time median");
   });
 
-  test("the earlier-statuses toggle reveals idea/backlog and rides the URL", async ({ page }) => {
+  test("the status menu filters by current status and rides the URL", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
-    await page.getByTestId("history-earlier").check();
-    await expect(page).toHaveURL(/earlier=1/);
-    await expect(row(page, "HST-0003")).toBeVisible();
+    await expect(row(page, "HST-0003")).toHaveCount(0); // idea: out by default
+    // Pre-todo time is drawn faded whenever the ticket shows.
     await expect(track(page, "HST-0001").locator('[data-testid="history-bar"][data-status="idea"]')).toHaveCount(1);
-    await page.reload();
-    await expect(page.getByTestId("history-earlier")).toBeChecked();
+    await page.getByTestId("history-filter-status").click();
+    await page.getByTestId("history-status-idea").click();
+    await page.getByTestId("history-status-done").click(); // menu stays open
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/status=idea/);
     await expect(row(page, "HST-0003")).toBeVisible();
+    await expect(row(page, "HST-0001")).toHaveCount(0); // done: unpicked
+    await expect(page.getByTestId("history-filter-status")).toContainText("Idea, Todo, Doing, Canceled");
+    await page.reload();
+    await expect(row(page, "HST-0003")).toBeVisible();
+    await expect(row(page, "HST-0001")).toHaveCount(0);
+  });
+
+  test("rows sort by most recent close by default, open tickets last", async ({ page }) => {
+    await page.goto(`${base}/HST/history?status=todo&status=doing&status=done&status=canceled`);
+    const ids = await page.locator('[data-testid="history-row"]').evaluateAll((els) =>
+      els.map((el) => el.getAttribute("data-id")),
+    );
+    expect(ids).toEqual(["HST-0001", "HST-0004", "HST-0002"]);
   });
 
   test("filters narrow, count, survive a reload and clear", async ({ page }) => {
@@ -178,10 +195,43 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await expect(page).toHaveURL(`${base}/HST/history`);
   });
 
-  test("a row opens its ticket", async ({ page }) => {
+  test("a row opens its ticket in the peek; Esc closes, Open full page navigates", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
     await row(page, "HST-0002").click();
+    await expect(page).toHaveURL(`${base}/HST/history?peek=HST-0002`);
+    const peek = page.getByTestId("history-peek");
+    await expect(peek).toBeVisible();
+    await expect(peek.getByTestId("detail")).toContainText("Reopened bug");
+    await expect(row(page, "HST-0002")).toHaveAttribute("aria-current", "true");
+    // Another row swaps the peek in place.
+    await row(page, "HST-0001").click();
+    await expect(page).toHaveURL(`${base}/HST/history?peek=HST-0001`);
+    await page.keyboard.press("Escape");
+    await expect(peek).toHaveCount(0);
+    await expect(page).toHaveURL(`${base}/HST/history`);
+    // Back in: the full page is one click away.
+    await row(page, "HST-0002").click();
+    await page.getByTestId("history-peek-full").click();
     await expect(page).toHaveURL(`${base}/HST/t/HST-0002`);
+  });
+
+  test("the timeline runs a screen past now and opens with now in view", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    const chart = page.getByTestId("history-chart");
+    await expect(chart).toBeVisible();
+    const geometry = await chart.evaluate((el) => {
+      const today = el.querySelector(".today") as HTMLElement;
+      const corner = el.querySelector(".corner") as HTMLElement;
+      const visible = el.clientWidth - corner.offsetWidth;
+      const nowX = today.offsetLeft;
+      return { visible, nowX, scrollLeft: el.scrollLeft, scrollWidth: el.scrollWidth - corner.offsetWidth };
+    });
+    // About one screen of future after now…
+    expect(geometry.scrollWidth - geometry.nowX).toBeGreaterThan(geometry.visible * 0.9);
+    // …and now sits inside the visible window, not at its right edge.
+    const onScreen = geometry.nowX - geometry.scrollLeft;
+    expect(onScreen).toBeGreaterThan(geometry.visible * 0.5);
+    expect(onScreen).toBeLessThan(geometry.visible * 0.8);
   });
 
   test("a CLI move lands on the open page (SSE)", async ({ page }) => {

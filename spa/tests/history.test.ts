@@ -13,7 +13,6 @@ import {
   buildTimeline,
   clearHistoryFilters,
   defaultHistoryFilters,
-  drawsAnything,
   formatDuration,
   groupTimelines,
   historyFilterCount,
@@ -22,7 +21,6 @@ import {
   sortTimelines,
   summarize,
   timelineMatches,
-  visibleSegments,
   type HistoryFilters,
 } from "../src/lib/history.ts";
 
@@ -66,9 +64,6 @@ describe("buildTimeline: the rendering rules", () => {
     expect(t.close).toEqual({ status: "done", at: NOW - 2 * DAY_MS });
     expect(t.workStart).toBe(NOW - 10 * DAY_MS);
     expect(t.cycleMs).toBe(8 * DAY_MS);
-    // The toggle hides the pre stretch.
-    expect(visibleSegments(t, false).map((s) => s.status)).toEqual(["todo", "doing"]);
-    expect(visibleSegments(t, true)).toHaveLength(3);
   });
 
   it("a reopened done keeps a bar; the reopen is counted and the open tail runs to now", () => {
@@ -119,11 +114,11 @@ describe("buildTimeline: the rendering rules", () => {
     expect(summarize([jump, instant, real]).medianCycleMs).toBe(4 * DAY_MS);
   });
 
-  it("an idea-only ticket draws nothing until the toggle is on", () => {
+  it("an idea-only ticket is out by default and in once idea is picked", () => {
     const t = buildTimeline(row("TCK-0005", [["idea", 4]]), NOW);
-    expect(drawsAnything(t, false)).toBe(false);
-    expect(drawsAnything(t, true)).toBe(true);
     expect(t.workStart).toBeNull();
+    expect(timelineMatches(t, filters({ range: "all" }), NOW)).toBe(false);
+    expect(timelineMatches(t, filters({ range: "all", statuses: ["idea"] }), NOW)).toBe(true);
   });
 });
 
@@ -147,6 +142,14 @@ describe("filters", () => {
     expect(timelineMatches(old, f, NOW)).toBe(false);
   });
 
+  it("the status pick filters by CURRENT status (default: todo and later)", () => {
+    const all = filters({ range: "all" });
+    expect(defaultHistoryFilters().statuses).toEqual(["todo", "doing", "done", "canceled"]);
+    expect(timelineMatches(open, { ...all, statuses: ["doing"] }, NOW)).toBe(true);
+    expect(timelineMatches(recent, { ...all, statuses: ["doing"] }, NOW)).toBe(false);
+    expect(timelineMatches(recent, { ...all, statuses: [] }, NOW)).toBe(false);
+  });
+
   it("text, theme, release and parent narrow", () => {
     const all = filters({ range: "all" });
     expect(timelineMatches(recent, { ...all, q: "0010" }, NOW)).toBe(true);
@@ -160,17 +163,22 @@ describe("filters", () => {
 
   it("round-trips through the URL, defaults omitted, bogus values ignored", () => {
     expect(historyFiltersSearch(defaultHistoryFilters())).toBe("");
-    const custom = filters({ q: "x", theme: "core", release: 3, range: "all", mode: "closed", earlier: true, sort: "closed", group: "theme", zoom: "day", parent: "TCK-0001" });
+    const custom = filters({ q: "x", theme: "core", release: 3, range: "all", mode: "closed", statuses: ["idea", "doing"], sort: "start", group: "theme", zoom: "hour", parent: "TCK-0001" });
     expect(parseHistoryFilters(`?${historyFiltersSearch(custom)}`)).toEqual(custom);
+    // Sort defaults to most recent close; no status picked survives the trip.
+    expect(defaultHistoryFilters().sort).toBe("closed");
+    const none = filters({ statuses: [] });
+    expect(historyFiltersSearch(none)).toBe("status=");
+    expect(parseHistoryFilters(`?${historyFiltersSearch(none)}`).statuses).toEqual([]);
     expect(parseHistoryFilters("?range=forever&zoom=decade&release=R2")).toEqual(defaultHistoryFilters());
   });
 
   it("counts and clears only the narrowing filters (view options survive)", () => {
-    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", earlier: true });
-    expect(historyFilterCount(f)).toBe(2);
+    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", statuses: ["done"] });
+    expect(historyFilterCount(f)).toBe(3);
     const cleared = clearHistoryFilters(f);
     expect(historyFilterCount(cleared)).toBe(0);
-    expect(cleared).toMatchObject({ zoom: "day", group: "theme", earlier: true });
+    expect(cleared).toMatchObject({ zoom: "day", group: "theme", statuses: ["todo", "doing", "done", "canceled"] });
   });
 });
 
@@ -180,9 +188,9 @@ describe("sort, group, summary", () => {
   const c = buildTimeline(row("TCK-0022", [["todo", 3]]), NOW);
 
   it("sorts by start, by most recent close (open last), or by id", () => {
-    expect(sortTimelines([a, b, c], "start", false).map((t) => t.row.id)).toEqual(["TCK-0021", "TCK-0020", "TCK-0022"]);
-    expect(sortTimelines([c, b, a], "closed", false).map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
-    expect(sortTimelines([c, a, b], "id", false).map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
+    expect(sortTimelines([a, b, c], "start").map((t) => t.row.id)).toEqual(["TCK-0021", "TCK-0020", "TCK-0022"]);
+    expect(sortTimelines([c, b, a], "closed").map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
+    expect(sortTimelines([c, a, b], "id").map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
   });
 
   it("groups by theme, the ungrouped bucket last", () => {
@@ -225,5 +233,13 @@ describe("formatting", () => {
     expect(weeks[0]!.label).toBe("Oct 5");
     const days = axisTicks(start, start + 3 * DAY_MS, "day");
     expect(days.map((t) => t.label)).toEqual(["Oct 2", "Oct 3", "Oct 4"]);
+    // Hours: every local hour; midnight is major and carries the date.
+    const hours = axisTicks(new Date(2026, 9, 1, 22, 30).getTime(), new Date(2026, 9, 2, 2, 0).getTime(), "hour");
+    expect(hours.map((t) => [t.label, t.major])).toEqual([
+      ["23:00", false],
+      ["Oct 2", true],
+      ["01:00", false],
+      ["02:00", false],
+    ]);
   });
 });

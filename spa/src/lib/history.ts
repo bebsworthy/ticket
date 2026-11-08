@@ -4,8 +4,8 @@
 //   - one row per ticket; each status the ticket entered is a segment from
 //     its entry to the next entry (the last open status runs to "now");
 //   - the MAIN span starts at the first entry into a work status (todo or
-//     later); `idea`/`backlog` stretches before it are "pre" — hidden
-//     unless the earlier-statuses toggle is on;
+//     later); `idea`/`backlog` stretches before it are "pre" — drawn
+//     faded;
 //   - the FINAL done/canceled gets no bar, only an end marker; a done that
 //     was later reopened is an ordinary segment (it is not final);
 //   - time before the first recorded entry (a legacy ticket, or a history
@@ -19,7 +19,9 @@
 //     commit granularity) — "unknown", never a fake 0 that drags the
 //     median down;
 //   - filters are client-side (the feed answers every ticket in one fetch)
-//     and URL-synced like the board's.
+//     and URL-synced like the board's; the status filter picks tickets by
+//     their CURRENT status (default: todo and later — idea/backlog-only
+//     tickets stay out unless picked).
 
 import type { HistoryRow } from "../api/types.ts";
 import { textMatches } from "./boardFilters.ts";
@@ -123,19 +125,9 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
   return { row, segments, close: closed, workStart, cycleMs, reopens };
 }
 
-/** The segments a row draws under the earlier-statuses toggle. */
-export function visibleSegments(timeline: Timeline, earlier: boolean): Segment[] {
-  return earlier ? timeline.segments : timeline.segments.filter((segment) => !segment.pre);
-}
-
-/** Does the row draw anything at all (a bar or the close marker)? */
-export function drawsAnything(timeline: Timeline, earlier: boolean): boolean {
-  return timeline.close !== null || visibleSegments(timeline, earlier).length > 0;
-}
-
 /** The earliest moment the row draws (domain start), or null. */
-export function rowStart(timeline: Timeline, earlier: boolean): number | null {
-  const starts = visibleSegments(timeline, earlier).map((segment) => segment.start);
+export function rowStart(timeline: Timeline): number | null {
+  const starts = timeline.segments.map((segment) => segment.start);
   if (timeline.close) starts.push(timeline.close.at);
   return starts.length ? Math.min(...starts) : null;
 }
@@ -146,7 +138,7 @@ export type RangeKey = "all" | "7d" | "30d" | "90d" | "365d";
 export type RangeMode = "active" | "closed";
 export type SortKey = "start" | "closed" | "id";
 export type GroupKey = "none" | "theme" | "parent";
-export type Zoom = "day" | "week" | "month";
+export type Zoom = "hour" | "day" | "week" | "month";
 
 export const RANGE_DAYS: Record<Exclude<RangeKey, "all">, number> = {
   "7d": 7,
@@ -156,7 +148,28 @@ export const RANGE_DAYS: Record<Exclude<RangeKey, "all">, number> = {
 };
 
 /** Pixels per day per zoom level. */
-export const ZOOM_PX_PER_DAY: Record<Zoom, number> = { day: 72, week: 18, month: 4 };
+export const ZOOM_PX_PER_DAY: Record<Zoom, number> = { hour: 960, day: 72, week: 18, month: 4 };
+
+/** Every status, in board order (the status filter's options). */
+export const ALL_STATUSES = ["idea", "backlog", "todo", "doing", "done", "canceled"] as const;
+/** The status filter's default: work statuses (todo and later). */
+export const DEFAULT_STATUSES: readonly string[] = ["todo", "doing", "done", "canceled"];
+
+/** `statuses` in board order, unknown (free-form) ones last. */
+export function orderedStatuses(statuses: readonly string[]): string[] {
+  const known = ALL_STATUSES.filter((status) => statuses.includes(status));
+  const other = statuses.filter((status) => !(ALL_STATUSES as readonly string[]).includes(status));
+  return [...known, ...other];
+}
+
+/** Is the status pick the default (todo and later)? */
+export function isDefaultStatuses(statuses: readonly string[]): boolean {
+  return sameSet(statuses, DEFAULT_STATUSES);
+}
+
+function sameSet(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value) => b.includes(value));
+}
 
 export interface HistoryFilters {
   q: string;
@@ -166,7 +179,8 @@ export interface HistoryFilters {
   range: RangeKey;
   mode: RangeMode;
   /** Show the pre-todo statuses (idea/backlog). */
-  earlier: boolean;
+  /** Current statuses to show (multi-select). */
+  statuses: string[];
   sort: SortKey;
   group: GroupKey;
   zoom: Zoom;
@@ -180,8 +194,8 @@ export function defaultHistoryFilters(): HistoryFilters {
     parent: null,
     range: "90d",
     mode: "active",
-    earlier: false,
-    sort: "start",
+    statuses: [...DEFAULT_STATUSES],
+    sort: "closed",
     group: "none",
     zoom: "week",
   };
@@ -207,10 +221,13 @@ export function parseHistoryFilters(search: string): HistoryFilters {
     parent: nonEmpty("parent"),
     range: pick(params.get("range"), ["all", "7d", "30d", "90d", "365d"], base.range),
     mode: pick(params.get("mode"), ["active", "closed"], base.mode),
-    earlier: params.get("earlier") === "1",
+    // `?status=` repeats; one empty `status=` means "none picked".
+    statuses: params.has("status")
+      ? params.getAll("status").filter((value) => value.length > 0)
+      : [...DEFAULT_STATUSES],
     sort: pick(params.get("sort"), ["start", "closed", "id"], base.sort),
     group: pick(params.get("group"), ["none", "theme", "parent"], base.group),
-    zoom: pick(params.get("zoom"), ["day", "week", "month"], base.zoom),
+    zoom: pick(params.get("zoom"), ["hour", "day", "week", "month"], base.zoom),
   };
 }
 
@@ -224,7 +241,10 @@ export function historyFiltersSearch(filters: HistoryFilters): string {
   if (filters.parent) params.set("parent", filters.parent);
   if (filters.range !== base.range) params.set("range", filters.range);
   if (filters.mode !== base.mode) params.set("mode", filters.mode);
-  if (filters.earlier) params.set("earlier", "1");
+  if (!sameSet(filters.statuses, DEFAULT_STATUSES)) {
+    if (filters.statuses.length === 0) params.set("status", "");
+    for (const status of orderedStatuses(filters.statuses)) params.append("status", status);
+  }
   if (filters.sort !== base.sort) params.set("sort", filters.sort);
   if (filters.group !== base.group) params.set("group", filters.group);
   if (filters.zoom !== base.zoom) params.set("zoom", filters.zoom);
@@ -241,14 +261,24 @@ export function historyFilterCount(filters: HistoryFilters): number {
     (filters.release !== null ? 1 : 0) +
     (filters.parent ? 1 : 0) +
     (filters.range !== base.range ? 1 : 0) +
-    (filters.mode !== base.mode ? 1 : 0)
+    (filters.mode !== base.mode ? 1 : 0) +
+    (sameSet(filters.statuses, base.statuses) ? 0 : 1)
   );
 }
 
 /** Clear the narrowing filters, keep the view options. */
 export function clearHistoryFilters(filters: HistoryFilters): HistoryFilters {
   const base = defaultHistoryFilters();
-  return { ...filters, q: "", theme: null, release: null, parent: null, range: base.range, mode: base.mode };
+  return {
+    ...filters,
+    q: "",
+    theme: null,
+    release: null,
+    parent: null,
+    range: base.range,
+    mode: base.mode,
+    statuses: base.statuses,
+  };
 }
 
 /** The range's lower bound at `now`, or null for all time. */
@@ -267,21 +297,21 @@ export function timelineMatches(
   if (filters.theme && row.theme !== filters.theme) return false;
   if (filters.release !== null && row.release !== filters.release) return false;
   if (filters.parent && row.parent !== filters.parent) return false;
-  if (!drawsAnything(timeline, filters.earlier)) return false;
+  if (!filters.statuses.includes(row.status)) return false;
   const from = rangeFrom(filters.range, now);
   if (filters.mode === "closed") {
     return timeline.close !== null && (from === null || timeline.close.at >= from);
   }
   if (from === null) return true;
   if (timeline.close && timeline.close.at >= from) return true;
-  return visibleSegments(timeline, filters.earlier).some((segment) => segment.end >= from);
+  return timeline.segments.some((segment) => segment.end >= from);
 }
 
 /** Order rows: first work entry (or first drawn moment) ascending;
  * most recently closed first (open rows after, by start); or id. */
-export function sortTimelines(timelines: Timeline[], sort: SortKey, earlier: boolean): Timeline[] {
+export function sortTimelines(timelines: Timeline[], sort: SortKey): Timeline[] {
   const startOf = (timeline: Timeline): number =>
-    timeline.workStart ?? rowStart(timeline, earlier) ?? Number.POSITIVE_INFINITY;
+    timeline.workStart ?? rowStart(timeline) ?? Number.POSITIVE_INFINITY;
   const sorted = [...timelines];
   sorted.sort((a, b) => {
     if (sort === "id") return a.row.num - b.row.num;
@@ -375,32 +405,41 @@ export interface Tick {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** Local-time ticks across [start, end] for the zoom level: days (day),
- * Mondays (week), month starts (month). */
+/** Local-time ticks across [start, end] for the zoom level: hours (hour),
+ * days (day), Mondays (week), month starts (month). A major tick marks the
+ * next scale up (midnight on hours, a month start on days/weeks). */
 export function axisTicks(start: number, end: number, zoom: Zoom): Tick[] {
   const ticks: Tick[] = [];
   const cursor = new Date(start);
-  cursor.setHours(0, 0, 0, 0);
-  if (zoom === "month") {
-    cursor.setDate(1);
-  } else if (zoom === "week") {
-    const shift = (cursor.getDay() + 6) % 7; // back to Monday
-    cursor.setDate(cursor.getDate() - shift);
+  if (zoom === "hour") {
+    cursor.setMinutes(0, 0, 0);
+  } else {
+    cursor.setHours(0, 0, 0, 0);
+    if (zoom === "month") cursor.setDate(1);
+    else if (zoom === "week") cursor.setDate(cursor.getDate() - ((cursor.getDay() + 6) % 7));
   }
   let guard = 0;
-  while (cursor.getTime() <= end && guard++ < 5000) {
+  while (cursor.getTime() <= end && guard++ < 20_000) {
     const at = cursor.getTime();
     if (at >= start) {
       const month = MONTHS[cursor.getMonth()] as string;
-      const label =
-        zoom === "month"
-          ? cursor.getMonth() === 0
-            ? `${month} ${cursor.getFullYear()}`
-            : month
-          : `${month} ${cursor.getDate()}`;
-      ticks.push({ at, label, major: zoom !== "month" && cursor.getDate() <= (zoom === "week" ? 7 : 1) });
+      const dayLabel = `${month} ${cursor.getDate()}`;
+      let label: string;
+      let major: boolean;
+      if (zoom === "hour") {
+        major = cursor.getHours() === 0;
+        label = major ? dayLabel : `${String(cursor.getHours()).padStart(2, "0")}:00`;
+      } else if (zoom === "month") {
+        major = cursor.getMonth() === 0;
+        label = major ? `${month} ${cursor.getFullYear()}` : month;
+      } else {
+        major = cursor.getDate() <= (zoom === "week" ? 7 : 1);
+        label = dayLabel;
+      }
+      ticks.push({ at, label, major });
     }
-    if (zoom === "month") cursor.setMonth(cursor.getMonth() + 1);
+    if (zoom === "hour") cursor.setHours(cursor.getHours() + 1);
+    else if (zoom === "month") cursor.setMonth(cursor.getMonth() + 1);
     else cursor.setDate(cursor.getDate() + (zoom === "week" ? 7 : 1));
   }
   return ticks;

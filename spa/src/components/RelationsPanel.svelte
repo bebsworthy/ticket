@@ -928,12 +928,15 @@
   }
   .picker select,
   .picker input {
-    background: var(--tk-surface);
+    background-color: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .picker select {
+    padding-right: var(--tk-select-pad-end);
   }
   .results {
     display: flex;

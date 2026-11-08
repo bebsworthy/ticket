@@ -247,7 +247,7 @@
       {:else if route.name === "questions"}
         <Questions code={route.code} />
       {:else if route.name === "history"}
-        <History code={route.code} />
+        <History code={route.code} {feed} />
       {:else}
         <!-- TCK-0100: the 404 lives inside the shell (nav above) and
              always offers a way back. -->

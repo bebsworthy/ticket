@@ -11,14 +11,22 @@
   // - Plain DOM + CSS, no charting dependency (bundle discipline): a grid
   //   whose label column and axis row are sticky, bars absolutely placed
   //   by `x(t)` at the zoom's pixels-per-day. Tooltips are native titles.
-  // - A row's label links to the ticket's detail page.
+  // - A row click opens the ticket in a peek drawer (the board's TCK-0111
+  //   pattern, `?peek=<ID>`: opening pushes one history entry, Back or Esc
+  //   closes); ⌘/ctrl/middle-click still open the detail page in a tab.
+  // - The timeline runs about one screen past "now" and opens with "now"
+  //   two-thirds across, so the latest bars never hug the right edge.
   import { untrack } from "svelte";
+  import { DropdownMenu } from "bits-ui";
+  import Detail from "./Detail.svelte";
+  import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { historyList } from "../api/history.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { absoluteStamp } from "../lib/questions.ts";
   import { statusColor, STATUS_ORDER } from "../lib/statusColor.ts";
   import {
+    ALL_STATUSES,
     axisTicks,
     buildTimeline,
     clearHistoryFilters,
@@ -27,13 +35,13 @@
     groupTimelines,
     historyFilterCount,
     historyFiltersSearch,
+    isDefaultStatuses,
     parseHistoryFilters,
     rangeFrom,
     rowStart,
     sortTimelines,
     summarize,
     timelineMatches,
-    visibleSegments,
     ZOOM_PX_PER_DAY,
     type HistoryFilters,
     type Segment,
@@ -41,7 +49,7 @@
   } from "../lib/history.ts";
   import type { HistoryData } from "../api/types.ts";
 
-  let { code }: { code: string } = $props();
+  let { code, feed: projectFeed }: { code: string; feed: ProjectFeed } = $props();
   const projectCode = untrack(() => code);
 
   const feed = useQuery<HistoryData>(projectKey(projectCode, "/api/history"), () => historyList());
@@ -62,11 +70,79 @@
   // --- filters (URL-synced, the board's pattern) -----------------------------------
 
   const filters = $state<HistoryFilters>(parseHistoryFilters(location.search));
+  // The peeked ticket rides the URL beside the filters (the board's shape).
+  let peekId = $state<string | null>(new URLSearchParams(location.search).get("peek"));
+
+  function historyUrl(): string {
+    const params = new URLSearchParams(historyFiltersSearch(filters));
+    if (peekId !== null) params.set("peek", peekId);
+    const search = params.toString();
+    return `/${projectCode}/history${search ? `?${search}` : ""}`;
+  }
 
   function syncUrl(): void {
-    const search = historyFiltersSearch(filters);
-    window.history.replaceState(null, "", `/${projectCode}/history${search ? `?${search}` : ""}`);
+    window.history.replaceState(null, "", historyUrl());
   }
+
+  // --- peek drawer (the board's TCK-0111 pattern) -----------------------------------
+  // Opening from closed PUSHES (Back closes it); swapping REPLACES; both
+  // ask the embedded detail's leave guard first.
+  let peekPushed = false;
+
+  function showPeek(id: string): void {
+    if (peekId === id) return;
+    if (peekId !== null && !router.canLeave()) return;
+    const opening = peekId === null;
+    peekId = id;
+    if (opening) {
+      window.history.pushState(null, "", historyUrl());
+      peekPushed = true;
+    } else syncUrl();
+  }
+
+  function closePeek(): void {
+    if (peekId === null || !router.canLeave()) return;
+    peekId = null;
+    if (peekPushed) {
+      peekPushed = false;
+      window.history.back();
+    } else syncUrl();
+  }
+
+  function onPopState(): void {
+    peekPushed = false;
+    peekId = new URLSearchParams(location.search).get("peek");
+    syncUrl();
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || peekId === null || event.defaultPrevented) return;
+    const el = event.target as Element | null;
+    if (el?.closest("input, textarea, select, [contenteditable]")) return;
+    event.preventDefault();
+    closePeek();
+  }
+
+  function onRowClick(event: MouseEvent, id: string): void {
+    if (!isPlainClick(event)) return; // ⌘/ctrl/middle: the href's new tab
+    event.preventDefault();
+    showPeek(id);
+  }
+
+  function toggleStatus(status: string, on: boolean): void {
+    const next = on
+      ? [...filters.statuses.filter((s) => s !== status), status]
+      : filters.statuses.filter((s) => s !== status);
+    setFilter("statuses", next);
+  }
+
+  const statusSummary = $derived(
+    filters.statuses.length === 0
+      ? "No statuses"
+      : filters.statuses.length === ALL_STATUSES.length
+        ? "All statuses"
+        : ALL_STATUSES.filter((s) => filters.statuses.includes(s)).map((s) => statusLabel(s)).join(", "),
+  );
 
   function setFilter<K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]): void {
     filters[key] = value;
@@ -97,7 +173,6 @@
     sortTimelines(
       timelines.filter((timeline) => timelineMatches(timeline, filters, now)),
       filters.sort,
-      filters.earlier,
     ),
   );
   const groups = $derived(groupTimelines(shown, filters.group));
@@ -110,29 +185,35 @@
     const from = rangeFrom(filters.range, now);
     if (from !== null) return from;
     const starts = shown
-      .map((timeline) => rowStart(timeline, filters.earlier))
+      .map((timeline) => rowStart(timeline))
       .filter((start): start is number => start !== null);
     // A little air before the first bar.
     return (starts.length ? Math.min(...starts) : now - 30 * DAY_MS) - DAY_MS / 2;
   });
-  // Air after "now" so the open bars' trailing edge and the today line
-  // never sit flush against the edge.
-  const domainEnd = $derived(now + Math.max(DAY_MS / 2, (24 / ppd) * DAY_MS));
-  const trackWidth = $derived(Math.ceil(((domainEnd - domainStart) / DAY_MS) * ppd));
+  // The visible track width (the chart minus its pinned label column).
+  let chartWidth = $state(0);
+  let labelWidth = $state(0);
+  const viewport = $derived(Math.max(240, chartWidth - labelWidth));
+  // About one screen of future past "now": the latest bars never hug the
+  // right edge, and the track always fills the frame.
+  const domainEnd = $derived(now + (viewport / ppd) * DAY_MS);
+  const trackWidth = $derived(
+    Math.max(viewport, Math.ceil(((domainEnd - domainStart) / DAY_MS) * ppd)),
+  );
   const ticks = $derived(axisTicks(domainStart, domainEnd, filters.zoom));
 
-  // Open on "now": recent activity is what the page is for, and the
-  // domain runs left to right into today. Re-anchor when the zoom or the
-  // range changes the geometry — never on a live refetch (that would yank
-  // a reader scrolled into the past).
+  // Open with "now" two-thirds across the visible track: recent activity
+  // is what the page is for. Re-anchor when the zoom or the range changes
+  // the geometry (or the chart first lays out) — never on a live refetch,
+  // which would yank a reader scrolled into the past.
   let chartEl = $state<HTMLDivElement | null>(null);
   $effect(() => {
     void filters.zoom;
     void filters.range;
     const el = chartEl;
-    if (!el) return;
+    if (!el || viewport <= 240) return;
     untrack(() => {
-      el.scrollLeft = el.scrollWidth;
+      el.scrollLeft = Math.max(0, x(now) - viewport * (2 / 3));
     });
   });
 
@@ -155,7 +236,7 @@
   }
 
   function placed(timeline: Timeline): Placed[] {
-    return visibleSegments(timeline, filters.earlier)
+    return timeline.segments
       .map(place)
       .filter((item): item is Placed => item !== null);
   }
@@ -201,12 +282,9 @@
     return label;
   }
 
-  function follow(event: MouseEvent, path: string): void {
-    if (!isPlainClick(event)) return;
-    event.preventDefault();
-    router.go(path);
-  }
 </script>
+
+<svelte:window onpopstate={onPopState} onkeydown={onKeydown} />
 
 <section class="history" data-testid="history">
   <header class="head">
@@ -233,6 +311,44 @@
       value={filters.q}
       oninput={(event) => setFilter("q", event.currentTarget.value)}
     />
+    <!-- The current-status filter: a checkbox menu (stays open while
+         picking). Default: todo and later. -->
+    <span class="statuspick">
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger
+          type="button"
+          class={`status-trigger${isDefaultStatuses(filters.statuses) ? "" : " active"}`}
+          data-testid="history-filter-status"
+          aria-label={`Status: ${statusSummary}`}
+          title="Show tickets currently in these statuses"
+        >
+          <span class="status-trigger-text">{statusSummary}</span>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content
+          class="status-menu"
+          data-testid="history-status-menu"
+          align="start"
+          sideOffset={4}
+          loop
+        >
+          {#each ALL_STATUSES as status (status)}
+            <DropdownMenu.CheckboxItem
+              class="status-item"
+              closeOnSelect={false}
+              checked={filters.statuses.includes(status)}
+              onCheckedChange={(on) => toggleStatus(status, on)}
+              data-testid={`history-status-${status}`}
+            >
+              {#snippet children({ checked })}
+                <span class="check" aria-hidden="true">{checked ? "✓" : ""}</span>
+                <span class="swatch" style:background={statusColor(status)}></span>
+                {statusLabel(status)}
+              {/snippet}
+            </DropdownMenu.CheckboxItem>
+          {/each}
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+    </span>
     <select
       data-testid="history-filter-theme"
       aria-label="Theme"
@@ -323,7 +439,7 @@
       <option value="parent">Group by parent</option>
     </select>
     <span class="viewswitch" role="group" aria-label="Zoom">
-      {#each ["day", "week", "month"] as const as level (level)}
+      {#each ["hour", "day", "week", "month"] as const as level (level)}
         <button
           type="button"
           class="tk-btn tk-btn-ghost tk-btn-sm"
@@ -333,22 +449,11 @@
         >
       {/each}
     </span>
-    <label class="toggle">
-      <input
-        type="checkbox"
-        data-testid="history-earlier"
-        checked={filters.earlier}
-        onchange={(event) => setFilter("earlier", event.currentTarget.checked)}
-      />
-      Show idea and backlog
-    </label>
   </div>
 
   <ul class="legend" aria-label="Legend" data-testid="history-legend">
     {#each STATUS_ORDER as status (status)}
-      {#if filters.earlier || (status !== "idea" && status !== "backlog")}
-        <li><span class="swatch" style:background={statusColor(status)}></span>{statusLabel(status)}</li>
-      {/if}
+      <li><span class="swatch" style:background={statusColor(status)}></span>{statusLabel(status)}</li>
     {/each}
     <li><span class="swatch unknown"></span>Unknown</li>
     <li><span class="diamond" style:background={statusColor("done")}></span>Closed</li>
@@ -373,9 +478,17 @@
       {/if}
     </div>
   {:else}
-    <div class="chart" data-testid="history-chart" bind:this={chartEl}>
+    <div class="chart" data-testid="history-chart" bind:this={chartEl} bind:clientWidth={chartWidth}>
       <div class="grid" style:grid-template-columns={`var(--label-w) ${trackWidth}px`}>
-        <div class="corner">Ticket</div>
+        <!-- One gridline layer for the whole body (not per row): the hour
+             zoom draws thousands of ticks. Under the bars, over nothing. -->
+        <div class="gridlayer" aria-hidden="true" style:width={`${trackWidth}px`}>
+          {#each ticks as tick (tick.at)}
+            <span class="gridline" class:major={tick.major} style:left={`${x(tick.at)}px`}></span>
+          {/each}
+          <span class="today" style:left={`${x(now)}px`}></span>
+        </div>
+        <div class="corner" bind:clientWidth={labelWidth}>Ticket</div>
         <div class="axis" aria-hidden="true">
           {#each ticks as tick (tick.at)}
             <span class="tick" class:major={tick.major} style:left={`${x(tick.at)}px`}>{tick.label}</span>
@@ -391,21 +504,20 @@
           {#each group.timelines as timeline (timeline.row.id)}
             <a
               class="label"
+              class:peeked={peekId === timeline.row.id}
               href={`/${projectCode}/t/${timeline.row.id}`}
               title={rowTitle(timeline)}
               data-testid="history-row"
               data-id={timeline.row.id}
-              onclick={(event) => follow(event, `/${projectCode}/t/${timeline.row.id}`)}
+              aria-current={peekId === timeline.row.id ? "true" : undefined}
+              onclick={(event) => onRowClick(event, timeline.row.id)}
             >
               <span class="dot" style:background={statusColor(timeline.row.status)}></span>
               <span class="id">{timeline.row.id}</span>
               <span class="title">{timeline.row.title}</span>
               <span class="metric">{rowMetric(timeline)}</span>
             </a>
-            <div class="track" data-testid="history-track">
-              {#each ticks as tick (tick.at)}
-                <span class="gridline" class:major={tick.major} style:left={`${x(tick.at)}px`}></span>
-              {/each}
+            <div class="track" class:peeked={peekId === timeline.row.id} data-testid="history-track">
               {#each placed(timeline) as item (item.segment.start)}
                 <span
                   class="bar"
@@ -431,12 +543,40 @@
                   title={`${statusLabel(timeline.close.status)} · ${absoluteStamp(new Date(timeline.close.at).toISOString())}`}
                 ></span>
               {/if}
-              <span class="today" style:left={`${x(now)}px`}></span>
             </div>
           {/each}
         {/each}
       </div>
     </div>
+  {/if}
+
+  {#if peekId !== null}
+    <!-- The board's peek drawer (TCK-0111), floating over the timeline. -->
+    <aside class="peek" data-testid="history-peek" aria-label={`Peek ${peekId}`}>
+      <div class="peek-bar">
+        <a
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          href={`/${projectCode}/t/${encodeURIComponent(peekId)}`}
+          data-testid="history-peek-full"
+          onclick={(event) => {
+            if (!isPlainClick(event)) return;
+            event.preventDefault();
+            if (peekId) router.go(`/${projectCode}/t/${encodeURIComponent(peekId)}`);
+          }}
+        >Open full page ↗</a>
+        <button
+          type="button"
+          class="tk-btn tk-btn-ghost tk-btn-sm"
+          data-testid="history-peek-close"
+          aria-label="Close peek"
+          title="Close (Esc)"
+          onclick={closePeek}
+        >✕</button>
+      </div>
+      {#key peekId}
+        <Detail code={projectCode} id={peekId} feed={projectFeed} embedded />
+      {/key}
+    </aside>
   {/if}
 </section>
 
@@ -474,7 +614,7 @@
   }
   .filters select,
   .filters input[type="search"] {
-    background: var(--tk-surface);
+    background-color: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     font: inherit;
@@ -483,6 +623,9 @@
   }
   .filters input[type="search"] {
     width: 13rem;
+  }
+  .filters select {
+    padding-right: var(--tk-select-pad-end);
   }
   .filters .active {
     border-color: var(--tk-accent);
@@ -504,13 +647,64 @@
     border-color: var(--tk-border);
     color: var(--tk-text);
   }
-  .toggle {
-    align-items: center;
-    color: var(--tk-text-muted);
-    display: inline-flex;
+  /* The status trigger reads like the selects beside it. */
+  .statuspick :global(.status-trigger) {
+    background-color: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    cursor: pointer;
+    font: inherit;
     font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-1);
+    max-width: 16rem;
+    padding: var(--tk-space-1) var(--tk-select-pad-end) var(--tk-space-1) var(--tk-space-2);
+    text-align: left;
+    /* The selects' drawn chevron (tokens.css), so the row reads as one. */
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--tk-text-muted) 50%),
+      linear-gradient(135deg, var(--tk-text-muted) 50%, transparent 50%);
+    background-position:
+      calc(100% - 15px) calc(50% + 1px),
+      calc(100% - 10px) calc(50% + 1px);
+    background-repeat: no-repeat;
+    background-size: 5px 5px;
+  }
+  .statuspick :global(.status-trigger.active) {
+    border-color: var(--tk-accent);
+  }
+  .status-trigger-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  :global(.status-menu) {
+    background: var(--tk-surface-raised);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    box-shadow: var(--tk-shadow-pop);
+    display: flex;
+    flex-direction: column;
+    min-width: 10rem;
+    padding: var(--tk-space-1);
+    z-index: 30;
+  }
+  :global(.status-menu .status-item) {
+    align-items: center;
+    border-radius: var(--tk-radius);
+    cursor: pointer;
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2);
+    padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  :global(.status-menu .status-item[data-highlighted]) {
+    background: var(--tk-bg);
+  }
+  :global(.status-menu .check) {
+    color: var(--tk-accent);
+    display: inline-block;
+    text-align: center;
+    width: 1em;
   }
   .parent-filter {
     align-items: center;
@@ -574,7 +768,17 @@
   }
   .grid {
     display: grid;
+    position: relative;
     width: max-content;
+  }
+  /* The single gridline layer: the track column's width, the whole body
+     tall, painted under the rows (tracks are transparent). */
+  .gridlayer {
+    bottom: 0;
+    left: var(--label-w);
+    pointer-events: none;
+    position: absolute;
+    top: 28px;
   }
   .corner,
   .axis {
@@ -628,11 +832,17 @@
     padding: 0 var(--tk-space-3);
     text-decoration: none;
   }
-  .label:hover {
+  .label:hover,
+  .label.peeked {
     background: var(--tk-bg);
   }
-  .label:hover + .track {
-    background: var(--tk-bg);
+  /* Row tints stay translucent so the gridlines show through. */
+  .label:hover + .track,
+  .track.peeked {
+    background: color-mix(in srgb, var(--tk-accent) 6%, transparent);
+  }
+  .label.peeked {
+    box-shadow: inset 3px 0 0 var(--tk-accent);
   }
   .dot {
     border-radius: 50%;
@@ -717,6 +927,30 @@
     position: absolute;
     top: 0;
   }
+  /* The peek drawer — the board's TCK-0111 panel. */
+  .peek {
+    background: var(--tk-bg);
+    border-left: 1px solid var(--tk-border);
+    bottom: 0;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.12);
+    overflow-y: auto;
+    padding: 0 var(--tk-space-5) var(--tk-space-5);
+    position: fixed;
+    right: 0;
+    top: 0;
+    width: min(44rem, 92vw);
+    z-index: 40;
+  }
+  .peek-bar {
+    background: var(--tk-bg);
+    display: flex;
+    gap: var(--tk-space-2);
+    justify-content: flex-end;
+    padding: var(--tk-space-3) 0;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
   .loading {
     display: flex;
     flex-direction: column;
@@ -758,6 +992,10 @@
     }
     .spacer {
       display: none;
+    }
+    .peek {
+      padding: 0 var(--tk-space-4) var(--tk-space-4);
+      width: 100vw;
     }
   }
 </style>

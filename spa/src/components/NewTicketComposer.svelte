@@ -210,13 +210,16 @@
   }
   input,
   select {
-    background: var(--tk-bg);
+    background-color: var(--tk-bg);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     color: var(--tk-text);
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  select {
+    padding-right: var(--tk-select-pad-end);
   }
   input.parent {
     font-family: var(--tk-font-mono);

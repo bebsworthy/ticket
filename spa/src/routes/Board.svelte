@@ -2087,12 +2087,15 @@
   }
   .filters select,
   .filters input {
-    background: var(--tk-surface);
+    background-color: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     font: inherit;
     font-size: var(--tk-font-size-sm);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  .filters select {
+    padding-right: var(--tk-select-pad-end);
   }
   .filters .active {
     border-color: var(--tk-accent);
@@ -2412,13 +2415,13 @@
     gap: var(--tk-space-1);
   }
   .bulkbar select {
-    background: var(--tk-surface);
+    background-color: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     color: var(--tk-text);
     font: inherit;
     font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
+    padding: var(--tk-space-1) var(--tk-select-pad-end) var(--tk-space-1) var(--tk-space-2);
   }
   /* TCK-0101: Clear is a .tk-btn-secondary — height-matched to the
      selects beside it. */

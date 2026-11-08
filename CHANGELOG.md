@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0119 follow-ups — History page polish; aligned select chevrons.**
+  The History page sorts by most recent close by default, runs about a
+  screen past today and opens with today two-thirds across (the latest
+  bars no longer hug the right edge), gains an Hour zoom, and filters by
+  current status through a checkbox menu (replacing the "Show idea and
+  backlog" toggle — idea/backlog time before todo is always drawn,
+  faded). Clicking a row opens the ticket in the side peek, as on the
+  board. App-wide, dropdowns draw their own chevron, inset like their
+  text, instead of the browser's arrow pressed against the right border.
+
 - **TCK-0119 — a History page shows how each ticket moved through its statuses.**
   A new History tab draws every ticket as a row of colored bars on a
   timeline, one bar per status, from the time it entered todo until it
