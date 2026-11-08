@@ -203,7 +203,7 @@ export function defaultHistoryFilters(): HistoryFilters {
     sort: "closed",
     group: "none",
     zoom: "week",
-    forecast: false,
+    forecast: true,
   };
 }
 
@@ -234,7 +234,8 @@ export function parseHistoryFilters(search: string): HistoryFilters {
     sort: pick(params.get("sort"), ["start", "closed", "id"], base.sort),
     group: pick(params.get("group"), ["none", "theme", "parent"], base.group),
     zoom: pick(params.get("zoom"), ["hour", "day", "week", "month"], base.zoom),
-    forecast: params.get("forecast") === "1",
+    // On by default; only an explicit `forecast=0` turns it off.
+    forecast: params.get("forecast") !== "0",
   };
 }
 
@@ -255,7 +256,7 @@ export function historyFiltersSearch(filters: HistoryFilters): string {
   if (filters.sort !== base.sort) params.set("sort", filters.sort);
   if (filters.group !== base.group) params.set("group", filters.group);
   if (filters.zoom !== base.zoom) params.set("zoom", filters.zoom);
-  if (filters.forecast) params.set("forecast", "1");
+  if (!filters.forecast) params.set("forecast", "0");
   return params.toString();
 }
 

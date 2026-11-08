@@ -175,18 +175,19 @@ describe("filters", () => {
     expect(historyFiltersSearch(none)).toBe("status=");
     expect(parseHistoryFilters(`?${historyFiltersSearch(none)}`).statuses).toEqual([]);
     expect(parseHistoryFilters("?range=forever&zoom=decade&release=R2")).toEqual(defaultHistoryFilters());
-    // The forecast toggle rides the URL as a view option, off by default.
-    expect(historyFiltersSearch(filters({ forecast: true }))).toBe("forecast=1");
-    expect(parseHistoryFilters("?forecast=1").forecast).toBe(true);
-    expect(parseHistoryFilters("?forecast=yes").forecast).toBe(false);
+    // The forecast toggle rides the URL as a view option, ON by default.
+    expect(defaultHistoryFilters().forecast).toBe(true);
+    expect(historyFiltersSearch(filters({ forecast: false }))).toBe("forecast=0");
+    expect(parseHistoryFilters("?forecast=0").forecast).toBe(false);
+    expect(parseHistoryFilters("?forecast=yes").forecast).toBe(true);
   });
 
   it("counts and clears only the narrowing filters (view options survive)", () => {
-    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", statuses: ["done"], forecast: true });
+    const f = filters({ q: "x", range: "all", zoom: "day", group: "theme", statuses: ["done"], forecast: false });
     expect(historyFilterCount(f)).toBe(3);
     const cleared = clearHistoryFilters(f);
     expect(historyFilterCount(cleared)).toBe(0);
-    expect(cleared).toMatchObject({ zoom: "day", group: "theme", forecast: true, statuses: ["todo", "doing", "done", "canceled"] });
+    expect(cleared).toMatchObject({ zoom: "day", group: "theme", forecast: false, statuses: ["todo", "doing", "done", "canceled"] });
   });
 });
 

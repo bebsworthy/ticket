@@ -16,8 +16,8 @@
   //   closes); ⌘/ctrl/middle-click still open the detail page in a tab.
   // - The timeline runs about one screen past "now" and opens with "now"
   //   two-thirds across, so the latest bars never hug the right edge.
-  // - The optional forecast row (TCK-0120, `?forecast=1`) pins under the
-  //   axis: when the in-scope todo + doing queue clears at the project's
+  // - The forecast row (TCK-0120; on by default, `?forecast=0` hides it)
+  //   pins under the axis: when the in-scope todo + doing queue clears at the project's
   //   recent throughput — solid to p50, faded to p85.
   import { untrack } from "svelte";
   import { DropdownMenu } from "bits-ui";
