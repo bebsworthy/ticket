@@ -354,12 +354,10 @@ fn mutations_print_the_updated_question_block() {
     let out = approve_with(&mut resolved, "TCK-0001", "q-000001", 2).unwrap();
     assert_eq!(
         out.markdown,
-        format!(
-            "## q-000001 · answered\n\n\
-             You want A or B?\n\n\
-             - [ ] A\n\
-             - [x] B"
-        )
+        "## q-000001 · answered\n\n\
+         You want A or B?\n\n\
+         - [ ] A\n\
+         - [x] B"
     );
     assert_eq!(out.data["status"], "answered");
     assert_eq!(out.data["suggestions"][1]["approved"], true);

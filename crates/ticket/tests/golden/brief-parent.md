@@ -1,7 +1,7 @@
 # Brief · TCK-0003 — Ticket CRUD and lifecycle
 
 theme: storage · release: 1 · created 2026-08-20 · modified 2026-08-22 09:00
-revision: 4f4d6eed18b82dc5 · mirror: docs/tasks/TCK-0003-Ticket_CRUD_And_Lifecycle/
+revision: f72eadf244bb6238 · mirror: docs/tasks/TCK-0003-Ticket_CRUD_And_Lifecycle/
 
 ## Description
 

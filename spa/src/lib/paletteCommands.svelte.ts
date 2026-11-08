@@ -69,6 +69,12 @@ export function buildPaletteCommands(
       run: () => router.go(`/${projectCode}/q`),
     },
     {
+      id: "cmd-history",
+      label: "Go to history",
+      scope: "global",
+      run: () => router.go(`/${projectCode}/history`),
+    },
+    {
       id: "cmd-new",
       label: "New ticket",
       hint: "opens on the board",

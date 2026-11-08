@@ -260,6 +260,18 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-0118: status history. `tickets.status_history` holds every
+            // status the ticket entered, oldest first, as space-separated
+            // `status@timestamp` tokens — mirrored (`history:`) and
+            // revision-covered like `status_changed_at`. No backfill: NULL
+            // marks a legacy ticket (nothing recorded); its first status
+            // change seeds the history with the status it was leaving
+            // (at its `status_changed_at`) before appending the new one.
+            version: 11,
+            sql: "ALTER TABLE tickets ADD COLUMN status_history TEXT;",
+            post_fn: None,
+        },
     ]
 }
 

@@ -92,6 +92,12 @@ pub struct Ticket {
     /// every status change (creation included), untouched by same-status
     /// writes. Mirrored (`status_changed:`) and revision-covered.
     pub status_changed_at: String,
+    /// Every status the ticket entered, oldest first (TCK-0118): one entry
+    /// per status change (creation included), the last entry always
+    /// `(status, status_changed_at)`. Empty = a legacy ticket whose changes
+    /// predate the field (nothing recorded yet). Mirrored (`history:`) and
+    /// revision-covered.
+    pub status_history: Vec<StatusEntry>,
     /// Content hash of `description` ([`crate::hashes::doc_hash`], TCK-0005).
     pub desc_hash: String,
     /// Content hash of `spec` ([`crate::hashes::doc_hash`]).
@@ -102,6 +108,56 @@ pub struct Ticket {
     pub spec: String,
     /// Soft-delete tombstone.
     pub deleted_at: Option<String>,
+}
+
+/// One status-history entry (TCK-0118): the ticket entered `status` at
+/// `at` (canonical UTC). The previous status is the previous entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusEntry {
+    pub status: String,
+    pub at: String,
+}
+
+impl StatusEntry {
+    /// The canonical `status@at` token — the frontmatter item and the
+    /// storage column's unit (space-separated there).
+    pub fn token(&self) -> String {
+        format!("{}@{}", self.status, self.at)
+    }
+
+    /// Parse one `status@at` token; shape only (the status and timestamp
+    /// are validated by the callers that need it). `None` on no `@`.
+    pub fn parse_token(token: &str) -> Option<StatusEntry> {
+        let (status, at) = token.trim().split_once('@')?;
+        (!status.is_empty() && !at.is_empty()).then(|| StatusEntry {
+            status: status.to_string(),
+            at: at.to_string(),
+        })
+    }
+}
+
+/// The storage encoding of a status history: space-separated tokens,
+/// `None` (SQL NULL) when empty.
+pub fn encode_status_history(history: &[StatusEntry]) -> Option<String> {
+    (!history.is_empty()).then(|| {
+        history
+            .iter()
+            .map(StatusEntry::token)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// Decode [`encode_status_history`]'s column; malformed tokens (only a
+/// hand-edited database can hold them) are skipped.
+pub fn decode_status_history(column: Option<&str>) -> Vec<StatusEntry> {
+    column
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(StatusEntry::parse_token)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A theme row (SPEC §4.5 / schema v1 `themes`).

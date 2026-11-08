@@ -464,11 +464,21 @@ impl Fixture {
             ticket.modified_at = modified.to_string();
             ticket.closed_at = closed.map(str::to_string);
             ticket.status_changed_at = closed.unwrap_or(modified).to_string();
+            // TCK-0118: pin the history's real `now`s — the creation entry
+            // at `created`, every later move at the status stamp.
+            let stamp = ticket.status_changed_at.clone();
+            for (index, entry) in ticket.status_history.iter_mut().enumerate() {
+                entry.at = if index == 0 {
+                    ticket.created_at.clone()
+                } else {
+                    stamp.clone()
+                };
+            }
             recompute_hashes(&mut ticket);
             conn.execute(
                 "UPDATE tickets SET created_at = ?1, modified_at = ?2, closed_at = ?3, \
-                 desc_hash = ?4, spec_hash = ?5, revision = ?6, status_changed_at = ?8 \
-                 WHERE id = ?7",
+                 desc_hash = ?4, spec_hash = ?5, revision = ?6, status_changed_at = ?8, \
+                 status_history = ?9 WHERE id = ?7",
                 params![
                     ticket.created_at,
                     ticket.modified_at,
@@ -477,7 +487,8 @@ impl Fixture {
                     ticket.spec_hash,
                     ticket.revision,
                     id,
-                    ticket.status_changed_at
+                    ticket.status_changed_at,
+                    ticket::model::encode_status_history(&ticket.status_history)
                 ],
             )
             .expect("fixture timestamp fix");

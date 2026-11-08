@@ -5,6 +5,26 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0119 — a History page shows how each ticket moved through its statuses.**
+  A new History tab draws every ticket as a row of colored bars on a
+  timeline, one bar per status, from the time it entered todo until it
+  closed. The final close is a marker rather than a bar; a done that was
+  reopened keeps its bar; idea and backlog time is behind a toggle. Filter
+  by text, theme, release, parent and time range (active or closed in the
+  range), sort, group by theme or parent, and zoom by day, week or month;
+  a summary gives the median and p85 cycle time. Served by a new
+  `GET /api/history`.
+
+- **TCK-0118 — tickets remember every status they went through.**
+  Each status change is now recorded, and the list lives in the mirror as
+  a `history:` block in `ticket.md`, so a database rebuilt from the
+  markdown (a fresh clone) keeps it. Pulled or hand-edited histories
+  import on `ticket sync`; a broken list is a conflict, never dropped.
+  Tickets moved before this change start recording on their next move;
+  `scripts/seed-history-from-git.py` rebuilds their past from the
+  mirror's git log. Storage schema 11 — a binary older than this one
+  refuses the migrated database, so reinstall after upgrading.
+
 - **TCK-0117 — the board shows every open ticket.**
   Open tickets were capped at 50 behind a "show more" link, with the
   newest ones cut first. The board and list now load them all; only the

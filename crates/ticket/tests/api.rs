@@ -1442,3 +1442,64 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
     assert_eq!(ran.json()["data"]["adoptions"], json!([]));
     assert_eq!(before, tree(), "neither directory was touched");
 }
+
+// --- history timeline feed (TCK-0119) ---------------------------------------------
+
+#[test]
+fn history_route_lists_every_status_with_the_history() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let walked = create(port, "Walked through")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let open = create(port, "Still open")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gone = create(port, "Soft deleted")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for status in ["doing", "done"] {
+        ok(
+            port,
+            "PATCH",
+            &format!("/api/tasks/{walked}"),
+            Some(&format!(r#"{{"status":"{status}"}}"#)),
+        );
+    }
+    ok(port, "DELETE", &format!("/api/tasks/{gone}"), None);
+
+    // No status word: every status (the closed ticket included), no
+    // tombstones, no documents.
+    let data = ok(port, "GET", "/api/history", None);
+    let ids: Vec<&str> = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [walked.as_str(), open.as_str()]);
+    let row = &data["rows"][0];
+    let statuses: Vec<&str> = row["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["todo", "doing", "done"]);
+    assert_eq!(row["recorded"], json!(true));
+    assert_eq!(row["closed_at"], row["status_changed_at"]);
+    assert!(row.get("description").is_none(), "no documents: {row}");
+
+    // Filters: status words (list semantics) and q.
+    let closed = ok(port, "GET", "/api/history?status=closed", None);
+    assert_eq!(closed["total"], json!(1));
+    let found = ok(port, "GET", "/api/history?q=still", None);
+    assert_eq!(found["rows"][0]["id"], json!(open));
+    assert_eq!(found["total"], json!(1));
+    // Unknown query keys stay strict.
+    let (code, body) = status(port, "GET", "/api/history?limit=5", None);
+    assert_eq!(code, 422, "{body}");
+}

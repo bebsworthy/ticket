@@ -58,7 +58,7 @@ fn ticket_row(project: &TempDir, id: &str) -> Ticket {
         .query_row(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
              desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank, \
-             status_changed_at FROM tickets WHERE id = ?1",
+             status_changed_at, status_history FROM tickets WHERE id = ?1",
             [id],
             |r| {
                 Ok(Ticket {
@@ -73,6 +73,9 @@ fn ticket_row(project: &TempDir, id: &str) -> Ticket {
                     modified_at: r.get(7)?,
                     closed_at: r.get(8)?,
                     status_changed_at: r.get(16)?,
+                    status_history: ticket::model::decode_status_history(
+                        r.get::<_, Option<String>>(17)?.as_deref(),
+                    ),
                     desc_hash: r.get(9)?,
                     spec_hash: r.get(10)?,
                     revision: r.get(11)?,

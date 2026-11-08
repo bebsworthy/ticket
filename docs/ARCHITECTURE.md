@@ -131,7 +131,7 @@ purpose and ticket provenance:
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
 | `model/mod.rs` | typed entities — one struct per table row |
-| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position) |
+| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position); `task/history.rs` is the `GET /api/history` read core (TCK-0119, no CLI twin) |
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
@@ -154,7 +154,7 @@ SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
 | `src/api/` | typed fetch clients + the envelope unwrapper |
 | `src/state/queries.svelte.ts` | the query cache — **every project-scoped key goes through `projectKey(code, path)`** (`"CODE|path"`); warm project switch must never show another project's rows |
 | `src/events/feed.svelte.ts` | SSE subscription → cache invalidation |
-| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` |
+| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` · `History` (status timeline, TCK-0119 — model in `lib/history.ts`) |
 | `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions (+ the inbox keyboard reducer `inboxKeys`), markdown, theme slug + preset colors (`themeColors`), status color, color scheme (`theme`: system/light/dark), router (routes, the `/:code/:id` alias, `navSection`) |
 | `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
 | `src/design/tokens.css` | the visual system (TCK-0101): color/space/type tokens with a pure-override dark theme, plus the shared global classes — buttons `.tk-btn` + one of `-primary`/`-secondary`/`-ghost`/`-danger` (`-sm` modifier), headings `.tk-page-title` / `.tk-section-label` / `.tk-field-label`, skeletons `.tk-skel-*`. Copy is authored in sentence case; `tests/tokens.test.ts` pins the contrast math and the call-site rules |
@@ -228,7 +228,8 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 `tickets.status_changed_at`, time in status (TCK-0108) · v9
 `parents` (child PK → parent, + parent index), parent tickets
 (TCK-0116) · v10 `mirror_parents` (the `parent:` value last generated
-per ticket.md, TCK-0116). Mirror
+per ticket.md, TCK-0116) · v11 `tickets.status_history`, every status
+entered (TCK-0118; mirrored as `history:`, no backfill). Mirror
 directory names follow title changes via `git mv` in git repos (plain
 rename otherwise); the ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the

@@ -246,10 +246,10 @@ fn the_frontmatter_carries_the_stamp() {
     let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
     assert!(
         text.contains(&format!(
-            "closed:\nstatus_changed: {}\nrevision:",
+            "closed:\nstatus_changed: {}\nhistory:\n",
             ticket.status_changed_at
         )),
-        "the line sits between closed: and revision:\n{text}"
+        "the line sits between closed: and history: (TCK-0118)\n{text}"
     );
 }
 
@@ -420,12 +420,13 @@ fn the_v8_backfill_uses_closed_else_modified() {
         conn.execute_batch(
             "UPDATE tickets SET modified_at = '2026-08-25T10:00:00Z', closed_at = \
              CASE WHEN closed_at IS NULL THEN NULL ELSE '2026-08-24T09:00:00Z' END; \
-             ALTER TABLE tickets DROP COLUMN status_changed_at; PRAGMA user_version=7;",
+             ALTER TABLE tickets DROP COLUMN status_changed_at; \
+             ALTER TABLE tickets DROP COLUMN status_history; PRAGMA user_version=7;",
         )
         .unwrap();
     }
     let store = Store::open(tmp.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 10);
+    assert_eq!(store.schema_version().unwrap(), 11);
     let open = store.get_ticket(&open.id).unwrap().unwrap();
     let closed = store.get_ticket(&closed.id).unwrap().unwrap();
     assert_eq!(

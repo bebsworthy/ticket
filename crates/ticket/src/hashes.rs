@@ -34,7 +34,8 @@
 //!   lowercase hex, first [`HASH_LEN`] chars, where
 //!   `meta` = title ‖ `0x1f` ‖ status ‖ `0x1f` ‖ theme-or-`-` ‖ `0x1f` ‖
 //!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖
-//!   status_changed_at ‖ `0x1f` ‖ id.
+//!   status_changed_at ‖ `0x1f` ‖ status_history-or-`-` ‖ `0x1f` ‖ id
+//!   (`status_history` = the space-separated `status@at` tokens).
 //!
 //! TCK-0041 widened `meta` by inserting a `priority` slot between `release`
 //! and `closed_at`; TCK-0080 removed that slot again (the field is gone
@@ -50,7 +51,9 @@
 //! importable field, and every importable field must be revision-covered
 //! (sync's both-sides-changed detection leans on it). It moves only with
 //! `status`, so it adds no churn — and stored revisions self-heal on each
-//! ticket's next write, as before.
+//! ticket's next write, as before. TCK-0118 inserted the `status_history`
+//! slot after it on the same grounds (mirrored, importable; it moves only
+//! with `status` or an imported history edit).
 //!
 //! `0x1f` (ASCII unit separator) delimits fields, so no concatenation of
 //! adjacent values can collide with a single longer value.
@@ -112,7 +115,7 @@ pub fn doc_hash(content: &str) -> String {
 /// self-heals stored revisions on next write).
 pub fn revision(ticket: &Ticket) -> String {
     let meta = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         ticket.title,
         ticket.status,
         ticket.theme.as_deref().unwrap_or("-"),
@@ -122,6 +125,8 @@ pub fn revision(ticket: &Ticket) -> String {
             .unwrap_or_else(|| "-".to_string()),
         ticket.closed_at.as_deref().unwrap_or("-"),
         ticket.status_changed_at,
+        crate::model::encode_status_history(&ticket.status_history)
+            .unwrap_or_else(|| "-".to_string()),
         ticket.id,
     );
     let mut hasher = Sha256::new();

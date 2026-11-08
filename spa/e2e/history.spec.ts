@@ -1,0 +1,195 @@
+// History timeline e2e (TCK-0119) — against a SPAWNED `ticket serve` on a
+// HERMETIC temp project (the board.spec pattern: throwaway $HOME, so the
+// real registry and the dogfood project are never touched). The fixture's
+// histories are written the way a pulled clone would bring them: a
+// `history:` block hand-edited into each ticket.md, then `ticket sync`
+// imports it (TCK-0118's import path, exercised end to end).
+//
+// Covers: the nav tab + route, the rendering rules (main span from todo,
+// no bar for the final close but a marker, a reopened done keeps its bar,
+// idea-only tickets behind the toggle), the summary line, the URL-synced
+// filters (reload keeps them), the row link to the detail page, and a
+// live update (a CLI move lands on the open page through SSE).
+
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "..", "..");
+const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
+const bin = join(repoRoot, "target", "debug", "ticket");
+const port = Number(process.env.TICKET_E2E_HISTORY_PORT ?? 7898);
+const base = `http://127.0.0.1:${port}`;
+
+if (!existsSync(bin)) throw new Error("history e2e needs `cargo build` first");
+if (!existsSync(join(dist, "index.html"))) throw new Error("history e2e needs `npm run build` first");
+
+test.describe.configure({ mode: "serial" });
+
+const DAY = 86_400_000;
+const ago = (days: number): string =>
+  new Date(Date.now() - days * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+test.describe("history (spawned server, hermetic temp project)", () => {
+  let home = "";
+  let project = "";
+  let server: ChildProcess;
+
+  function cli(args: string[]): string {
+    return execFileSync(bin, args, {
+      cwd: project,
+      env: { ...process.env, HOME: home },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  }
+
+  /** Rewrite one ticket.md's status lines + history block (a pulled
+   * clone's moves), for `ticket sync` to import. */
+  function setHistory(id: string, entries: Array<[string, number]>): void {
+    const taskDir = join(project, "docs", "tasks");
+    const dir = readdirSync(taskDir).find((name) => name.startsWith(`${id}-`));
+    if (!dir) throw new Error(`no mirror dir for ${id}`);
+    const path = join(taskDir, dir, "ticket.md");
+    const tokens = entries.map(([status, days]) => [status, ago(days)] as const);
+    const [lastStatus, lastAt] = tokens[tokens.length - 1]!;
+    const closed = lastStatus === "done" || lastStatus === "canceled";
+    let text = readFileSync(path, "utf8");
+    text = text
+      .replace(/^status: .*$/m, `status: ${lastStatus}`)
+      .replace(/^closed:.*$/m, closed ? `closed: ${lastAt}` : "closed:")
+      .replace(/^status_changed: .*$/m, `status_changed: ${lastAt}`)
+      .replace(/^history:\n(?:- .*\n)*/m, `history:\n${tokens.map(([s, at]) => `- ${s}@${at}\n`).join("")}`);
+    writeFileSync(path, text);
+  }
+
+  test.beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "ticket-history-e2e-home-"));
+    project = join(home, "proj");
+    mkdirSync(project, { recursive: true });
+    cli(["init", "HST", "--path", project]);
+    cli(["task", "new", "Shipped feature", "--theme", "web-ui"]); // HST-0001
+    cli(["task", "new", "Reopened bug"]); // HST-0002
+    cli(["task", "new", "Fresh idea", "--status", "idea"]); // HST-0003
+    cli(["task", "new", "Abandoned spike"]); // HST-0004
+    setHistory("HST-0001", [["idea", 20], ["todo", 12], ["doing", 8], ["done", 3]]);
+    setHistory("HST-0002", [["todo", 15], ["doing", 12], ["done", 9], ["todo", 6], ["doing", 2]]);
+    setHistory("HST-0004", [["todo", 10], ["canceled", 5]]);
+    cli(["sync"]);
+
+    server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
+      cwd: project,
+      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    server.stdout?.on("data", () => undefined);
+    server.stderr?.on("data", () => undefined);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        const response = await fetch(`${base}/api/health`);
+        if (response.ok) break;
+      } catch {
+        // not up yet
+      }
+      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
+      await new Promise((resolve_) => setTimeout(resolve_, 200));
+    }
+  });
+
+  test.afterAll(async () => {
+    server?.kill("SIGTERM");
+    await new Promise((resolve_) => {
+      const timer = setTimeout(resolve_, 2000);
+      server?.once("exit", () => {
+        clearTimeout(timer);
+        resolve_(null);
+      });
+    });
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  const row = (page: import("@playwright/test").Page, id: string) =>
+    page.locator(`[data-testid="history-row"][data-id="${id}"]`);
+  /** The track cell right after a row's label (grid sibling). */
+  const track = (page: import("@playwright/test").Page, id: string) =>
+    page.locator(`[data-testid="history-row"][data-id="${id}"] + [data-testid="history-track"]`);
+
+  test("the nav tab opens the timeline; rendering rules hold", async ({ page }) => {
+    await page.goto(`${base}/HST`);
+    await page.getByTestId("nav-history").click();
+    await expect(page).toHaveURL(`${base}/HST/history`);
+    await expect(page.getByTestId("nav-history")).toHaveAttribute("aria-current", "page");
+
+    // Default: idea-only tickets stay hidden.
+    await expect(row(page, "HST-0001")).toBeVisible();
+    await expect(row(page, "HST-0002")).toBeVisible();
+    await expect(row(page, "HST-0004")).toBeVisible();
+    await expect(row(page, "HST-0003")).toHaveCount(0);
+
+    // Shipped: todo + doing bars, no done bar, a done marker; idea hidden.
+    const shipped = track(page, "HST-0001");
+    await expect(shipped.locator('[data-testid="history-bar"]')).toHaveCount(2);
+    await expect(shipped.locator('[data-status="todo"]')).toHaveCount(1);
+    await expect(shipped.locator('[data-testid="history-bar"][data-status="done"]')).toHaveCount(0);
+    await expect(shipped.locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1);
+
+    // Reopened: the intermediate done IS a bar; still open, so no marker.
+    const reopened = track(page, "HST-0002");
+    await expect(reopened.locator('[data-testid="history-bar"][data-status="done"]')).toHaveCount(1);
+    await expect(reopened.locator('[data-testid="history-close"]')).toHaveCount(0);
+
+    // Canceled: a marker in the canceled color, the todo bar before it.
+    await expect(track(page, "HST-0004").locator('[data-testid="history-close"][data-status="canceled"]')).toHaveCount(1);
+
+    // The summary: 3 tickets, 2 closed, a cycle time.
+    await expect(page.getByTestId("history-summary")).toContainText("3 tickets · 2 closed");
+    await expect(page.getByTestId("history-summary")).toContainText("cycle time median");
+  });
+
+  test("the earlier-statuses toggle reveals idea/backlog and rides the URL", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    await page.getByTestId("history-earlier").check();
+    await expect(page).toHaveURL(/earlier=1/);
+    await expect(row(page, "HST-0003")).toBeVisible();
+    await expect(track(page, "HST-0001").locator('[data-testid="history-bar"][data-status="idea"]')).toHaveCount(1);
+    await page.reload();
+    await expect(page.getByTestId("history-earlier")).toBeChecked();
+    await expect(row(page, "HST-0003")).toBeVisible();
+  });
+
+  test("filters narrow, count, survive a reload and clear", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    await page.getByTestId("history-filter-mode").selectOption("closed");
+    await expect(row(page, "HST-0002")).toHaveCount(0);
+    await expect(row(page, "HST-0001")).toBeVisible();
+    await page.getByTestId("history-filter-theme").selectOption("web-ui");
+    await expect(row(page, "HST-0004")).toHaveCount(0);
+    await expect(page.getByTestId("history-filter-count")).toHaveText("2 filters");
+    await page.reload();
+    await expect(page.getByTestId("history-filter-theme")).toHaveValue("web-ui");
+    await expect(row(page, "HST-0004")).toHaveCount(0);
+    await page.getByTestId("history-filter-clear").click();
+    await expect(row(page, "HST-0004")).toBeVisible();
+    await expect(page).toHaveURL(`${base}/HST/history`);
+  });
+
+  test("a row opens its ticket", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    await row(page, "HST-0002").click();
+    await expect(page).toHaveURL(`${base}/HST/t/HST-0002`);
+  });
+
+  test("a CLI move lands on the open page (SSE)", async ({ page }) => {
+    await page.goto(`${base}/HST/history`);
+    await expect(track(page, "HST-0002").locator('[data-testid="history-close"]')).toHaveCount(0);
+    cli(["task", "HST-0002", "move", "done"]);
+    await expect(track(page, "HST-0002").locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1, {
+      timeout: 10_000,
+    });
+  });
+});

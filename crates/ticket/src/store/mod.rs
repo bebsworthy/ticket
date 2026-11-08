@@ -258,7 +258,7 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, status_changed_at, desc_hash, spec_hash, revision, description, spec, \
+             closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
              deleted_at, card_rank FROM tickets WHERE id = ?1",
         )?;
         let mut rows = stmt.query([id])?;
@@ -385,6 +385,9 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         modified_at,
         closed_at: row.get("closed_at")?,
         status_changed_at,
+        status_history: crate::model::decode_status_history(
+            row.get::<_, Option<String>>("status_history")?.as_deref(),
+        ),
         desc_hash: row.get("desc_hash")?,
         spec_hash: row.get("spec_hash")?,
         revision: row.get("revision")?,

@@ -38,7 +38,7 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::comments::ReanchorReport;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, recompute_hashes};
-use crate::model::{Ticket, TicketStatus};
+use crate::model::{encode_status_history, StatusEntry, Ticket, TicketStatus};
 
 use super::rank::{self, RankExhausted};
 use super::{map_ticket, Store};
@@ -87,6 +87,10 @@ pub struct AdoptTicket {
     /// TCK-0108: the frontmatter's `status_changed:`, already defaulted by
     /// the caller when the file lacks it (`closed`, else `modified`).
     pub status_changed_at: String,
+    /// TCK-0118: the frontmatter's `history:`, already validated by the
+    /// caller (its last entry is `(status, status_changed_at)`); empty when
+    /// the file lacks the line (a legacy ticket).
+    pub status_history: Vec<StatusEntry>,
     pub description: String,
     pub spec: String,
 }
@@ -407,7 +411,7 @@ impl Store {
         }
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = update_ticket_tx(conn, id, patch, None);
+        let result = update_ticket_tx(conn, id, patch, None, None);
         finish_tx(conn, result)
     }
 
@@ -417,11 +421,19 @@ impl Store {
     /// clone that made it) instead of `now`. Ignored when the status does
     /// not change: the stamp only ever moves with the status. The caller
     /// validates the stamp's shape; a `None` stamp is plain `update_ticket`.
-    pub fn update_ticket_with_status_stamp(
+    ///
+    /// TCK-0118: `history`, when given, REPLACES the status history (the
+    /// file's `history:` — a pull of another clone's moves, or a hand edit
+    /// of the list) and `status_changed_at` follows its last entry, which
+    /// must name the resulting status (an `Invalid` error otherwise; the
+    /// caller validated shape and order). `None` keeps the ordinary rule: a
+    /// status change appends one entry.
+    pub fn update_ticket_imported(
         &self,
         id: &str,
         patch: &TicketPatch,
         status_stamp: Option<&str>,
+        history: Option<&[StatusEntry]>,
     ) -> Result<(Ticket, Ticket), TicketError> {
         if let Some(title) = &patch.title {
             validate_title(title)?;
@@ -431,7 +443,7 @@ impl Store {
         }
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = update_ticket_tx(conn, id, patch, status_stamp);
+        let result = update_ticket_tx(conn, id, patch, status_stamp, history);
         finish_tx(conn, result)
     }
 
@@ -716,7 +728,7 @@ impl Store {
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
              description, spec, deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
@@ -753,7 +765,7 @@ impl Store {
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
              description, spec, deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!(
@@ -1004,6 +1016,11 @@ fn create_ticket_tx(
         modified_at: now.to_string(),
         closed_at: closed_at.clone(),
         status_changed_at: now.to_string(),
+        // TCK-0118: creation is the first entry.
+        status_history: vec![StatusEntry {
+            status: input.status.as_str().to_string(),
+            at: now.to_string(),
+        }],
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
@@ -1014,9 +1031,9 @@ fn create_ticket_tx(
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
-         modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, description, \
-         spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, ?10, ?11, ?12, ?13, ?14, NULL)",
+         modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
+         revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, ?15, ?10, ?11, ?12, ?13, ?14, NULL)",
         params![
             draft.id,
             draft.num,
@@ -1031,7 +1048,8 @@ fn create_ticket_tx(
             draft.spec_hash,
             draft.revision,
             draft.description,
-            draft.spec
+            draft.spec,
+            encode_status_history(&draft.status_history)
         ],
     )?;
     // TCK-0016: the new ticket's title enters the search index in this same
@@ -1090,6 +1108,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         modified_at: input.modified_at,
         closed_at: input.closed_at,
         status_changed_at: input.status_changed_at,
+        status_history: input.status_history,
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
@@ -1100,9 +1119,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
-         modified_at, closed_at, status_changed_at, desc_hash, spec_hash, revision, description, \
-         spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL)",
+         modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
+         revision, description, spec, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, NULL)",
         params![
             draft.id,
             draft.num,
@@ -1119,7 +1138,8 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.spec_hash,
             draft.revision,
             draft.description,
-            draft.spec
+            draft.spec,
+            encode_status_history(&draft.status_history)
         ],
     )?;
     // TCK-0016: adopted tickets are searchable immediately — the index row
@@ -1135,6 +1155,7 @@ fn update_ticket_tx(
     id: &str,
     patch: &TicketPatch,
     status_stamp: Option<&str>,
+    history_override: Option<&[StatusEntry]>,
 ) -> Result<(Ticket, Ticket), TicketError> {
     let old = require_ticket(conn, id)?;
     if old.deleted_at.is_some() {
@@ -1234,7 +1255,8 @@ fn update_ticket_tx(
         || status_changed
         || (patch.theme.is_some() && theme != old.theme)
         || (patch.release.is_some() && release != old.release)
-        || rank_changed;
+        || rank_changed
+        || history_override.is_some_and(|history| history != old.status_history.as_slice());
     if !changed {
         return Ok((old.clone(), old));
     }
@@ -1258,10 +1280,52 @@ fn update_ticket_tx(
     // included — stamps when it happened; everything else keeps the stamp.
     // An import carries the file's stamp (the move's time in the clone
     // that made it); every other path stamps now, like closed_at.
-    let status_changed_at = if status_changed {
+    let mut status_changed_at = if status_changed {
         status_stamp.map_or_else(|| modified_at.clone(), str::to_string)
     } else {
         old.status_changed_at.clone()
+    };
+    // TCK-0118: the status history. An imported history replaces it whole
+    // (its last entry must be the resulting status, and the stamp follows
+    // it); otherwise a status change appends one entry — seeding a legacy
+    // (empty) history first with the status being left, at the moment it
+    // was entered, so the first recorded move keeps what was known.
+    let status_history = match history_override {
+        Some(history) => {
+            let Some(last) = history.last() else {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    "an imported history must not be empty",
+                ));
+            };
+            if last.status != status {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "history's last entry ({}) does not match status: {status} — the \
+                         list must end with the ticket's current status",
+                        last.token()
+                    ),
+                ));
+            }
+            status_changed_at = last.at.clone();
+            history.to_vec()
+        }
+        None if status_changed => {
+            let mut history = old.status_history.clone();
+            if history.is_empty() {
+                history.push(StatusEntry {
+                    status: old.status.clone(),
+                    at: old.status_changed_at.clone(),
+                });
+            }
+            history.push(StatusEntry {
+                status: status.clone(),
+                at: status_changed_at.clone(),
+            });
+            history
+        }
+        None => old.status_history.clone(),
     };
 
     // Metadata changed → the revision changes; the document hashes are
@@ -1280,11 +1344,12 @@ fn update_ticket_tx(
     next.modified_at = modified_at;
     next.closed_at = closed_at;
     next.status_changed_at = status_changed_at;
+    next.status_history = status_history;
     recompute_hashes(&mut next);
     conn.execute(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
          modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10, \
-         status_changed_at = ?12 WHERE id = ?11",
+         status_changed_at = ?12, status_history = ?13 WHERE id = ?11",
         params![
             next.title,
             next.status,
@@ -1297,7 +1362,8 @@ fn update_ticket_tx(
             next.spec_hash,
             next.revision,
             id,
-            next.status_changed_at
+            next.status_changed_at,
+            encode_status_history(&next.status_history)
         ],
     )?;
     // TCK-0016: blanket reindex on every applied patch (title is the only
@@ -1313,7 +1379,7 @@ fn update_ticket_tx(
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
-         closed_at, status_changed_at, desc_hash, spec_hash, revision, description, spec, \
+         closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
          deleted_at FROM tickets WHERE id = ?1",
         params![id],
         map_ticket,

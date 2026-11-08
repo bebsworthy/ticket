@@ -2,7 +2,7 @@
 
 theme: cli · release: 1 · created 2026-08-20 · modified 2026-08-22 08:00
 blocked-by: TCK-0006 (Markdown output contract and list)
-open questions: 0 · open comments: 3 · revision: 1b144b414b02b0c1
+open questions: 0 · open comments: 3 · revision: 1431e8ccdad6a493
 
 ## Description
 

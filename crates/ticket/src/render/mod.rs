@@ -102,6 +102,11 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// and the brief's `## Parent` section render only when a ticket has a
 /// parent or children) and the list's `Rel` count now includes parent and
 /// child edges. MD_FMT_VERSION moves to `3` with the re-pinned goldens.
+/// TCK-0118 is the TCK-0108 case again — **values, not shape**: the
+/// status history is mirror + JSON only (no markdown output change), but
+/// the revision hash gained a `status_history` slot, so the `revision:`
+/// values inside existing goldens were re-pinned. MD_FMT_VERSION stays
+/// `3`, with this paragraph as the paired marker.
 pub const MD_FMT_VERSION: u32 = 3;
 
 /// How many characters of a target's title render inline (show relations,

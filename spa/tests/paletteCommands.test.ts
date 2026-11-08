@@ -199,7 +199,12 @@ describe("CommandPalette over the registry (jsdom)", () => {
     type(target, "themes");
     expect(commandLabels(target)).toEqual(["Go to themes"]);
     type(target, "go");
-    expect(commandLabels(target)).toEqual(["Go to board", "Go to themes", "Go to questions"]);
+    expect(commandLabels(target)).toEqual([
+      "Go to board",
+      "Go to themes",
+      "Go to questions",
+      "Go to history",
+    ]);
     type(target, "zzz");
     expect(commandLabels(target)).toEqual([]);
     expect(target.querySelector('[data-testid="palette-empty"]')).toBeTruthy();

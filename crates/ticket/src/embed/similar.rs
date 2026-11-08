@@ -439,6 +439,7 @@ mod tests {
             modified_at: String::new(),
             closed_at: None,
             status_changed_at: String::new(),
+            status_history: Vec::new(),
             desc_hash: String::new(),
             spec_hash: String::new(),
             revision: String::new(),

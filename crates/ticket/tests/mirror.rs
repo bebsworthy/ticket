@@ -92,10 +92,20 @@ fn fix_timestamps(
     ticket.modified_at = modified.to_string();
     ticket.closed_at = closed.map(str::to_string);
     ticket.status_changed_at = closed.unwrap_or(modified).to_string();
+    // TCK-0118: the history's stamps are real `now`s too — pin them: the
+    // creation entry at `created`, every later move at the status stamp.
+    let stamp = ticket.status_changed_at.clone();
+    for (index, entry) in ticket.status_history.iter_mut().enumerate() {
+        entry.at = if index == 0 {
+            ticket.created_at.clone()
+        } else {
+            stamp.clone()
+        };
+    }
     recompute_hashes(&mut ticket);
     conn.execute(
         "UPDATE tickets SET created_at = ?1, modified_at = ?2, closed_at = ?3, desc_hash = ?4, \
-         spec_hash = ?5, revision = ?6, status_changed_at = ?8 WHERE id = ?7",
+         spec_hash = ?5, revision = ?6, status_changed_at = ?8, status_history = ?9 WHERE id = ?7",
         params![
             ticket.created_at,
             ticket.modified_at,
@@ -104,7 +114,8 @@ fn fix_timestamps(
             ticket.spec_hash,
             ticket.revision,
             id,
-            ticket.status_changed_at
+            ticket.status_changed_at,
+            ticket::model::encode_status_history(&ticket.status_history)
         ],
     )
     .expect("timestamp fix");
@@ -116,7 +127,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
          desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank, \
-         status_changed_at FROM tickets WHERE id = ?1",
+         status_changed_at, status_history FROM tickets WHERE id = ?1",
         params![id],
         |row| {
             Ok(ticket::model::Ticket {
@@ -131,6 +142,9 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 modified_at: row.get(7)?,
                 closed_at: row.get(8)?,
                 status_changed_at: row.get(16)?,
+                status_history: ticket::model::decode_status_history(
+                    row.get::<_, Option<String>>(17)?.as_deref(),
+                ),
                 desc_hash: row.get(9)?,
                 spec_hash: row.get(10)?,
                 revision: row.get(11)?,
@@ -329,6 +343,10 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          modified: 2026-08-24T12:30:00Z\n\
          closed: 2026-08-24T12:30:00Z\n\
          status_changed: 2026-08-24T12:30:00Z\n\
+         history:\n\
+         - todo@2026-08-24T10:00:00Z\n\
+         - doing@2026-08-24T12:30:00Z\n\
+         - done@2026-08-24T12:30:00Z\n\
          revision: {revision}\n\
          blocks: [{other}]\n\
          related: [{other2}]\n\
@@ -381,6 +399,8 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          modified: 2026-08-24T10:00:00Z\n\
          closed:\n\
          status_changed: 2026-08-24T10:00:00Z\n\
+         history:\n\
+         - todo@2026-08-24T10:00:00Z\n\
          revision: {revision}\n\
          blocks: []\n\
          related: []\n\

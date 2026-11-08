@@ -3,7 +3,7 @@
 # TCK-0007 · Search across tickets      [TODO]
 
 theme: search · release: 2 · created 2026-08-21 · modified 2026-08-21 09:30
-open questions: 0 · open comments: 0 · revision: 6417827bc8c0be00
+open questions: 0 · open comments: 0 · revision: 041b2e33fa95e4b9
 
 ## Description
 

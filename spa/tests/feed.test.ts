@@ -178,6 +178,20 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("task and link -> the history timeline (TCK-0119); a comment leaves it", async () => {
+    const timeline = probe("TCK|/api/history");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, 1),
+      frame("link", { type: "link", ticket: "TCK-0001" }, 2),
+      frame("comment", { type: "comment", ticket: "TCK-0001" }, 3),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(timeline.calls()).toBe(3);
+    feed.stop();
+  });
+
   it("comment -> only that ticket's family", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const other = probe("/api/tasks/TCK-0002");

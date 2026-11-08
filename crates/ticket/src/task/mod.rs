@@ -23,6 +23,7 @@
 //! needs-attention channel (stderr in markdown mode, `data.warnings` in
 //! JSON, exit 2), and the committed DB write is never rolled back.
 
+pub mod history;
 pub mod parent;
 
 use std::io::{Read, Write};

@@ -133,6 +133,7 @@ pub fn api_router() -> axum::Router<AppState> {
             "/tasks/{id}/questions/{qid}/reopen",
             axum::routing::post(question_reopen),
         )
+        .route("/history", axum::routing::get(history_list))
         .route("/questions", axum::routing::get(questions_inbox))
         .route(
             "/tasks/{id}/links",
@@ -598,6 +599,59 @@ async fn tasks_list(
         Ok(mut out) => {
             if let Some(needle) = needle {
                 filter_rows_by_text(&mut out.data, &needle, window);
+            }
+            output_response(&out)
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+/// `GET /api/history?status=&theme=&release=&parent=&q=` (TCK-0119) — the
+/// history timeline's feed: every live ticket matching the list filters
+/// with its status history ([`task::history::history_with`]). Unlike
+/// `/api/tasks` there is no window and no status word means EVERY status;
+/// `q` is the same title/id match, applied after the core fetch.
+async fn history_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "parent"]) {
+        return error_response(err);
+    }
+    let release = match parsed
+        .one("release")
+        .and_then(|value| value.map(|raw| query_u32(&raw, "release")).transpose())
+    {
+        Ok(release) => release,
+        Err(err) => return error_response(err),
+    };
+    let needle = match parsed.one("q") {
+        Ok(needle) => needle,
+        Err(err) => return error_response(err),
+    };
+    let parent = match parsed.one("parent") {
+        Ok(parent) => parent,
+        Err(err) => return error_response(err),
+    };
+    let query = task::history::HistoryQuery {
+        statuses: parsed.many("status"),
+        themes: parsed.many("theme"),
+        release,
+        parent,
+    };
+    match run_core(&state, &headers, move |resolved| {
+        task::history::history_with(resolved, &query)
+    })
+    .await
+    {
+        Ok(mut out) => {
+            if let Some(needle) = needle {
+                filter_rows_by_text(&mut out.data, &needle, 0);
             }
             output_response(&out)
         }

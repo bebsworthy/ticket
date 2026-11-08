@@ -328,6 +328,8 @@ export class ProjectFeed {
       case "task":
         // The board counts AND the ticket family (mounted-only refetch).
         invalidate("/api/tasks");
+        // TCK-0119: the history timeline (every status move lands there).
+        invalidate("/api/history");
         // Project counts (TCK-0053): the switcher's registry rows and Root's
         // health carry per-project ticket totals — created/deleted/restored
         // change them; a status move does not. /api/projects opens every
@@ -367,6 +369,8 @@ export class ProjectFeed {
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
         // The lists (and with them the blocked indicators, TCK-0097).
         invalidate("/api/tasks");
+        // TCK-0119: the timeline's parent filter/grouping rides links.
+        invalidate("/api/history");
         break;
       case "sync":
         this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };

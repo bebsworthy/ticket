@@ -36,12 +36,46 @@ export interface Ticket {
   /** TCK-0108: when the ticket entered its current status — the board
    * card's age counts from here (time in status, not since creation). */
   status_changed_at: string;
+  /** TCK-0118: every status entered, oldest first; empty for a legacy
+   * ticket whose moves predate the field. */
+  status_history?: StatusEntry[];
   desc_hash: string;
   spec_hash: string;
   revision: string;
   description: string;
   spec: string;
   deleted_at: string | null;
+}
+
+/** TCK-0118: one status-history entry — the ticket entered `status` at
+ * `at` (canonical UTC); the previous status is the previous entry. */
+export interface StatusEntry {
+  status: string;
+  at: string;
+}
+
+/** TCK-0119: one `GET /api/history` row (task/history.rs) — the
+ * timeline's lean shape (no documents). `recorded: false` = a legacy
+ * ticket: `history` is the one synthesized entry (current status since
+ * `status_changed_at`). */
+export interface HistoryRow {
+  id: string;
+  num: number;
+  title: string;
+  status: string;
+  theme: string | null;
+  release: number | null;
+  parent: string | null;
+  created_at: string;
+  closed_at: string | null;
+  status_changed_at: string;
+  history: StatusEntry[];
+  recorded: boolean;
+}
+
+export interface HistoryData {
+  rows: HistoryRow[];
+  total: number;
 }
 
 /** TCK-0097: the board-badge inputs every `GET /api/tasks` row carries

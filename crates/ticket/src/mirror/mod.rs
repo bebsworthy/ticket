@@ -455,6 +455,24 @@ pub fn render_ticket_md_with_parent(
         "status_changed: {}\n",
         yaml_scalar(&ticket.status_changed_at)
     ));
+    // TCK-0118: every status the ticket entered, oldest first — a block
+    // list (one entry per line: an appended move diffs as one added line).
+    // Omitted while empty (a legacy ticket with nothing recorded), so
+    // pre-TCK-0118 files stay byte-identical until their next move.
+    if !ticket.status_history.is_empty() {
+        out.push_str("history:\n");
+        for entry in &ticket.status_history {
+            // `status@timestamp` is a plain scalar (`@` is an indicator
+            // only as a first character); anything odd a hand-edited
+            // database could hold falls back to the quoting renderer.
+            let token = entry.token();
+            if structural_plain(&entry.status) && structural_plain(&entry.at) {
+                out.push_str(&format!("- {token}\n"));
+            } else {
+                out.push_str(&format!("- {}\n", yaml_scalar(&token)));
+            }
+        }
+    }
     out.push_str(&format!("revision: {}\n", yaml_scalar(&ticket.revision)));
     out.push_str(&flow_list("blocks", blocks));
     out.push_str(&flow_list("related", related));

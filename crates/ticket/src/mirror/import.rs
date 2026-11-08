@@ -11,9 +11,9 @@
 //! EOF before the close is a parse error), parses the frontmatter with
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
 //! rendered set (`id, title, status, theme, release, priority, created,
-//! modified, closed, status_changed, revision, blocks, related, parent,
-//! deleted`; `status_changed` since TCK-0108, `parent` since TCK-0116 —
-//! older files lack them); an unknown key
+//! modified, closed, status_changed, history, revision, blocks, related,
+//! parent, deleted`; `status_changed` since TCK-0108, `parent` since
+//! TCK-0116, `history` since TCK-0118 — older files lack them); an unknown key
 //! is an error naming the line, because silently dropping a human edit is
 //! the one failure this engine must never make — and requires the
 //! frontmatter `id` to match the directory's id (catches moved files). The
@@ -59,7 +59,14 @@
 //! change: a file that moved both (a pull of another clone's move) keeps
 //! the file's stamp; a status edit that left the stamp alone stamps the
 //! import time; a stamp-only edit is ignored (the stamp never moves
-//! without the status).
+//! without the status). `history` (TCK-0118) is validated at parse time —
+//! every item a `status@timestamp` token with a known status and a
+//! canonical, non-decreasing timestamp — and imports when it differs from
+//! the database's: it replaces the history whole (a pull of another
+//! clone's moves, or a hand edit of the list) and `status_changed` follows
+//! its last entry, which must name the file's `status:` (a conflict
+//! otherwise). A list equal to the database's is no edit: a status-only
+//! hand edit then appends one entry like any other move.
 //!
 //! ## Adoption (no-row directories)
 //!
@@ -79,7 +86,7 @@ use serde::Deserialize;
 
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, file_hash};
-use crate::model::{MirrorState, Ticket, TicketStatus};
+use crate::model::{MirrorState, StatusEntry, Ticket, TicketStatus};
 use crate::project::resolution::ResolvedProject;
 use crate::render::canonical_line_count;
 use crate::store::{AdoptTicket, ContentTarget, TicketPatch};
@@ -242,6 +249,10 @@ pub struct ParsedTicketMd {
     /// TCK-0108: applied only alongside a status change (see Apply rules);
     /// absent in pre-TCK-0108 files.
     pub status_changed: Option<String>,
+    /// TCK-0118: the `history:` list, validated (known statuses, canonical
+    /// non-decreasing timestamps). `None` = no line or an empty list
+    /// (pre-TCK-0118 files, legacy tickets).
+    pub history: Option<Vec<StatusEntry>>,
     /// Parsed for strictness, never trusted as data (recomputed on write).
     pub revision: Option<String>,
     /// Read-only in v1: parsed for strictness, never applied as links.
@@ -284,6 +295,7 @@ struct RawFrontmatter {
     modified: Option<String>,
     closed: Option<String>,
     status_changed: Option<String>,
+    history: Option<Vec<String>>,
     revision: Option<String>,
     blocks: Option<Vec<String>>,
     related: Option<Vec<String>>,
@@ -328,6 +340,7 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         modified: raw.modified,
         closed: raw.closed,
         status_changed: raw.status_changed,
+        history: parse_history(raw.history)?,
         revision: raw.revision,
         blocks: raw.blocks.unwrap_or_default(),
         related: raw.related.unwrap_or_default(),
@@ -337,6 +350,61 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
             .filter(|parent| !parent.is_empty()),
         deleted: raw.deleted,
         description: description_of(body),
+    })
+}
+
+/// Validate the raw `history:` items (TCK-0118): each a `status@timestamp`
+/// token naming a known status, timestamps canonical and non-decreasing.
+/// An empty list reads as no line.
+fn parse_history(raw: Option<Vec<String>>) -> Result<Option<Vec<StatusEntry>>, TicketError> {
+    let Some(items) = raw.filter(|items| !items.is_empty()) else {
+        return Ok(None);
+    };
+    let invalid = |message: String| TicketError::new(ErrorKind::Invalid, message);
+    let mut entries: Vec<StatusEntry> = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = StatusEntry::parse_token(&item).ok_or_else(|| {
+            invalid(format!(
+                "history entry {item:?} is not a status@timestamp token (e.g. \
+                 todo@2026-08-24T18:00:00Z)"
+            ))
+        })?;
+        if TicketStatus::parse(&entry.status).is_none() {
+            return Err(invalid(format!(
+                "history entry {item:?}: {}",
+                crate::store::invalid_status(&entry.status).message
+            )));
+        }
+        if !is_canonical_timestamp(&entry.at) {
+            return Err(invalid(format!(
+                "history entry {item:?}: timestamp is not in the canonical format \
+                 2026-08-24T18:00:00Z"
+            )));
+        }
+        if let Some(previous) = entries.last() {
+            if entry.at < previous.at {
+                return Err(invalid(format!(
+                    "history entry {item:?} is earlier than the entry before it ({}) — \
+                     the list runs oldest first",
+                    previous.token()
+                )));
+            }
+        }
+        entries.push(entry);
+    }
+    Ok(Some(entries))
+}
+
+/// The `history:` consistency rule shared by import and adoption
+/// (TCK-0118): the list's last entry is the ticket's current status.
+fn history_mismatch(history: &[StatusEntry], status: &str) -> Option<String> {
+    let last = history.last()?;
+    (last.status != status).then(|| {
+        format!(
+            "history's last entry ({}) does not match status: {status} — the list must end \
+             with the ticket's current status",
+            last.token()
+        )
     })
 }
 
@@ -776,6 +844,22 @@ fn apply_ticket_md(
             }
         }
     }
+    // TCK-0118: a list that differs from the database's replaces it whole
+    // (the store makes `status_changed_at` follow its last entry); it must
+    // end with the file's status. An unchanged list is no edit.
+    let history_edit: Option<Vec<StatusEntry>> = parsed
+        .history
+        .clone()
+        .filter(|history| *history != ticket.status_history);
+    if let Some(history) = &history_edit {
+        if let Some(reason) = history_mismatch(history, status.as_str()) {
+            if force {
+                return Err(TicketError::new(ErrorKind::Invalid, reason));
+            }
+            return Ok(conflict(reason));
+        }
+        fields.push("history");
+    }
     if parsed.theme != ticket.theme {
         patch.theme = Some(parsed.theme.clone());
         fields.push("theme");
@@ -813,11 +897,12 @@ fn apply_ticket_md(
         }
         fields.push("parent");
     }
-    if !patch.is_empty() {
-        if let Err(err) = resolved.store.update_ticket_with_status_stamp(
+    if !patch.is_empty() || history_edit.is_some() {
+        if let Err(err) = resolved.store.update_ticket_imported(
             &ticket.id,
             &patch,
             status_stamp.as_deref(),
+            history_edit.as_deref(),
         ) {
             if force {
                 return Err(err);
@@ -1114,13 +1199,22 @@ pub(crate) fn adopt_dir(
     };
     // TCK-0108: optional — pre-TCK-0108 files lack the line and default
     // like the v8 backfill (`closed`, else `modified`; q-000029).
-    let status_changed_at = match &parsed.status_changed {
+    let mut status_changed_at = match &parsed.status_changed {
         Some(_) => match timestamp("status_changed", &parsed.status_changed) {
             Ok(value) => value,
             Err(reason) => return Ok(conflict(reason)),
         },
         None => closed_at.clone().unwrap_or_else(|| modified_at.clone()),
     };
+    // TCK-0118: an adopted history (a fresh clone) is the record of every
+    // move; it must end with the file's status, and the stamp follows it.
+    let status_history = parsed.history.clone().unwrap_or_default();
+    if let Some(reason) = history_mismatch(&status_history, status.as_str()) {
+        return Ok(conflict(reason));
+    }
+    if let Some(last) = status_history.last() {
+        status_changed_at = last.at.clone();
+    }
 
     // The spec rides along when the directory carries one.
     let spec = match std::fs::read(abs_dir.join("spec.md")) {
@@ -1150,6 +1244,7 @@ pub(crate) fn adopt_dir(
         modified_at,
         closed_at,
         status_changed_at,
+        status_history,
         description: canonicalize_document(&parsed.description),
         spec,
     };

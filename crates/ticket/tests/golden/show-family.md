@@ -4,7 +4,7 @@ theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 09:15
 blocks: TCK-0002 (Init and project registry), TCK-0003 (Ticket CRUD and lifecycle) · blocked-by: TCK-0001 (Rust workspace and CLI scaffold)
 related: TCK-0004 (Content commands for desc and spec)
 parent: TCK-0005 (Links between tickets) · children: TCK-0002, TCK-0003, TCK-0004 (1/3 done)
-open questions: 2 (q-000001, q-000002) · open comments: 1 · revision: fa28c7b03ae6cbff
+open questions: 2 (q-000001, q-000002) · open comments: 1 · revision: cae7fbbaa2f51cd4
 
 ## Description
 
