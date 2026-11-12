@@ -271,13 +271,13 @@ describe("forecastQueue (TCK-0120)", () => {
   it("a steady pace clears the queue on a predictable day", () => {
     // 2/day every day of the window; 7 todo + 3 doing = 10 → exactly 5 days.
     const f = forecastQueue(timelines([...steady(2, 30), ...queue(7, 3)]), everything, NOW);
-    expect(f).toMatchObject({ remaining: 10, todo: 7, doing: 3, completions: 60, windowDays: 30, perDay: 2 });
+    expect(f).toMatchObject({ remaining: 10, todo: 7, doing: 3, completions: 60, activeDays: 30, spanDays: 30, perDay: 2 });
     expect(f.p50).toBe(NOW + 5 * DAY_MS);
     expect(f.p85).toBe(NOW + 5 * DAY_MS);
   });
 
   it("a bursty pace spreads p50..p85 out, and is stable for the same inputs", () => {
-    // 10 done on ONE day out of 30: same mean as 1/3 per day, much wider spread.
+    // 10 done on ONE of 3 active days: 1/3 per day on average, much wider spread.
     const rows = [...Array.from({ length: 10 }, (_, i) => row(`TCK-${String(100 + i).padStart(4, "0")}`, [["todo", 9], ["done", 4.5]])), ...queue(5)];
     const f = forecastQueue(timelines(rows), everything, NOW);
     expect(f.completions).toBe(10);
@@ -289,9 +289,35 @@ describe("forecastQueue (TCK-0120)", () => {
 
   it("an empty queue is clear now; no completions in the window is 'not enough history'", () => {
     expect(forecastQueue(timelines(steady(1, 5)), everything, NOW)).toMatchObject({ remaining: 0, p50: NOW, p85: NOW });
-    // Done 40 days ago: outside the 30-day window.
-    const stale = [row("TCK-0100", [["todo", 45], ["done", 40]]), ...queue(3)];
+    // Done 400 days ago: outside the one-year lookback.
+    const stale = [row("TCK-0100", [["todo", 405], ["done", 400]]), ...queue(3)];
     expect(forecastQueue(timelines(stale), everything, NOW)).toMatchObject({ remaining: 3, completions: 0, p50: null, p85: null });
+  });
+
+  it("a pause doesn't slow the pace: idle days are skipped, reaching back past it", () => {
+    // 1/day for 10 days, then a 60-day break, then 2 days back at it.
+    const before = Array.from({ length: 10 }, (_, i) =>
+      row(`TCK-${String(100 + i).padStart(4, "0")}`, [["todo", 70.5 + i], ["done", 70.5 + i]]),
+    );
+    const after = [row("TCK-0200", [["todo", 1.5], ["done", 1.5]]), row("TCK-0201", [["todo", 0.5], ["done", 0.5]])];
+    // The queue was filed today, so it adds no extra active day.
+    const todo = Array.from({ length: 4 }, (_, i) => row(`TCK-000${i + 1}`, [["todo", 0.5]]));
+    const f = forecastQueue(timelines([...before, ...after, ...todo]), everything, NOW);
+    expect(f).toMatchObject({ remaining: 4, completions: 12, activeDays: 12, spanDays: 80, perDay: 1 });
+    expect(f.p50).toBe(NOW + 4 * DAY_MS);
+    expect(f.p85).toBe(NOW + 4 * DAY_MS);
+  });
+
+  it("an active day with no close still counts as zero", () => {
+    // Two active days: one with 2 done, one where tickets only moved.
+    const rows = [
+      row("TCK-0100", [["todo", 3.5], ["done", 1.5]]),
+      row("TCK-0101", [["todo", 3.5], ["done", 1.5]]),
+      row("TCK-0001", [["todo", 0.5]]),
+    ];
+    const f = forecastQueue(timelines(rows), everything, NOW);
+    expect(f).toMatchObject({ completions: 2, activeDays: 3, spanDays: 4 });
+    expect(f.perDay).toBeCloseTo(2 / 3);
   });
 
   it("cancels aren't throughput; parents with children count on neither side", () => {

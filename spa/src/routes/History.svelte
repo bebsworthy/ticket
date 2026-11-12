@@ -290,11 +290,11 @@
   function forecastTitle(f: NonNullable<typeof forecast>): string {
     const lines = [
       `Forecast: ${f.remaining} to finish (${f.todo} todo, ${f.doing} doing) in the current scope`,
-      `Throughput ${formatRate(f.perDay)} — ${f.completions} done in the last ${f.windowDays} days, whole project`,
+      `Throughput ${formatRate(f.perDay)} per active day — ${f.completions} done over the last ${f.activeDays} active days (${f.spanDays} calendar days, idle days skipped), whole project`,
     ];
     if (f.p50 !== null && f.p85 !== null && f.remaining > 0)
       lines.push(`50% likely by ${formatDay(f.p50, now)}, 85% likely by ${formatDay(f.p85, now)}`);
-    else if (f.remaining > 0) lines.push(`Not enough history: nothing was done in the last ${f.windowDays} days`);
+    else if (f.remaining > 0) lines.push(`Not enough history: nothing was done in the last ${f.activeDays} active days`);
     lines.push("Monte Carlo over daily done counts; parents with children and cancels are left out");
     return lines.join("\n");
   }

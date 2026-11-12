@@ -239,7 +239,7 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await page.goto(`${base}/HST/history`);
     await expect(page.getByTestId("history-forecast-toggle")).toHaveAttribute("aria-pressed", "true");
     // One doing ticket to finish; one done in the window (HST-0001).
-    await expect(page.getByTestId("history-forecast-text")).toHaveText("1 to go · 0.2/wk");
+    await expect(page.getByTestId("history-forecast-text")).toHaveText("1 to go · 0.6/wk");
     await expect(page.getByTestId("history-forecast-p50")).toHaveCount(1);
     await expect(page.getByTestId("history-forecast-p85")).toHaveCount(1);
     await expect(page.getByTestId("history-summary")).toContainText("forecast p50");

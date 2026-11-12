@@ -24,8 +24,8 @@
 //     tickets stay out unless picked);
 //   - the optional forecast (TCK-0120) projects when the open queue
 //     (todo + doing) clears, by Monte Carlo over the project's recent
-//     daily throughput — never by summing doing time, which assumes
-//     serial, gap-free work.
+//     daily throughput on active days (idle stretches skipped) — never
+//     by summing doing time, which assumes serial, gap-free work.
 
 import type { HistoryRow } from "../api/types.ts";
 import { textMatches } from "./boardFilters.ts";
@@ -370,8 +370,10 @@ export function groupTimelines(timelines: Timeline[], group: GroupKey): Timeline
 
 /** Statuses the forecast counts as still to finish. */
 export const QUEUE_STATUSES: ReadonlySet<string> = new Set(["todo", "doing"]);
-/** Trailing window the throughput sample is drawn from. */
+/** Active days the throughput sample is drawn from. */
 export const FORECAST_WINDOW_DAYS = 30;
+/** How far back the sample may reach to find those active days. */
+export const FORECAST_LOOKBACK_DAYS = 365;
 const FORECAST_TRIALS = 2000;
 /** A run that would take longer than this many days is cut off there. */
 const FORECAST_HORIZON_DAYS = 3650;
@@ -381,10 +383,13 @@ export interface Forecast {
   remaining: number;
   todo: number;
   doing: number;
-  /** Done closes in the trailing window (whole project). */
+  /** Done closes on the sampled active days (whole project). */
   completions: number;
-  windowDays: number;
-  /** Mean throughput over the window, tickets per day. */
+  /** Active days sampled (≤ FORECAST_WINDOW_DAYS). */
+  activeDays: number;
+  /** Calendar days those active days span (idle days skipped inside). */
+  spanDays: number;
+  /** Mean throughput per active day. */
   perDay: number;
   /** Projected clear dates (ms); null without enough history. */
   p50: number | null;
@@ -408,7 +413,10 @@ function seededRandom(seed: number): () => number {
  *
  * Throughput comes from the WHOLE project (every timeline, so a narrow
  * filter never starves the sample): done closes per trailing 24h day over
- * the window, zero days included — idle days are part of the real pace.
+ * the most recent ACTIVE days — days with any recorded status change
+ * anywhere in the project — reaching back as far as the lookback allows.
+ * Idle days (a pause, a holiday) are skipped, so a break doesn't stretch
+ * the projection; an active day with no close still counts as zero.
  * Each trial samples days with replacement until the queue is used up
  * (the last day counts fractionally); p50/p85 are read off the trials.
  *
@@ -419,24 +427,41 @@ export function forecastQueue(
   all: Timeline[],
   inScope: (timeline: Timeline) => boolean,
   now: number,
-  options: { windowDays?: number; trials?: number; seed?: number } = {},
+  options: { windowDays?: number; lookbackDays?: number; trials?: number; seed?: number } = {},
 ): Forecast {
   const windowDays = options.windowDays ?? FORECAST_WINDOW_DAYS;
+  const lookbackDays = options.lookbackDays ?? FORECAST_LOOKBACK_DAYS;
   const trials = options.trials ?? FORECAST_TRIALS;
   const parents = new Set(
     all.map((timeline) => timeline.row.parent).filter((id): id is string => id !== null),
   );
   const leaf = (timeline: Timeline): boolean => !parents.has(timeline.row.id);
 
-  const daily = new Array<number>(windowDays).fill(0);
+  // Day buckets (0 = the trailing 24h) holding any recorded change.
+  const bucket = (at: number): number | null => {
+    const age = now - at;
+    return age < 0 || age >= lookbackDays * DAY_MS ? null : Math.floor(age / DAY_MS);
+  };
+  const active = new Set<number>();
+  for (const timeline of all) {
+    for (const entry of timeline.row.history) {
+      const b = bucket(Date.parse(entry.at));
+      if (b !== null) active.add(b);
+    }
+  }
+  const sampled = [...active].sort((a, b) => a - b).slice(0, windowDays);
+  const slot = new Map(sampled.map((b, i) => [b, i]));
+  const daily = new Array<number>(sampled.length).fill(0);
   for (const timeline of all) {
     const close = timeline.close;
     if (!close || close.status !== "done" || !leaf(timeline)) continue;
-    const age = now - close.at;
-    if (age < 0 || age >= windowDays * DAY_MS) continue;
-    daily[Math.floor(age / DAY_MS)]! += 1;
+    const b = bucket(close.at);
+    const i = b === null ? undefined : slot.get(b);
+    if (i !== undefined) daily[i]! += 1;
   }
   const completions = daily.reduce((sum, count) => sum + count, 0);
+  const activeDays = sampled.length;
+  const spanDays = activeDays === 0 ? 0 : (sampled[activeDays - 1] as number) + 1;
 
   let todo = 0;
   let doing = 0;
@@ -446,7 +471,15 @@ export function forecastQueue(
     else if (timeline.row.status === "doing") doing++;
   }
   const remaining = todo + doing;
-  const base = { remaining, todo, doing, completions, windowDays, perDay: completions / windowDays };
+  const base = {
+    remaining,
+    todo,
+    doing,
+    completions,
+    activeDays,
+    spanDays,
+    perDay: activeDays === 0 ? 0 : completions / activeDays,
+  };
   if (remaining === 0) return { ...base, p50: now, p85: now };
   if (completions === 0) return { ...base, p50: null, p85: null };
 
@@ -456,7 +489,7 @@ export function forecastQueue(
     let left = remaining;
     let day = 0;
     while (day < FORECAST_HORIZON_DAYS) {
-      const done = daily[Math.floor(random() * windowDays)] as number;
+      const done = daily[Math.floor(random() * activeDays)] as number;
       if (done >= left) {
         day += left / done;
         left = 0;

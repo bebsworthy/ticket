@@ -20,6 +20,5 @@
 ## todo
 - TCK-0075
 - TCK-0091
-- TCK-0123
 
 ## doing
