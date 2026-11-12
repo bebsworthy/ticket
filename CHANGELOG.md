@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0123 — the History forecast ignores pauses.** The forecast's
+  pace now comes from the project's last 30 active days (days with any
+  status change, reaching back up to a year) rather than the last 30
+  calendar days, so a break no longer stretches the projected dates.
+- **TCK-0122 — the CLI shows and sets the board order.** `ticket list`
+  now sorts like the board — doing, todo, backlog, idea, each top to
+  bottom, then the closed tickets newest first — with a `#` column giving
+  each ticket's position in its column (`--sort num` for creation order).
+  `ticket order todo` prints a column; `ticket order todo set` reorders it
+  in one call from a list of IDs on stdin (listed first, the rest keep
+  their order). `ticket task <ID> move <status> --top|--bottom` places a
+  single ticket, and `ticket next` names the first unblocked todo ticket
+  (`--brief` for its briefing). Board order is the priority order — the
+  agent skill says so. The list table's shape changes (markdown format 4).
 - **TCK-0120 — the History page forecasts when the todo queue clears.**
   A Forecast row (shown by default; the toolbar toggle hides it) pins
   under the timeline's axis: from now, a solid bar to the date the open todo + doing tickets are 50% likely done

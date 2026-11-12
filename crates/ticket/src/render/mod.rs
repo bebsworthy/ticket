@@ -107,7 +107,12 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// the revision hash gained a `status_history` slot, so the `revision:`
 /// values inside existing goldens were re-pinned. MD_FMT_VERSION stays
 /// `3`, with this paragraph as the paired marker.
-pub const MD_FMT_VERSION: u32 = 3;
+/// TCK-0122 **changes the shape**: the `ticket list` table gains a leading
+/// `#` column (the ticket's 1-based position in its board column, `-` for
+/// closed and deleted rows) and sorts by board order by default; the new
+/// `order` / `next` commands reuse the list and show renders.
+/// MD_FMT_VERSION moves to `4` with the re-pinned list goldens.
+pub const MD_FMT_VERSION: u32 = 4;
 
 /// How many characters of a target's title render inline (show relations,
 /// links view) before truncating to `…`. Char-boundary safe; JSON channels
@@ -611,22 +616,30 @@ pub fn search_output(query: &str, total: usize, limit: usize, rows: &[SearchRow]
 /// The `ticket list` table (frozen shape):
 ///
 /// ```text
-/// | ID | Status | Title | Theme | Rel |
-/// |---|---|---|---|---|
-/// | TCK-0001 | todo | Rust workspace and CLI scaffold | core | 1 |
+/// | # | ID | Status | Title | Theme | Rel |
+/// |---|---|---|---|---|---|
+/// | 1 | TCK-0001 | todo | Rust workspace and CLI scaffold | core | 1 |
 /// …(50 of 137 — use --limit/--status to narrow)
 /// ```
 ///
+/// `#` (TCK-0122) is the 1-based position in the ticket's board column —
+/// counted over the whole column, whatever the filters — and `-` for
+/// closed and soft-deleted rows, which have no column order.
 /// Status is the stored (lowercase) spelling; theme renders `-` when absent;
 /// `Rel` is the ticket's total link count (blocks + blocked-by + related).
 /// The hint line appears only when fewer rows were shown than matched.
 /// Soft-deleted rows (visible under `--all`) render like any other row —
-/// the five columns are the contract; no extra marker.
+/// the six columns are the contract; no extra marker.
 pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
-    let mut table = String::from("| ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|");
+    let mut table =
+        String::from("| # | ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|---|");
     for row in rows {
+        let position = row
+            .board_position
+            .map_or_else(|| "-".to_string(), |pos| pos.to_string());
         table.push_str(&format!(
-            "\n| {} | {} | {} | {} | {} |",
+            "\n| {} | {} | {} | {} | {} | {} |",
+            position,
             row.ticket.id,
             row.ticket.status,
             cell(&row.ticket.title),

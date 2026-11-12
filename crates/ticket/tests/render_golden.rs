@@ -55,8 +55,12 @@ fn check_or_bless(name: &str, rendered: &str) {
     );
 }
 
+/// The CLI's list query: board order is `ticket list`'s default (TCK-0122).
 fn query() -> ListQuery {
-    ListQuery::default()
+    ListQuery {
+        board_order: true,
+        ..ListQuery::default()
+    }
 }
 
 // --- show -----------------------------------------------------------------------
@@ -197,7 +201,7 @@ fn list_default_scope_is_pinned() {
     let out = list_with(&resolved, &query()).expect("list");
     assert!(out
         .markdown
-        .starts_with("| ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|\n| TCK-0001 |"));
+        .starts_with("| # | ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|---|\n"));
     // 5 matches, under the default limit: no hint line.
     assert!(!out.markdown.contains("…("));
     check_or_bless("list-default.md", &out.markdown);

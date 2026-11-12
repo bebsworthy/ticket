@@ -96,8 +96,9 @@ pub struct AdoptTicket {
 }
 
 /// Where a ticket lands inside its (target) board column — the PATCH
-/// `position` field (TCK-0080; the SPA's drag surface, API-only in v1:
-/// q-000020 decided the CLI gets no rank affordance). `Bottom` is the
+/// `position` field (TCK-0080; the SPA's drag surface — and, since
+/// TCK-0122 reversed q-000020, the CLI's `move <status> --top|--bottom`
+/// and `update`'s `position` key). `Bottom` is the
 /// default for every plain move: entering a column appends after its
 /// current last card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +213,14 @@ pub enum TicketOrder {
     /// closed-column order (SPEC §7, q-000019). TCK-0092: the API's
     /// closed-scoped lists use it so the window keeps the NEWEST closes.
     ClosedRecent,
+    /// Board order (TCK-0122) — `ticket list`'s default: the open lanes
+    /// most active first (doing, todo, backlog, idea — the SPA list
+    /// view's section order, TCK-0112), each by `card_rank` (`num`
+    /// breaking ties, like [`Store::board_sections`]); then done and
+    /// canceled, each most recently closed first (q-000019), `num`
+    /// descending on ties exactly like [`TicketOrder::ClosedRecent`] — a
+    /// closed row's leftover rank, if any, is ignored.
+    Board,
 }
 
 impl TicketOrder {
@@ -219,6 +228,14 @@ impl TicketOrder {
         match self {
             TicketOrder::Num => " ORDER BY num",
             TicketOrder::ClosedRecent => " ORDER BY closed_at DESC, num DESC",
+            TicketOrder::Board => {
+                " ORDER BY CASE tickets.status WHEN 'doing' THEN 0 WHEN 'todo' THEN 1 \
+                 WHEN 'backlog' THEN 2 WHEN 'idea' THEN 3 WHEN 'done' THEN 4 ELSE 5 END, \
+                 CASE WHEN tickets.status IN ('idea','backlog','todo','doing') \
+                 THEN tickets.card_rank END, \
+                 CASE WHEN tickets.status IN ('idea','backlog','todo','doing') \
+                 THEN tickets.num END, tickets.closed_at DESC, tickets.num DESC"
+            }
         }
     }
 }
@@ -262,6 +279,11 @@ pub struct ListedTicket {
     /// TCK-0116: the suggested parent status over the live children
     /// (`None` without any) — SPEC §4.4's rule.
     pub suggested_status: Option<String>,
+    /// TCK-0122: the 1-based position in the ticket's board column (the
+    /// [`Store::board_sections`] order — rank, `num` breaking ties),
+    /// computed over the WHOLE column whatever the list filters; `None`
+    /// for closed and soft-deleted tickets (no column order).
+    pub board_position: Option<i64>,
 }
 
 /// Which markdown body a content write targets (`desc`/`spec` commands,
@@ -768,8 +790,29 @@ impl Store {
              modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
              description, spec, deleted_at";
         let (clauses, mut values) = filter_clauses(filter);
-        let mut sql = format!(
-            "SELECT {TICKET_COLUMNS}, \
+        // TCK-0122 two-phase shape: the `page` CTE picks the window's ids
+        // in `filter.order` (cheap — ticket columns only), and the counts
+        // below run for those rows alone. Without it, any order that is not
+        // an index walk (the board order's CASE) makes SQLite evaluate every
+        // scalar subquery for EVERY filtered row before the sort cuts the
+        // window (~850 ms on the 10k perf fixture).
+        let order = filter.order.sql();
+        let mut page = format!(
+            "SELECT tickets.id AS page_id, ROW_NUMBER() OVER ({}) AS page_rn FROM tickets",
+            order.trim_start()
+        );
+        if !clauses.is_empty() {
+            page.push_str(" WHERE ");
+            page.push_str(&clauses.join(" AND "));
+        }
+        page.push_str(order);
+        if let Some(limit) = filter.limit {
+            values.push(SqlValue::from(limit as i64));
+            page.push_str(&format!(" LIMIT ?{}", values.len()));
+        }
+        let sql = format!(
+            "WITH page AS ({page}) \
+             SELECT {TICKET_COLUMNS}, \
              (SELECT COUNT(*) FROM blocks WHERE blocker = tickets.id) \
              + (SELECT COUNT(*) FROM blocks WHERE blocked = tickets.id) \
              + (SELECT COUNT(*) FROM related WHERE a = tickets.id OR b = tickets.id) \
@@ -782,8 +825,14 @@ impl Store {
              COALESCE(ch.open_n, 0) AS children_open, \
              COALESCE(ch.live, 0) AS children_total, \
              COALESCE(ch.top_open, 0) AS children_top_open, \
-             COALESCE(ch.done_n, 0) AS children_done \
-             FROM tickets \
+             COALESCE(ch.done_n, 0) AS children_done, \
+             CASE WHEN tickets.deleted_at IS NULL \
+              AND tickets.status IN ('idea','backlog','todo','doing') THEN \
+              (SELECT COUNT(*) FROM tickets t2 WHERE t2.deleted_at IS NULL \
+               AND t2.status = tickets.status AND (t2.card_rank < tickets.card_rank \
+               OR (t2.card_rank IS tickets.card_rank AND t2.num <= tickets.num))) \
+             END AS board_position \
+             FROM page JOIN tickets ON tickets.id = page.page_id \
              LEFT JOIN parents pa ON pa.child = tickets.id \
              LEFT JOIN (SELECT p.parent, COUNT(*) AS edges, \
               SUM(t.deleted_at IS NULL) AS live, \
@@ -801,17 +850,9 @@ impl Store {
              LEFT JOIN (SELECT b.blocked, COUNT(*) AS total, \
               SUM(t.deleted_at IS NULL AND t.status IN ('idea','backlog','todo','doing')) \
               AS open_n FROM blocks b JOIN tickets t ON t.id = b.blocker \
-              GROUP BY b.blocked) bk ON bk.blocked = tickets.id"
+              GROUP BY b.blocked) bk ON bk.blocked = tickets.id \
+             ORDER BY page.page_rn"
         );
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
-        }
-        sql.push_str(filter.order.sql());
-        if let Some(limit) = filter.limit {
-            values.push(SqlValue::from(limit as i64));
-            sql.push_str(&format!(" LIMIT ?{}", values.len()));
-        }
 
         let conn = &self.conn;
         let mut stmt = conn.prepare(&sql)?;
@@ -831,6 +872,7 @@ impl Store {
                         row.get("children_top_open")?,
                         row.get("children_done")?,
                     ),
+                    board_position: row.get("board_position")?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -61,6 +61,10 @@ ticket task <ID> asset get
 ticket task <ID> asset remove
 ticket task <ID> brief
 ticket list
+ticket order
+ticket order get
+ticket order set
+ticket next
 ticket search
 ticket similar
 ticket index status
@@ -117,9 +121,16 @@ Exit codes:
    again.
 4. Keep status honest: `move doing` when you start, `move done` only when
    the acceptance criteria hold.
-5. Spec changes go through `ticket task <ID> spec set|append` — never edit
+5. **Board order is the priority order.** Each open column (idea, backlog,
+   todo, doing) is ordered top to bottom; `ticket list` prints it (the `#`
+   column is the position in the column). `ticket next` picks the first
+   unblocked todo ticket (`--brief` for its briefing). To reprioritize,
+   state the order you want in one call — `ticket order todo set` with IDs
+   one per line on stdin (listed ones go first, the rest keep their order)
+   — or `ticket task <ID> move <status> --top` for a single ticket.
+6. Spec changes go through `ticket task <ID> spec set|append` — never edit
    the mirror files by hand.
-6. Splitting a feature: file each implementation ticket under it with
+7. Splitting a feature: file each implementation ticket under it with
    `ticket task new --parent <FEATURE-ID> <title>` (or
    `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
    `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's

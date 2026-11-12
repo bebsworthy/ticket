@@ -580,12 +580,24 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
     let open = ok(port, "GET", "/api/tasks?status=open", None);
     assert_eq!(ids(&open), ["TCK-0006", "TCK-0007"]);
 
-    // The CLI twin's contract does not move: `ticket list --closed` is
-    // still creation order.
+    // The CLI twin: TCK-0122 board order — done, then canceled, each most
+    // recently closed first; `--sort num` is creation order.
     let cli = run_cli(
         &server.registry_file,
         &server.root,
         ["--json", "list", "--closed"],
+        None,
+    );
+    assert_eq!(cli.status.code(), Some(0));
+    let envelope: Value = serde_json::from_slice(&cli.stdout).expect("cli list envelope");
+    assert_eq!(
+        ids(&envelope["data"]),
+        ["TCK-0001", "TCK-0004", "TCK-0003", "TCK-0002", "TCK-0005"]
+    );
+    let cli = run_cli(
+        &server.registry_file,
+        &server.root,
+        ["--json", "list", "--closed", "--sort", "num"],
         None,
     );
     assert_eq!(cli.status.code(), Some(0));

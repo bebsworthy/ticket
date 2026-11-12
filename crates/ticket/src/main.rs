@@ -11,7 +11,7 @@ use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, SkillCommand,
     SpecCommand, TaskCommand, TaskIdCommand,
 };
-use ticket::cli::{AssetCommand, CommentCommand};
+use ticket::cli::{AssetCommand, CommentCommand, OrderCommand};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
@@ -87,6 +87,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             all,
             limit,
             parent,
+            sort,
         } => cmd_list(
             &ListQuery {
                 statuses: status.clone(),
@@ -97,10 +98,16 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 all: *all,
                 limit: *limit,
                 recent_closed_first: false,
+                board_order: sort != "num",
                 parent: parent.clone(),
             },
             ctx,
         ),
+        Commands::Order { status, command } => match command {
+            None | Some(OrderCommand::Get) => ticket::task::order::cmd_order_get(status, ctx),
+            Some(OrderCommand::Set) => ticket::task::order::cmd_order_set(status, ctx),
+        },
+        Commands::Next { status, brief } => ticket::task::order::cmd_next(status, *brief, ctx),
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
         }
@@ -168,9 +175,11 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                 None => ticket::task::cmd_show(&target.id, ctx),
                 Some(TaskIdCommand::Update) => ticket::task::cmd_update(&target.id, ctx),
                 Some(TaskIdCommand::Edit) => ticket::task::cmd_edit(&target.id, ctx),
-                Some(TaskIdCommand::Move { status }) => {
-                    ticket::task::cmd_move(&target.id, status, ctx)
-                }
+                Some(TaskIdCommand::Move {
+                    status,
+                    top,
+                    bottom,
+                }) => ticket::task::cmd_move(&target.id, status, *top, *bottom, ctx),
                 Some(TaskIdCommand::Delete { purge, yes_purge }) => {
                     ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
                 }

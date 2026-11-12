@@ -588,6 +588,7 @@ async fn tasks_list(
         // applied by [`filter_rows_by_text`] instead.
         limit: if needle.is_some() { Some(0) } else { limit },
         recent_closed_first: true,
+        board_order: false,
         parent,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);

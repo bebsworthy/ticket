@@ -24,6 +24,7 @@
 //! JSON, exit 2), and the committed DB write is never rolled back.
 
 pub mod history;
+pub mod order;
 pub mod parent;
 
 use std::io::{Read, Write};
@@ -335,10 +336,23 @@ pub fn update_with(
 }
 
 /// `task <ID> move <status>` (env wrapper) = `update {"status": …}`.
-pub fn cmd_move(id: &str, status: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+pub fn cmd_move(
+    id: &str,
+    status: &str,
+    top: bool,
+    bottom: bool,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
     let status = parse_status_arg(Some(status))?;
+    let position = if top {
+        Some(BoardPosition::Top)
+    } else if bottom {
+        Some(BoardPosition::Bottom)
+    } else {
+        None
+    };
     let mut resolved = resolve(ctx)?;
-    move_with(&mut resolved, id, status)
+    move_positioned_with(&mut resolved, id, status, position)
 }
 
 /// Move with the status already parsed (same output shape as `update`).
@@ -347,8 +361,21 @@ pub fn move_with(
     id: &str,
     status: TicketStatus,
 ) -> Result<Output, TicketError> {
+    move_positioned_with(resolved, id, status, None)
+}
+
+/// [`move_with`] plus an optional board position (TCK-0122: `move <status>
+/// --top|--bottom`). With the current status it reorders within the
+/// column; a position on a Closed status is refused (no column order).
+pub fn move_positioned_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    status: TicketStatus,
+    position: Option<BoardPosition>,
+) -> Result<Output, TicketError> {
     let patch = TicketPatch {
         status: Some(status),
+        position,
         ..TicketPatch::default()
     };
     let mut report = mirror::import_pass(resolved, id)?;
@@ -1122,12 +1149,19 @@ pub struct ListQuery {
     pub all: bool,
     /// `--limit N` (default 50, 0 = unlimited).
     pub limit: Option<usize>,
-    /// TCK-0092, API-only (no CLI flag — `ticket list` stays `num` ASC):
+    /// TCK-0092, API-only (no CLI flag; the CLI's `--sort num` is plain
+    /// `num` ASC in every scope):
     /// when the resolved status set is Closed-only, order most recently
     /// closed first (the board's closed-column order) so the limit window
     /// keeps the newest closes instead of the oldest. Open or mixed scopes
     /// keep `num` order.
     pub recent_closed_first: bool,
+    /// TCK-0122: board order — `ticket list`'s default (`--sort board`):
+    /// open lanes doing → todo → backlog → idea, each by rank, then
+    /// done/canceled most recently closed first. Takes precedence over
+    /// `recent_closed_first`. The API leaves it off (`num` order; the SPA
+    /// orders client-side).
+    pub board_order: bool,
     /// TCK-0116 `--parent <ID>` / `?parent=`: direct children of this
     /// ticket only (composes with every other filter; the id must exist).
     pub parent: Option<String>,
@@ -1140,8 +1174,10 @@ pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketErr
 }
 
 /// The `ticket list` core: filter (default scope = open statuses AND
-/// non-deleted; `--all` disables both), order `num` ASC (or, for the API's
-/// closed-only scopes, `closed_at` DESC — [`ListQuery::recent_closed_first`]),
+/// non-deleted; `--all` disables both), order: board order for the CLI
+/// ([`ListQuery::board_order`], TCK-0122), else `num` ASC (or, for the
+/// API's closed-only scopes, `closed_at` DESC —
+/// [`ListQuery::recent_closed_first`]),
 /// `--limit` (default 50, 0 = unlimited), truncation hint when the limit
 /// cut rows.
 /// The table shape is the frozen markdown contract
@@ -1190,6 +1226,9 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
                 filter.order = TicketOrder::ClosedRecent;
             }
         }
+        if query.board_order {
+            filter.order = TicketOrder::Board;
+        }
         filter.limit = (limit != 0).then_some(limit);
         let rows = resolved.store.list_tickets_with_counts(&filter)?;
         // The total behind the hint: same filters, no limit.
@@ -1227,6 +1266,9 @@ fn list_row_json(row: &ListedTicket) -> Value {
         map.insert("children_open".into(), json!(row.children_open));
         map.insert("children_total".into(), json!(row.children_total));
         map.insert("suggested_status".into(), json!(row.suggested_status));
+        // TCK-0122: 1-based position in the board column (null when closed
+        // or deleted) — the list table's `#`.
+        map.insert("board_position".into(), json!(row.board_position));
     }
     value
 }

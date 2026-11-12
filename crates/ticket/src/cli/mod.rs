@@ -118,6 +118,12 @@ pub enum Commands {
     },
 
     /// List tickets (default scope: open statuses, not deleted)
+    ///
+    /// Sorted by board order: the open lanes doing, todo, backlog, idea,
+    /// each top to bottom as arranged on the board (board order is the
+    /// priority order), then done and canceled, most recently closed
+    /// first. `#` is the ticket's position in its column. Reorder with
+    /// `ticket order <status> set` or `task <ID> move <status> --top`.
     List {
         /// Filter by status (repeatable, AND across uses): a status name
         /// (idea|backlog|todo|doing|done|canceled) or a group word (open|closed)
@@ -144,6 +150,42 @@ pub enum Commands {
         /// Only the direct children of this parent ticket
         #[arg(long, value_name = "ID")]
         parent: Option<String>,
+        /// Row order: board (status lanes, then position in the column) or
+        /// num (creation order)
+        #[arg(long, value_name = "ORDER", default_value = "board", value_parser = ["board", "num"])]
+        sort: String,
+    },
+
+    /// Read or set the order of one board column (board order is the
+    /// priority order)
+    ///
+    /// `order <status>` prints the column top to bottom. `order <status>
+    /// set` reads ticket IDs from stdin, one per line (a leading `-`/`*`
+    /// bullet or `N.` is allowed; the rest of a line after the ID is
+    /// ignored): the listed tickets move to the top of the column in that
+    /// order, and every unlisted ticket keeps its relative order after
+    /// them. One transaction; prints the new column. Only open statuses
+    /// (idea|backlog|todo|doing) have an order.
+    Order {
+        /// Open status whose column to read or set (idea|backlog|todo|doing)
+        status: String,
+        #[command(subcommand)]
+        command: Option<OrderCommand>,
+    },
+
+    /// Show the next ticket to work on: the first ticket of the todo
+    /// column (board order) that no open ticket blocks
+    ///
+    /// Skipped blocked tickets are reported on stderr. Exits 0 with an
+    /// empty result when every ticket in the column is blocked or the
+    /// column is empty.
+    Next {
+        /// Column to pick from (idea|backlog|todo|doing)
+        #[arg(long, value_name = "STATUS", default_value = "todo")]
+        status: String,
+        /// Print the ticket's agent briefing instead of the show view
+        #[arg(long)]
+        brief: bool,
     },
 
     /// Full-text search across tickets (FTS5)
@@ -462,10 +504,18 @@ pub enum TaskIdCommand {
     /// Open the description in $EDITOR (humans; needs a TTY — scripts use
     /// `desc set`)
     Edit,
-    /// Set the status (convenience for `update {"status": …}`)
+    /// Set the status (convenience for `update {"status": …}`); the ticket
+    /// lands at the bottom of the target column unless --top is given
     Move {
-        /// New status (idea|backlog|todo|doing|done|canceled)
+        /// New status (idea|backlog|todo|doing|done|canceled); the current
+        /// status with --top/--bottom reorders within the column
         status: String,
+        /// Place the ticket at the top of the column (open statuses only)
+        #[arg(long, conflicts_with = "bottom")]
+        top: bool,
+        /// Place the ticket at the bottom of the column (open statuses only)
+        #[arg(long)]
+        bottom: bool,
     },
     /// Soft-delete the ticket (hidden from list; `restore` recovers it)
     Delete {
@@ -516,6 +566,15 @@ pub enum TaskIdCommand {
     /// questions (open + answered), links, open comments, and the
     /// report-back footer as one markdown prompt (TCK-0064)
     Brief,
+}
+
+/// `ticket order <status> …` subcommands (TCK-0122).
+#[derive(Debug, Subcommand)]
+pub enum OrderCommand {
+    /// Print the column top to bottom (default)
+    Get,
+    /// Reorder the column from stdin (ticket IDs, one per line, top first)
+    Set,
 }
 
 /// `ticket task <ID> desc …` subcommands (TCK-0006). `append` is the

@@ -133,7 +133,7 @@ fn repeated_status_filters_intersect() {
     assert_eq!(empty.data["total"], 0);
     assert_eq!(
         empty.markdown,
-        "| ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|"
+        "| # | ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|---|"
     );
 }
 

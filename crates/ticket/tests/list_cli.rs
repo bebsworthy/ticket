@@ -36,7 +36,7 @@ fn create(registry: &TempDir, project: &TempDir, args: &[&str]) {
 }
 
 #[test]
-fn list_renders_the_table_and_orders_by_id() {
+fn list_renders_the_table_in_board_order() {
     let (registry, project) = sandbox("TCK");
     for title in ["Third", "First", "Second"] {
         create(
@@ -50,15 +50,42 @@ fn list_renders_the_table_and_orders_by_id() {
         .arg("list")
         .assert()
         .code(0)
-        .stdout(contains("| ID | Status | Title | Theme | Rel |"))
-        .stdout(contains("|---|---|---|---|---|"))
-        .stdout(contains("| TCK-0001 | todo | Third | core | 0 |"))
-        .stdout(contains("| TCK-0002 | todo | First | core | 0 |"))
-        .stdout(contains("| TCK-0003 | todo | Second | core | 0 |"))
-        .stdout(contains("\n| TCK-0002 |")) // num-ASC order
+        .stdout(contains("| # | ID | Status | Title | Theme | Rel |"))
+        .stdout(contains("|---|---|---|---|---|---|"))
+        .stdout(contains("| 1 | TCK-0001 | todo | Third | core | 0 |"))
+        .stdout(contains("| 2 | TCK-0002 | todo | First | core | 0 |"))
         // No hint when everything fits the default limit.
         .stdout(predicates::str::ends_with(
-            "| TCK-0003 | todo | Second | core | 0 |\n",
+            "| 3 | TCK-0003 | todo | Second | core | 0 |\n",
+        ));
+    // TCK-0122: reorder the column; the default list follows the board,
+    // `--sort num` keeps creation order (positions still shown).
+    ticket(&registry)
+        .current_dir(project.path())
+        .args(["order", "todo", "set"])
+        .write_stdin("TCK-0003\n")
+        .assert()
+        .code(0)
+        .stdout(contains("order · todo · 3 moved"));
+    ticket(&registry)
+        .current_dir(project.path())
+        .arg("list")
+        .assert()
+        .code(0)
+        .stdout(predicates::str::ends_with(
+            "| 1 | TCK-0003 | todo | Second | core | 0 |\n\
+             | 2 | TCK-0001 | todo | Third | core | 0 |\n\
+             | 3 | TCK-0002 | todo | First | core | 0 |\n",
+        ));
+    ticket(&registry)
+        .current_dir(project.path())
+        .args(["list", "--sort", "num"])
+        .assert()
+        .code(0)
+        .stdout(predicates::str::ends_with(
+            "| 2 | TCK-0001 | todo | Third | core | 0 |\n\
+             | 3 | TCK-0002 | todo | First | core | 0 |\n\
+             | 1 | TCK-0003 | todo | Second | core | 0 |\n",
         ));
 }
 
@@ -156,7 +183,7 @@ fn list_json_envelope_and_invalid_status_error() {
         .assert()
         .code(0)
         .stdout(contains(
-            r#"{"ok":true,"data":{"limit":50,"rows":[{"card_rank":"000000131072","children_open":0,"children_total":0,"closed_at":null,"#,
+            r#"{"ok":true,"data":{"limit":50,"rows":[{"board_position":1,"card_rank":"000000131072","children_open":0,"children_total":0,"closed_at":null,"#,
         ))
         .stdout(contains(r#""shown":1,"total":1,"truncated":false}"#));
 

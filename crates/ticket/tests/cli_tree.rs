@@ -4,9 +4,9 @@
 
 use clap::Parser;
 use ticket::cli::{
-    try_parse_task_target, Cli, Commands, CommentCommand, DescCommand, LinkCommand, ProjectCommand,
-    QuestionCommand, SkillCommand, SpecCommand, TaskCommand, TaskIdCommand, TaskTarget,
-    ThemeCommand,
+    try_parse_task_target, Cli, Commands, CommentCommand, DescCommand, LinkCommand, OrderCommand,
+    ProjectCommand, QuestionCommand, SkillCommand, SpecCommand, TaskCommand, TaskIdCommand,
+    TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -180,8 +180,28 @@ fn task_id_crud_commands_parse() {
     }
     assert!(matches!(
         parse_task(&["PRJ-0001", "move", "done"]).command,
-        Some(TaskIdCommand::Move { ref status }) if status == "done"
+        Some(TaskIdCommand::Move { ref status, top: false, bottom: false }) if status == "done"
     ));
+    // TCK-0122: --top / --bottom place the card; they conflict.
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "move", "todo", "--top"]).command,
+        Some(TaskIdCommand::Move {
+            top: true,
+            bottom: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "move", "todo", "--bottom"]).command,
+        Some(TaskIdCommand::Move {
+            top: false,
+            bottom: true,
+            ..
+        })
+    ));
+    assert!(
+        try_parse_task_target(&owned(&["PRJ-0001", "move", "todo", "--top", "--bottom"])).is_err()
+    );
     assert!(matches!(
         parse_task(&["PRJ-0001", "delete", "--purge"]).command,
         Some(TaskIdCommand::Delete { purge: true, .. })
@@ -464,10 +484,13 @@ fn list_parses_with_all_flags() {
         all,
         limit,
         parent,
+        sort,
     } = &cli.command
     else {
         panic!("expected list");
     };
+    // TCK-0122: board order is the default sort.
+    assert_eq!(sort, "board");
     assert_eq!(status, &["todo", "doing"]);
     assert_eq!(theme, &["ux"]);
     assert_eq!(*release, Some(2));
@@ -487,6 +510,39 @@ fn list_parses_with_all_flags() {
     ));
     // `--open` and `--closed` conflict (clap exit 2 at the binary level).
     assert!(Cli::try_parse_from(["ticket", "list", "--open", "--closed"]).is_err());
+    assert!(matches!(
+        parse(&["list", "--sort", "num"]).command,
+        Commands::List { ref sort, .. } if sort == "num"
+    ));
+    assert!(Cli::try_parse_from(["ticket", "list", "--sort", "priority"]).is_err());
+}
+
+#[test]
+fn order_and_next_parse() {
+    // TCK-0122: `order <status> [get|set]`, `next [--status S] [--brief]`.
+    assert!(matches!(
+        parse(&["order", "todo"]).command,
+        Commands::Order { ref status, command: None } if status == "todo"
+    ));
+    assert!(matches!(
+        parse(&["order", "todo", "get"]).command,
+        Commands::Order {
+            command: Some(OrderCommand::Get),
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse(&["order", "backlog", "set"]).command,
+        Commands::Order { ref status, command: Some(OrderCommand::Set) } if status == "backlog"
+    ));
+    assert!(matches!(
+        parse(&["next"]).command,
+        Commands::Next { ref status, brief: false } if status == "todo"
+    ));
+    assert!(matches!(
+        parse(&["next", "--status", "doing", "--brief"]).command,
+        Commands::Next { ref status, brief: true } if status == "doing"
+    ));
 }
 
 #[test]

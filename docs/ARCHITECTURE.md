@@ -131,7 +131,7 @@ purpose and ticket provenance:
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
 | `model/mod.rs` | typed entities — one struct per table row |
-| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position); `task/history.rs` is the `GET /api/history` read core (TCK-0119, no CLI twin) |
+| `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position) and `ticket list`; `task/order.rs` is `ticket order` / `ticket next` (board order on the CLI, TCK-0122); `task/history.rs` is the `GET /api/history` read core (TCK-0119, no CLI twin) |
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
