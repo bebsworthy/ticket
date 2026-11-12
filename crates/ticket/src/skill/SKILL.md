@@ -54,7 +54,6 @@ ticket task <ID> question reopen
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
-ticket task <ID> asset
 ticket task <ID> asset add
 ticket task <ID> asset list
 ticket task <ID> asset get
@@ -82,9 +81,24 @@ ticket version
 Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 **stdin**, so shell quoting never fights the payload:
 
-- `ticket task <ID> update` with `{"status":"doing"}` on stdin
-- `ticket task <ID> spec set` with the markdown on stdin
-- `ticket task <ID> question add` with one JSON object per line on stdin
+- `ticket task <ID> update` with a JSON merge patch over `title`, `status`,
+  `theme`, `release`, `position` — e.g. `{"status":"doing"}`
+- `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
+- `ticket task <ID> question add` with one JSON object per line, e.g.
+  `{"question":"Use A or B?","suggestions":[{"text":"A"},{"text":"B"}]}`
+  (`suggestions` is optional; each one is an object with a `text` field)
+
+## Data model in brief
+
+- **Statuses** (always lowercase): `idea` · `backlog` · `todo` · `doing` are
+  open; `done` · `canceled` are closed. New tickets start in `todo`.
+- **Description** (`desc`) says what and why, for the human; **spec**
+  (`spec`) holds the technical plan and your working notes.
+- **Themes** are a registry: `--theme <slug>` and `{"theme": …}` only accept
+  a slug listed by `ticket theme list` (`ticket theme add <name>` creates
+  one — ask before inventing themes).
+- **Links**: `blocks` / `blocked-by` / `related` / `parent`
+  (`ticket task <ID> link add <kind> <OTHER-ID>`).
 
 ## Output contract
 
@@ -92,50 +106,67 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
   ID always visible; the format is a versioned contract you may parse.
 - `--json` switches any command to the envelope
   `{"ok":true,"data":…}` / `{"ok":false,"error":{"code","message","details"}}`.
-- Mutations print the updated entity (or a diff summary) — verify writes
-  from the command output.
+- Field mutations print the updated ticket plus `changed: field: old -> new`
+  lines; content writes (`desc`/`spec`) and link changes print a one-line
+  summary — verify writes from the command output.
+- Advisory lines go to **stderr** — `note: …`, `hint: …`, and the
+  parent-status `warning: …` lines — and never change the exit code; mirror
+  drift / conflict lines on a write come with exit 2.
 
 Exit codes:
 
 | code | meaning |
 | --- | --- |
-| 0 | success |
+| 0 | success — including "nothing found" answers such as an empty `ticket next` |
 | 1 | operational error — read the `error:` line / JSON envelope |
-| 2 | needs attention — mirror drift, unresolved sync conflicts, a human must act (clap also exits 2 on usage errors) |
+| 2 | needs attention — mirror drift or a mirror conflict on a write, `ticket sync` with conflicts left, `task <ID> edit` without a terminal (clap also exits 2 on usage errors). Open questions never change the exit code |
 
 ## Workflow etiquette
 
-1. **Create → analyze → ask.** `ticket task new <title>`, write the plan with
-   `spec set`, then batch your questions for the human in one
-   `ticket task <ID> question add` call (one JSON object per line on stdin,
-   each with optional `suggestions`).
-2. **Never poll.** Questions are answered asynchronously by the human. Do
+1. **Pick up work.** `ticket next` names the first unblocked todo ticket
+   (`--brief` prints its full briefing); `ticket list` shows the whole queue
+   and `ticket search <query>` finds tickets by content. Read a ticket with
+   `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
+   for handing it to a sub-agent.
+2. **Create → analyze → ask.** `ticket task new <title>`, put the what/why in
+   `desc set` and the plan in `spec set`, then batch your questions for the
+   human in one `ticket task <ID> question add` call.
+3. **Never poll.** Questions are answered asynchronously by the human. Do
    not spin on `question list`; continue other work or end your turn.
-3. When a question shows `answered` (`question list --status answered`),
-   act on the answer, then `ticket task <ID> question resolve <qid>` so it
-   leaves the open loop.
+4. **Read answers with `question list`.** `ticket task <ID>` only counts the
+   open questions; `ticket task <ID> question list --status answered` shows
+   the answers. Act on an answer, then
+   `ticket task <ID> question resolve <qid>` so it leaves the open loop.
    If the human later reverses a decision you already resolved, never leave
    the old answer standing as the decision of record:
    `ticket task <ID> question reopen <qid>` (clears approvals), record the
    new decision with `question answer`/`approve`, act on it, then resolve
    again.
-4. Keep status honest: `move doing` when you start, `move done` only when
-   the acceptance criteria hold.
-5. **Board order is the priority order.** Each open column (idea, backlog,
+5. **Handle review comments.** Humans comment on spans of the description or
+   spec (mostly from the web UI); `ticket task <ID>` shows the open count.
+   Read them with `ticket task <ID> comment list --status open`, address
+   each, then `ticket task <ID> comment close <cid>`.
+6. Keep status honest: `move doing` when you start, `move done` only when
+   the acceptance criteria hold, `move canceled` for work that will not
+   happen.
+7. **Board order is the priority order.** Each open column (idea, backlog,
    todo, doing) is ordered top to bottom; `ticket list` prints it (the `#`
-   column is the position in the column). `ticket next` picks the first
-   unblocked todo ticket (`--brief` for its briefing). To reprioritize,
-   state the order you want in one call — `ticket order todo set` with IDs
-   one per line on stdin (listed ones go first, the rest keep their order)
-   — or `ticket task <ID> move <status> --top` for a single ticket.
-6. Spec changes go through `ticket task <ID> spec set|append` — never edit
-   the mirror files by hand.
-7. Splitting a feature: file each implementation ticket under it with
+   column is the position in the column). To reprioritize, state the order
+   you want in one call — `ticket order todo set` with IDs one per line on
+   stdin (listed ones go first, the rest keep their order) — or
+   `ticket task <ID> move <status> --top` for a single ticket.
+8. Description and spec changes go through `desc`/`spec set|append` — never
+   edit the mirror files by hand, and never use `task <ID> edit` (it needs a
+   human's terminal).
+9. Splitting a feature: file each implementation ticket under it with
    `ticket task new --parent <FEATURE-ID> <title>` (or
    `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
    `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
    status stays yours to move: act on the `note:`/`warning:` lines a child
    move prints (they carry the exact `ticket task … move …` fix).
+10. Removing a ticket: `ticket task <ID> delete` is a soft delete that
+    `restore` undoes. Never `--purge` — it destroys the ticket and its
+    comments, questions and links for good; leave that to a human.
 
 ## Mirror rule (for humans)
 
@@ -150,8 +181,9 @@ conflict: `ticket sync` exits 2 and prints the two resolution commands,
 `ticket sync --keep-db <ID>:<basename>` (the database wins; the hand edit
 is archived to `.ticket/lost+found/`). Agents: never hand-edit mirror
 files, and surface any sync exit 2 for a human decision. Comments never
-appear in the mirror; questions have a generated read-only `questions.md`
-view that is never imported. Read them with `ticket task <ID>`.
+appear in the mirror (read them with `comment list`); questions have a
+generated read-only `questions.md` view that is never imported (read them
+with `question list`).
 
 In a git worktree, tickets resolve to the main checkout's project, and
 mirror files are written there, not on the worktree's branch.

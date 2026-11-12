@@ -107,7 +107,7 @@ pub enum Commands {
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
     /// (SPEC §6): update · edit · move <status> · delete [--purge] · restore ·
-    /// desc [get|set] · spec [get|set|append] ·
+    /// desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
     /// asset add|list|get|remove · brief
@@ -458,7 +458,7 @@ pub enum TaskCommand {
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
 /// update · edit · move <status> · delete [--purge] ·
-/// restore · desc [get|set] · spec [get|set|append] ·
+/// restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
 /// asset add|list|get|remove · brief
@@ -498,8 +498,14 @@ pub struct TaskTarget {
 /// Per-ticket commands (`ticket task <ID> …`, SPEC §6).
 #[derive(Debug, Subcommand)]
 pub enum TaskIdCommand {
-    /// Merge a JSON patch from stdin into the ticket (fields incl. status).
-    /// Last-write-wins in v1 (SPEC §10): no optimistic locking.
+    /// Merge a JSON patch from stdin into the ticket (fields: title, status,
+    /// theme, release, position)
+    ///
+    /// Example: `{"status":"doing"}`. `null` clears theme and release.
+    /// `position` places the ticket in its board column: "top", "bottom",
+    /// or {"after"|"before": "<ID>"}. The description and spec are not
+    /// fields — use `desc set` / `spec set`. Last-write-wins in v1 (SPEC
+    /// §10): no optimistic locking.
     Update,
     /// Open the description in $EDITOR (humans; needs a TTY — scripts use
     /// `desc set`)

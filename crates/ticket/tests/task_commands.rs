@@ -153,6 +153,31 @@ fn patch_parser_accepts_each_whitelisted_field() {
 }
 
 #[test]
+fn patch_parser_names_accepted_fields_and_points_rank_guesses_at_position() {
+    // TCK-0124: `card_rank` is visible in every `--json` ticket, so agents
+    // try to patch it — the error names the accepted fields and the
+    // board-order surfaces.
+    let err = parse_patch(r#"{"card_rank":"000000065536"}"#).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message
+            .contains("accepted fields: title, status, theme, release, position."),
+        "message: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("`ticket order <status> set`"),
+        "message: {}",
+        err.message
+    );
+    assert_eq!(err.details["accepted"][4], "position");
+    // A plain typo gets the field list but no ordering hint.
+    let err = parse_patch(r#"{"titel":"x"}"#).unwrap_err();
+    assert!(err.message.contains("accepted fields:"));
+    assert!(!err.message.contains("Board order"));
+}
+
+#[test]
 fn patch_parser_rejects_unknown_keys_naming_them() {
     let err = parse_patch(r#"{"desc":"x","spec":"y","bogus":1}"#).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);

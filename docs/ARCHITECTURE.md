@@ -92,15 +92,16 @@ Invariants that constrain every change:
   iterative/`reaches`-style traversal that survives deep chains),
   `related`, and `parent` (TCK-0116: one per ticket, stored on the child
   in `parents`, cycles refused; `children` derived; the advisory
-  suggested-status rule lives in `task/parent.rs`). Traversable via `ticket task <ID> chain`.
+  suggested-status rule lives in `task/parent.rs`). The transitive blocked-by path is `GET /api/tasks/{id}/chain` (`task::chain_with`; API-only, no CLI twin).
 - **Comments** — anchored to a byte/line span of the description or spec;
   re-anchored heuristically when the text shifts (ADR-0001). DB/JSON only —
   **never written to the mirror**.
 - **Questions** — the agent↔human dialogue: `question add` (JSONL stdin) →
   `answer` → `resolve`; `reopen` (TCK-0106) is the way back when a
-  decision is reversed. Unresolved questions are a "needs-attention" state:
-  exit 2 on the CLI, HTTP 409 with `ok:true` — an expected condition, not
-  an error.
+  decision is reversed. Open questions are a human-attention state shown
+  by counts (`task <ID>`, the board badge, the Questions inbox) — they never
+  change an exit code or HTTP status (exit 2 / 409 `ok:true` are reserved
+  for mirror drift and sync).
 - **Themes** — a managed registry (`ticket theme add`); ticket themes are
   registry-guarded, slugged, colored.
 - **Project** — a root containing `.ticket/{config.toml,ticket.db}` plus

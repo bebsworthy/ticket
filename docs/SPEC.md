@@ -435,7 +435,7 @@ Agent loop example (concept, mapped):
 
 ```
 ticket task PRJ-1234
-ticket task PRJ-1234 update            <<< {"status":"Doing"}
+ticket task PRJ-1234 update            <<< {"status":"doing"}
 ticket task PRJ-1234 spec set          <<< <markdown>
 ticket task PRJ-1234 question add      <<< {"question":"You want A or B?","suggestions":[{"text":"A"},{"text":"B"}]}
 ticket task PRJ-1234 question list --status open
@@ -571,6 +571,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ## Changelog
 
 - **0.7.1 (2026-11-12, TCK-0123):** §7 History timeline: the forecast's pace samples the last 30 active days (any recorded status change, within a year) instead of the last 30 calendar days — idle days no longer drag the projection out after a pause.
+
+- **0.7.1 (2026-11-12, TCK-0124):** §6: the agent-loop example's patch uses the lowercase status (`{"status":"doing"}` — statuses are case-sensitive). `task <ID> update --help` names the patch fields with an example, and the unknown-field error appends `accepted fields: title, status, theme, release, position.` (plus `details.accepted`), and a board-order pointer when the unknown key is `card_rank`/`rank`/`order`/`priority`/`board_position`. The per-ticket command summary lists `desc [get|set|append]`. Help/error text only: no tree, output-format or schema change.
 
 - **0.7 (2026-11-12, TCK-0122):** §6 board order on the CLI, reversing q-000020: `list` sorts by board order by default (`--sort board|num`) and its table gains a leading `#` column (position in the board column; `MD_FMT_VERSION` → 4 with re-pinned list goldens); list rows (CLI and API) gain `board_position`. New commands `order <status> [get|set]` (declarative column reorder from stdin, the `_board.md` import rule) and `next [--status S] [--brief]` (first unblocked ticket of a column); `move <status>` gains `--top|--bottom`. The API's list order is unchanged. No schema change.
 

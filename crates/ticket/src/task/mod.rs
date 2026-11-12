@@ -1510,15 +1510,30 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
+        // TCK-0124: name the accepted fields, and point the board-order
+        // guesses (`card_rank` is visible in every `--json` ticket) at the
+        // ordering surfaces.
+        let order_hint = if unknown.iter().any(|key| {
+            matches!(
+                *key,
+                "card_rank" | "rank" | "order" | "priority" | "board_position"
+            )
+        }) {
+            " Board order is set with `position` (\"top\" | \"bottom\" | \
+             {\"after\"|\"before\": \"<ID>\"}) or `ticket order <status> set`."
+        } else {
+            ""
+        };
         return Err(TicketError::new(
             ErrorKind::Invalid,
             format!(
                 "unknown field(s): {}; content fields belong to desc/spec commands \
-                 (`ticket task <ID> desc set` / `spec set`)",
-                unknown.join(", ")
+                 (`ticket task <ID> desc set` / `spec set`); accepted fields: {}.{order_hint}",
+                unknown.join(", "),
+                PATCH_FIELDS.join(", ")
             ),
         )
-        .with_details(json!({ "unknown": unknown })));
+        .with_details(json!({ "unknown": unknown, "accepted": PATCH_FIELDS })));
     }
 
     let mut patch = TicketPatch::default();

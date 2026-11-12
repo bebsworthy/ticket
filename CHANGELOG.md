@@ -9,6 +9,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
   pace now comes from the project's last 30 active days (days with any
   status change, reaching back up to a year) rather than the last 30
   calendar days, so a break no longer stretches the projected dates.
+- **TCK-0124 — the agent skill matches the CLI.** The installed skill now
+  lists the statuses and the theme registry rule, shows a working
+  `question add` line, sends agents to `question list` for answers and to
+  `comment list` for review comments, says open questions never change the
+  exit code, and covers `next`, `brief`, `search`, soft delete (never
+  `--purge`) and never `edit`. `task <ID> update --help` and its
+  unknown-field error now name the accepted fields; patching `card_rank`
+  points at `position` and `ticket order`. Two architecture-doc errors and
+  a SPEC example (`"Doing"`) are fixed.
 - **TCK-0122 — the CLI shows and sets the board order.** `ticket list`
   now sorts like the board — doing, todo, backlog, idea, each top to
   bottom, then the closed tickets newest first — with a `#` column giving
