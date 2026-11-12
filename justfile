@@ -25,7 +25,7 @@ check-goldens:
 	scripts/check-goldens.sh
 
 # SPA gates (TCK-0023 / GATE-2: SPA checks join the §10 gates): install,
-# typecheck, unit suite, real build into the rust-embed folder
+# typecheck (tsc + svelte-check, warnings fail), unit suite, real build into the rust-embed folder
 # (crates/ticket/spa/dist — committed, so `cargo build` stays node-free),
 # then the bundle budget (initial JS <= 300 KB gzip). node comes from nvm
 # (CONVENTIONS: not on the default PATH); installs stay inside spa/.

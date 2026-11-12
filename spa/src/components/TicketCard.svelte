@@ -467,6 +467,7 @@
   .title {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     color: var(--tk-text);
     display: -webkit-box;
     font-size: var(--tk-font-size);

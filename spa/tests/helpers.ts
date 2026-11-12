@@ -54,16 +54,15 @@ export function sseStream(chunks: string[] = [], hold = true): Response {
 /** Mount a component into a fresh body-mounted target; `destroy` tears it
  * down. `instance` is the component's exported-function handle (the
  * `bind:this` surface — e.g. CommentableDoc's openThreadFor). */
-// Component props are structurally incompatible across generics (Svelte's
-// Component<Props> is contravariant in Props), so the harness takes the
-// loose form; every caller passes the component's own props object.
-export function mountInto(
-  component: Component<Record<string, any>>,
-  props: Record<string, any>,
-): { target: HTMLElement; destroy: () => void; instance: Record<string, any> } {
+// Generic over the component's own props and exports, so svelte-check
+// holds every caller to the component's real prop contract.
+export function mountInto<Props extends Record<string, any>, Exports extends Record<string, any>>(
+  component: Component<Props, Exports>,
+  props: Props,
+): { target: HTMLElement; destroy: () => void; instance: Exports } {
   const target = document.createElement("div");
   document.body.appendChild(target);
-  const instance: Record<string, any> = mount(component, { target, props });
+  const instance = mount(component, { target, props });
   flushSync();
   return {
     target,

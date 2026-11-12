@@ -13,6 +13,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Board from "../src/routes/Board.svelte";
+import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
@@ -152,7 +153,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
 let cleanup: (() => void) | null = null;
 
 function mountBoard(): HTMLElement {
-  const harness = mountInto(Board, { code: "TCK" });
+  const harness = mountInto(Board, { code: "TCK", feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }

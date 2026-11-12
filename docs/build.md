@@ -82,7 +82,7 @@ The `spa` CI job (TCK-0023) mirrors `just check-spa` plus the browser
 smoke:
 
 1. `npm ci` in `spa/` (lockfile-pinned; node 24 via setup-node),
-2. `npm run check` (tsc strict) and `npm test` (vitest + jsdom),
+2. `npm run check` (tsc strict, then svelte-check over the `.svelte` files — warnings fail) and `npm test` (vitest + jsdom),
 3. `npm run build` — rebuilds the embed folder fresh,
 4. `npm run check:bundle` — the ≤ 300 KB gzip budget,
 5. `cargo build --bin ticket`, then seed the disposable workspace project

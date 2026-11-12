@@ -125,7 +125,7 @@
   // GitHub as mirror-relative links; here they rewrite to the API route).
   const assetUrls = $derived(
     new Map<string, string>(
-      ((show.data.assets ?? []) as AssetRow[]).map((asset) => [
+      ((show.data?.assets ?? []) as AssetRow[]).map((asset) => [
         asset.filename,
         `/api/tasks/${ticketId}/assets/${asset.id}`,
       ]),

@@ -51,7 +51,7 @@
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import type { TaskListData, ThemeRow, Ticket, TicketRow } from "../api/types.ts";
+  import type { ParentCounts, TaskListData, ThemeRow, Ticket, TicketRow } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed } from "../events/feed.svelte.ts";
   import Detail from "./Detail.svelte";
   import {
@@ -1190,21 +1190,19 @@
   function moveSelection(delta: 1 | -1, extend = false): void {
     if (orderedIds.length === 0) return;
     const index = selectedId === null ? -1 : orderedIds.indexOf(selectedId);
+    // Clamped into [0, length) and the list is non-empty: always defined.
+    const first = orderedIds[0]!;
+    const last = orderedIds[orderedIds.length - 1]!;
     let next: string;
     if (index === -1) {
-      next = delta === 1 ? orderedIds[0] : orderedIds[orderedIds.length - 1];
+      next = delta === 1 ? first : last;
     } else {
       const target = index + delta;
-      next =
-        target < 0
-          ? orderedIds[0]
-          : target >= orderedIds.length
-            ? orderedIds[orderedIds.length - 1]
-            : orderedIds[target];
+      next = target < 0 ? first : target >= orderedIds.length ? last : orderedIds[target]!;
     }
     selectedId = next;
     if (extend) {
-      if (anchorId === null) anchorId = index === -1 ? next : orderedIds[index];
+      if (anchorId === null) anchorId = index === -1 ? next : orderedIds[index]!;
       const range = rangeTo(orderedIds, anchorId, next);
       const merged = new Set(selectedIds);
       for (const id of range) merged.add(id);
@@ -1279,11 +1277,12 @@
       // card; without one it stays the single-ticket move.
       if (selectedIds.size > 0) {
         event.preventDefault();
-        const to = STATUS_ORDER[Number(event.key) - 1];
+        // The key matched [1-6]: one of the six statuses.
+        const to = STATUS_ORDER[Number(event.key) - 1]!;
         bulkStatus(to);
       } else if (selectedId !== null) {
         event.preventDefault();
-        void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]);
+        void moveTicket(selectedId, STATUS_ORDER[Number(event.key) - 1]!);
       }
     } else if (
       event.key === " " &&
@@ -1324,7 +1323,7 @@
   {:else}
     <!-- TCK-0112: one card snippet for both views — the list renders
          the same component in its "row" variant. -->
-    {#snippet card(ticket: Ticket, variant: "card" | "row" = "card")}
+    {#snippet card(ticket: Ticket & ParentCounts, variant: "card" | "row" = "card")}
         <TicketCard
           {ticket}
           themeName={ticket.theme ? (themeRows.get(ticket.theme)?.name ?? null) : null}

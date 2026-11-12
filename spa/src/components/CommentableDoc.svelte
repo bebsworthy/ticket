@@ -215,7 +215,8 @@
       invalidate(`/api/tasks/${id}`); // the refetched row IS the authority (range may be corrected)
     } catch (error) {
       onToast(`comment failed: ${(error as Error).message}`);
-      composer.saving = false;
+      // The composer may have been closed while the request was in flight.
+      if (composer) composer.saving = false;
     }
   }
 
@@ -230,7 +231,10 @@
     ...comments.filter((row) => row.target === target),
     ...tombstones.filter((row) => row.target === target),
   ]);
-  const threadRow = $derived(thread ? (pool.find((row) => row.id === thread.id) ?? null) : null);
+  const threadRow = $derived.by(() => {
+    const open = thread;
+    return open ? (pool.find((row) => row.id === open.id) ?? null) : null;
+  });
 
   function openThread(commentId: string, at: { x: number; y: number }): void {
     thread = { id: commentId, x: at.x, y: at.y };
