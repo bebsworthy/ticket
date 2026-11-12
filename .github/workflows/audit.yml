@@ -1,0 +1,46 @@
+name: Audit
+
+# Known-vulnerability gates for both dependency trees. Runs on every push
+# and PR, and weekly: new advisories land without any change here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: cargo audit (RustSec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-audit
+        run: cargo install --locked cargo-audit
+      # Fails on vulnerabilities; "unmaintained"/"unsound" notices stay
+      # warnings (paste, unsafe-libyaml via serde_yaml at the time of writing).
+      - name: cargo audit
+        run: cargo audit
+
+  npm:
+    name: npm audit (SPA)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Anything shipped in the bundle fails at any severity; dev tooling
+      # (vite, vitest, …) fails at high or critical.
+      - name: npm audit (shipped deps, any severity)
+        run: npm audit --omit=dev --audit-level=low
+      - name: npm audit (all deps, high+)
+        run: npm audit --audit-level=high

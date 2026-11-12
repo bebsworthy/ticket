@@ -1406,10 +1406,10 @@ pub fn parse_position(value: &Value) -> Result<BoardPosition, TicketError> {
     let map = value
         .as_object()
         .ok_or_else(|| invalid("not a word or object"))?;
-    if map.len() != 1 {
-        return Err(invalid("the object must name exactly one key"));
-    }
-    let (key, target) = map.iter().next().unwrap();
+    let (key, target) = match (map.len(), map.iter().next()) {
+        (1, Some(entry)) => entry,
+        _ => return Err(invalid("the object must name exactly one key")),
+    };
     let id = target
         .as_str()
         .ok_or_else(|| invalid("the id must be a string"))?;

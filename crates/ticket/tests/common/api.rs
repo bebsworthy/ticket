@@ -379,11 +379,7 @@ pub fn dump_db(project_root: &Path) -> String {
         let mut statement = conn
             .prepare(&format!("SELECT * FROM {table}"))
             .expect("select");
-        let columns: Vec<String> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
         let mut rows = statement.query([]).expect("query");
         while let Ok(Some(row)) = rows.next() {
             // Raw cells first: the hash exemption below needs the row's

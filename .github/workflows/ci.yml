@@ -94,7 +94,7 @@ jobs:
           cache-dependency-path: spa/package-lock.json
       - name: npm ci
         run: npm ci
-      - name: typecheck (tsc, strict)
+      - name: typecheck (tsc strict + svelte-check)
         run: npm run check
       - name: unit tests (vitest + jsdom)
         run: npm test
@@ -102,6 +102,18 @@ jobs:
         run: npm run build
       - name: bundle budget (initial JS <= 300 KB gzip)
         run: npm run check:bundle
+      # The committed dist is what release builds embed, and the build is
+      # byte-deterministic: a fresh build must reproduce it exactly. A
+      # failure means the SPA source changed without `just spa`, or the
+      # dist was hand-edited.
+      - name: committed dist matches the fresh build
+        working-directory: .
+        run: |
+          if [ -n "$(git status --porcelain -- crates/ticket/spa/dist)" ]; then
+            git status --short -- crates/ticket/spa/dist
+            echo "::error::crates/ticket/spa/dist is stale — run 'just spa' and commit the result"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - name: build the server binary (embeds the fresh build in release; debug reads disk)
         run: cargo build --bin ticket

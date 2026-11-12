@@ -1,6 +1,11 @@
 //! `ticket` binary entry point: parse → dispatch → envelope → exit code
 //! (spec layout). All logic lives in the `ticket` lib crate.
 
+// AGENTS.md: no unwrap/expect on CLI paths — errors flow through
+// TicketError. In-crate #[cfg(test)] code is exempt (clippy.toml); the
+// integration-test crates under tests/ don't inherit this attribute.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 use std::process::ExitCode;
 
 use clap::Parser;

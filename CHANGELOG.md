@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0126 — dependency security fixes and audit gates.** The bundled
+  SQLite moves past a known CVE (rusqlite 0.42), the embeddings model
+  download picks up patched rustls/webpki, and tokio/rustix are past
+  unsound releases; the SPA's shipped bundle has no known advisories.
+  CI now audits both dependency trees (weekly too) and fails if the
+  committed web UI doesn't match a fresh build.
 - **TCK-0123 — the History forecast ignores pauses.** The forecast's
   pace now comes from the project's last 30 active days (days with any
   status change, reaching back up to a year) rather than the last 30

@@ -39,7 +39,7 @@ tempfile = "3"
 # `bundled` compiles SQLite from source (first build takes a few minutes);
 # the bundled build enables FTS5/JSON1 by default (libsqlite3-sys build.rs) —
 # verified by a runtime test in tests/store.rs.
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Runtime since TCK-0017: the STRICT frontmatter reader of the mirror

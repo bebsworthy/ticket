@@ -2081,12 +2081,8 @@ async fn sync_run(State(state): State<AppState>, headers: HeaderMap, request: Re
         for index in 0..keep_file.len().max(keep_db.len()) {
             runs.push((keep_file.get(index).cloned(), keep_db.get(index).cloned()));
         }
-        if runs.is_empty() {
-            runs.push((None, None));
-        }
-        let mut last: Option<Output> = None;
-        for (keep_file, keep_db) in runs {
-            last = Some(sync::sync_full(
+        let run = |keep_file: Option<String>, keep_db: Option<String>| {
+            sync::sync_full(
                 resolved,
                 keep_file.as_deref(),
                 keep_db.as_deref(),
@@ -2095,9 +2091,16 @@ async fn sync_run(State(state): State<AppState>, headers: HeaderMap, request: Re
                 reindex,
                 /* interactive: never — the API has no TTY picker */
                 false,
-            )?);
+            )
+        };
+        // At least one run is always made: no keep flags is one plain sync.
+        let mut runs = runs.into_iter();
+        let (keep_file, keep_db) = runs.next().unwrap_or((None, None));
+        let mut last = run(keep_file, keep_db)?;
+        for (keep_file, keep_db) in runs {
+            last = run(keep_file, keep_db)?;
         }
-        Ok(last.expect("at least one run is always scheduled"))
+        Ok(last)
     })
     .await
 }

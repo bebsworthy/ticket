@@ -918,10 +918,11 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         }
         let mut out = Vec::new();
         for handle in handles {
+            // A worker panic is a bug: re-raise it on this thread unchanged.
             out.extend(
                 handle
                     .join()
-                    .expect("an audit worker thread must not panic"),
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
             );
         }
         out

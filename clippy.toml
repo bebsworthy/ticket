@@ -1,0 +1,4 @@
+# In-crate #[cfg(test)] code may unwrap/expect; product code may not
+# (the deny lives on the lib.rs / main.rs crate roots).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -15,6 +15,11 @@
 //! TCK-0008, and `server` (the `serve` axum skeleton) with TCK-0019.
 //! `embed` (TCK-0029) exists only under the optional `embeddings` feature.
 
+// AGENTS.md: no unwrap/expect on CLI paths — errors flow through
+// TicketError. In-crate #[cfg(test)] code is exempt (clippy.toml); the
+// integration-test crates under tests/ don't inherit this attribute.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod assets;
 pub mod brief;
 pub mod cli;
