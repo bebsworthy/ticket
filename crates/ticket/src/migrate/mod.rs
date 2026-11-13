@@ -26,7 +26,7 @@
 //! 5. **Database** — ONE transaction ([`crate::store::Store::migrate_ticket_ids`]).
 //! 6. **Files** (resumable, driven by `ticket_aliases`) — rename each
 //!    `<old>-<slug>` directory to `<new>-<slug>`, force-regenerate every
-//!    ticket and `_board.md`, re-audit: clean → the marker goes; otherwise
+//!    ticket and retire `_board.md` (TCK-0133), re-audit: clean → the marker goes; otherwise
 //!    exit 2 and the marker stays.
 //! 7. **Commit** — per repo, through [`crate::mirror::git::run`].
 //!
@@ -571,7 +571,9 @@ fn files(run: &mut ProjectRun, resolved: &ResolvedProject) -> Result<(), TicketE
     for id in resolved.store.ticket_ids_by_num()? {
         mirror::regenerate_ticket_forced(resolved, &id)?;
     }
-    mirror::board::regenerate_forced(resolved)?;
+    // TCK-0133: the board order lives in each ticket.md `rank:` line now;
+    // the TCK-0080 `_board.md` (old ids) retires with this commit.
+    mirror::board::retire_board_file(resolved)?;
     match crate::sync::audit_attention(resolved)? {
         None => {
             let marker = marker_path(&resolved.root);

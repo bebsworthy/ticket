@@ -245,8 +245,8 @@ here (through the journal + reviewer curation), never in someone's memory.**
   import as one unit: a sibling's fresh `mirror_state` row must never
   authorize a stale edit (each drifted file checks its own rows).
   Mirror-file counts in tests include the log (every new ticket has a
-  one-entry history). Two-clone tests that move tickets gitignore
-  `_board.md` (local order, TCK-0133) and sleep two seconds between the
+  one-entry history). Two-clone tests that move tickets sleep two
+  seconds between the
   sides' moves — `modified_at` is strictly monotonic, so back-to-back
   writes can share a stamp.
 - **`.gitattributes` is init's managed block** (`project/gitattributes.rs`):

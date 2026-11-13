@@ -28,7 +28,7 @@
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
 //! order `id, was, title, status, closed, status_changed, theme, release,
-//! created, blocks, related, parent` (plus `deleted:` when tombstoned;
+//! created, blocks, related, parent, rank` (plus `deleted:` when tombstoned;
 //! `was:` only on a migrated ticket; `parent:` since TCK-0116, bare when
 //! none; TCK-0118's `history:` block moved to `history.log` with
 //! TCK-0130 — [`render_history_log`], one `status@timestamp` line per
@@ -36,7 +36,7 @@
 //! `merge=union`), in blank-line
 //! separated groups (TCK-0129: `id, was` · `title` · `status, closed,
 //! status_changed` · `theme` · `release` · `created` · `blocks` ·
-//! `related` · `parent` · `deleted` — independently changing fields merge
+//! `related` · `parent` · `rank` · `deleted` — independently changing fields merge
 //! cleanly under plain git). TCK-0129 dropped the volatile `modified:` and
 //! `revision:` lines (database state; the importer tolerates and drops
 //! them in old files, and `ticket sync` rewrites clean old-layout files
@@ -52,8 +52,9 @@
 //! `priority` after `release`; TCK-0080 removed it again — regeneration
 //! drops the line on each file's next write, and the importer tolerates
 //! and drops the line in pre-removal files (never a conflict). The
-//! per-column board order projects to the project-level `_board.md`
-//! (see [`board`]). `blocked-by` is never
+//! per-column board order is each ticket's own `rank:` line (TCK-0133,
+//! [`rank_line`]); the project-level `_board.md` TCK-0080 generated is
+//! retired (see [`board`]). `blocked-by` is never
 //! written (derived on read, SPEC §4.4). `spec.md` is the stored spec
 //! bytes verbatim; `questions.md` is a generated read-only view (Q-034)
 //! that renders the real per-question sections since TCK-0015 — a
@@ -107,7 +108,7 @@ use crate::project::resolution::ResolvedProject;
 use crate::render;
 use crate::store::{QuestionFilter, QuestionView};
 
-pub use board::{board_rel_path, parse_board_md, render_board_md, BOARD_FILE, BOARD_HEADER};
+pub use board::{board_rel_path, BoardRetirement, BOARD_FILE};
 pub use duplicates::{duplicate_ids, duplicate_of, ensure_unique_dir, DuplicateId};
 pub use import::{conflict_warning, AdoptionNote, ConflictRecord, ImportNote};
 
@@ -549,8 +550,9 @@ pub fn render_ticket_md_with_parent(
     // (TCK-0133 `rank`, TCK-0137 `assignee`) are one more group pushed in
     // order. The volatile `modified:` and `revision:` lines are gone: both
     // stay database state (`task <ID>` and `--json` still show them), so a
-    // write that carries nothing shareable — a comment, a question, a rank
-    // drag — leaves the file's bytes alone.
+    // write that carries nothing shareable — a comment, a question —
+    // leaves the file's bytes alone (a rank drag rewrites the `rank:`
+    // group only, TCK-0133).
     let mut groups: Vec<String> = Vec::new();
 
     // id · was. TCK-0128: the legacy id a migrated ticket carried
@@ -590,6 +592,10 @@ pub fn render_ticket_md_with_parent(
     groups.push(flow_list("blocks", blocks));
     groups.push(flow_list("related", related));
     groups.push(optional_text("parent", &parent.map(str::to_string)));
+    // TCK-0133: the board rank — its own group, so a drag never shares a
+    // hunk with another field (and two clones dragging different cards
+    // touch different files).
+    groups.push(rank_line(ticket));
     // Tombstone marker, present only when soft-deleted (soft delete keeps
     // the directory; SPEC §5.2/TCK-0010 spec "Edge cases").
     if let Some(deleted) = &ticket.deleted_at {
@@ -617,6 +623,21 @@ pub fn render_ticket_md_with_parent(
         out.push_str(&ticket.description);
     }
     out
+}
+
+/// The `ticket.md` `rank:` line (TCK-0133): the board rank's numeric
+/// value (`rank::parse` of the fixed-width key — key `000000131072` is
+/// `rank: 131072`; the padded string would need YAML quoting and an
+/// integer hand-edits easily). Bare `rank:` when the ticket carries no
+/// valid key or sits in a closed status (closed columns carry no order,
+/// q-000019). Not revision-covered (`hashes.rs`): every rank write
+/// regenerates the file in the same command instead.
+pub fn rank_line(ticket: &Ticket) -> String {
+    let open = crate::model::TicketStatus::parse(&ticket.status).is_some_and(|s| !s.is_closed());
+    match crate::store::rank::parse(ticket.card_rank.as_deref()).filter(|_| open) {
+        Some(value) => format!("rank: {value}\n"),
+        None => "rank:\n".to_string(),
+    }
 }
 
 /// Render `history.log` (TCK-0130): one [`StatusEntry::token`] per line,
@@ -927,7 +948,6 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             .map(|ticket| ticket.revision)
             .unwrap_or_default();
         report.conflicts = duplicate.records(resolved, &db_rev);
-        report.merge(&board::board_pass(resolved)?);
         return Ok(report);
     }
     let mirror = locate_ticket(resolved, id)?;
@@ -942,8 +962,6 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             // TCK-0086: the early return still owes the asset reconcile —
             // hand edits and asset drift can coexist on one ticket.
             report.merge(&assets::reconcile_ticket(resolved, id)?);
-            // The embedded board arm of that pass has already resolved the
-            // board file — nothing left to do for it here.
             return Ok(report);
         }
     }
@@ -951,9 +969,6 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
     // drift, finish removal crash windows, and raise missing-file
     // conflicts. Bookkeeping writes only (no `modified_at` bumps).
     report.merge(&assets::reconcile_ticket(resolved, id)?);
-    // The board half (TCK-0080): the project-level order file drifts and
-    // imports independently of any one ticket's files.
-    report.merge(&board::board_pass(resolved)?);
     Ok(report)
 }
 
@@ -1245,19 +1260,6 @@ fn regenerate_ticket_impl(
         }
     }
 
-    // TCK-0080: resolve board-file drift BEFORE the renders — a board
-    // import bumps `modified_at` (never the revision) on the reordered
-    // tickets, and every render below must reflect the post-import state.
-    let board_changed = board::resolve_board_drift(resolved, &mut report)?;
-    if !board_changed.is_empty() {
-        ticket = resolved
-            .store
-            .get_ticket(id)?
-            .ok_or_else(|| not_found(resolved, id))?;
-        links = resolved.store.ticket_links(id)?;
-        generated_at = now_utc();
-    }
-
     // Desired directory name; rename only when the slug changed. When the
     // target is occupied by a foreign directory (slug collision from
     // different titles), disambiguate with -2, -3, … The one occupant that
@@ -1418,17 +1420,6 @@ fn regenerate_ticket_impl(
             &generated_at,
         )?;
         report.written.push(rel_path);
-    }
-    // The board import's other touched tickets: their mirrors render here
-    // (since TCK-0129 a rank change leaves `ticket.md` byte-identical, but
-    // the pass still lands any outdated layout and keeps their rows
-    // current; the board file is already canonical, making these cheap).
-    for changed in &board_changed {
-        if changed == id {
-            continue;
-        }
-        let sub = regenerate_ticket(resolved, changed)?;
-        report.merge(&sub);
     }
     Ok(report)
 }
@@ -1637,10 +1628,6 @@ pub fn purge_ticket(resolved: &ResolvedProject, id: &str) -> Result<(), TicketEr
         })?;
     }
     resolved.store.mirror_delete_prefix(&owned_prefix)?;
-    // TCK-0080: the purged id leaves the board — refresh the order file
-    // (its clean-but-stale arm re-renders; a hand edit still guards).
-    let mut report = RegenReport::default();
-    board::resolve_board_drift(resolved, &mut report)?;
     Ok(())
 }
 
@@ -1744,8 +1731,7 @@ pub(crate) fn rename_dir(
 /// written, then `persist()`ed over the destination — readers observe
 /// old-or-new bytes, never a partial file (SPEC §5.2). The
 /// `mirror_state` row (full 64-hex [`file_hash`]) is upserted only after
-/// the file has landed. `pub(crate)`: the board-order file (TCK-0080)
-/// writes through the same path with its own name.
+/// the file has landed.
 pub(crate) fn write_mirror_file(
     resolved: &ResolvedProject,
     rel_dir: &str,

@@ -24,7 +24,10 @@
 //!    is absent or behind the database's history) is regenerated once —
 //!    guard on, so clean bytes can
 //!    never lose a hand edit — and counted as `reformatted`; the
-//!    read-only audit reports the pending count as `outdated`;
+//!    read-only audit reports the pending count as `outdated` (TCK-0133:
+//!    also a clean `ticket.md` whose `rank:` line is missing or trails
+//!    the database — `import::rank_outdated`); then the one-time
+//!    retirement of the TCK-0080 `_board.md` (`mirror::board`);
 //! 5. **resolves** (TCK-0018, [`resolve`]): conflicts are recomputed on
 //!    demand (never a stored queue) and settled in the journal's cascade —
 //!    `--keep-file <path>` force-imports the file side, `--keep-db <path>`
@@ -153,10 +156,6 @@ struct TicketAudit {
 #[derive(Debug, Clone, Default)]
 struct Audit {
     tickets: Vec<TicketAudit>,
-    /// The project-level board-order file (TCK-0080): `(path, verdict)`.
-    /// A Drifted board counts as a conflict (the import/preview phases
-    /// produce its record), a Missing one as repairable missing.
-    board: Option<(String, FileAudit)>,
     /// Task-dir-relative paths of directories whose id matches no ticket.
     extra: Vec<String>,
     /// Stray `.tmp*` files inside directories under the task dir (crash
@@ -183,30 +182,14 @@ impl Audit {
 
 impl Audit {
     /// (conflicted tickets, missing tickets, extra dirs, clean tickets).
-    /// The board file's verdict counts into conflicts/missing (its records
-    /// ride the same report), never into clean (that stays per-ticket).
     fn counts(&self) -> (usize, usize, usize, usize) {
         let mut conflicts = self
             .tickets
             .iter()
             .filter(|t| t.state == "conflict")
             .count();
-        let mut missing = self.tickets.iter().filter(|t| t.state == "missing").count();
+        let missing = self.tickets.iter().filter(|t| t.state == "missing").count();
         let clean = self.tickets.len() - conflicts - missing;
-        if self
-            .board
-            .as_ref()
-            .is_some_and(|(_, verdict)| *verdict == FileAudit::Drifted)
-        {
-            conflicts += 1;
-        }
-        if self
-            .board
-            .as_ref()
-            .is_some_and(|(_, verdict)| *verdict == FileAudit::Missing)
-        {
-            missing += 1;
-        }
         // A duplicated id with an in-scope ticket row already counted as
         // that ticket's conflict; one without (no row, or out of scope)
         // counts here.
@@ -221,7 +204,7 @@ impl Audit {
 
 /// Whether the project's mirror is fully converged (TCK-0128: the
 /// `migrate ids` preflight and its post-file re-audit): `None` when every
-/// ticket's files (tombstones included), assets and the board file are
+/// ticket's files (tombstones included) and assets are
 /// clean and there is no extra directory and no duplicate id; otherwise a
 /// one-line reason. Read-only.
 pub fn audit_attention(resolved: &ResolvedProject) -> Result<Option<String>, TicketError> {
@@ -249,13 +232,6 @@ pub fn audit_attention(resolved: &ResolvedProject) -> Result<Option<String>, Tic
             shown.join(", "),
             if unclean.len() > 5 { ", …" } else { "" }
         ));
-    }
-    if audit
-        .board
-        .as_ref()
-        .is_some_and(|(_, verdict)| *verdict != FileAudit::Clean)
-    {
-        reasons.push("the board file is drifted or missing".to_string());
     }
     if !audit.extra.is_empty() {
         reasons.push(format!("extra directories: {}", audit.extra.join(", ")));
@@ -379,12 +355,6 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         }
     }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    // TCK-0080: the board file's read-only preview rides the audit — a
-    // drifted board file reports the exact record the mutating pass would.
-    if let Some(record) = mirror::board::preview_drift(resolved)? {
-        conflicts.push(record);
-        conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    }
     build_report(
         resolved,
         &audit,
@@ -398,6 +368,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         None,
         false,
         0,
+        None,
     )
 }
 
@@ -461,13 +432,10 @@ pub fn sync_full(
         imported.extend(report.imported);
         conflicts.extend(report.conflicts);
     }
-    // TCK-0080: the project-level board-order file imports/resolves even
-    // when no per-ticket file drifted (its imports regenerate the touched
-    // tickets' mirrors inside the pass).
-    let board_report = mirror::board::board_pass(resolved)?;
-    imports_changed |= !board_report.written.is_empty() || !board_report.imported.is_empty();
-    imported.extend(board_report.imported);
-    conflicts.extend(board_report.conflicts);
+    // TCK-0133: the one-time retirement of the TCK-0080 `_board.md` (the
+    // order now lives in each ticket.md `rank:` line): a clean file is
+    // deleted, a drifted one kept with a warning. Never a conflict.
+    let retired_board = mirror::board::retire_board_file(resolved)?;
     // The post-import re-audit is needed only when the import phase
     // actually changed the world (imports, adoptions, regeneration
     // writes) — a clean sync keeps the audit it already paid for
@@ -595,6 +563,7 @@ pub fn sync_full(
         reindexed,
         resolved_any,
         reformatted,
+        retired_board.as_ref(),
     )
 }
 
@@ -616,6 +585,7 @@ fn build_report(
     reindexed: Option<usize>,
     resolved_any: bool,
     reformatted: usize,
+    retired_board: Option<&mirror::BoardRetirement>,
 ) -> Result<Output, TicketError> {
     let (conflict_count, missing, extra, clean) = audit.counts();
 
@@ -637,23 +607,9 @@ fn build_report(
             });
         }
     }
-    // The board file's drift must likewise always carry a record (the
-    // board pass or the read-only preview normally produced it).
-    if let Some((path, verdict)) = &audit.board {
-        if *verdict == FileAudit::Drifted && !conflicts.iter().any(|c| &c.path == path) {
-            conflicts.push(ConflictRecord {
-                path: path.clone(),
-                file_hash: String::new(),
-                db_rev: String::new(),
-                reason: "file changed on disk with no matching import attempt in this pass"
-                    .to_string(),
-                duplicate: None,
-            });
-        }
-    }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
     // TCK-0103: a duplicate directory's record can arrive twice (the
-    // audit's own set plus a board-import regeneration of the same id).
+    // audit's own set plus a regeneration of the same id).
     conflicts.dedup_by(|a, b| a.duplicate.is_some() && b.duplicate.is_some() && a.path == b.path);
 
     // Markdown report — the TCK-0011 block shape, grown by the import,
@@ -712,13 +668,6 @@ fn build_report(
             }
         }
     }
-    // The board file's missing verdict (TCK-0080) rides the same lines.
-    if let Some((path, verdict)) = &audit.board {
-        if *verdict == FileAudit::Missing {
-            index += 1;
-            lines.push(format!("  missing:  {index}  {path}"));
-        }
-    }
     index = 0;
     for dir in &audit.extra {
         index += 1;
@@ -747,6 +696,18 @@ fn build_report(
         lines.push(format!(
             "  reformatted: {reformatted} tickets' mirror files rewritten to the current layout"
         ));
+    }
+    // TCK-0133: the retired `_board.md` — removed (commit the deletion),
+    // or kept because it carries edits that will never import.
+    match retired_board {
+        Some(mirror::BoardRetirement::Deleted(path)) => lines.push(format!(
+            "  retired:  {path} deleted (board order lives in each ticket.md rank: line — \
+             commit the deletion)"
+        )),
+        Some(mirror::BoardRetirement::Kept(path)) => lines.push(format!(
+            "  retired:  {path} is no longer read and has unimported edits — delete it"
+        )),
+        None => {}
     }
     if !repaired.is_empty() {
         lines.push(format!(
@@ -787,10 +748,6 @@ fn build_report(
         .collect();
     let mut data = json!({
         "tickets": tickets_json,
-        "board": audit.board.as_ref().map(|(path, verdict)| json!({
-            "path": path,
-            "state": verdict.as_str(),
-        })),
         "imports": imported.iter().map(|note| note.json()).collect::<Vec<_>>(),
         "adoptions": adopted.iter().map(|note| json!({
             "path": note.path,
@@ -823,6 +780,15 @@ fn build_report(
     }
     if reformatted > 0 {
         data["reformatted"] = json!(reformatted);
+    }
+    match retired_board {
+        Some(mirror::BoardRetirement::Deleted(path)) => {
+            data["retired_board"] = json!({ "path": path, "deleted": true });
+        }
+        Some(mirror::BoardRetirement::Kept(path)) => {
+            data["retired_board"] = json!({ "path": path, "deleted": false });
+        }
+        None => {}
     }
     if repair {
         data["repaired"] = json!(repaired);
@@ -1085,10 +1051,6 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         audit.stale += stale;
         audit.tickets.push(entry);
     }
-    // TCK-0080: the project-level board-order file audits alongside the
-    // per-ticket files.
-    audit.board = Some(mirror::board::classify_board(resolved)?);
-
     // One walk of the task dir: extra detection + stray temp files.
     // Extras are directories matching the `<ID>-slug` shape whose id
     // matches NO ticket row — tombstones included (their directories are
@@ -1285,7 +1247,10 @@ fn audit_one_ticket(
                     }
                     // TCK-0129: a clean ticket.md in an older layout —
                     // the same bytes, no second read.
-                    if name == "ticket.md" && mirror::import::frontmatter_outdated(&bytes) {
+                    if name == "ticket.md"
+                        && (mirror::import::frontmatter_outdated(&bytes)
+                            || mirror::import::rank_outdated(&bytes, ticket))
+                    {
                         outdated = true;
                     }
                     // TCK-0130: a clean log behind the database's history
@@ -1504,19 +1469,6 @@ pub fn adoption_hint(resolved: &ResolvedProject) -> Result<Option<String>, Ticke
 /// touched. Returns the paths created.
 fn run_repair(resolved: &ResolvedProject, audit: &Audit) -> Result<Vec<String>, TicketError> {
     let mut created = Vec::new();
-    // TCK-0080: a missing board file (absent with no recorded hash) is
-    // repairable — writing it cannot destroy a hand edit. The drift
-    // resolver writes exactly the missing case here (a Drifted board is
-    // the import/conflict phases' territory).
-    if audit
-        .board
-        .as_ref()
-        .is_some_and(|(_, verdict)| *verdict == FileAudit::Missing)
-    {
-        let mut report = mirror::RegenReport::default();
-        mirror::board::resolve_board_drift(resolved, &mut report)?;
-        created.extend(report.written);
-    }
     let repairable: Vec<&TicketAudit> = audit
         .tickets
         .iter()

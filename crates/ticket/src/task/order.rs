@@ -8,11 +8,12 @@
 //!
 //! `order <status> set` is declarative on purpose — an agent states the
 //! order it wants in one call instead of a chain of relative moves whose
-//! correctness depends on a fresh view of the column. It shares
-//! [`crate::store::Store::apply_board_order`] with the `_board.md` hand-edit
-//! import, so the semantics are one rule: the listed tickets go first, in
-//! listed order, and every unlisted ticket of the column keeps its relative
-//! order after them.
+//! correctness depends on a fresh view of the column. The rule
+//! ([`crate::store::Store::apply_board_order`]): the listed tickets go
+//! first, in listed order, and every unlisted ticket of the column keeps
+//! its relative order after them. TCK-0133: each re-keyed ticket's
+//! `ticket.md` `rank:` line changes, so the apply re-keys as few as it can
+//! (unlisted cards never move their keys).
 
 use serde_json::json;
 
@@ -145,10 +146,9 @@ fn looks_like_id(token: &str) -> bool {
 }
 
 /// Reorder one column: validate every listed id (exists, live, in this
-/// column), apply in one transaction, regenerate the moved tickets'
-/// mirrors (the board file rides their regeneration; since TCK-0129 their
-/// `ticket.md` bytes stay identical — rank and `modified_at` are database
-/// state), and print the new column under a summary line.
+/// column), apply in one transaction, regenerate the re-keyed tickets'
+/// mirrors (TCK-0133: their `ticket.md` `rank:` lines), and print the new
+/// column under a summary line.
 pub fn order_set_with(
     resolved: &mut ResolvedProject,
     status: TicketStatus,
@@ -169,9 +169,12 @@ pub fn order_set_with(
     }
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
-    // Import a hand-edited `_board.md` (and nothing else) before deciding
-    // anything against the column — the TCK-0017 import-first rule.
-    let mut report = mirror::board::board_pass(resolved)?;
+    // The TCK-0017 import-first rule: a hand-edited (or pulled) `rank:`
+    // line of a listed ticket imports before the column is judged.
+    let mut report = mirror::RegenReport::default();
+    for id in &ids {
+        report.merge(&mirror::import_pass(resolved, id)?);
+    }
     for id in &ids {
         let ticket = resolved
             .store
@@ -211,8 +214,8 @@ pub fn order_set_with(
             .unwrap_or_default())
     };
     let before = column_ids(resolved)?;
-    // `changed` = every re-keyed row (a renumber re-spaces the column, so
-    // it can include tickets whose position did not move): their
+    // `changed` = every re-keyed row (rarely a fallback re-space includes
+    // tickets whose position did not move): their `rank:` lines and
     // `modified_at` moved, so their mirrors regenerate. `moved` = the
     // tickets whose position actually changed — what the caller sees.
     let changed = resolved

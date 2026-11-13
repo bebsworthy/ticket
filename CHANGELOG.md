@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0133 — board drags no longer conflict on merge.** The column
+  order moves from the shared `docs/tasks/_board.md` (rewritten by every
+  drag, so nearly every merge conflicted there and one side's order was
+  dropped) into each ticket's `ticket.md` as a `rank:` line. Drags of
+  different cards on two clones merge clean; when both sides move the
+  same card, `ticket sync` settles the conflicted `rank:` line by
+  keeping the lower (higher-up) position — no human decision. A fresh
+  clone restores every column's order from the files. `_board.md` is
+  gone: run `ticket sync` once with the OLD binary first (so a pending
+  hand edit of it imports), then with this one — it adds the `rank:`
+  lines (`reformatted: N`) and deletes `_board.md` — and commit both.
+  `ticket sync --json` loses its `board` object.
+
 - **TCK-0130 — status moves on two clones no longer conflict in git.**
   The status history leaves the `history:` block of `ticket.md` for a
   `history.log` beside it (one `status@timestamp` line per move), which

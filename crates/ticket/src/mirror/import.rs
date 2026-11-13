@@ -12,8 +12,9 @@
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
 //! rendered set plus the retired ones (`id, was, title, status, theme,
 //! release, priority, created, modified, closed, status_changed, history,
-//! revision, blocks, related, parent, deleted`; `status_changed` since
-//! TCK-0108, `parent` since TCK-0116, `history` since TCK-0118 — older
+//! revision, blocks, related, parent, rank, deleted`; `status_changed` since
+//! TCK-0108, `parent` since TCK-0116, `history` since TCK-0118, `rank`
+//! since TCK-0133 — older
 //! files lack them; `priority` (TCK-0080) and `modified`/`revision`
 //! (TCK-0129) are no longer rendered, tolerated and dropped in old files —
 //! never a conflict). Blank lines between fields (TCK-0129's grouped
@@ -76,6 +77,18 @@
 //! log fold together through [`crate::model::fold_status_history`] (skip
 //! conflict markers, sort, dedupe, collapse repeats) — an invalid log
 //! line is a conflict on the log, a misordered list simply folds.
+//! `rank` (TCK-0133) is the board rank as an integer (`0 < v < 10^12`,
+//! out of range is a conflict naming the line, checked at parse time). It
+//! is an edit only when its key differs from the database's `card_rank`
+//! (missing or bare is never an edit — regeneration re-adds it); with a
+//! status change in the same file (a pulled move) the file's rank wins, a
+//! status edit that left the old rank appends to the column tail, and a
+//! closed status ignores it. Applied through
+//! [`crate::store::Store::set_card_rank_imported`]: `modified_at` moves,
+//! the revision never does. Before parsing, [`resolve_rank_markers`]
+//! settles a git conflict whose every hunk is a `rank:` line by taking
+//! the lower valid key (the resolved "lower key wins" rule — order data
+//! is never worth a human decision).
 //!
 //! ## Adoption (no-row directories)
 //!
@@ -91,11 +104,15 @@
 //! entry and a legacy `modified:` line (TCK-0129 — never a file mtime,
 //! which a checkout sets to now), a fresh local `num` — then a forced full regeneration (the
 //! one-time canonicalization diff, possibly a directory rename onto the
-//! canonical slug, is expected). Invalid anything → conflict, file
-//! preserved. TCK-0128: the id is a hash id, or a legacy id that is not
+//! canonical slug, is expected). A valid `rank:` keeps its key (TCK-0133:
+//! a fresh clone restores every column's order from the files alone);
+//! without one an open ticket appends to its column tail. Invalid
+//! anything → conflict, file preserved. TCK-0128: the id is a hash id, or a legacy id that is not
 //! already an alias (a pre-migration directory next to its migrated
 //! ticket is a conflict pointing at `ticket migrate ids`); a `was:` line
 //! records its alias in the adoption transaction.
+
+use std::borrow::Cow;
 
 use serde::Deserialize;
 
@@ -290,6 +307,10 @@ pub struct ParsedTicketMd {
     /// conflict, never a silent drop. `None` = bare `parent:` or no line
     /// (pre-TCK-0116 files).
     pub parent: Option<String>,
+    /// TCK-0133: the `rank:` line — the board rank's numeric value, already
+    /// range-checked (`0 < v < 10^12`). `None` = bare `rank:` or no line
+    /// (pre-TCK-0133 files); never an edit by itself.
+    pub rank: Option<i64>,
     /// Parsed for strictness, never trusted as data — tombstones are
     /// database state, not file state; a hand-added `deleted:` line is
     /// ignored and regeneration renders the true row.
@@ -334,6 +355,7 @@ struct RawFrontmatter {
     blocks: Option<Vec<String>>,
     related: Option<Vec<String>>,
     parent: Option<String>,
+    rank: Option<i64>,
     deleted: Option<String>,
 }
 
@@ -342,6 +364,8 @@ struct RawFrontmatter {
 pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, TicketError> {
     let text = utf8_or_conflict(bytes, "ticket.md")?;
     let text = canonicalize_newlines(&text);
+    // TCK-0133: a git conflict on the `rank:` line alone resolves here.
+    let text = resolve_rank_markers(&text);
     let (frontmatter, body) = split_frontmatter(&text)?;
     // A leading newline offsets serde_yaml's line numbers so an error's
     // "at line N" names the line IN THE FILE (the frontmatter begins on
@@ -362,6 +386,22 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
                 raw.id
             ),
         ));
+    }
+    if let Some(rank) = raw.rank {
+        if !crate::store::rank::valid_value(rank) {
+            let line = frontmatter
+                .lines()
+                .position(|line| line.starts_with("rank:"))
+                .map_or(String::new(), |index| format!(" (line {})", index + 2));
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "ticket.md frontmatter rank: {rank}{line} is out of range — a rank is an \
+                     integer between 1 and {} (or a bare `rank:`)",
+                    crate::store::rank::RANK_LIMIT - 1
+                ),
+            ));
+        }
     }
     let history = parse_history(raw.history.as_deref(), &raw.status)?;
     Ok(ParsedTicketMd {
@@ -388,9 +428,100 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
             .parent
             .map(|parent| parent.trim().to_string())
             .filter(|parent| !parent.is_empty()),
+        rank: raw.rank,
         deleted: raw.deleted,
         description: description_of(body),
     })
+}
+
+/// Settle git conflict markers that touch only the `rank:` line
+/// (TCK-0133): two clones dragged the same card, and plain git (no
+/// TCK-0135 merge driver) left `<<<<<<<` / `=======` / `>>>>>>>` around
+/// the two `rank:` lines (plus an optional diff3 `|||||||` base section).
+/// When EVERY hunk in the text is such a rank-only hunk — exactly one
+/// `rank:` line per side, at most one in the base — each hunk is replaced
+/// by the lower valid value (an invalid side yields to the valid one) and
+/// the caller parses the result; the import's regeneration then writes
+/// the file clean. Any other hunk (or one with no valid side) returns the
+/// text unchanged: markers in the frontmatter fail the YAML parse — a
+/// conflict, as for any marked file. Text without a `<<<<<<<` line is
+/// returned borrowed, untouched.
+pub fn resolve_rank_markers(text: &str) -> Cow<'_, str> {
+    if !text.contains("<<<<<<<") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    let mut resolved_any = false;
+    while let Some(line) = lines.next() {
+        if !is_conflict_marker(line, '<') {
+            out.push_str(line);
+            continue;
+        }
+        // ours (0) · base (1) · theirs (2)
+        let mut sections: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut part = 0usize;
+        let mut closed = false;
+        for inner in lines.by_ref() {
+            if part == 0 && is_conflict_marker(inner, '|') {
+                part = 1;
+            } else if part <= 1 && is_conflict_marker(inner, '=') {
+                part = 2;
+            } else if part == 2 && is_conflict_marker(inner, '>') {
+                closed = true;
+                break;
+            } else if is_conflict_marker(inner, '<') {
+                return Cow::Borrowed(text);
+            } else {
+                sections[part].push(inner);
+            }
+        }
+        if !closed || sections[1].len() > 1 {
+            return Cow::Borrowed(text);
+        }
+        let side = |lines: &[&str]| -> Option<Option<i64>> {
+            match lines {
+                [line] => {
+                    let value = line.trim_end().strip_prefix("rank:")?.trim();
+                    Some(
+                        value
+                            .parse::<i64>()
+                            .ok()
+                            .filter(|value| crate::store::rank::valid_value(*value)),
+                    )
+                }
+                _ => None,
+            }
+        };
+        let base_is_rank = sections[1].is_empty() || side(&sections[1]).is_some();
+        let (Some(ours), Some(theirs), true) =
+            (side(&sections[0]), side(&sections[2]), base_is_rank)
+        else {
+            return Cow::Borrowed(text);
+        };
+        let Some(lower) = [ours, theirs].into_iter().flatten().min() else {
+            return Cow::Borrowed(text);
+        };
+        out.push_str(&format!("rank: {lower}\n"));
+        resolved_any = true;
+    }
+    if resolved_any {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// A git conflict-marker line: seven or more `ch` (git's default marker
+/// size is 7; `conflict-marker-size` can raise it), then the end of the
+/// line or a space and a label.
+fn is_conflict_marker(line: &str, ch: char) -> bool {
+    let line = line.trim_end_matches('\n');
+    let run = line.chars().take_while(|c| *c == ch).count();
+    run >= 7 && {
+        let rest = &line[run..];
+        rest.is_empty() || rest.starts_with(' ')
+    }
 }
 
 /// Validate and fold the raw legacy `history:` items (TCK-0118): each a
@@ -489,6 +620,24 @@ pub fn frontmatter_outdated(bytes: &[u8]) -> bool {
         previous = Some(line);
     }
     false
+}
+
+/// Does this CLEAN `ticket.md` lack the database's `rank:` line (TCK-0133)?
+/// True for a file generated before the line existed (the upgrade: one
+/// catch-up rewrite adds it — open tickets a number, closed ones a bare
+/// line) and for a file whose rank trails the database (a re-space whose
+/// neighbours were never regenerated, or a crash window) — the next sync
+/// rewrites it so the committed order matches. Bytes without a
+/// frontmatter are never outdated here.
+pub fn rank_outdated(bytes: &[u8], ticket: &Ticket) -> bool {
+    let Some(front) = frontmatter_text(bytes) else {
+        return false;
+    };
+    let expected = super::rank_line(ticket);
+    match front.lines().find(|line| line.starts_with("rank:")) {
+        Some(line) => line != expected.trim_end_matches('\n'),
+        None => true,
+    }
 }
 
 /// The frontmatter text between the opening `---\n` and the closing
@@ -1170,13 +1319,37 @@ fn apply_ticket_md(
         }
         fields.push("parent");
     }
+    // TCK-0133: the board rank (range-checked by the parser). An edit only
+    // when its key differs from the database's: a status edit that kept
+    // the old rank appends to the target column's tail (the store's move
+    // rule), a pulled move carrying its new rank keeps that place, and a
+    // closed status carries no order.
+    let rank_edit: Option<String> = parsed
+        .rank
+        .filter(|_| !status.is_closed())
+        .map(crate::store::rank::key)
+        .filter(|key| ticket.card_rank.as_deref() != Some(key.as_str()));
+    if rank_edit.is_some() {
+        fields.push("rank");
+    }
     if !patch.is_empty() || history_edit.is_some() {
+        // A re-space here would only follow a malformed tail key; the
+        // neighbours it re-keys are healed by the sync catch-up (their
+        // clean `rank:` lines trail the database).
         if let Err(err) = resolved.store.update_ticket_imported(
             &ticket.id,
             &patch,
             status_stamp.as_deref(),
             history_edit.as_deref(),
         ) {
+            if force {
+                return Err(err);
+            }
+            return map_store_error(err, conflict);
+        }
+    }
+    if let Some(key) = &rank_edit {
+        if let Err(err) = resolved.store.set_card_rank_imported(&ticket.id, Some(key)) {
             if force {
                 return Err(err);
             }
@@ -1608,6 +1781,9 @@ pub(crate) fn adopt_dir(
         closed_at,
         status_changed_at,
         status_history,
+        // TCK-0133: the file's rank (range-checked by the parser) — the
+        // column order a fresh clone restores from the files alone.
+        card_rank: parsed.rank.map(crate::store::rank::key),
         description: canonicalize_document(&parsed.description),
         spec,
     };

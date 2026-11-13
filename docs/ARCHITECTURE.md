@@ -145,7 +145,8 @@ purpose and ticket provenance:
 | `search.rs` | FTS5 search command |
 | `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
-| `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import |
+| `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
+| `mirror/board.rs` | the one-time retirement of the TCK-0080 `_board.md` (TCK-0133; the order lives in each `ticket.md` `rank:`) |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
 | `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
@@ -259,8 +260,10 @@ directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the
-board order projects to the project-level `_board.md` (hand-editable,
-importable under a pure-projection drift policy — TCK-0080).
+board order is each ticket's `ticket.md` `rank:` line (TCK-0133: not
+revision-covered; a conflict on that line alone resolves to the lower
+key, `import::resolve_rank_markers`; the TCK-0080 `_board.md` is retired
+by `ticket sync` — `mirror/board.rs`).
 
 ## 5. Contracts and conventions
 

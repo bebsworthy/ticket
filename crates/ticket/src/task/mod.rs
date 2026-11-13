@@ -346,11 +346,16 @@ pub fn update_with(
     let mut report = mirror::import_pass(resolved, id)?;
     hold_mirror_lock_test_hook();
     let before = parent_snapshot(resolved, id)?;
-    let (old, new) = resolved.store.update_ticket(id, &patch)?;
+    let (old, new, rekeyed) = resolved.store.update_ticket_rekeyed(id, &patch)?;
     if old != new {
         events::emit(resolved, events::Change::task("updated", &new));
     }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    // TCK-0133: an exhausted rank gap re-keyed neighbours — their
+    // `ticket.md` `rank:` lines follow.
+    for other in &rekeyed {
+        report.merge(&mirror::regenerate_ticket(resolved, other)?);
+    }
     let hints = status_hints(resolved, &old, &new, &before)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
@@ -412,11 +417,16 @@ pub fn move_positioned_with(
     let _lock = mirror::lock::acquire(resolved)?;
     let mut report = mirror::import_pass(resolved, id)?;
     let before = parent_snapshot(resolved, id)?;
-    let (old, new) = resolved.store.update_ticket(id, &patch)?;
+    let (old, new, rekeyed) = resolved.store.update_ticket_rekeyed(id, &patch)?;
     if old != new {
         events::emit(resolved, events::Change::task("updated", &new));
     }
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    // TCK-0133: an exhausted rank gap re-keyed neighbours — their
+    // `ticket.md` `rank:` lines follow.
+    for other in &rekeyed {
+        report.merge(&mirror::regenerate_ticket(resolved, other)?);
+    }
     let hints = status_hints(resolved, &old, &new, &before)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out

@@ -182,7 +182,9 @@ fn render_drops_the_volatile_lines_and_separates_the_groups() {
         "\n\ncreated: ",
         "\n\nblocks: []\n",
         "\n\nrelated: []\n",
-        "\n\nparent:\n---\n",
+        "\n\nparent:\n",
+        // TCK-0133: the board rank, its own last group.
+        "\n\nrank: ",
     ] {
         assert!(
             text.contains(group_head),

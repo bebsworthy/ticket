@@ -14,7 +14,7 @@ mod fts;
 mod links;
 mod mirror_state;
 mod parents;
-mod rank;
+pub mod rank;
 mod schema;
 mod seeds;
 mod themes;

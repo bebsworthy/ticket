@@ -1,7 +1,8 @@
 //! TCK-0122: board order on the CLI — `ticket list`'s board sort and `#`
 //! column, `order <status> [get|set]`, `move <status> --top|--bottom`, and
-//! `next`. Command-core tests in a hermetic temp project (the mirror's
-//! `_board.md` must follow every write).
+//! `next`. Command-core tests in a hermetic temp project (TCK-0133: each
+//! re-keyed ticket's `ticket.md` `rank:` line follows every write, and
+//! nothing else changes).
 
 use std::path::PathBuf;
 
@@ -12,6 +13,7 @@ mod idmap;
 use idmap::Ids;
 
 use ticket::error::ErrorKind;
+use ticket::mirror::dir_ticket_id;
 use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
@@ -60,8 +62,29 @@ impl Sandbox {
         resolve_with(None, &self.project_path, &registry).expect("resolve")
     }
 
-    fn board_file(&self) -> String {
-        std::fs::read_to_string(self.project_path.join("docs/tasks/_board.md")).expect("board")
+    /// Every ticket's `ticket.md`, keyed by its directory name.
+    fn ticket_mds(&self) -> std::collections::BTreeMap<String, String> {
+        let task_dir = self.project_path.join("docs/tasks");
+        std::fs::read_dir(&task_dir)
+            .expect("task dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().join("ticket.md").is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(entry.path().join("ticket.md")).expect("ticket.md"),
+                )
+            })
+            .collect()
+    }
+
+    /// The directory names whose `ticket.md` differs between two snapshots.
+    fn changed_since(&self, before: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+        self.ticket_mds()
+            .into_iter()
+            .filter(|(dir, text)| before.get(dir) != Some(text))
+            .map(|(dir, _)| dir)
+            .collect()
     }
 }
 
@@ -178,6 +201,11 @@ fn position_counts_the_whole_column_whatever_the_filters() {
 fn order_set_puts_listed_first_and_keeps_the_rest() {
     let sandbox = sandbox();
     let (mut resolved, map) = seeded(&sandbox);
+    let before = sandbox.ticket_mds();
+    assert!(
+        !sandbox.project_path.join("docs/tasks/_board.md").exists(),
+        "TCK-0133: no board file"
+    );
     let out = order_set_with(
         &mut resolved,
         TicketStatus::Todo,
@@ -201,16 +229,39 @@ fn order_set_puts_listed_first_and_keeps_the_rest() {
         3,
         "TCK-0002 and TCK-0005 keep their slots"
     );
-    // The mirror's board file follows.
-    assert!(sandbox.board_file().contains(
-        &map.real("## todo\n- TCK-0004\n- TCK-0002\n- TCK-0001\n- TCK-0003\n- TCK-0005\n")
-    ));
+    // TCK-0133: only the re-keyed tickets' ticket.md files change — the
+    // listed two take keys above TCK-0001; every unlisted card keeps its
+    // key (and its file's bytes).
+    let id_of = |dir: &str| dir_ticket_id(dir, "TCK").expect("ticket dir").to_string();
+    let mut changed: Vec<String> = sandbox
+        .changed_since(&before)
+        .iter()
+        .map(|dir| map.fake(&id_of(dir)))
+        .collect();
+    changed.sort();
+    assert_eq!(changed, ["TCK-0002", "TCK-0004"]);
+    for (dir, text) in sandbox.ticket_mds() {
+        let rank = resolved
+            .store
+            .get_ticket(&id_of(&dir))
+            .unwrap()
+            .unwrap()
+            .card_rank;
+        let expected = match rank {
+            Some(key) if !text.contains("status: done") && !text.contains("status: canceled") => {
+                format!("\n\nrank: {}\n", key.trim_start_matches('0'))
+            }
+            _ => "\n\nrank:\n".to_string(),
+        };
+        assert!(text.contains(&expected), "{dir}: {expected:?} in {text}");
+    }
     // `get` reads the same order back; repeating the set is a no-op.
     let got = order_get_with(&resolved, TicketStatus::Todo).expect("get");
     assert_eq!(
         fake(&map, ids(&got)),
         ["TCK-0004", "TCK-0002", "TCK-0001", "TCK-0003", "TCK-0005"]
     );
+    let settled = sandbox.ticket_mds();
     let again = order_set_with(
         &mut resolved,
         TicketStatus::Todo,
@@ -218,13 +269,17 @@ fn order_set_puts_listed_first_and_keeps_the_rest() {
     )
     .expect("order set again");
     assert!(again.markdown.starts_with("order · todo · 0 moved"));
+    assert!(
+        sandbox.changed_since(&settled).is_empty(),
+        "a no-op writes nothing"
+    );
 }
 
 #[test]
 fn order_set_refuses_bad_input_without_writing() {
     let sandbox = sandbox();
     let (mut resolved, map) = seeded(&sandbox);
-    let before = sandbox.board_file();
+    let before = sandbox.ticket_mds();
     for (input, kind) in [
         (map.real("TCK-0006\n"), ErrorKind::Invalid), // doing, not todo
         (map.real("TCK-0099\n"), ErrorKind::NotFound), // unknown
@@ -235,7 +290,7 @@ fn order_set_refuses_bad_input_without_writing() {
         let err = order_set_with(&mut resolved, TicketStatus::Todo, &input).unwrap_err();
         assert_eq!(err.kind, kind, "input {input:?}: {}", err.message);
     }
-    assert_eq!(sandbox.board_file(), before, "nothing written");
+    assert_eq!(sandbox.ticket_mds(), before, "nothing written");
 }
 
 #[test]

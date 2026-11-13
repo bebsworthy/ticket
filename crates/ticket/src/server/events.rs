@@ -168,7 +168,7 @@ const UNATTRIBUTED_GAP_REASON: &str =
 
 /// The `reason` line on the board-order gap frame (TCK-0080): the
 /// whole-board order fingerprint moved — canonically a rank-only drag (a
-/// same-column reorder or an external `_board.md` import), which never
+/// same-column reorder or an imported `rank:` line, TCK-0133), which never
 /// moves a ticket revision. The client remedy is the stream-gap one:
 /// refetch everything visible (the board re-sorts).
 const BOARD_ORDER_GAP_REASON: &str = "external commit moved the board order";
@@ -1098,7 +1098,8 @@ impl EventHub {
 
         // 6. Board order (TCK-0080): the order-sensitive whole-board
         //    fingerprint — a rank-only drag (same-column reorder, or an
-        //    external `_board.md` import) moves no ticket revision, so the
+        //    imported ticket.md `rank:` line, TCK-0133) moves no ticket
+        //    revision, so the
         //    diff above cannot see it. Announced as the stream-level gap
         //    frame with a dedicated reason (id-less by nature — the
         //    aggregate names an ordering, not a row), and ONLY when the
@@ -2722,6 +2723,46 @@ mod tests {
             hub.ring_after(before).is_empty(),
             "a reconnect sweep stays silent"
         );
+    }
+
+    /// TCK-0133: a rank-only import (a pulled or hand-edited `rank:` line)
+    /// moves no revision — the watcher still announces it, as the
+    /// board-order gap.
+    #[test]
+    fn a_rank_only_import_announces_the_board_order_gap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let mut ids = Vec::new();
+        for title in ["a", "b"] {
+            let ticket = store
+                .create_ticket(
+                    "TCK",
+                    NewTicket {
+                        title: title.into(),
+                        status: TicketStatus::Todo,
+                        theme: None,
+                        release: None,
+                    },
+                )
+                .expect("ticket");
+            ids.push(ticket.id);
+        }
+        let hub = EventHub::new(dir.path()).expect("hub");
+        let revision = store.get_ticket(&ids[1]).unwrap().unwrap().revision;
+        assert!(store
+            .set_card_rank_imported(&ids[1], Some(&crate::store::rank::key(1)))
+            .expect("import rank"));
+        assert_eq!(
+            store.get_ticket(&ids[1]).unwrap().unwrap().revision,
+            revision
+        );
+        let before = hub.latest_seq();
+        hub.poll_external_changes();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].change.ty, ChangeType::Gap);
+        let payload: Value = serde_json::from_str(&events[0].change.payload()).expect("payload");
+        assert_eq!(payload["reason"], BOARD_ORDER_GAP_REASON);
     }
 
     /// The insert-sweep/baseline invariant (TCK-0025's Run 2 finding):

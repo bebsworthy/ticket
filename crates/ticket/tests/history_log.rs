@@ -172,13 +172,8 @@ fn clones(titles: &[&str], attributes: bool) -> Clones {
     let b_path = world.path().join("b");
     std::fs::create_dir_all(&a_path).unwrap();
     git(&a_path, &["init", "-q", "-b", "main"]);
-    // `_board.md` is local board order with its own merge story
-    // (TCK-0133) — keep it out of these history-log probes.
-    std::fs::write(
-        a_path.join(".gitignore"),
-        "/.ticket/\n/docs/tasks/_board.md\n",
-    )
-    .unwrap();
+    // TCK-0133 retired `_board.md` (each ticket.md carries its `rank:`).
+    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
     let a_sb = sandbox_at(&a_path);
     let attrs = std::fs::read_to_string(a_path.join(".gitattributes")).expect("init wrote it");
     assert!(

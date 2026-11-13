@@ -661,9 +661,9 @@ fn mirror_round_trips_the_parent_line_and_imports_hand_edits() {
     let p = new(&mut resolved, "Feature", TicketStatus::Todo);
     let q = new(&mut resolved, "Other feature", TicketStatus::Todo);
     let c = new(&mut resolved, "Slice", TicketStatus::Todo);
-    assert!(ticket_md(&resolved, &c).contains("related: []\n\nparent:\n---"));
+    assert!(ticket_md(&resolved, &c).contains("related: []\n\nparent:\n\nrank: "));
     set_parent(&mut resolved, &c, &p);
-    assert!(ticket_md(&resolved, &c).contains(&format!("related: []\n\nparent: {p}\n---")));
+    assert!(ticket_md(&resolved, &c).contains(&format!("related: []\n\nparent: {p}\n\nrank: ")));
     // The parent's file never names its children.
     assert!(ticket_md(&resolved, &p).contains("\nparent:\n"));
     // A clean sync converges (round trip).

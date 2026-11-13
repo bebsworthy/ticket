@@ -86,8 +86,8 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Every file under the task dir's ticket directories, relative path →
-/// bytes (the project-level `_board.md` is a regenerated projection and
-/// deliberately not part of the "committed ticket data" snapshot).
+/// bytes (top-level files — the retired `_board.md` — are not ticket
+/// data).
 fn ticket_dir_snapshot(task_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {

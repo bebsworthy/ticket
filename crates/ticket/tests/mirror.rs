@@ -380,6 +380,8 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          related: [{other2}]\n\
          \n\
          parent:\n\
+         \n\
+         rank:\n\
          ---\n\
          \n\
          # Description\n\
@@ -442,6 +444,8 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          related: []\n\
          \n\
          parent:\n\
+         \n\
+         rank: 65536\n\
          ---\n\
          \n\
          # Description\n",
@@ -942,8 +946,8 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    // 4 ticket files (history.log, TCK-0130) + the board-order file.
-    assert_eq!(before.len(), 5);
+    // 4 ticket files (history.log, TCK-0130); no board file (TCK-0133).
+    assert_eq!(before.len(), 4);
     assert_eq!(
         before
             .iter()
@@ -959,7 +963,7 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    assert_eq!(after.len(), 5, "no stranded rows: {after:?}");
+    assert_eq!(after.len(), 4, "no stranded rows: {after:?}");
     assert_eq!(
         after
             .iter()
@@ -984,15 +988,15 @@ fn purge_removes_the_directory_and_the_mirror_state_rows() {
     assert!(!dir.exists(), "purge removes the mirror directory");
     assert_eq!(
         resolved.store.mirror_states().unwrap().len(),
-        5, // bystander's four files + the board-order file
-        "only the bystander + board rows remain"
+        4, // bystander's four files (TCK-0133: no board file)
+        "only the bystander rows remain"
     );
     assert_mirror_matches_db(&resolved, &other);
     // Purging again (row already gone) is a store-level NotFound before the
     // seam runs; the seam itself is a no-op-safe cleanup when called on a
     // clean state.
     purge_ticket(&resolved, &id).expect("purge seam tolerates nothing-to-do");
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 5);
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 4);
 }
 
 /// Verifier finding 1: purging a linked ticket must refresh the SURVIVING
@@ -1083,7 +1087,7 @@ fn purge_of_a_linked_ticket_refreshes_the_survivors_mirrors() {
             .file_name()
             .to_string_lossy()
             .starts_with(&format!("{doomed}-"))));
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 17); // 4 survivors × 4 + the board file
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 16); // 4 survivors × 4 files
 }
 
 // --- atomicity ---------------------------------------------------------------------------

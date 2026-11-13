@@ -232,8 +232,7 @@ TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
 EXPECTED="docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
-docs/tasks/$ID-Loop_Test/ticket.md
-docs/tasks/_board.md"
+docs/tasks/$ID-Loop_Test/ticket.md"
 [ "$TREE" = "$EXPECTED" ] || die "tree mismatch:
 got:
 $TREE
@@ -246,6 +245,9 @@ assert_in "$FINAL" "title: Loop test"
 assert_in "$FINAL" "release: 9"
 assert_in "$FINAL" "Hand-edited description."
 assert_in "$FINAL" "closed:"
+# TCK-0133: the board order lives in each ticket.md (a closed ticket
+# carries a bare rank:); no project-level _board.md exists.
+assert_in "$FINAL" "rank:"
 # TCK-0130: the status history lives beside ticket.md, ending in the
 # current status (and the frontmatter no longer carries a history: block).
 HLOG=$(cat "$DIR/history.log")

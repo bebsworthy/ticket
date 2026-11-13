@@ -46,7 +46,10 @@
 //! ordering is workflow state, not content; hashing it would churn the
 //! revision (and through it `embedded_revision`, re-embedding vectors) on
 //! every board drag. The SSE watcher announces rank-only deltas through
-//! its order fingerprint instead (server::events). TCK-0108 inserted the
+//! its order fingerprint instead (server::events). TCK-0133 mirrors the
+//! rank as `ticket.md`'s `rank:` line, still unhashed: every rank write
+//! regenerates the file in the same command, so the import guard never
+//! needs the revision to see it. TCK-0108 inserted the
 //! `status_changed_at` slot after `closed_at`: the stamp is a mirrored,
 //! importable field, and every importable field must be revision-covered
 //! (sync's both-sides-changed detection leans on it). It moves only with

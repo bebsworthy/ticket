@@ -340,8 +340,8 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    // 4 ticket files (history.log, TCK-0130) + the board-order file.
-    assert_eq!(rows.len(), 5, "{rows:?}");
+    // 4 ticket files (history.log, TCK-0130); no board file (TCK-0133).
+    assert_eq!(rows.len(), 4, "{rows:?}");
     assert_eq!(
         rows.iter()
             .filter(|path| path.starts_with(&r(&id, "docs/tasks/TCK-0001-Moved_By_Hand/")))
@@ -432,8 +432,5 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
     let rows: i64 = db(&project)
         .query_row("SELECT COUNT(*) FROM mirror_state", (), |row| row.get(0))
         .unwrap();
-    assert_eq!(
-        rows, 5,
-        "self-healed bookkeeping (4 ticket files + the board file)"
-    );
+    assert_eq!(rows, 4, "self-healed bookkeeping (4 ticket files)");
 }
