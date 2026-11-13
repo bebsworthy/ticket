@@ -192,9 +192,11 @@ fn a_second_writer_waits_behind_the_holder_and_both_succeed() {
 #[test]
 fn a_waiting_writer_names_the_holder_every_notice_interval() {
     let w = world();
+    // A long hold: under a loaded full-suite run B's process start alone can
+    // eat most of a short one, leaving it fewer than two notice intervals.
     let a = spawn(
         &w,
-        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "1200")],
+        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "4000")],
         &["task", "KITE-0001", "update"],
         Some(r#"{"status":"doing"}"#),
     );
