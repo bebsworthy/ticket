@@ -164,7 +164,8 @@ fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
         "the reason carries the YAML error: {}",
         report.conflicts[0].reason
     );
-    assert_eq!(report.written.len(), 2, "siblings rewrite: {report:?}");
+    // spec.md, questions.md and (TCK-0130) the clean history.log.
+    assert_eq!(report.written.len(), 3, "siblings rewrite: {report:?}");
     assert!(!report.written.contains(&rel.to_string()));
     assert!(!report.is_clean());
 
@@ -422,7 +423,7 @@ hash is recorded — never resurrected; --keep-db regenerates it
     assert_eq!(by_id(&deleted_file)["state"], "conflict");
     assert_eq!(by_id(&missing)["state"], "missing");
     let files = by_id(&drifted)["files"].as_array().unwrap().clone();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
     assert_eq!(
         files[0]["path"],
         r("docs/tasks/TCK-0003-Drifted_One/ticket.md").as_str()
@@ -430,6 +431,7 @@ hash is recorded — never resurrected; --keep-db regenerates it
     assert_eq!(files[0]["state"], "drifted"); // ticket.md
     assert_eq!(files[1]["state"], "clean"); // spec.md
     assert_eq!(files[2]["state"], "clean"); // questions.md
+    assert_eq!(files[3]["state"], "clean"); // history.log (TCK-0130)
                                             // The missing ticket's files all report missing.
     for file in by_id(&missing)["files"].as_array().unwrap() {
         assert_eq!(file["state"], "missing");
@@ -542,7 +544,7 @@ fn repair_recreates_a_missing_directory_and_lands_clean() {
     let out = sync_with(&resolved, false, true, false).expect("repair");
     assert!(out
         .markdown
-        .contains("  repaired: 3 (missing files/directories created)"));
+        .contains("  repaired: 4 (missing files/directories created)"));
     assert!(dir.join("ticket.md").is_file(), "directory recreated");
     let text = String::from_utf8(std::fs::read(dir.join("ticket.md")).unwrap()).unwrap();
     assert!(

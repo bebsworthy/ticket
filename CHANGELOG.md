@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0130 — status moves on two clones no longer conflict in git.**
+  The status history leaves the `history:` block of `ticket.md` for a
+  `history.log` beside it (one `status@timestamp` line per move), which
+  git merges with its built-in `merge=union`: `ticket init` now writes a
+  managed `# >>> ticket` … `# <<< ticket` block into the project's
+  `.gitattributes` (your own lines are left alone; re-running is
+  harmless). `ticket sync` sorts and dedupes whatever the merge produced;
+  if the latest entry disagrees with `status:`, it reports a conflict
+  that says which to fix. Old files still import. Per project: run
+  `ticket init <CODE>`, then `ticket sync`, and commit both.
+
 - **TCK-0129 — ticket.md no longer changes on every write.** The
   `modified:` and `revision:` lines are gone from the file (they stay in
   the database; `task <ID>` still shows both), so comments, questions,

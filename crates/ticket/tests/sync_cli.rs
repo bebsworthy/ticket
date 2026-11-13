@@ -363,7 +363,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
         .assert()
         .code(0)
         .stdout(contains(
-            "  repaired: 3 (missing files/directories created)",
+            "  repaired: 4 (missing files/directories created)",
         ))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
     for name in ["ticket.md", "spec.md", "questions.md"] {

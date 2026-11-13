@@ -546,7 +546,7 @@ fn repair_composes_with_imports_and_conflicts() {
             "  conflict: 1  docs/tasks/{conflicted}-Conflict_Me/ticket.md"
         )))
         .stdout(contains(
-            "  repaired: 3 (missing files/directories created)",
+            "  repaired: 4 (missing files/directories created)",
         ))
         .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 2"));
     assert!(owned_dir(&project, &missing).join("ticket.md").is_file());

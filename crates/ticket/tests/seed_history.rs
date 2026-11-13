@@ -11,6 +11,7 @@ use std::process::Command;
 
 use tempfile::tempdir;
 use ticket::mirror::import::parse_ticket_md;
+use ticket::model::fold_status_history;
 
 fn have(tool: &str) -> bool {
     Command::new(tool)
@@ -141,10 +142,9 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         String::from_utf8_lossy(&dry.stderr)
     );
     let path = root.join("docs/tasks/TCK-0001-Renamed/ticket.md");
-    assert!(
-        !std::fs::read_to_string(&path).unwrap().contains("history:"),
-        "the dry run writes nothing"
-    );
+    let log = root.join("docs/tasks/TCK-0001-Renamed/history.log");
+    let md_before = std::fs::read(&path).unwrap();
+    assert!(!log.exists(), "the dry run writes nothing");
 
     let out = Command::new("python3")
         .arg(&script)
@@ -157,14 +157,17 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let bytes = std::fs::read(&path).unwrap();
-    let parsed = parse_ticket_md(&bytes, "TCK-0001").expect("the seeded file parses strictly");
-    let tokens: Vec<String> = parsed
-        .history
-        .expect("a history block")
+    // TCK-0130: the seed writes history.log and leaves ticket.md alone.
+    assert_eq!(std::fs::read(&path).unwrap(), md_before);
+    let parsed = parse_ticket_md(&md_before, "TCK-0001").expect("ticket.md parses strictly");
+    let bytes = std::fs::read(&log).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let tokens: Vec<String> = fold_status_history(&text, &parsed.status)
+        .expect("the seeded log folds")
         .iter()
         .map(|entry| entry.token())
         .collect();
+    assert_eq!(text, format!("{}\n", tokens.join("\n")), "already folded");
     assert_eq!(
         tokens,
         [
@@ -181,13 +184,24 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
     // git knows), and the run says why.
     let single_path = root.join("docs/tasks/TCK-0002-Single/ticket.md");
     assert_eq!(std::fs::read_to_string(&single_path).unwrap(), single);
+    assert!(!root.join("docs/tasks/TCK-0002-Single/history.log").exists());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("git only saw it as done"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Idempotent: a file that already has a history block is skipped.
+    // Idempotent: a directory that already holds a log is skipped (a
+    // re-run never overwrites real history) — and so is a legacy file
+    // still carrying a `history:` block.
+    std::fs::write(&log, "todo@2026-08-20T10:00:00Z\n").unwrap();
+    let legacy = ticket_md("Legacy", "doing", "", Some("2026-08-21T07:30:00Z"))
+        .replace("TCK-0001", "TCK-0003")
+        .replace(
+            "status_changed: 2026-08-21T07:30:00Z\n",
+            "status_changed: 2026-08-21T07:30:00Z\nhistory:\n- doing@2026-08-21T07:30:00Z\n",
+        );
+    write(root, "TCK-0003-Legacy", &legacy);
     let again = Command::new("python3")
         .arg(&script)
         .arg(root)
@@ -195,5 +209,9 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         .output()
         .expect("script runs");
     assert!(again.status.success());
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "todo@2026-08-20T10:00:00Z\n"
+    );
+    assert!(!root.join("docs/tasks/TCK-0003-Legacy/history.log").exists());
 }

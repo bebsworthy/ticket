@@ -4,11 +4,13 @@
 //! closed, reopen), the writes that must record nothing (title,
 //! description, a rank-only drag, a same-status move), the legacy seed (an
 //! empty history's first move keeps the status it leaves), the mirror both
-//! ways (the `history:` block; a pulled history replaces the database's and
-//! the stamp follows it; a status-only hand edit appends; every validation
-//! rule conflicts with the file preserved; a history-only edit imports),
-//! the rebuild of a database from the mirror, revision coverage, and the
-//! JSON row.
+//! ways (TCK-0130: `history.log`, one token per line; a pulled log
+//! replaces the database's history and the stamp follows it; a
+//! status-only hand edit appends; every validation rule conflicts with the
+//! file preserved; a history-only edit imports and keeps `modified`; the
+//! legacy `history:` block still imports, folds with a log beside it, and
+//! is dropped by the regeneration), the rebuild of a database from the
+//! mirror (adoption reads the log), revision coverage, and the JSON row.
 
 use std::path::PathBuf;
 
@@ -149,6 +151,16 @@ fn edit_ticket_md(dir: &std::path::Path, fields: &[(&str, &str)], history: Optio
     std::fs::write(dir.join("ticket.md"), out).expect("write edit");
 }
 
+/// Overwrite `history.log` with `lines` (each `\n`-terminated).
+fn write_log(dir: &std::path::Path, lines: &[&str]) {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(dir.join("history.log"), text).expect("write history.log");
+}
+
+fn read_log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("history.log")).expect("history.log")
+}
+
 fn conflicts(out: &ticket::envelope::Output) -> i64 {
     out.data["counts"]["conflicts"].as_i64().expect("count")
 }
@@ -272,18 +284,23 @@ fn the_revision_covers_the_history() {
 // --- the mirror ------------------------------------------------------------------
 
 #[test]
-fn the_frontmatter_carries_a_history_block() {
+fn the_history_lives_in_history_log() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Mirrored");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
     let entries = history(&resolved, &id);
-    let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
-    let block = format!(
-        "status_changed: {}\nhistory:\n- todo@{}\n- doing@{}\n\ntheme:",
-        entries[1].at, entries[0].at, entries[1].at
+    let dir = owned_dir(&resolved, &id);
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    assert!(!text.contains("history:"), "no block in ticket.md: {text}");
+    assert!(
+        text.contains(&format!("status_changed: {}\n\ntheme:", entries[1].at)),
+        "{text}"
     );
-    assert!(text.contains(&block), "{text}");
+    assert_eq!(
+        read_log(&dir),
+        format!("todo@{}\ndoing@{}\n", entries[0].at, entries[1].at)
+    );
 }
 
 #[test]
@@ -301,8 +318,15 @@ fn a_legacy_ticket_renders_no_history_line() {
     }
     // Any write regenerates the file.
     update(&mut resolved, &id, r#"{"title":"Legacy rerender"}"#);
-    let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
+    let dir = owned_dir(&resolved, &id);
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     assert!(!text.contains("history:"), "{text}");
+    // TCK-0130: and no log — an empty history has nothing to write, and
+    // the audit does not call the absent file missing.
+    assert!(!dir.join("history.log").exists());
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["missing"], 0, "{}", out.markdown);
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
 }
 
 #[test]
@@ -312,7 +336,8 @@ fn a_pulled_history_replaces_the_databases_and_the_stamp_follows() {
     let id = new_ticket(&mut resolved, "Pulled");
     let created = history(&resolved, &id)[0].at.clone();
     let dir = owned_dir(&resolved, &id);
-    // Another clone moved it todo → doing → done; git pull brings the file.
+    // Another clone moved it todo → doing → done; git pull brings both
+    // files (the union-merged log arrives unordered and with a duplicate).
     let todo = format!("todo@{created}");
     edit_ticket_md(
         &dir,
@@ -320,11 +345,16 @@ fn a_pulled_history_replaces_the_databases_and_the_stamp_follows() {
             ("status", "done"),
             ("status_changed", "2099-01-02T10:00:00Z"),
         ],
-        Some(&[
+        None,
+    );
+    write_log(
+        &dir,
+        &[
             &todo,
-            "doing@2099-01-01T09:00:00Z",
             "done@2099-01-02T10:00:00Z",
-        ]),
+            "doing@2099-01-01T09:00:00Z",
+            &todo,
+        ],
     );
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
@@ -344,6 +374,11 @@ fn a_pulled_history_replaces_the_databases_and_the_stamp_follows() {
         ]
     );
     assert!(out.markdown.contains("history"), "{}", out.markdown);
+    // The regeneration lands the folded log.
+    assert_eq!(
+        read_log(&dir),
+        format!("{todo}\ndoing@2099-01-01T09:00:00Z\ndone@2099-01-02T10:00:00Z\n")
+    );
 }
 
 #[test]
@@ -370,13 +405,17 @@ fn a_history_only_hand_edit_imports() {
     let dir = owned_dir(&resolved, &id);
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
     // The human records that it sat in the backlog before todo.
-    edit_ticket_md(
+    write_log(
         &dir,
-        &[],
-        Some(&["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"]),
+        &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
     );
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    assert!(
+        out.markdown.contains("history.log · history changed"),
+        "{}",
+        out.markdown
+    );
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(statuses(&resolved, &id), ["backlog", "todo"]);
     assert_eq!(ticket.status, "todo");
@@ -395,10 +434,11 @@ fn a_history_edit_beside_another_field_still_bumps_modified() {
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both");
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
-    edit_ticket_md(
-        &owned_dir(&resolved, &id),
-        &[("title", "Both edited")],
-        Some(&["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"]),
+    let dir = owned_dir(&resolved, &id);
+    edit_ticket_md(&dir, &[("title", "Both edited")], None);
+    write_log(
+        &dir,
+        &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
     );
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
@@ -413,15 +453,12 @@ type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
 
 #[test]
 fn every_validation_rule_conflicts_and_preserves_the_file() {
+    // TCK-0130: misordered entries are no longer a rule — the fold sorts
+    // them (a union merge is ours-then-theirs by construction).
     let cases: &[Case] = &[
         (&[], &["todo"], "status@timestamp"),
         (&[], &["shipped@2026-08-01T09:00:00Z"], "shipped"),
         (&[], &["todo@yesterday"], "canonical format"),
-        (
-            &[],
-            &["backlog@2026-08-05T09:00:00Z", "todo@2026-08-01T09:00:00Z"],
-            "earlier than the entry before it",
-        ),
         (
             &[("status", "doing")],
             &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
@@ -434,18 +471,136 @@ fn every_validation_rule_conflicts_and_preserves_the_file() {
         let id = new_ticket(&mut resolved, "Broken history");
         let before = history(&resolved, &id);
         let dir = owned_dir(&resolved, &id);
-        edit_ticket_md(&dir, fields, Some(items));
-        let hand = std::fs::read(dir.join("ticket.md")).unwrap();
+        edit_ticket_md(&dir, fields, None);
+        write_log(&dir, items);
+        let hand_log = std::fs::read(dir.join("history.log")).unwrap();
+        let hand_md = std::fs::read(dir.join("ticket.md")).unwrap();
         let out = sync_with(&resolved, false, false, false).expect("sync");
-        assert_eq!(conflicts(&out), 1, "{items:?}: {}", out.markdown);
+        // A malformed log conflicts on the log alone; a unit-level reason
+        // (the mismatch) names every edited file of the unit.
+        let expected = if fields.is_empty() { 1 } else { 2 };
+        let records = out.data["conflicts"].as_array().unwrap();
+        assert_eq!(records.len(), expected, "{items:?}: {}", out.markdown);
+        assert!(
+            records
+                .iter()
+                .any(|r| r["path"].as_str().unwrap().ends_with("/history.log")),
+            "{}",
+            out.markdown
+        );
         assert!(
             out.markdown.contains(reason),
             "{items:?} → {reason}: {}",
             out.markdown
         );
-        assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), hand);
+        assert_eq!(std::fs::read(dir.join("history.log")).unwrap(), hand_log);
+        assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), hand_md);
         assert_eq!(history(&resolved, &id), before, "nothing applied");
     }
+}
+
+#[test]
+fn a_legacy_block_with_a_bad_item_still_conflicts() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Old broken");
+    let dir = owned_dir(&resolved, &id);
+    edit_ticket_md(&dir, &[], Some(&["todo@yesterday"]));
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 1, "{}", out.markdown);
+    assert!(
+        out.markdown.contains("canonical format"),
+        "{}",
+        out.markdown
+    );
+}
+
+#[test]
+fn a_mismatch_names_both_fixes_and_resolves_once_status_matches() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Mismatch");
+    let created = history(&resolved, &id)[0].at.clone();
+    let dir = owned_dir(&resolved, &id);
+    let todo = format!("todo@{created}");
+    // The log moved on (a pulled move); ticket.md still says todo.
+    write_log(&dir, &[&todo, "doing@2099-01-01T09:00:00Z"]);
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 1, "{}", out.markdown);
+    assert!(
+        out.markdown
+            .contains("set status: doing in ticket.md, or append todo@"),
+        "{}",
+        out.markdown
+    );
+    // The human sets the status to match: the unit imports.
+    edit_ticket_md(
+        &dir,
+        &[
+            ("status", "doing"),
+            ("status_changed", "2099-01-01T09:00:00Z"),
+        ],
+        None,
+    );
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(ticket.status, "doing");
+    assert_eq!(ticket.status_changed_at, "2099-01-01T09:00:00Z");
+    assert_eq!(statuses(&resolved, &id), ["todo", "doing"]);
+}
+
+#[test]
+fn a_legacy_block_imports_folds_with_the_log_and_is_dropped() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Old branch");
+    let created = history(&resolved, &id)[0].at.clone();
+    let dir = owned_dir(&resolved, &id);
+    let todo = format!("todo@{created}");
+    // An old-binary branch merged in: its ticket.md carries a `history:`
+    // block with a move the (clean) log does not have.
+    edit_ticket_md(
+        &dir,
+        &[
+            ("status", "doing"),
+            ("status_changed", "2099-01-01T09:00:00Z"),
+        ],
+        Some(&[&todo, "doing@2099-01-01T09:00:00Z"]),
+    );
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    assert_eq!(statuses(&resolved, &id), ["todo", "doing"]);
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    assert!(!text.contains("history:"), "block dropped: {text}");
+    assert_eq!(
+        read_log(&dir),
+        format!("{todo}\ndoing@2099-01-01T09:00:00Z\n")
+    );
+
+    // Block plus a hand-edited log: the fold input is their union.
+    edit_ticket_md(
+        &dir,
+        &[
+            ("status", "done"),
+            ("status_changed", "2099-01-03T09:00:00Z"),
+        ],
+        Some(&["done@2099-01-03T09:00:00Z"]),
+    );
+    write_log(
+        &dir,
+        &[
+            &todo,
+            "doing@2099-01-01T09:00:00Z",
+            "backlog@2099-01-02T09:00:00Z",
+        ],
+    );
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    assert_eq!(
+        statuses(&resolved, &id),
+        ["todo", "doing", "backlog", "done"]
+    );
 }
 
 #[test]
@@ -474,6 +629,75 @@ fn a_database_rebuilt_from_the_mirror_reproduces_the_history() {
     let ticket = resolved.store.get_ticket(&walked).unwrap().unwrap();
     assert_eq!(ticket.status, "todo");
     assert_eq!(ticket.status_changed_at, want_walked.last().unwrap().at);
+}
+
+#[test]
+fn adoption_reads_the_log_beside_a_legacy_block() {
+    let sb = sandbox();
+    let resolved = sb.resolved();
+    let dir = resolved.task_dir.join("TCK-0001-hand");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        dir.join("ticket.md"),
+        "---\nid: TCK-0001\ntitle: Hand\nstatus: done\ntheme:\nrelease:\ncreated: \
+         2026-08-20T10:00:00Z\nclosed: 2026-08-23T10:00:00Z\nhistory:\n\
+         - todo@2026-08-20T10:00:00Z\nblocks: []\nrelated: []\n---\n\n# Description\n\nHand.\n",
+    )
+    .expect("ticket.md");
+    write_log(
+        &dir,
+        &["done@2026-08-23T10:00:00Z", "doing@2026-08-21T10:00:00Z"],
+    );
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(conflicts(&out), 0, "{}", out.markdown);
+    let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    assert_eq!(
+        ticket
+            .status_history
+            .iter()
+            .map(StatusEntry::token)
+            .collect::<Vec<_>>(),
+        [
+            "todo@2026-08-20T10:00:00Z",
+            "doing@2026-08-21T10:00:00Z",
+            "done@2026-08-23T10:00:00Z"
+        ]
+    );
+    assert_eq!(ticket.status_changed_at, "2026-08-23T10:00:00Z");
+    let dir = owned_dir(&resolved, "TCK-0001");
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    assert!(!text.contains("history:"), "{text}");
+    assert_eq!(
+        read_log(&dir),
+        "todo@2026-08-20T10:00:00Z\ndoing@2026-08-21T10:00:00Z\ndone@2026-08-23T10:00:00Z\n"
+    );
+}
+
+#[test]
+fn adoption_conflicts_on_a_malformed_log() {
+    let sb = sandbox();
+    let resolved = sb.resolved();
+    let dir = resolved.task_dir.join("TCK-0001-hand");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        dir.join("ticket.md"),
+        "---\nid: TCK-0001\ntitle: Hand\nstatus: todo\ncreated: 2026-08-20T10:00:00Z\n---\n",
+    )
+    .expect("ticket.md");
+    write_log(&dir, &["todo@2026-08-20T10:00:00Z", "not a token"]);
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    let records = out.data["conflicts"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{}", out.markdown);
+    assert!(
+        records[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("TCK-0001-hand/history.log"),
+        "{}",
+        out.markdown
+    );
+    assert!(resolved.store.get_ticket("TCK-0001").unwrap().is_none());
+    assert_eq!(read_log(&dir), "todo@2026-08-20T10:00:00Z\nnot a token\n");
 }
 
 #[test]

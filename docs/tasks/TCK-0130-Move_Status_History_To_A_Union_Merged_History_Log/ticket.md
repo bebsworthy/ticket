@@ -1,16 +1,18 @@
 ---
 id: TCK-0130
 title: Move status history to a union-merged history.log
-status: backlog
+status: done
 theme: mirror-sync
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T16:17:52Z
-closed:
-status_changed: 2026-11-13T07:28:26Z
+modified: 2026-11-13T23:03:11Z
+closed: 2026-11-13T23:03:11Z
+status_changed: 2026-11-13T23:03:11Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: 4d0591e25923db72
+- doing@2026-11-13T22:11:40Z
+- done@2026-11-13T23:03:11Z
+revision: 9a799fb67e97ce7d
 blocks: [TCK-0134, TCK-0135, TCK-0137]
 related: []
 parent: TCK-0127

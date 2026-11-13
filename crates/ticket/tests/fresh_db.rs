@@ -152,7 +152,7 @@ fn task_new_on_a_fresh_db_skips_committed_ids_and_renames_nothing() {
     let (_source, fresh, ids) = fresh_root_over_populated_task_dir(&world);
     let task_dir = fresh.path().join("docs/tasks");
     let before = ticket_dir_snapshot(&task_dir);
-    assert_eq!(before.len(), 9, "3 dirs x 3 mirror files: {before:?}");
+    assert_eq!(before.len(), 12, "3 dirs x 4 mirror files: {before:?}");
     let names: Vec<String> = ids
         .iter()
         .zip(["Alpha", "Beta", "Gamma"])

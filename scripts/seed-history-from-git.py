@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Seed `history:` blocks from git (TCK-0118, one-off).
+"""Seed `history.log` files from git (TCK-0118, one-off; TCK-0130 layout).
 
 Tickets whose moves predate TCK-0118 have no recorded status history. In a
 git-tracked project the mirror's own commits remember it: every commit of a
 `<task_dir>/<ID>-<Slug>/ticket.md` carries that moment's `status:` (and,
 since TCK-0108, `status_changed:`). This walks `git log --follow` of each
-ticket.md lacking a `history:` block (directories move on title change —
---follow tracks the renames), rebuilds the status sequence, and writes it
-into the file's frontmatter. `ticket sync` then imports it like any other
-hand edit (the history replaces the empty one; the import validates it).
+ticket directory without a recorded history — no `history.log` and no
+legacy `history:` block in its ticket.md (directories move on title change
+— --follow tracks the renames), rebuilds the status sequence, and writes it
+as the directory's `history.log` (one `status@timestamp` line per entry;
+TCK-0130 moved the history out of the frontmatter). `ticket sync` then
+imports it like any other hand edit (the history replaces the empty one;
+the import validates it). A directory that already holds a log is never
+touched, so a re-run cannot overwrite real history.
 
 Rules:
 - the first committed version contributes its status at `created:`;
@@ -26,9 +30,10 @@ committed state. A ticket git only ever saw in its current status (filed
 and closed in one commit, or never moved) is skipped: a one-entry history
 says no more than the timeline already shows for an unrecorded ticket,
 and would claim a 0 cycle time. Importing a history-only edit keeps the
-ticket's `modified` stamp, so each seeded file changes by its `history:`
-block only (TCK-0129 removed the `revision:` and `modified:` lines from the
-file; older commits still carry them and are read as before).
+ticket's `modified` stamp, so each seeded ticket gains its `history.log`
+and nothing else changes (TCK-0129 removed the `revision:` and `modified:`
+lines from the file; older commits still carry them and are read as
+before).
 
 Usage (from the project root, or pass it):
     scripts/seed-history-from-git.py [ROOT] [--task-dir docs/tasks] [--write]
@@ -151,18 +156,9 @@ def plan(root, rel_path, current_text):
     return collapsed, None
 
 
-def insert_history(text, entries):
-    """Insert the block after `status_changed:` (else `closed:` — a
-    pre-TCK-0108 file; the regeneration after import lands canonical
-    order either way)."""
-    block = "history:\n" + "".join(f"- {s}@{a}\n" for s, a in entries)
-    lines = text.split("\n")
-    for anchor in ("status_changed:", "closed:"):
-        for i, line in enumerate(lines):
-            if line.startswith(anchor):
-                lines.insert(i + 1, block.rstrip("\n"))
-                return "\n".join(lines)
-    raise ValueError("no status_changed:/closed: line")
+def history_log(entries):
+    """The `history.log` bytes: one token per line, oldest first."""
+    return "".join(f"{s}@{a}\n" for s, a in entries)
 
 
 def main():
@@ -187,7 +183,10 @@ def main():
             continue
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        if re.search(r"^history:", text.split("\n---\n", 1)[0], re.M):
+        log_path = os.path.join(task_dir, name, "history.log")
+        if os.path.exists(log_path) or re.search(
+            r"^history:", text.split("\n---\n", 1)[0], re.M
+        ):
             skipped += 1
             continue
         rel = os.path.relpath(path, root)
@@ -204,8 +203,8 @@ def main():
         tokens = " ".join(f"{s}@{a}" for s, a in entries)
         print(f"{'seed ' if args.write else 'plan '} {name}: {tokens}")
         if args.write:
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(insert_history(text, entries))
+            with open(log_path, "x", encoding="utf-8") as handle:
+                handle.write(history_log(entries))
         seeded += 1
     verb = "seeded" if args.write else "would seed"
     print(f"{verb} {seeded}, skipped {skipped}", file=sys.stderr)

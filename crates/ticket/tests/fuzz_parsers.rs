@@ -229,6 +229,17 @@ fn fuzz_iteration(rng: &mut Rng, index: u64) {
     // TCK-0129: the catch-up line scans never panic on any bytes.
     let _ = ticket::mirror::import::legacy_frontmatter_keys(&bytes);
     let _ = ticket::mirror::import::frontmatter_outdated(&bytes);
+    // TCK-0130: the history fold never panics, and what it accepts is a
+    // fixed point of its own render.
+    let text = String::from_utf8_lossy(&bytes);
+    if let Ok(folded) = ticket::model::fold_status_history(&text, "todo") {
+        let rendered: String = folded.iter().map(|e| format!("{}\n", e.token())).collect();
+        assert_eq!(
+            ticket::model::fold_status_history(&rendered, "todo").ok(),
+            Some(folded),
+            "fold is idempotent on:\n{text}"
+        );
+    }
     // parse_spec_md: UTF-8 or a positioned error, always.
     match ticket::mirror::import::parse_spec_md(&bytes) {
         Ok(_) => {}

@@ -229,7 +229,8 @@ step "golden tree"
 STRAYS=$(find docs/tasks -type f -name '.tmp*' | LC_ALL=C sort | wc -l | tr -d ' ')
 [ "$STRAYS" = "1" ] || die "expected exactly one crash-artifact temp file, got $STRAYS"
 TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
-EXPECTED="docs/tasks/$ID-Loop_Test/questions.md
+EXPECTED="docs/tasks/$ID-Loop_Test/history.log
+docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
 docs/tasks/$ID-Loop_Test/ticket.md
 docs/tasks/_board.md"
@@ -245,6 +246,11 @@ assert_in "$FINAL" "title: Loop test"
 assert_in "$FINAL" "release: 9"
 assert_in "$FINAL" "Hand-edited description."
 assert_in "$FINAL" "closed:"
+# TCK-0130: the status history lives beside ticket.md, ending in the
+# current status (and the frontmatter no longer carries a history: block).
+HLOG=$(cat "$DIR/history.log")
+assert_in "$HLOG" "done@"
+case "$FINAL" in *"history:"*) die "ticket.md still carries a history: block" ;; esac
 QMD=$(cat "$DIR/questions.md")
 assert_in "$QMD" "## Resolved"
 assert_in "$QMD" "q-000001"

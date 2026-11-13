@@ -392,6 +392,24 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
     // Land the canonical bytes for THIS file (never a full forced
     // regeneration — unresolved sibling conflicts must keep their bytes).
     let written = mirror::regenerate_file_forced(resolved, &id, name)?;
+    // TCK-0130: ticket.md and history.log import as one unit, so the
+    // sibling's hand edit was just absorbed too — land its canonical
+    // bytes as well. A sibling deleted while its hash is recorded is its
+    // own conflict and is left alone (never resurrected by a keep-file).
+    if let Some(sibling) = match name {
+        "ticket.md" => Some(mirror::HISTORY_LOG),
+        mirror::HISTORY_LOG => Some("ticket.md"),
+        _ => None,
+    } {
+        let present = resolved.root.join(&rel_dir).join(sibling).exists();
+        let recorded = !resolved
+            .store
+            .mirror_states_with_prefix(&format!("{rel_dir}/{sibling}"))?
+            .is_empty();
+        if present || !recorded {
+            mirror::regenerate_file_forced(resolved, &id, sibling)?;
+        }
+    }
     Ok(ImportNote {
         path: written,
         ..note
@@ -609,6 +627,7 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
             Err(_) => return format!("(cannot render the database side of {})", record.path),
         },
         "spec.md" => mirror::render_spec_md(&ticket),
+        mirror::HISTORY_LOG => mirror::render_history_log(&ticket),
         "questions.md" => match resolved
             .store
             .list_questions(&id, &QuestionFilter::default())

@@ -143,7 +143,7 @@ purpose and ticket provenance:
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
-| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104) |
+| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
@@ -188,7 +188,12 @@ content (TCK-0129): `modified_at` and `revision` stay in the DB, and the
 frontmatter is blank-line separated field groups so plain git merges
 edits to different fields; `sync` rewrites clean files left in an older
 layout once (`mirror::import::frontmatter_outdated` — the hook later
-format changes extend). Kill-point tests (`tests/kill_points.rs`,
+format changes extend; TCK-0130 retired `history:` into it). The status
+history is `history.log`, a fourth per-ticket mirror file that git
+merges with `merge=union` (init's `.gitattributes` block,
+`project/gitattributes.rs`); it imports as ONE unit with `ticket.md`
+(`import::decide_ticket_unit`) through the shared fold
+(`model::fold_status_history`: skip markers, sort, dedupe, collapse). Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 
@@ -229,6 +234,9 @@ score as 0.
 <project>/.ticket/ticket.db-mirror.lock   cross-process mirror lock (flock; never deleted)
 <task_dir>/<ID>-<Title_slug>/      ticket.md (frontmatter + description)
                                    spec.md · questions.md (generated view)
+                                   history.log (status history, merge=union;
+                                   imported with ticket.md — TCK-0130)
+<project>/.gitattributes           managed `# >>> ticket` block (init, TCK-0130)
 .ticket/lost+found/                --keep-db archives, never pruned
 ~/.config/ticket/projects.toml     the global project registry
 ~/.cache/ticket/models/…           optional embedding model cache
@@ -244,7 +252,7 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 `parents` (child PK → parent, + parent index), parent tickets
 (TCK-0116) · v10 `mirror_parents` (the `parent:` value last generated
 per ticket.md, TCK-0116) · v11 `tickets.status_history`, every status
-entered (TCK-0118; mirrored as `history:`, no backfill) · v12
+entered (TCK-0118; mirrored as `history:`, since TCK-0130 as `history.log`; no backfill) · v12
 `ticket_aliases` (old → new, no FK; mirrored as `was:`) + the
 `(created_at, id)` index (TCK-0128; `idx_tickets_num` orphaned). Mirror
 directory names follow title changes via a plain atomic rename (no

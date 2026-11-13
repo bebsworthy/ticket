@@ -246,10 +246,10 @@ fn the_frontmatter_carries_the_stamp() {
     let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
     assert!(
         text.contains(&format!(
-            "closed:\nstatus_changed: {}\nhistory:\n",
+            "closed:\nstatus_changed: {}\n\ntheme:",
             ticket.status_changed_at
         )),
-        "the line sits between closed: and history: (TCK-0118)\n{text}"
+        "the line closes the status group (the history moved to history.log, TCK-0130)\n{text}"
     );
 }
 

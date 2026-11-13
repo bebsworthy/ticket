@@ -46,3 +46,10 @@ path = "fuzz_targets/frontmatter_yaml.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fold_status_history"
+path = "fuzz_targets/fold_status_history.rs"
+test = false
+doc = false
+bench = false

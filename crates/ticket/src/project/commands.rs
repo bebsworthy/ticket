@@ -22,6 +22,7 @@ use crate::project::config::{
     task_dir_inside_root, validate_shortcode, validate_task_dir_rel, write_config_new,
     ProjectConfig, DEFAULT_TASK_DIR,
 };
+use crate::project::gitattributes;
 use crate::project::registry::{summarize_entries, Registry, RegistryEntry};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::store::Store;
@@ -189,6 +190,9 @@ pub fn init_with(
                 registered_at: now_utc(),
             });
             registry.save()?;
+            // TCK-0130: the committed merge rules for the mirror's
+            // append-only files (SPEC §8 rule 2).
+            let gitattributes = gitattributes::ensure(&root, task_dir_rel)?;
 
             let data = InitData {
                 shortcode: shortcode.to_string(),
@@ -200,17 +204,20 @@ pub fn init_with(
                 created: true,
                 registered: true,
                 schema,
+                gitattributes: GitattributesData::from(&gitattributes),
             };
             Ok(Output::new(
                 format!(
                     "initialized project {} at {}\nconfig: {}\ndatabase: {} (schema \
-                     {schema})\ntask_dir: {}\nregistered: {}",
+                     {schema})\ntask_dir: {}\nregistered: {}\ngitattributes: {} ({})",
                     data.shortcode,
                     data.path.display(),
                     data.config.display(),
                     data.database.display(),
                     data.task_dir.display(),
-                    data.registry.display()
+                    data.registry.display(),
+                    gitattributes.path.display(),
+                    gitattributes.status()
                 ),
                 serde_json::to_value(&data).unwrap_or(Value::Null),
             ))
@@ -311,6 +318,10 @@ fn init_on_existing_config(
         }
     };
 
+    // TCK-0130: re-running init is how an existing project (or a fresh
+    // clone) gets the current `.gitattributes` block (SPEC §8 rule 3).
+    let gitattributes = gitattributes::ensure(root, &config.task_dir)?;
+
     let data = InitData {
         shortcode: shortcode.to_string(),
         config: config_path(root),
@@ -321,6 +332,7 @@ fn init_on_existing_config(
         created: false,
         registered,
         schema: config.version,
+        gitattributes: GitattributesData::from(&gitattributes),
     };
     let registry_line = if registered {
         format!("registered: {}", data.registry.display())
@@ -332,10 +344,12 @@ fn init_on_existing_config(
     Ok(Output::new(
         format!(
             "project {} already initialized at {} (config unchanged)\ntask_dir: \
-                     {}\n{registry_line}",
+                     {}\n{registry_line}\ngitattributes: {} ({})",
             data.shortcode,
             data.path.display(),
-            data.task_dir.display()
+            data.task_dir.display(),
+            gitattributes.path.display(),
+            gitattributes.status()
         ),
         serde_json::to_value(&data).unwrap_or(Value::Null),
     ))
@@ -388,6 +402,24 @@ struct InitData {
     created: bool,
     registered: bool,
     schema: u32,
+    /// TCK-0130: the managed `.gitattributes` block (additive field).
+    gitattributes: GitattributesData,
+}
+
+/// `{"path": …, "status": "updated"|"present"}`.
+#[derive(Serialize)]
+struct GitattributesData {
+    path: PathBuf,
+    status: &'static str,
+}
+
+impl From<&gitattributes::Ensured> for GitattributesData {
+    fn from(ensured: &gitattributes::Ensured) -> Self {
+        GitattributesData {
+            path: ensured.path.clone(),
+            status: ensured.status(),
+        }
+    }
 }
 
 // --- project subcommands ------------------------------------------------------

@@ -70,7 +70,12 @@
 //! clone's moves, or a hand edit of the list) and `status_changed` follows
 //! its last entry, which must name the file's `status:` (a conflict
 //! otherwise). A list equal to the database's is no edit: a status-only
-//! hand edit then appends one entry like any other move.
+//! hand edit then appends one entry like any other move. TCK-0130: the
+//! history lives in `history.log`, which imports as ONE unit with
+//! `ticket.md` ([`decide_ticket_unit`]): the legacy block's items and the
+//! log fold together through [`crate::model::fold_status_history`] (skip
+//! conflict markers, sort, dedupe, collapse repeats) — an invalid log
+//! line is a conflict on the log, a misordered list simply folds.
 //!
 //! ## Adoption (no-row directories)
 //!
@@ -266,10 +271,16 @@ pub struct ParsedTicketMd {
     /// TCK-0108: applied only alongside a status change (see Apply rules);
     /// absent in pre-TCK-0108 files.
     pub status_changed: Option<String>,
-    /// TCK-0118: the `history:` list, validated (known statuses, canonical
-    /// non-decreasing timestamps). `None` = no line or an empty list
-    /// (pre-TCK-0118 files, legacy tickets).
+    /// The status history, folded ([`crate::model::fold_status_history`]).
+    /// From [`parse_ticket_md`] alone it is the legacy `history:` block
+    /// (TCK-0118; TCK-0130 moved the history to `history.log` and the
+    /// render no longer writes the block); the ticket-unit import
+    /// ([`decide_ticket_unit`]) folds the block and the log together.
+    /// `None` = no history source, or an empty one (legacy tickets).
     pub history: Option<Vec<StatusEntry>>,
+    /// The legacy `history:` block's raw items, in file order (empty when
+    /// the file has none) — the block half of the TCK-0130 fold input.
+    pub history_block: Vec<String>,
     /// Read-only in v1: parsed for strictness, never applied as links.
     pub blocks: Vec<String>,
     pub related: Vec<String>,
@@ -352,6 +363,7 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
             ),
         ));
     }
+    let history = parse_history(raw.history.as_deref(), &raw.status)?;
     Ok(ParsedTicketMd {
         id: raw.id,
         was: raw
@@ -367,7 +379,8 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         modified: raw.modified,
         closed: raw.closed,
         status_changed: raw.status_changed,
-        history: parse_history(raw.history)?,
+        history,
+        history_block: raw.history.unwrap_or_default(),
         // raw.revision (the legacy line) is deliberately dropped.
         blocks: raw.blocks.unwrap_or_default(),
         related: raw.related.unwrap_or_default(),
@@ -380,46 +393,22 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
     })
 }
 
-/// Validate the raw `history:` items (TCK-0118): each a `status@timestamp`
-/// token naming a known status, timestamps canonical and non-decreasing.
-/// An empty list reads as no line.
-fn parse_history(raw: Option<Vec<String>>) -> Result<Option<Vec<StatusEntry>>, TicketError> {
+/// Validate and fold the raw legacy `history:` items (TCK-0118): each a
+/// `status@timestamp` token naming a known status with a canonical
+/// timestamp. TCK-0130: delegates to [`crate::model::fold_status_history`]
+/// — the block is sorted and deduplicated like `history.log`, so a
+/// misordered hand edit folds instead of failing. An empty list reads as
+/// no line.
+fn parse_history(
+    raw: Option<&[String]>,
+    status: &str,
+) -> Result<Option<Vec<StatusEntry>>, TicketError> {
     let Some(items) = raw.filter(|items| !items.is_empty()) else {
         return Ok(None);
     };
-    let invalid = |message: String| TicketError::new(ErrorKind::Invalid, message);
-    let mut entries: Vec<StatusEntry> = Vec::with_capacity(items.len());
-    for item in items {
-        let entry = StatusEntry::parse_token(&item).ok_or_else(|| {
-            invalid(format!(
-                "history entry {item:?} is not a status@timestamp token (e.g. \
-                 todo@2026-08-24T18:00:00Z)"
-            ))
-        })?;
-        if TicketStatus::parse(&entry.status).is_none() {
-            return Err(invalid(format!(
-                "history entry {item:?}: {}",
-                crate::store::invalid_status(&entry.status).message
-            )));
-        }
-        if !is_canonical_timestamp(&entry.at) {
-            return Err(invalid(format!(
-                "history entry {item:?}: timestamp is not in the canonical format \
-                 2026-08-24T18:00:00Z"
-            )));
-        }
-        if let Some(previous) = entries.last() {
-            if entry.at < previous.at {
-                return Err(invalid(format!(
-                    "history entry {item:?} is earlier than the entry before it ({}) — \
-                     the list runs oldest first",
-                    previous.token()
-                )));
-            }
-        }
-        entries.push(entry);
-    }
-    Ok(Some(entries))
+    let folded = crate::model::fold_status_history(&items.join("\n"), status)
+        .map_err(|message| TicketError::new(ErrorKind::Invalid, message))?;
+    Ok((!folded.is_empty()).then_some(folded))
 }
 
 /// The `history:` consistency rule shared by import and adoption
@@ -429,8 +418,10 @@ fn history_mismatch(history: &[StatusEntry], status: &str) -> Option<String> {
     (last.status != status).then(|| {
         format!(
             "history's last entry ({}) does not match status: {status} — the list must end \
-             with the ticket's current status",
-            last.token()
+             with the ticket's current status (set status: {} in ticket.md, or append \
+             {status}@<now> to history.log)",
+            last.token(),
+            last.status,
         )
     })
 }
@@ -452,9 +443,9 @@ pub(crate) fn generated_parent_line(bytes: &[u8]) -> Option<String> {
 
 /// Frontmatter keys the renderer no longer writes (TCK-0129 catch-up
 /// regeneration): `priority` (TCK-0080), `modified` and `revision`
-/// (TCK-0129). Later format retirements (TCK-0130's `history`) extend
-/// this list.
-pub const RETIRED_FRONTMATTER_KEYS: [&str; 3] = ["priority", "modified", "revision"];
+/// (TCK-0129), `history` (TCK-0130 — the catch-up writes the block's
+/// entries to `history.log`). Later format retirements extend this list.
+pub const RETIRED_FRONTMATTER_KEYS: [&str; 4] = ["priority", "modified", "revision", "history"];
 
 /// The retired frontmatter keys (see [`RETIRED_FRONTMATTER_KEYS`]) a
 /// `ticket.md` still carries, in file order — a line scan of the
@@ -610,13 +601,10 @@ pub(crate) enum ImportOutcome {
 }
 
 /// What [`decide_drifted_file`] concluded about one PRESENT, hash-changed
-/// importable file: the edit is cleared to apply, or the conflict the
-/// mutating pass would record for it.
+/// `spec.md`: the edit is cleared to apply, or the conflict the mutating
+/// pass would record for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DriftDecision {
-    /// Steps 1-3 passed; the parsed edit, ready for the apply helpers
-    /// (boxed — it dwarfs the record variant).
-    ImportTicketMd(Box<ParsedTicketMd>),
     /// Steps 1-3 passed; the canonicalized spec content.
     ImportSpecMd(String),
     /// Not importable; the exact record the mutating pass produces on the
@@ -624,13 +612,15 @@ pub(crate) enum DriftDecision {
     Conflict(ConflictRecord),
 }
 
-/// The shared decision for one PRESENT, hash-changed mirror file (the
+/// The shared decision for one PRESENT, hash-changed `spec.md` (the
 /// caller has already classified it Drifted and confirmed it exists;
-/// `questions.md` never reaches here) — steps 1-3 of the order below,
-/// with NO store access and no writes, so the read-only audit
-/// (`GET /api/sync`, TCK-0020) can run the exact same decision the
-/// mutating pass would and report the SAME conflict reasons. Order of the
-/// decision (each step's failure mode is its conflict reason):
+/// `ticket.md` and `history.log` import together through
+/// [`decide_ticket_unit`], `questions.md` never reaches here) — steps 1-3
+/// of the order below, with NO store access and no writes, so the
+/// read-only audit (`GET /api/sync`, TCK-0020) can run the exact same
+/// decision the mutating pass would and report the SAME conflict reasons.
+/// Order of the decision (each step's failure mode is its conflict
+/// reason):
 ///
 /// 1. parse + validate FIRST — an unparsable or invalid file reports its
 ///    precise error no matter what the bookkeeping says, because it can
@@ -667,72 +657,264 @@ pub(crate) fn decide_drifted_file(
             duplicate: None,
         })
     };
-
+    if name != "spec.md" {
+        // The caller routes; anything else is a programming slip.
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("{name} is not importable on its own (ticket.md and history.log import as one unit)"),
+        ));
+    }
     let suffix = format!("/{name}");
     let rows: Vec<&MirrorState> = states
         .iter()
         .filter(|s| s.path.ends_with(&suffix))
         .collect();
+    let new_spec = match parse_spec_md(bytes) {
+        Ok(spec) => spec,
+        Err(err) => return Ok(record(err.message)),
+    };
+    if rows.is_empty() {
+        return Ok(record(
+            "no recorded generation state for this file — nothing to compare against".to_string(),
+        ));
+    }
+    if !db_side_is_clean(&rows, ticket, base_revision) {
+        return Ok(record(format!(
+            "both sides changed since the last generation (database revision {})",
+            ticket.revision
+        )));
+    }
+    Ok(DriftDecision::ImportSpecMd(new_spec))
+}
 
-    // Parse + validate before every state comparison (see the doc comment):
-    // the precise error of a file that can never import outranks any
-    // bookkeeping verdict about it.
-    match name {
-        "ticket.md" => {
-            let parsed = match parse_ticket_md(bytes, &ticket.id) {
-                Ok(parsed) => parsed,
-                Err(err) => return Ok(record(err.message)),
-            };
-            if TicketStatus::parse(&parsed.status).is_none() {
-                let err = crate::store::invalid_status(&parsed.status);
-                return Ok(record(err.message));
-            }
-            if rows.is_empty() {
-                return Ok(record(
-                    "no recorded generation state for this file — nothing to compare against"
-                        .to_string(),
-                ));
-            }
-            if !db_side_is_clean(&rows, ticket, base_revision) {
-                return Ok(record(format!(
-                    "both sides changed since the last generation (database revision {})",
-                    ticket.revision
-                )));
-            }
-            Ok(DriftDecision::ImportTicketMd(Box::new(parsed)))
+/// One ticket's `ticket.md` + `history.log` as the import sees them
+/// (TCK-0130: the two files are ONE import unit — a `status:` edit
+/// imported before the pulled log would append its own entry, which then
+/// collides with the log). Each side is the file's DISK bytes when it
+/// drifted and the database side otherwise: a clean file is, by
+/// definition, what the database last generated, and reading the database
+/// instead keeps a clean-but-stale file (a crash window) from reverting
+/// anything.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TicketUnit<'a> {
+    /// The ticket's mirror directory (project-root relative).
+    pub rel_dir: &'a str,
+    /// `ticket.md`: its disk bytes when drifted, else the canonical render
+    /// of the database ticket.
+    pub ticket_md: &'a [u8],
+    /// `ticket.md` is a present hand edit.
+    pub ticket_md_drifted: bool,
+    /// `history.log`'s disk bytes when it is a present hand edit.
+    pub log_drifted: Option<&'a [u8]>,
+    /// `history.log` exists on disk and is clean (its content is the
+    /// database's history).
+    pub log_clean: bool,
+}
+
+impl TicketUnit<'_> {
+    /// The conflict records for `reason`: one per drifted file of the unit
+    /// (a clean side has nothing to preserve), `ticket.md` first.
+    fn records(&self, ticket: &Ticket, reason: &str) -> Vec<ConflictRecord> {
+        let mut out = Vec::new();
+        if self.ticket_md_drifted || self.log_drifted.is_none() {
+            out.push(ConflictRecord {
+                path: format!("{}/ticket.md", self.rel_dir),
+                file_hash: file_hash(self.ticket_md),
+                db_rev: ticket.revision.clone(),
+                reason: reason.to_string(),
+                duplicate: None,
+            });
         }
-        "spec.md" => {
-            let new_spec = match parse_spec_md(bytes) {
-                Ok(spec) => spec,
-                Err(err) => return Ok(record(err.message)),
-            };
-            if rows.is_empty() {
-                return Ok(record(
-                    "no recorded generation state for this file — nothing to compare against"
-                        .to_string(),
-                ));
-            }
-            if !db_side_is_clean(&rows, ticket, base_revision) {
-                return Ok(record(format!(
-                    "both sides changed since the last generation (database revision {})",
-                    ticket.revision
-                )));
-            }
-            Ok(DriftDecision::ImportSpecMd(new_spec))
+        if let Some(bytes) = self.log_drifted {
+            out.push(self.log_record(ticket, bytes, reason));
         }
-        // The caller filters; anything else is a programming slip.
-        other => Err(TicketError::new(
-            ErrorKind::Invalid,
-            format!("{other} is not an importable mirror file"),
-        )),
+        out
+    }
+
+    fn log_record(&self, ticket: &Ticket, bytes: &[u8], reason: &str) -> ConflictRecord {
+        ConflictRecord {
+            path: format!("{}/{}", self.rel_dir, super::HISTORY_LOG),
+            file_hash: file_hash(bytes),
+            db_rev: ticket.revision.clone(),
+            reason: reason.to_string(),
+            duplicate: None,
+        }
+    }
+
+    /// The path an import note names: `ticket.md` when it was edited,
+    /// else the log.
+    fn note_path(&self) -> String {
+        if self.ticket_md_drifted || self.log_drifted.is_none() {
+            format!("{}/ticket.md", self.rel_dir)
+        } else {
+            format!("{}/{}", self.rel_dir, super::HISTORY_LOG)
+        }
     }
 }
 
-/// Attempt the import of one PRESENT, hash-changed mirror file (the caller
-/// has already classified it Drifted and confirmed it exists; `questions.md`
-/// never reaches here): run the shared decision ([`decide_drifted_file`],
-/// steps 1-3 above) and, when it clears the edit, apply the diff through
-/// the normal mutation helpers (step 4).
+/// What [`decide_ticket_unit`] concluded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnitDecision {
+    /// Cleared: the parsed `ticket.md` with the unit's folded history.
+    Import(Box<ParsedTicketMd>),
+    /// Not importable: one record per drifted file of the unit.
+    Conflict(Vec<ConflictRecord>),
+}
+
+/// Why a unit could not be parsed: the record goes on the file at fault.
+enum UnitParseError {
+    TicketMd(String),
+    Log(String),
+}
+
+/// Parse a unit (no store access): `ticket.md` strictly, then the folded
+/// history — the legacy block's items followed by the log
+/// ([`crate::model::fold_status_history`]). The log joins the fold when it
+/// was edited, or (as the database's history) when the file still carries
+/// a legacy block — an old-binary branch merged into the new layout folds
+/// the union of both. Neither → no history source (a status-only edit
+/// then appends one entry, as any move does).
+fn parse_unit(ticket: &Ticket, unit: &TicketUnit) -> Result<ParsedTicketMd, UnitParseError> {
+    let mut parsed = parse_ticket_md(unit.ticket_md, &ticket.id)
+        .map_err(|err| UnitParseError::TicketMd(err.message))?;
+    let log_text = match unit.log_drifted {
+        Some(bytes) => Some(
+            utf8_or_conflict(bytes, super::HISTORY_LOG)
+                .map_err(|err| UnitParseError::Log(err.message))?,
+        ),
+        None if unit.log_clean && !parsed.history_block.is_empty() => Some(
+            ticket
+                .status_history
+                .iter()
+                .map(StatusEntry::token)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        None => None,
+    };
+    if let Some(log_text) = log_text {
+        let mut raw = parsed.history_block.join("\n");
+        raw.push('\n');
+        raw.push_str(&log_text);
+        let folded = crate::model::fold_status_history(&raw, &parsed.status)
+            .map_err(|message| UnitParseError::Log(format!("{}: {message}", super::HISTORY_LOG)))?;
+        parsed.history = (!folded.is_empty()).then_some(folded);
+    }
+    Ok(parsed)
+}
+
+/// The shared decision for one ticket's `ticket.md` + `history.log` unit
+/// (TCK-0130) when either file is a present hand edit — the
+/// [`decide_drifted_file`] order applied to the unit, with NO store access
+/// so the read-only audit runs it too: (1) parse + fold first (a broken
+/// `ticket.md` conflicts on itself, a malformed log line on the log),
+/// (2) no row naming either file → conflict, (3) the database moved since
+/// the recorded generation → conflict. The last-entry rule runs in
+/// [`apply_ticket_md`] (only a CHANGED history must end with `status:`).
+pub(crate) fn decide_ticket_unit(
+    ticket: &Ticket,
+    states: &[MirrorState],
+    unit: &TicketUnit,
+    base_revision: &str,
+) -> Result<UnitDecision, TicketError> {
+    let parsed = match parse_unit(ticket, unit) {
+        Ok(parsed) => parsed,
+        Err(UnitParseError::TicketMd(reason)) => {
+            let mut records = unit.records(ticket, &reason);
+            records.truncate(1); // ticket.md is the file at fault
+            return Ok(UnitDecision::Conflict(records));
+        }
+        Err(UnitParseError::Log(reason)) => {
+            let record = match unit.log_drifted {
+                Some(bytes) => unit.log_record(ticket, bytes, &reason),
+                None => unit.records(ticket, &reason).remove(0),
+            };
+            return Ok(UnitDecision::Conflict(vec![record]));
+        }
+    };
+    if TicketStatus::parse(&parsed.status).is_none() {
+        let err = crate::store::invalid_status(&parsed.status);
+        return Ok(UnitDecision::Conflict(unit.records(ticket, &err.message)));
+    }
+    // Each drifted file answers for itself against its OWN rows (a
+    // sibling's fresh row — the clean side this pass rewrote — must never
+    // authorize a stale edit). A log with no row yet (the first log a
+    // legacy ticket receives) leans on `ticket.md`'s rows.
+    let rows_of = |name: &str| -> Vec<&MirrorState> {
+        let suffix = format!("/{name}");
+        states
+            .iter()
+            .filter(|s| s.path.ends_with(&suffix))
+            .collect()
+    };
+    let md_rows = rows_of("ticket.md");
+    let log_rows = rows_of(super::HISTORY_LOG);
+    let mut checks: Vec<&Vec<&MirrorState>> = Vec::new();
+    if unit.ticket_md_drifted || unit.log_drifted.is_none() {
+        checks.push(&md_rows);
+    }
+    if unit.log_drifted.is_some() {
+        if !log_rows.is_empty() {
+            checks.push(&log_rows);
+        } else if !unit.ticket_md_drifted {
+            checks.push(&md_rows);
+        }
+    }
+    for rows in checks {
+        if rows.is_empty() {
+            return Ok(UnitDecision::Conflict(unit.records(
+                ticket,
+                "no recorded generation state for this file — nothing to compare against",
+            )));
+        }
+        if !db_side_is_clean(rows, ticket, base_revision) {
+            return Ok(UnitDecision::Conflict(unit.records(
+                ticket,
+                &format!(
+                    "both sides changed since the last generation (database revision {})",
+                    ticket.revision
+                ),
+            )));
+        }
+    }
+    Ok(UnitDecision::Import(Box::new(parsed)))
+}
+
+/// What importing one ticket unit produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnitOutcome {
+    Imported(ImportNote),
+    Conflict(Vec<ConflictRecord>),
+}
+
+/// Attempt the import of a ticket unit (see [`decide_ticket_unit`]) and,
+/// when cleared, apply it through [`apply_ticket_md`].
+pub(crate) fn import_ticket_unit(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    states: &[MirrorState],
+    unit: &TicketUnit,
+    base_revision: &str,
+) -> Result<UnitOutcome, TicketError> {
+    match decide_ticket_unit(ticket, states, unit, base_revision)? {
+        UnitDecision::Conflict(records) => Ok(UnitOutcome::Conflict(records)),
+        UnitDecision::Import(parsed) => {
+            let path = unit.note_path();
+            match apply_ticket_md(resolved, ticket, *parsed, &path, String::new(), false)? {
+                ImportOutcome::Imported(note) => Ok(UnitOutcome::Imported(note)),
+                ImportOutcome::Conflict(record) => {
+                    Ok(UnitOutcome::Conflict(unit.records(ticket, &record.reason)))
+                }
+            }
+        }
+    }
+}
+
+/// Attempt the import of one PRESENT, hash-changed `spec.md` (the caller
+/// has already classified it Drifted and confirmed it exists): run the
+/// shared decision ([`decide_drifted_file`], steps 1-3 above) and, when it
+/// clears the edit, apply the diff through the normal mutation helpers
+/// (step 4).
 pub(crate) fn import_drifted_file(
     resolved: &ResolvedProject,
     ticket: &Ticket,
@@ -751,9 +933,6 @@ pub(crate) fn import_drifted_file(
     let hash_now = file_hash(&bytes);
     match decide_drifted_file(ticket, states, rel_dir, name, &bytes, base_revision)? {
         DriftDecision::Conflict(record) => Ok(ImportOutcome::Conflict(record)),
-        DriftDecision::ImportTicketMd(parsed) => {
-            apply_ticket_md(resolved, ticket, *parsed, &rel_path, hash_now, false)
-        }
         DriftDecision::ImportSpecMd(new_spec) => {
             apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
         }
@@ -798,16 +977,19 @@ pub(crate) fn force_import_file(
         }))
     };
     match name {
-        "ticket.md" => {
-            let parsed = parse_ticket_md(&bytes, &ticket.id).map_err(hard)?;
-            match apply_ticket_md(
-                resolved,
-                ticket,
-                parsed,
-                &rel_path,
-                crate::hashes::file_hash(&bytes),
-                true,
-            )? {
+        "ticket.md" | super::HISTORY_LOG => {
+            // TCK-0130: the unit imports whole — whichever file was named,
+            // the other's hand edit (if any) rides along.
+            let unit = super::load_ticket_unit(resolved, ticket, rel_dir)?;
+            let view = unit.view(rel_dir);
+            let parsed = match parse_unit(ticket, &view) {
+                Ok(parsed) => parsed,
+                Err(UnitParseError::TicketMd(message)) | Err(UnitParseError::Log(message)) => {
+                    return Err(hard(TicketError::new(ErrorKind::Invalid, message)))
+                }
+            };
+            let path = view.note_path();
+            match apply_ticket_md(resolved, ticket, parsed, &path, String::new(), true)? {
                 ImportOutcome::Imported(note) => Ok(note),
                 // Force mode converts every would-be conflict into an Err
                 // before returning; reaching here is a programming slip.
@@ -1129,7 +1311,7 @@ pub(crate) fn static_conflicts(
     root: &std::path::Path,
     mirror: &super::TicketMirror,
     ticket: &Ticket,
-    verdicts: [super::FileAudit; 3],
+    verdicts: [super::FileAudit; 4],
 ) -> Result<Vec<ConflictRecord>, TicketError> {
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(Vec::new());
@@ -1154,8 +1336,9 @@ pub(crate) fn static_conflicts(
             continue;
         }
         if *name != "questions.md" {
-            // Present drifted ticket.md/spec.md: the import decision owns
-            // these (see the doc comment) — nothing to record here.
+            // Present drifted ticket.md/spec.md/history.log: the import
+            // decision owns these (see the doc comment) — nothing to
+            // record here.
             continue;
         }
         let hash_now = file_hash(&std::fs::read(&abs).map_err(|err| {
@@ -1337,7 +1520,45 @@ pub(crate) fn adopt_dir(
     };
     // TCK-0118: an adopted history (a fresh clone) is the record of every
     // move; it must end with the file's status, and the stamp follows it.
-    let status_history = parsed.history.clone().unwrap_or_default();
+    // TCK-0130: the history lives in `history.log` — folded together with
+    // a legacy `history:` block when the file still carries one (an
+    // invalid log line conflicts on the log, every file preserved).
+    let log_path = format!("{rel_dir}/{}", super::HISTORY_LOG);
+    let status_history = match std::fs::read(abs_dir.join(super::HISTORY_LOG)) {
+        Ok(log_bytes) => {
+            let log_conflict = |reason: String| {
+                AdoptOutcome::Conflict(ConflictRecord {
+                    path: log_path.clone(),
+                    file_hash: file_hash(&log_bytes),
+                    db_rev: String::new(),
+                    reason,
+                    duplicate: None,
+                })
+            };
+            let log_text = match utf8_or_conflict(&log_bytes, super::HISTORY_LOG) {
+                Ok(text) => text,
+                Err(err) => return Ok(log_conflict(err.message)),
+            };
+            let mut raw = parsed.history_block.join("\n");
+            raw.push('\n');
+            raw.push_str(&log_text);
+            match crate::model::fold_status_history(&raw, &parsed.status) {
+                Ok(folded) => folded,
+                Err(message) => {
+                    return Ok(log_conflict(format!("{}: {message}", super::HISTORY_LOG)))
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            parsed.history.clone().unwrap_or_default()
+        }
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read {log_path}: {err}"),
+            ))
+        }
+    };
     if let Some(reason) = history_mismatch(&status_history, status.as_str()) {
         return Ok(conflict(reason));
     }
@@ -1447,10 +1668,11 @@ pub(crate) fn finish_adoption(
                     .get_ticket(&note.id)?
                     .map(|ticket| ticket.revision)
                     .unwrap_or_default();
-                // Only ticket.md is in doubt: spec.md/questions.md land
+                // Only ticket.md is in doubt: spec.md/questions.md (and
+                // history.log, TCK-0130) land
                 // (and record) exactly as on a clean adoption, so they
                 // never surface as unattributed drift.
-                for name in ["spec.md", "questions.md"] {
+                for name in ["spec.md", "questions.md", super::HISTORY_LOG] {
                     super::regenerate_file_forced(resolved, &note.id, name)?;
                 }
                 super::assets::reconcile_ticket(resolved, &note.id)?;

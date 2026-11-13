@@ -550,10 +550,11 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         .expect("revision line")
         .to_string();
     let tree_before = task_tree(&project);
-    // One ticket's three files + the board-order file (TCK-0080).
+    // One ticket's four files (history.log since TCK-0130) + the
+    // board-order file (TCK-0080).
     assert_eq!(
         tree_before.len(),
-        4,
+        5,
         "mirror generated one ticket's files + the board file"
     );
 

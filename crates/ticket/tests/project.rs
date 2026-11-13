@@ -200,6 +200,91 @@ fn init_rerun_is_a_noop_and_config_is_never_rewritten() {
     );
 }
 
+// --- TCK-0130: the managed .gitattributes block ------------------------------------
+
+const UNION_BLOCK: &str = "# >>> ticket\ndocs/tasks/**/history.log merge=union\n# <<< ticket\n";
+
+#[test]
+fn init_writes_the_gitattributes_block_and_a_rerun_is_byte_stable() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    let path = proj.join(".gitattributes");
+    assert_eq!(fs::read_to_string(&path).unwrap(), UNION_BLOCK);
+    assert_eq!(out.data["gitattributes"]["status"], "updated");
+    assert!(
+        out.markdown.contains("gitattributes: ") && out.markdown.ends_with("(updated)"),
+        "{}",
+        out.markdown
+    );
+
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitattributes"]["status"], "present");
+    assert!(out.markdown.ends_with("(present)"), "{}", out.markdown);
+    assert_eq!(fs::read_to_string(&path).unwrap(), UNION_BLOCK);
+}
+
+#[test]
+fn init_keeps_foreign_gitattributes_lines_and_refreshes_a_stale_block() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let path = proj.join(".gitattributes");
+    // An existing project (config present, pre-TCK-0130): the re-run
+    // installs the block after the user's lines.
+    init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    fs::write(&path, "*.png binary\n*.sh text eol=lf").unwrap();
+    init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("*.png binary\n*.sh text eol=lf\n{UNION_BLOCK}")
+    );
+    // A stale block between user lines is rewritten in place; nothing
+    // outside it moves.
+    fs::write(
+        &path,
+        "*.png binary\n# >>> ticket\nold/**/x merge=union\n# <<< ticket\n*.pdf -diff\n",
+    )
+    .unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitattributes"]["status"], "updated");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("*.png binary\n{UNION_BLOCK}*.pdf -diff\n")
+    );
+    // An unterminated block is refused, the file untouched.
+    let broken = "*.png binary\n# >>> ticket\nmine\n";
+    fs::write(&path, broken).unwrap();
+    let err = init_with(
+        "TCK",
+        Some(proj.to_str().unwrap()),
+        None,
+        false,
+        &env.home,
+        &env.cwd(),
+        &mut env.registry,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(err.message.contains("# <<< ticket"), "{}", err.message);
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+}
+
+#[test]
+fn init_with_a_custom_task_dir_lands_in_the_pattern() {
+    let mut env = Env::new();
+    let proj = env.project();
+    init(
+        &mut env,
+        "ABC",
+        Some(proj.to_str().unwrap()),
+        Some("work/tickets"),
+    );
+    assert_eq!(
+        fs::read_to_string(proj.join(".gitattributes")).unwrap(),
+        "# >>> ticket\nwork/tickets/**/history.log merge=union\n# <<< ticket\n"
+    );
+}
+
 #[test]
 fn init_config_present_registry_missing_reregisters() {
     // The fresh-machine path: config exists, registry entry gone.

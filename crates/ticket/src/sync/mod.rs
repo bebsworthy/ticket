@@ -8,7 +8,8 @@
 //!    writing a missing file cannot destroy a hand edit (SPEC §5.2.1);
 //!    conflicts are resolved only through [`resolve`];
 //! 3. **imports**: walks every ticket in scope; a hand-edited
-//!    `ticket.md`/`spec.md` whose database side has not moved since
+//!    `ticket.md`/`spec.md`/`history.log` (the log imports together with
+//!    `ticket.md`, TCK-0130) whose database side has not moved since
 //!    generation is imported through the normal mutation helpers (the
 //!    guard inside [`mirror::regenerate_ticket`] does the work — the same
 //!    single-op path any mutating command takes);
@@ -19,7 +20,9 @@
 //!    then **catches up the layout** (TCK-0129): a fully clean ticket
 //!    whose `ticket.md` predates the current mirror layout (retired
 //!    `modified:`/`revision:`/`priority:` lines, or the dense pre-group
-//!    frontmatter) is regenerated once — guard on, so clean bytes can
+//!    frontmatter; TCK-0130: a `history:` block, or a `history.log` that
+//!    is absent or behind the database's history) is regenerated once —
+//!    guard on, so clean bytes can
 //!    never lose a hand edit — and counted as `reformatted`; the
 //!    read-only audit reports the pending count as `outdated`;
 //! 5. **resolves** (TCK-0018, [`resolve`]): conflicts are recomputed on
@@ -69,7 +72,7 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::mirror::import::{
-    decide_drifted_file, AdoptionNote, ConflictRecord, DriftDecision, ImportNote,
+    decide_drifted_file, AdoptionNote, ConflictRecord, DriftDecision, ImportNote, UnitDecision,
 };
 use crate::mirror::{self, locate_ticket, slug_for, FileAudit, MIRROR_FILES};
 use crate::model::Ticket;
@@ -303,7 +306,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         // The verdicts run_audit already computed (MIRROR_FILES order) —
         // re-classifying would re-read and re-hash every file a second
         // time (the TCK-0031 perf fixture made that doubling visible).
-        let verdicts = [entry.files[0].1, entry.files[1].1, entry.files[2].1];
+        let verdicts = file_verdicts(entry);
         // The static set first — `questions.md` edits and
         // deleted-with-recorded-hash files, the same records the mutating
         // pass's walk reports (a present drifted ticket.md/spec.md never
@@ -314,16 +317,45 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
             &entry.ticket,
             verdicts,
         )?);
-        for (index, name) in ["ticket.md", "spec.md"].iter().enumerate() {
-            if verdicts[index] != FileAudit::Drifted {
-                continue;
+        // TCK-0130: ticket.md + history.log preview as one unit.
+        let present_drift = |index: usize| {
+            verdicts[index] == FileAudit::Drifted
+                && resolved
+                    .root
+                    .join(format!("{dir}/{}", MIRROR_FILES[index]))
+                    .exists()
+        };
+        if present_drift(0) || present_drift(3) {
+            let unit = mirror::load_ticket_unit(resolved, &entry.ticket, dir)?;
+            let view = unit.view(dir);
+            match mirror::import::decide_ticket_unit(
+                &entry.ticket,
+                &mirror.states,
+                &view,
+                &entry.ticket.revision,
+            )? {
+                UnitDecision::Conflict(records) => conflicts.extend(records),
+                UnitDecision::Import(_) => {
+                    for index in [0, 3] {
+                        if !present_drift(index) {
+                            continue;
+                        }
+                        let rel_path = format!("{dir}/{}", MIRROR_FILES[index]);
+                        let bytes =
+                            std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+                                TicketError::new(
+                                    ErrorKind::Io,
+                                    format!("cannot read the mirror file {rel_path}: {err}"),
+                                )
+                            })?;
+                        conflicts.push(not_imported_yet(rel_path, &bytes, &entry.ticket));
+                    }
+                }
             }
-            let rel_path = format!("{dir}/{name}");
-            let abs = resolved.root.join(&rel_path);
-            if !abs.exists() {
-                continue; // deleted with its hash recorded — static above
-            }
-            let bytes = std::fs::read(&abs).map_err(|err| {
+        }
+        if present_drift(1) {
+            let rel_path = format!("{dir}/spec.md");
+            let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
                 TicketError::new(
                     ErrorKind::Io,
                     format!("cannot read the mirror file {rel_path}: {err}"),
@@ -335,21 +367,13 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                 &entry.ticket,
                 &mirror.states,
                 dir,
-                name,
+                "spec.md",
                 &bytes,
                 &entry.ticket.revision,
             )? {
                 DriftDecision::Conflict(record) => conflicts.push(record),
-                DriftDecision::ImportTicketMd(_) | DriftDecision::ImportSpecMd(_) => {
-                    conflicts.push(ConflictRecord {
-                        path: rel_path,
-                        file_hash: file_hash(&bytes),
-                        db_rev: entry.ticket.revision.clone(),
-                        reason: "hand edit not imported yet — a mutating pass (ticket sync, or \
-                                 POST /api/sync) imports it"
-                            .to_string(),
-                        duplicate: None,
-                    });
+                DriftDecision::ImportSpecMd(_) => {
+                    conflicts.push(not_imported_yet(rel_path, &bytes, &entry.ticket));
                 }
             }
         }
@@ -715,13 +739,13 @@ fn build_report(
     let outdated = audit.outdated();
     if outdated > 0 {
         lines.push(format!(
-            "  outdated: {outdated} ticket.md files in an older mirror layout (informational; \
-             ticket sync rewrites them)"
+            "  outdated: {outdated} tickets with mirror files in an older layout or behind the \
+             database (informational; ticket sync rewrites them)"
         ));
     }
     if reformatted > 0 {
         lines.push(format!(
-            "  reformatted: {reformatted} ticket.md files rewritten to the current mirror layout"
+            "  reformatted: {reformatted} tickets' mirror files rewritten to the current layout"
         ));
     }
     if !repaired.is_empty() {
@@ -886,10 +910,11 @@ fn run_imports_and_adoptions(
             continue; // whole directory gone: audit/repair territory
         };
         // The audit's own verdicts (MIRROR_FILES order) — no re-reading.
-        let verdicts = [entry.files[0].1, entry.files[1].1, entry.files[2].1];
-        let importable_drift = ["ticket.md", "spec.md"]
+        let verdicts = file_verdicts(entry);
+        let importable_drift = MIRROR_FILES
             .iter()
             .enumerate()
+            .filter(|(_, name)| **name != "questions.md")
             .any(|(index, name)| {
                 verdicts[index] == FileAudit::Drifted
                     && resolved.root.join(format!("{rel_dir}/{name}")).exists()
@@ -1120,6 +1145,36 @@ fn duplicate_ticket_audit(mirror: &crate::mirror::TicketMirror, ticket: &Ticket)
     }
 }
 
+/// The read-only audit's record for a hand edit the mutating pass would
+/// import (TCK-0020): it points at the POST surface instead of importing.
+fn not_imported_yet(path: String, bytes: &[u8], ticket: &Ticket) -> ConflictRecord {
+    ConflictRecord {
+        path,
+        file_hash: file_hash(bytes),
+        db_rev: ticket.revision.clone(),
+        reason: "hand edit not imported yet — a mutating pass (ticket sync, or POST /api/sync) \
+                 imports it"
+            .to_string(),
+        duplicate: None,
+    }
+}
+
+/// One ticket's per-file verdicts in [`MIRROR_FILES`] order, looked up by
+/// name (TCK-0130: `history.log` is listed only when the ticket has or
+/// had one — an unlisted file reads as `Missing`, which no import, static
+/// conflict or repair path acts on).
+fn file_verdicts(entry: &TicketAudit) -> [FileAudit; 4] {
+    MIRROR_FILES.map(|name| {
+        let suffix = format!("/{name}");
+        entry
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with(&suffix))
+            .map(|(_, verdict)| *verdict)
+            .unwrap_or(FileAudit::Missing)
+    })
+}
+
 /// The conflict records of every duplicated id (TCK-0103): one per
 /// directory, `db_rev` from the id's ticket row when there is one.
 fn duplicate_records(
@@ -1183,6 +1238,10 @@ fn audit_one_ticket(
         // reading paths under the expected name would misclassify the
         // recorded rows as deleted-with-hash drift).
         for name in MIRROR_FILES {
+            // TCK-0130: an empty history has no log to miss.
+            if name == mirror::HISTORY_LOG && !mirror::history_log_expected(ticket) {
+                continue;
+            }
             files.push((format!("{rel_dir}/{name}"), FileAudit::Missing));
         }
         return Ok((
@@ -1229,6 +1288,15 @@ fn audit_one_ticket(
                     if name == "ticket.md" && mirror::import::frontmatter_outdated(&bytes) {
                         outdated = true;
                     }
+                    // TCK-0130: a clean log behind the database's history
+                    // (the crash window between the ticket.md and the log
+                    // writes) — the catch-up rewrites it, so a commit
+                    // never keeps carrying the mismatch.
+                    if name == mirror::HISTORY_LOG
+                        && bytes != mirror::render_history_log(ticket).as_bytes()
+                    {
+                        outdated = true;
+                    }
                     FileAudit::Clean
                 } else {
                     any_drifted = true;
@@ -1236,7 +1304,18 @@ fn audit_one_ticket(
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if recorded.is_empty() {
+                if recorded.is_empty() && name == mirror::HISTORY_LOG {
+                    // TCK-0130: no log yet. Normal for an empty history
+                    // (nothing listed); otherwise the catch-up writes it —
+                    // the upgrade of a clean `history:` block file, or the
+                    // crash window of a first log write — never attention
+                    // (writing an absent file cannot destroy a hand edit).
+                    if !mirror::history_log_expected(ticket) {
+                        continue;
+                    }
+                    outdated = true;
+                    FileAudit::Missing
+                } else if recorded.is_empty() {
                     any_missing = true;
                     FileAudit::Missing
                 } else {

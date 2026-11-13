@@ -19,7 +19,7 @@
 //!
 //! | # | Kill between… | Proven here |
 //! |---|---------------|-------------|
-//! | 1 | DB commit ↔ mirror file write | file stale vs DB → sync exit 0 (stale informational), next write converges |
+//! | 1 | DB commit ↔ mirror file write | file stale vs DB → sync exit 0 (stale informational; a stale `history.log` is caught up by the sync itself, TCK-0130), next write converges |
 //! | 2 | mirror write ↔ mirror_state update | file newer than record → conflict (bytes preserved) → `--keep-file` no-op import → sync exit 0 |
 //! | 3 | counter increment ↔ insert rollback | gap accepted, next id skips it, sync exit 0 |
 //! | 4 | transaction begin ↔ commit | nothing applied (WAL rollback), commands work, sync exit 0 |
@@ -276,13 +276,18 @@ fn row1_db_commit_vs_mirror_write_heals_clean() {
         .expect("db row");
     assert_eq!(status, "doing", "DB committed before the crash");
 
-    // Heal: the audit reports clean (stale informational), exit 0.
+    // Heal: the audit is clean, exit 0. TCK-0130: a status move's crash
+    // window leaves `history.log` behind the database too — the sync
+    // catch-up rewrites the (clean) files at once, so the report shows
+    // the rewrite instead of the informational stale line.
     let report = sync_clean(&w);
     assert!(report.contains("clean: 1"), "{report}");
     assert!(
-        report.contains("stale:"),
-        "the crash window is the stale line's exact case: {report}"
+        report.contains("reformatted: 1"),
+        "the stale history.log is caught up: {report}"
     );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("status: doing"), "{text}");
 
     // The next ordinary write converges the file onto the database.
     let out = run(&w, &[], &["task", "KP1-0001", "move", "todo"]);
@@ -557,4 +562,43 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
         );
     }
     sync_clean(&w);
+}
+
+/// TCK-0130 — kill between the `ticket.md` write and the `history.log`
+/// write of one status move (`TICKET_TEST_POISON_MIRROR=history.log`):
+/// `ticket.md` carries the new status, the log keeps its previous whole
+/// bytes (clean, behind the database). The next `ticket sync` heals it
+/// itself — the catch-up rewrites the clean log — so a commit taken after
+/// that sync never carries the mismatch.
+#[test]
+fn history_log_crash_window_heals_on_the_next_sync() {
+    let w = world("KP7");
+    let out = run(&w, &[], &["task", "new", "Crash probe log"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let file = first_ticket_md(&w);
+    let log = file.with_file_name("history.log");
+    let log_before = std::fs::read_to_string(&log).expect("log");
+    assert!(log_before.starts_with("todo@"), "{log_before}");
+
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR", "history.log")],
+        &["task", "KP7-0001", "move", "doing"],
+    );
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("status: doing"), "ticket.md landed: {text}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), log_before);
+
+    let report = sync_clean(&w);
+    assert!(report.contains("reformatted: 1"), "{report}");
+    let healed = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(healed.lines().count(), 2, "{healed}");
+    assert!(
+        healed.lines().last().unwrap().starts_with("doing@"),
+        "{healed}"
+    );
+    let report = sync_clean(&w);
+    assert!(!report.contains("reformatted"), "converged: {report}");
 }

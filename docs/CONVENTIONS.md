@@ -237,3 +237,19 @@ here (through the journal + reviewer curation), never in someone's memory.**
   `render_ticket_md_with_parent`; retiring one adds its key to
   `mirror::import::RETIRED_FRONTMATTER_KEYS` (and `RawFrontmatter`
   keeps tolerating it).
+- **`history.log` is optional per ticket (TCK-0130).** `MIRROR_FILES`
+  has four names, but a ticket with an empty history has no log —
+  absent-without-row is normal, not "missing" (`history_log_expected`);
+  iterate with that rule, and look verdicts up by name (`file_verdicts`
+  in `sync/mod.rs`), never by a fixed count. `ticket.md` + `history.log`
+  import as one unit: a sibling's fresh `mirror_state` row must never
+  authorize a stale edit (each drifted file checks its own rows).
+  Mirror-file counts in tests include the log (every new ticket has a
+  one-entry history). Two-clone tests that move tickets gitignore
+  `_board.md` (local order, TCK-0133) and sleep two seconds between the
+  sides' moves — `modified_at` is strictly monotonic, so back-to-back
+  writes can share a stamp.
+- **`.gitattributes` is init's managed block** (`project/gitattributes.rs`):
+  only the `# >>> ticket` … `# <<< ticket` lines are ours. A new
+  union-merged mirror file adds its line to `managed_lines`; re-running
+  `ticket init` installs it in existing projects.

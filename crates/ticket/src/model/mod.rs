@@ -143,6 +143,102 @@ impl StatusEntry {
     }
 }
 
+/// Fold a raw status history into its canonical form (TCK-0130, SPEC
+/// §5.2.1 "`history.log` on import") — the one shared reading of
+/// `history.log`, the legacy `history:` block and their concatenation, so
+/// the database always holds the folded form. `raw` is one
+/// `status@timestamp` token per line (the TCK-0137 `status@at@actor`
+/// form is accepted, its actor ignored); `status` is the file's
+/// `status:` line, consulted only for the final-tie rule:
+///
+/// 1. newlines canonicalized (CRLF, lone CR) and a leading BOM stripped;
+/// 2. blank lines and git conflict-marker lines (`<<<<<<<`, `|||||||`,
+///    `=======`, `>>>>>>>`) skipped — a plain merge without the union
+///    attribute leaves markers around two appends, and skipping them
+///    yields the union (a diff3 base section only repeats entries);
+/// 3. every remaining trimmed line must be a token with a known status
+///    and a canonical timestamp — any invalid line fails the whole fold
+///    (the caller turns it into a conflict, file preserved);
+/// 4. stable sort by timestamp (a union is ours-then-theirs, so disorder
+///    is normal); ties keep file order, except that in the final run of
+///    equal timestamps an entry naming `status` sorts last;
+/// 5. exact duplicates (same status and timestamp) dropped anywhere;
+/// 6. consecutive same-status entries collapsed, keeping the earliest
+///    (SPEC §4.1: a same-status write records nothing).
+///
+/// The last-entry-names-`status:` rule (step 7) is the caller's: an
+/// unchanged history never needs it (a status-only edit appends).
+pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, String> {
+    let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let text = unified.strip_prefix('\u{feff}').unwrap_or(&unified);
+    let mut entries: Vec<StatusEntry> = Vec::new();
+    for line in text.lines() {
+        let item = line.trim();
+        if item.is_empty() || is_conflict_marker(item) {
+            continue;
+        }
+        let mut parts = item.splitn(3, '@');
+        let (Some(state), Some(at)) = (parts.next(), parts.next()) else {
+            return Err(format!(
+                "history entry {item:?} is not a status@timestamp token (e.g. \
+                 todo@2026-08-24T18:00:00Z)"
+            ));
+        };
+        if state.is_empty() || at.is_empty() {
+            return Err(format!(
+                "history entry {item:?} is not a status@timestamp token (e.g. \
+                 todo@2026-08-24T18:00:00Z)"
+            ));
+        }
+        if TicketStatus::parse(state).is_none() {
+            return Err(format!(
+                "history entry {item:?}: invalid status {state:?}: must be one of {}",
+                TicketStatus::NAMES
+            ));
+        }
+        if chrono::NaiveDateTime::parse_from_str(at, crate::clock::TS_FORMAT).is_err() {
+            return Err(format!(
+                "history entry {item:?}: timestamp is not in the canonical format \
+                 2026-08-24T18:00:00Z"
+            ));
+        }
+        entries.push(StatusEntry {
+            status: state.to_string(),
+            at: at.to_string(),
+        });
+    }
+    // 4. Stable sort; canonical timestamps compare as strings.
+    entries.sort_by(|a, b| a.at.cmp(&b.at));
+    if let Some(last_at) = entries.last().map(|entry| entry.at.clone()) {
+        let start = entries
+            .iter()
+            .position(|entry| entry.at == last_at)
+            .unwrap_or(entries.len());
+        let tail: Vec<StatusEntry> = entries.split_off(start);
+        let (named, others): (Vec<StatusEntry>, Vec<StatusEntry>) =
+            tail.into_iter().partition(|entry| entry.status == status);
+        entries.extend(others);
+        entries.extend(named);
+    }
+    // 5. Exact duplicates anywhere.
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|entry| seen.insert((entry.status.clone(), entry.at.clone())));
+    // 6. Consecutive repeats keep the earliest.
+    entries.dedup_by(|later, earlier| later.status == earlier.status);
+    Ok(entries)
+}
+
+/// A git conflict-marker line (`<<<<<<< ours`, `||||||| base`, `=======`,
+/// `>>>>>>> theirs`) — seven marker characters, alone or before a space.
+fn is_conflict_marker(line: &str) -> bool {
+    ["<<<<<<<", "|||||||", "=======", ">>>>>>>"]
+        .iter()
+        .any(|marker| {
+            line.strip_prefix(marker)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+}
+
 /// The storage encoding of a status history: space-separated tokens,
 /// `None` (SQL NULL) when empty.
 pub fn encode_status_history(history: &[StatusEntry]) -> Option<String> {
@@ -298,4 +394,122 @@ pub struct Counter {
     /// One of [`crate::store::CounterKind`]'s names.
     pub name: String,
     pub value: i64,
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::{fold_status_history, StatusEntry};
+
+    fn tokens(entries: &[StatusEntry]) -> Vec<String> {
+        entries.iter().map(StatusEntry::token).collect()
+    }
+
+    fn fold(raw: &str, status: &str) -> Vec<String> {
+        tokens(&fold_status_history(raw, status).expect("fold"))
+    }
+
+    const T1: &str = "2026-08-01T09:00:00Z";
+    const T2: &str = "2026-08-02T09:00:00Z";
+    const T3: &str = "2026-08-03T09:00:00Z";
+
+    #[test]
+    fn disorder_sorts_and_duplicates_drop() {
+        let raw = format!("todo@{T1}\ndone@{T3}\ndoing@{T2}\ntodo@{T1}\ndoing@{T2}\n");
+        assert_eq!(
+            fold(&raw, "done"),
+            [
+                format!("todo@{T1}"),
+                format!("doing@{T2}"),
+                format!("done@{T3}")
+            ]
+        );
+    }
+
+    #[test]
+    fn consecutive_repeats_keep_the_earliest() {
+        let raw = format!("todo@{T1}\ntodo@{T2}\ndoing@{T3}\n");
+        assert_eq!(
+            fold(&raw, "doing"),
+            [format!("todo@{T1}"), format!("doing@{T3}")]
+        );
+    }
+
+    #[test]
+    fn the_final_tie_puts_the_files_status_last() {
+        let raw = format!("todo@{T1}\ndone@{T2}\ndoing@{T2}\n");
+        assert_eq!(
+            fold(&raw, "done"),
+            [
+                format!("todo@{T1}"),
+                format!("doing@{T2}"),
+                format!("done@{T2}")
+            ]
+        );
+        assert_eq!(
+            fold(&raw, "doing"),
+            [
+                format!("todo@{T1}"),
+                format!("done@{T2}"),
+                format!("doing@{T2}")
+            ]
+        );
+        // An earlier tie keeps file order.
+        let raw = format!("doing@{T1}\ntodo@{T1}\ndone@{T2}\n");
+        assert_eq!(
+            fold(&raw, "done"),
+            [
+                format!("doing@{T1}"),
+                format!("todo@{T1}"),
+                format!("done@{T2}")
+            ]
+        );
+    }
+
+    #[test]
+    fn union_artifacts_fold_away() {
+        // No final newline, CRLF, a BOM, blank lines, diff3 markers.
+        let raw = format!(
+            "\u{feff}todo@{T1}\r\n<<<<<<< ours\r\ndone@{T3}\r\n||||||| base\r\ntodo@{T1}\r\n\
+             =======\r\n\r\ndoing@{T2}\r\n>>>>>>> theirs\r\n  done@{T3}"
+        );
+        assert_eq!(
+            fold(&raw, "done"),
+            [
+                format!("todo@{T1}"),
+                format!("doing@{T2}"),
+                format!("done@{T3}")
+            ]
+        );
+        assert!(fold("", "todo").is_empty());
+        assert!(fold("\n\n=======\n", "todo").is_empty());
+    }
+
+    #[test]
+    fn the_actor_slot_is_accepted_and_ignored() {
+        let raw = format!("todo@{T1}@alice%20b\ntodo@{T1}\n");
+        assert_eq!(fold(&raw, "todo"), [format!("todo@{T1}")]);
+    }
+
+    #[test]
+    fn invalid_lines_fail_the_whole_fold() {
+        for bad in [
+            "todo".to_string(),
+            "@2026-08-01T09:00:00Z".to_string(),
+            format!("shipped@{T1}"),
+            "todo@yesterday".to_string(),
+            "todo@2026-08-01 09:00:00".to_string(),
+            "<<<<<<<< eight".to_string(),
+        ] {
+            let raw = format!("todo@{T1}\n{bad}\n");
+            assert!(fold_status_history(&raw, "todo").is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_fold_is_idempotent_over_its_render() {
+        let raw = format!("doing@{T2}\ntodo@{T1}\ndone@{T3}\ndoing@{T2}\ndone@{T3}\ntodo@{T3}\n");
+        let once = fold_status_history(&raw, "todo").unwrap();
+        let rendered: String = once.iter().map(|e| format!("{}\n", e.token())).collect();
+        assert_eq!(fold_status_history(&rendered, "todo").unwrap(), once);
+    }
 }

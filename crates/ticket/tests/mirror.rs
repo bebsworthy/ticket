@@ -205,7 +205,8 @@ fn state_owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
         .map(|row| row.path)
         .filter(|path| path.starts_with(&prefix))
         .collect();
-    assert_eq!(paths.len(), 3, "three rows under one directory: {paths:?}");
+    // ticket.md, spec.md, questions.md + history.log (TCK-0130).
+    assert_eq!(paths.len(), 4, "four rows under one directory: {paths:?}");
     let dir = paths[0].rsplit_once('/').expect("dir/file").0;
     for path in &paths {
         assert_eq!(path.rsplit_once('/').expect("dir/file").0, dir);
@@ -247,8 +248,23 @@ fn assert_mirror_matches_db(resolved: &ResolvedProject, id: &str) {
         "questions.md must equal the generated questions view"
     );
 
-    // Bookkeeping: exactly three rows for this ticket, under the on-disk
-    // directory, hashing the exact bytes, stamped with the current
+    // TCK-0130: the history log, while the history is non-empty.
+    let with_log = !ticket.status_history.is_empty();
+    if with_log {
+        assert_eq!(
+            on_disk("history.log"),
+            ticket::mirror::render_history_log(&ticket).as_bytes(),
+            "history.log must equal the rendered status history"
+        );
+    } else {
+        assert!(
+            !dir.join("history.log").exists(),
+            "no log for an empty history"
+        );
+    }
+
+    // Bookkeeping: exactly one row per file for this ticket, under the
+    // on-disk directory, hashing the exact bytes, stamped with the current
     // revision.
     let rel_dir = dir
         .strip_prefix(&resolved.root)
@@ -260,8 +276,18 @@ fn assert_mirror_matches_db(resolved: &ResolvedProject, id: &str) {
         .iter()
         .filter(|row| row.path.starts_with(&format!("{}/", rel_dir)))
         .collect();
-    assert_eq!(owned.len(), 3, "three mirror_state rows: {:?}", states);
-    for name in ["ticket.md", "spec.md", "questions.md"] {
+    let names: &[&str] = if with_log {
+        &["ticket.md", "spec.md", "questions.md", "history.log"]
+    } else {
+        &["ticket.md", "spec.md", "questions.md"]
+    };
+    assert_eq!(
+        owned.len(),
+        names.len(),
+        "one mirror_state row per file: {:?}",
+        states
+    );
+    for name in names {
         let rel_path = format!("{rel_dir}/{name}");
         let row = states
             .iter()
@@ -342,10 +368,6 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          status: done\n\
          closed: 2026-08-24T12:30:00Z\n\
          status_changed: 2026-08-24T12:30:00Z\n\
-         history:\n\
-         - todo@2026-08-24T10:00:00Z\n\
-         - doing@2026-08-24T12:30:00Z\n\
-         - done@2026-08-24T12:30:00Z\n\
          \n\
          theme: mirror-sync\n\
          \n\
@@ -378,6 +400,11 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
         "ticket.md must match SPEC §5.2's example byte-for-byte (field order, flow lists, \
          filled closed:)"
     );
+    // TCK-0130: the history sits beside it, one token per line.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("history.log")).unwrap(),
+        "todo@2026-08-24T10:00:00Z\ndoing@2026-08-24T12:30:00Z\ndone@2026-08-24T12:30:00Z\n"
+    );
 }
 
 #[test]
@@ -403,8 +430,6 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
          status: todo\n\
          closed:\n\
          status_changed: 2026-08-24T10:00:00Z\n\
-         history:\n\
-         - todo@2026-08-24T10:00:00Z\n\
          \n\
          theme:\n\
          \n\
@@ -917,14 +942,14 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    // 3 ticket files + the board-order file (TCK-0080).
-    assert_eq!(before.len(), 4);
+    // 4 ticket files (history.log, TCK-0130) + the board-order file.
+    assert_eq!(before.len(), 5);
     assert_eq!(
         before
             .iter()
             .filter(|path| path.contains("Before_Rename"))
             .count(),
-        3
+        4
     );
     patch(r#"{"title":"After rename"}"#, &mut resolved, &id);
     let after: Vec<String> = resolved
@@ -934,13 +959,13 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
         .into_iter()
         .map(|row| row.path)
         .collect();
-    assert_eq!(after.len(), 4, "no stranded rows: {after:?}");
+    assert_eq!(after.len(), 5, "no stranded rows: {after:?}");
     assert_eq!(
         after
             .iter()
             .filter(|path| path.contains("After_Rename"))
             .count(),
-        3
+        4
     );
     assert_mirror_matches_db(&resolved, &id);
 }
@@ -959,7 +984,7 @@ fn purge_removes_the_directory_and_the_mirror_state_rows() {
     assert!(!dir.exists(), "purge removes the mirror directory");
     assert_eq!(
         resolved.store.mirror_states().unwrap().len(),
-        4, // bystander + the board-order file
+        5, // bystander's four files + the board-order file
         "only the bystander + board rows remain"
     );
     assert_mirror_matches_db(&resolved, &other);
@@ -967,7 +992,7 @@ fn purge_removes_the_directory_and_the_mirror_state_rows() {
     // seam runs; the seam itself is a no-op-safe cleanup when called on a
     // clean state.
     purge_ticket(&resolved, &id).expect("purge seam tolerates nothing-to-do");
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 4);
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 5);
 }
 
 /// Verifier finding 1: purging a linked ticket must refresh the SURVIVING
@@ -1058,7 +1083,7 @@ fn purge_of_a_linked_ticket_refreshes_the_survivors_mirrors() {
             .file_name()
             .to_string_lossy()
             .starts_with(&format!("{doomed}-"))));
-    assert_eq!(resolved.store.mirror_states().unwrap().len(), 13); // 4 survivors × 3 + the board file
+    assert_eq!(resolved.store.mirror_states().unwrap().len(), 17); // 4 survivors × 4 + the board file
 }
 
 // --- atomicity ---------------------------------------------------------------------------
