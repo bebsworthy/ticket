@@ -106,6 +106,8 @@ pub fn add_with(
     stdin: &str,
 ) -> Result<Output, TicketError> {
     let batch = parse_batch(stdin)?;
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let inserted = resolved.store.add_questions(id, &batch)?;
     for view in &inserted {
         events::emit(
@@ -225,6 +227,8 @@ pub fn answer_with(
     // Only the piping-artifact trailing newline is dropped (the comment
     // commands' rule): interior newlines are the answer's content.
     let text = text.trim_end_matches(['\n', '\r']);
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.answer_question(id, qid, text)?;
     events::emit(
         resolved,
@@ -240,6 +244,8 @@ pub fn approve_with(
     qid: &str,
     suggestion: usize,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
     events::emit(
         resolved,
@@ -254,6 +260,8 @@ pub fn resolve_with(
     id: &str,
     qid: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.resolve_question(id, qid)?;
     events::emit(
         resolved,
@@ -270,6 +278,8 @@ pub fn reopen_with(
     id: &str,
     qid: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.reopen_question(id, qid)?;
     events::emit(
         resolved,

@@ -1123,6 +1123,7 @@ pub(crate) fn adopt_dir(
     dir_name: &str,
     dir_id: &str,
 ) -> Result<AdoptOutcome, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let rel_dir = format!("{rel_task}/{dir_name}");
     let rel_path = format!("{rel_dir}/ticket.md");
     let abs_dir = resolved.root.join(&rel_dir);
@@ -1292,6 +1293,7 @@ pub(crate) fn finish_adoption(
     note: &AdoptionNote,
     parent: &str,
 ) -> Result<Option<ConflictRecord>, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     if let Err(err) = resolved.store.parent_set(&note.id, parent) {
         return match err.kind {
             ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => {

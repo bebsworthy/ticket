@@ -184,6 +184,20 @@ here (through the journal + reviewer curation), never in someone's memory.**
   included — `cli_exec.rs`'s `ticket()` helper is the pattern), and
   `TICKET_WORKTREE` is removed from the child env in tests that resolve.
 
+- **The mirror lock (TCK-0136) rules.** (1) Never unlink
+  `.ticket/ticket.db-mirror.lock` — a waiter blocked on the old inode
+  would acquire a lock nobody else sees. (2) Take it before any SQLite
+  write transaction, never inside one (`debug_assert!(is_autocommit)` at
+  acquire): holding a SQLite write lock while waiting on the flock is the
+  only deadlock shape. (3) Never hold it across a human prompt — use
+  `MirrorLock::released` (`$EDITOR`, the sync picker) and re-check what
+  changed after reacquiring. (4) A new mutation core takes
+  `mirror::lock::acquire` at its top so its import → write → regenerate
+  batch is atomic; the entry-point guards only serialize file batches.
+  (5) Spawn git only through `mirror::git::run`. (6) Release with an
+  explicit `unlock`, not just `close`: a child forked by another thread
+  between our open and its exec holds a duplicate descriptor, and a bare
+  close leaves the lock held until it execs (seen as a flaky unit test).
 - **Dogfood-state test assumptions break at pipeline completion**
   (GATE-4 F5 lesson): e2e specs that assume ">=1 open ticket" go red the
   day the backlog empties. Specs against the live dogfood must be

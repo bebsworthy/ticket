@@ -262,7 +262,13 @@ where
         let mut resolved = project
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        f(&mut resolved)
+        // TCK-0136: the per-project mutex serializes in-process; the mirror
+        // flock adds the cross-process half. A request parked on the flock
+        // holds that mutex, so it waits at most SERVER_LOCK_WAIT and then
+        // answers 409 `ok:false` code `conflict` naming the holder.
+        crate::mirror::lock::with_wait_limit(crate::mirror::lock::server_wait(), || {
+            f(&mut resolved)
+        })
     });
     match job.await {
         Ok(result) => result,

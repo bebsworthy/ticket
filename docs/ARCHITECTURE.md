@@ -138,7 +138,8 @@ purpose and ticket provenance:
 | `search.rs` | FTS5 search command |
 | `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
-| `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, `git mv` dir renames) · files → DB import |
+| `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import |
+| `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
 | `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
 | `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
@@ -213,6 +214,7 @@ score as 0.
 ```
 <project>/.ticket/config.toml      shortcode, name, task_dir, schema version
 <project>/.ticket/ticket.db        SQLite WAL: the authority
+<project>/.ticket/ticket.db-mirror.lock   cross-process mirror lock (flock; never deleted)
 <task_dir>/<ID>-<Title_slug>/      ticket.md (frontmatter + description)
                                    spec.md · questions.md (generated view)
 .ticket/lost+found/                --keep-db archives, never pruned
@@ -231,8 +233,9 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 (TCK-0116) · v10 `mirror_parents` (the `parent:` value last generated
 per ticket.md, TCK-0116) · v11 `tickets.status_history`, every status
 entered (TCK-0118; mirrored as `history:`, no backfill). Mirror
-directory names follow title changes via `git mv` in git repos (plain
-rename otherwise); the ID is the stable identity.
+directory names follow title changes via a plain atomic rename (no
+`git mv` since TCK-0136 — git detects the rename at commit time); the
+ID is the stable identity.
 `questions.md` is generated, never imported; comments are DB-only; the
 board order projects to the project-level `_board.md` (hand-editable,
 importable under a pure-projection drift policy — TCK-0080).
@@ -258,8 +261,19 @@ importable under a pure-projection drift policy — TCK-0080).
   `crates/ticket/tests/perf.rs`): `show` 50 ms · `list` 100 ms ·
   `search` 150 ms · clean-`sync` 2 s. Regressions are filed, not tuned
   around.
-- **Concurrency**: last-write-wins in v1 (single user, low contention);
-  WAL mode; no optimistic locking.
+- **Concurrency**: last-write-wins in v1; WAL mode; no optimistic
+  locking. Mirror work is serialized across processes by the **mirror
+  lock** (`mirror/lock.rs`, TCK-0136, SPEC §10): an advisory flock on
+  `.ticket/ticket.db-mirror.lock`, held by every mutation core for its
+  whole import → DB write → regeneration batch (`sync_full` for its
+  whole run) and defensively by every mirror write entry point and git
+  subprocess (`mirror/git.rs`). Reentrant per thread (depth map; the
+  guard is `!Send`); reads take nothing. CLI waiters wait indefinitely
+  with a 5 s holder notice; the server's `run_core` bounds the wait to
+  10 s (`with_wait_limit`) and answers 409 `ok:false` `conflict`. Taken
+  before any SQLite write transaction (debug-asserted), released around
+  human prompts (`$EDITOR`, the sync picker). The kernel frees it on
+  process death. The server's per-project mutex is the in-process half.
 
 ## 6. Testing map
 

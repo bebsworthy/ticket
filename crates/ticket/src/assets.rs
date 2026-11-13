@@ -125,6 +125,8 @@ pub fn add_with(
         )
     })?;
 
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0103: the bytes need ONE directory — never pick between two
     // directories carrying this id.
     mirror::ensure_unique_dir(resolved, id)?;
@@ -366,6 +368,8 @@ pub fn remove_with(
     id: &str,
     asset_id: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0103: refuse before the tombstone — the file to delete lives in
     // one of two directories carrying this id, and neither is picked.
     mirror::ensure_unique_dir(resolved, id)?;
@@ -531,6 +535,8 @@ pub fn set_caption_with(
     asset_id: &str,
     caption: Option<String>,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let pre_report = mirror::import_pass(resolved, id)?;
     let asset = resolved
         .store

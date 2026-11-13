@@ -143,6 +143,9 @@ pub fn new_with_parent(
     release: Option<u32>,
     parent: Option<&str>,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the whole import → write → regenerate batch runs under the
+    // cross-process mirror lock (taken before any SQLite write).
+    let _lock = mirror::lock::acquire(resolved)?;
     // The parent's own mirror never names its children (SPEC §5.2), so
     // only the new child's files are written.
     let before = match parent {
@@ -317,9 +320,13 @@ pub fn update_with(
         .read_to_string(&mut raw)
         .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read the patch: {err}")))?;
     let patch = parse_patch(&raw)?;
+    // TCK-0136: the whole import → write → regenerate batch runs under the
+    // cross-process mirror lock (taken before any SQLite write).
+    let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0017 single-op path: import drifted files BEFORE the patch
     // commits (the import decision needs the pre-mutation revision).
     let mut report = mirror::import_pass(resolved, id)?;
+    hold_mirror_lock_test_hook();
     let before = parent_snapshot(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
     if old != new {
@@ -378,6 +385,9 @@ pub fn move_positioned_with(
         position,
         ..TicketPatch::default()
     };
+    // TCK-0136: the whole import → write → regenerate batch runs under the
+    // cross-process mirror lock (taken before any SQLite write).
+    let _lock = mirror::lock::acquire(resolved)?;
     let mut report = mirror::import_pass(resolved, id)?;
     let before = parent_snapshot(resolved, id)?;
     let (old, new) = resolved.store.update_ticket(id, &patch)?;
@@ -392,6 +402,19 @@ pub fn move_positioned_with(
             .with_notes(import_notes(&[report]));
         parent::attach(out, hints)
     })
+}
+
+/// Test-only hook (TCK-0136, the `TICKET_TEST_POISON_*` pattern): with
+/// `TICKET_TEST_HOLD_MIRROR_LOCK_MS=<n>` set, `update` sleeps `n` ms while
+/// holding the mirror lock, right after its import pass — the spawned
+/// lock tests park a holder there.
+fn hold_mirror_lock_test_hook() {
+    if let Some(ms) = std::env::var("TICKET_TEST_HOLD_MIRROR_LOCK_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }
 
 // --- edit ----------------------------------------------------------------------
@@ -432,6 +455,10 @@ pub fn edit_with(
             ),
         )
     })?;
+    // TCK-0136: the mirror lock covers the import and, separately, the
+    // write + regeneration — it is RELEASED while `$EDITOR` runs (an
+    // interactive session must not block other processes for minutes).
+    let mut lock = mirror::lock::acquire(resolved)?;
     // TCK-0017 single-op path: import drifted files BEFORE seeding the
     // editor buffer (the human edits the imported description, not the
     // stale one) — and the unchanged branch below still reports it.
@@ -445,16 +472,18 @@ pub fn edit_with(
             format!("cannot write the edit buffer {}: {err}", path.display()),
         ));
     }
-    let result = run_editor(&editor, &path).and_then(|()| {
-        std::fs::read_to_string(&path).map_err(|err| {
-            TicketError::new(
-                ErrorKind::Io,
-                format!("cannot read the edit buffer {}: {err}", path.display()),
-            )
+    let result = lock.released(resolved, || {
+        run_editor(&editor, &path).and_then(|()| {
+            std::fs::read_to_string(&path).map_err(|err| {
+                TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read the edit buffer {}: {err}", path.display()),
+                )
+            })
         })
     });
     let _ = std::fs::remove_file(&path);
-    let new_description = result?;
+    let new_description = result??;
 
     if new_description == old.description {
         let out = mutation_output(resolved, &old, &old)?;
@@ -465,6 +494,11 @@ pub fn edit_with(
         .with_warnings(drift_warnings(std::slice::from_ref(&report)))
         .with_notes(import_notes(std::slice::from_ref(&report))));
     }
+    // Other processes may have written while the editor ran: absorb any
+    // hand edit that landed meanwhile before this write commits (the
+    // edit itself is last-write-wins, like `desc set`).
+    let again = mirror::import_pass(resolved, id)?;
+    report.imported.extend(again.imported);
     // The edit rides the same store path as `desc set` (TCK-0006), so the
     // description's comments re-anchor inside its transaction too (TCK-0014)
     // — the full-render output below then shows their fresh anchors.
@@ -614,6 +648,8 @@ pub fn content_with(
             // content write commits (the import decision needs the
             // pre-mutation revision — and an append joins onto the
             // imported document, not the stale one).
+            // TCK-0136: the cross-process mirror lock, held for the whole batch.
+            let _lock = mirror::lock::acquire(resolved)?;
             let pre_report = mirror::import_pass(resolved, id)?;
             let write = if op == ContentOp::Set {
                 resolved.store.set_ticket_content(id, target, &addition)?
@@ -805,6 +841,9 @@ pub fn delete_with(
                 ));
             }
         }
+        // TCK-0136: lock AFTER the confirmation prompt — never hold the
+        // mirror lock across a human prompt.
+        let _lock = mirror::lock::acquire(resolved)?;
         // Capture the linked endpoints BEFORE the store cascade deletes the
         // edges: those survivors' frontmatter still names the purged id, and
         // the purge must leave no mirror reference to a nonexistent ticket
@@ -871,6 +910,8 @@ pub fn delete_with(
         return Ok(parent::attach(out, hints));
     }
 
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
     let family_before = parent_snapshot(resolved, id)?;
@@ -920,6 +961,8 @@ pub fn cmd_restore(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// error semantics). Restore returns the ticket to its exact prior state —
 /// delete/restore never touch other columns.
 pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     let before = require(resolved, id)?;
     let pre = mirror::import_pass(resolved, id)?;
     let family_before = parent_snapshot(resolved, id)?;
@@ -996,6 +1039,8 @@ pub fn link_with(
     other: &str,
 ) -> Result<Output, TicketError> {
     require(resolved, id)?;
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0017 single-op path: import BOTH endpoints' drifted files first
     // (the import decision needs the pre-mutation revision — and a link
     // edge changes both endpoints' future mirror frontmatter anyway).

@@ -678,6 +678,16 @@ pub fn show_diff(diff: &str) {
     let _ = child.wait();
 }
 
+/// What a conflicted path looks like on disk right now — its bytes'
+/// hash, or `None` when absent (TCK-0136): the picker compares the
+/// snapshot taken before a prompt with one taken after reacquiring the
+/// mirror lock, and skips a path another process changed meanwhile.
+pub fn conflict_snapshot(resolved: &ResolvedProject, path: &str) -> Option<String> {
+    std::fs::read(resolved.root.join(path))
+        .ok()
+        .map(|bytes| crate::hashes::file_hash(&bytes))
+}
+
 /// One full picker round for a conflict: the warning line, the (colored,
 /// possibly paged) diff, and the `keep [f]ile · keep [d]b · [s]kip`
 /// prompt. Returns the decision, or `None` for skip. An unreadable answer

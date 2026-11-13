@@ -52,10 +52,11 @@
 //! ## Rename semantics
 //!
 //! A rename triggers only when the new title's slug differs from the
-//! current directory's slug part. Sequence: move the directory (`git mv`
-//! when `<root>/.git` exists — file or directory, worktrees — else
-//! `fs::rename`; any git failure falls back to the plain rename with a
-//! stderr warning), drop the `mirror_state` rows under the old prefix,
+//! current directory's slug part. Sequence: move the directory (a plain
+//! atomic `fs::rename`, git repo or not — TCK-0136 dropped `git mv`, so a
+//! rename never touches a git index; git's rename detection pairs the
+//! paths at `git add -A`/commit time), drop the `mirror_state` rows under
+//! the old prefix,
 //! then render and write the three files into the new path. A target
 //! occupied by a foreign directory (slug collision from different titles)
 //! takes a `-2`, `-3`, … suffix. A missing old directory (hand-deleted)
@@ -76,12 +77,13 @@
 pub mod assets;
 pub mod board;
 pub mod duplicates;
+pub mod git;
 pub mod import;
+pub mod lock;
 
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use tempfile::Builder as TempFileBuilder;
 
@@ -758,6 +760,7 @@ fn decimal_shape(bytes: &[u8]) -> bool {
 /// the conflicted file moves along un-written and its record is reported
 /// under its final path.
 pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     regenerate_ticket_impl(resolved, id, true)
 }
 
@@ -777,6 +780,7 @@ pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenRe
 /// command's own post-op regeneration reports — this pass has nothing to
 /// import). Returns the report for the command's notes/warnings channels.
 pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     let mut report = RegenReport::default();
     // TCK-0103: two directories carrying this id are two tickets the
     // engine cannot tell apart — import from neither, reconcile neither's
@@ -827,6 +831,7 @@ pub(crate) fn regenerate_ticket_forced(
     resolved: &ResolvedProject,
     id: &str,
 ) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     regenerate_ticket_impl(resolved, id, false)
 }
 
@@ -845,6 +850,7 @@ pub fn regenerate_file_forced(
     id: &str,
     name: &str,
 ) -> Result<String, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     let ticket = resolved
         .store
         .get_ticket(id)?
@@ -1099,8 +1105,8 @@ fn regenerate_ticket_impl(
     let target_rel = PathBuf::from(format!("{rel_task}/{target_name}"));
 
     // Move the directory first, then write the renders into their final
-    // paths (writing before the move would make the move fail: neither
-    // `git mv` nor `fs::rename` can move onto an existing directory).
+    // paths (writing before the move would make the move fail:
+    // `fs::rename` cannot move onto an existing non-empty directory).
     // The rename happens even under a conflict (journal decision: the
     // guard protects file content, the directory name is bookkeeping).
     if let Some(current_dir) = &current {
@@ -1259,6 +1265,7 @@ pub fn regenerate_questions(
     resolved: &ResolvedProject,
     id: &str,
 ) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     let ticket = resolved.store.get_ticket(id)?.ok_or_else(|| {
         TicketError::new(
             ErrorKind::NotFound,
@@ -1344,6 +1351,7 @@ pub fn repair_missing_files(
     id: &str,
     mirror: &TicketMirror,
 ) -> Result<Vec<String>, TicketError> {
+    let _lock = lock::acquire(resolved)?;
     let ticket = resolved.store.get_ticket(id)?.ok_or_else(|| {
         TicketError::new(
             ErrorKind::NotFound,
@@ -1387,6 +1395,7 @@ pub fn repair_missing_files(
 /// (TCK-0004) runs the row deletion commit first, so a missing directory
 /// or missing rows just means there is nothing to clean.
 pub fn purge_ticket(resolved: &ResolvedProject, id: &str) -> Result<(), TicketError> {
+    let _lock = lock::acquire(resolved)?;
     let rel_task = relative_task_dir(resolved)?;
     let owned_prefix = format!("{rel_task}/{id}-");
     let stale = resolved.store.mirror_states_with_prefix(&owned_prefix)?;
@@ -1538,49 +1547,19 @@ pub fn ensure_no_owned_dir(resolved: &ResolvedProject, id: &str) -> Result<(), T
     }
 }
 
-/// Move a mirror directory: `git mv` when `<root>/.git` exists (file or
-/// directory — worktrees use a file), so git records a rename instead of
-/// delete+add. The spec sketches `git mv -q`, but stock git (Apple Git
-/// 2.50 verified here) has no `-q` switch — plain `git mv` is already
-/// silent unless `-v` (deviation logged in the journal). Any git failure
-/// (untracked source, missing binary, …) falls back to `fs::rename` with
-/// a warning on stderr.
+/// Move a mirror directory with one atomic `fs::rename` (TCK-0136). No
+/// `git mv`, in a git repo or not: concurrent `git mv`s from agent
+/// worktrees contended on the main checkout's `index.lock`, and staging
+/// renames into a human's index was a surprise. Only the title line of
+/// `ticket.md` changes, so git's similarity-based rename detection still
+/// records the move as a rename at `git add -A`/commit time.
 fn rename_dir(
     resolved: &ResolvedProject,
     old_rel: &Path,
     new_rel: &Path,
 ) -> Result<(), TicketError> {
     let root = &resolved.root;
-    if root.join(".git").exists() {
-        let attempted = Command::new("git")
-            .current_dir(root)
-            .arg("mv")
-            .arg(old_rel)
-            .arg(new_rel)
-            .output();
-        let failed = match &attempted {
-            Ok(output) if output.status.success() => None,
-            Ok(output) => Some(format!(
-                "exit {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(err) => Some(format!("cannot launch git: {err}")),
-        };
-        if let Some(reason) = failed {
-            eprintln!(
-                "warning: git mv {} {} failed in {} ({reason}) — falling back to a plain \
-                 rename; git will record this as delete+add until you commit",
-                old_rel.display(),
-                new_rel.display(),
-                root.display()
-            );
-            std::fs::rename(root.join(old_rel), root.join(new_rel))?;
-            return Ok(());
-        }
-    } else {
-        std::fs::rename(root.join(old_rel), root.join(new_rel))?;
-    }
+    std::fs::rename(root.join(old_rel), root.join(new_rel))?;
     Ok(())
 }
 

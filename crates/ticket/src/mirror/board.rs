@@ -287,6 +287,7 @@ pub(crate) fn resolve_board_drift(
     resolved: &ResolvedProject,
     report: &mut RegenReport,
 ) -> Result<Vec<String>, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let rel_path = board_rel_path(resolved)?;
     let abs = resolved.root.join(&rel_path);
     let rows = resolved.store.mirror_states_with_prefix(&rel_path)?;
@@ -391,6 +392,7 @@ pub(crate) fn resolve_board_drift(
 /// of every ticket the import touched (the `modified:` line is a render
 /// input of `ticket.md`).
 pub(crate) fn board_pass(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let mut report = RegenReport::default();
     let changed = resolve_board_drift(resolved, &mut report)?;
     for id in changed {
@@ -404,6 +406,7 @@ pub(crate) fn board_pass(resolved: &ResolvedProject) -> Result<RegenReport, Tick
 /// wins regardless of the fingerprint guard. Parse/validation failures
 /// are hard errors with nothing applied.
 pub(crate) fn force_import(resolved: &ResolvedProject) -> Result<ImportNote, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let rel_path = board_rel_path(resolved)?;
     let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
         TicketError::new(
@@ -432,6 +435,7 @@ pub(crate) fn force_import(resolved: &ResolvedProject) -> Result<ImportNote, Tic
 /// archived by the caller; land the canonical bytes from the current
 /// database order. Returns the written path.
 pub(crate) fn regenerate_forced(resolved: &ResolvedProject) -> Result<String, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let rel_path = board_rel_path(resolved)?;
     let sections = resolved.store.board_sections()?;
     let content = render_board_md(&sections);

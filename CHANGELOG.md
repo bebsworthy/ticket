@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0136 — concurrent agents no longer trip over each other.**
+  Ticket commands that change the markdown files now take turns through
+  a lock file (`.ticket/ticket.db-mirror.lock`): a second agent waits —
+  printing who holds the lock every 5 s — instead of reporting a bogus
+  "both sides changed" conflict, and the web UI answers a retryable 409
+  after 10 s. Renaming a ticket's directory after a title change is now
+  a plain rename: nothing is staged into git's index any more, and git
+  still records it as a rename when you commit.
 - **TCK-0126 — dependency security fixes and audit gates.** The bundled
   SQLite moves past a known CVE (rusqlite 0.42), the embeddings model
   download picks up patched rustls/webpki, and tokio/rustix are past

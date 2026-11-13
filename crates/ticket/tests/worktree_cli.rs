@@ -1,6 +1,7 @@
 //! TCK-0104 end-to-end tests through the real binary with REAL
 //! `git worktree add`: a linked worktree resolves to the main checkout's
-//! project (database, task dir, `git mv` renames), nested worktrees under
+//! project (database, task dir, mirror renames — plain renames since
+//! TCK-0136, serialized across worktrees), nested worktrees under
 //! `.claude/worktrees/` included; a worktree whose config declares a
 //! different shortcode stays its own project; `TICKET_WORKTREE=local`
 //! restores the per-worktree database; a submodule-style `.git` file does
@@ -227,8 +228,10 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
         .get("resolved_from_worktree")
         .is_none());
 
-    // Mirror renames run `git mv` in M's working tree (the documented
-    // contract): a title change from W renames M's committed directory.
+    // Mirror renames land in M's working tree as plain renames (TCK-0136:
+    // no `git mv` — nothing is staged into M's index; git pairs the
+    // paths at `git add -A` time): a title change from W renames M's
+    // committed directory.
     let out = w
         .ticket(&wt)
         .args(["task", "KITE-0001", "update"])
@@ -237,18 +240,104 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
         .code(0)
         .get_output()
         .clone();
-    assert!(!stderr(&out).contains("falling back"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("warning"), "{}", stderr(&out));
     assert_eq!(
         dirs_for(&main.join("docs/tasks"), "KITE-0001"),
         vec!["KITE-0001-Renamed_From_Worktree".to_string()]
     );
-    let porcelain = w.git(&main, &["status", "--porcelain"]);
-    assert!(porcelain.contains("R "), "git mv rename in M:\n{porcelain}");
+    assert_eq!(
+        w.git(&main, &["diff", "--cached", "--name-status"]),
+        "",
+        "nothing staged in M's index"
+    );
+    // (The seed's ticket.md is too small for similarity pairing once its
+    // title changes; spec.md/questions.md move byte-identical.)
+    w.git(&main, &["add", "-A"]);
+    let staged = w.git(&main, &["diff", "--cached", "--name-status"]);
+    assert!(
+        staged.lines().any(|line| line.starts_with('R')
+            && line.ends_with("KITE-0001-Renamed_From_Worktree/spec.md")),
+        "git detects the rename once staged:\n{staged}"
+    );
     assert_eq!(
         w.git(&wt, &["status", "--porcelain"]),
         "",
         "W still untouched"
     );
+}
+
+/// (h) TCK-0136: concurrent title renames from two linked worktrees (both
+/// redirected to M) all exit 0 with no warning, never touch M's index,
+/// and leave `ticket sync` clean.
+#[test]
+fn concurrent_renames_from_two_worktrees_are_serialized() {
+    require_git!();
+    let w = World::new();
+    let main = w.main_checkout();
+    let ids: Vec<String> = (0..6)
+        .map(|n| w.new_ticket(&main, &format!("Shared ticket {n}"), &[]))
+        .collect();
+    w.git(&main, &["add", "-A"]);
+    w.git(&main, &["commit", "-q", "-m", "tickets"]);
+    let index_before = std::fs::read(main.join(".git/index")).unwrap();
+    let wt_a = w.add_worktree(&main, &w.base.join("wt-a"), "agent-a");
+    let wt_b = w.add_worktree(&main, &w.base.join("wt-b"), "agent-b");
+
+    let bin = assert_cmd::cargo::cargo_bin("ticket");
+    let children: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| {
+            let cwd = if n % 2 == 0 { &wt_a } else { &wt_b };
+            let mut child = std::process::Command::new(&bin)
+                .current_dir(cwd)
+                .env("HOME", &w.home)
+                .env("TICKET_REGISTRY", w.base.join("projects.toml"))
+                .env("TICKET_EMBED_MODELS_DIR", w.home.join("models"))
+                .env_remove("TICKET_PROJECT")
+                .env_remove("TICKET_WORKTREE")
+                .env_remove("TICKET_TEST_POISON_MIRROR")
+                .args(["task", id, "update"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn update");
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("{{\"title\":\"Moved by agent {n}\"}}").as_bytes())
+                .unwrap();
+            child
+        })
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "update failed: {err}");
+        assert!(!err.contains("warning"), "no warning: {err}");
+    }
+    for (n, id) in ids.iter().enumerate() {
+        assert_eq!(
+            dirs_for(&main.join("docs/tasks"), id),
+            vec![format!("{id}-Moved_By_Agent_{n}")]
+        );
+    }
+    assert_eq!(
+        std::fs::read(main.join(".git/index")).unwrap(),
+        index_before,
+        "M's index is untouched"
+    );
+    for wt in [&wt_a, &wt_b] {
+        assert_eq!(
+            w.git(wt, &["status", "--porcelain"]),
+            "",
+            "worktree untouched"
+        );
+    }
+    w.run(&wt_a, &["sync"], &[], 0);
 }
 
 #[test]

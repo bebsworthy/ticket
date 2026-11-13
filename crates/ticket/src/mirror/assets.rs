@@ -45,6 +45,7 @@ use crate::project::resolution::ResolvedProject;
 /// (TCK-0103): [`super::import_pass`] returns before reaching here, and
 /// adoption never runs for a duplicated id.
 pub fn reconcile_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    let _lock = super::lock::acquire(resolved)?;
     let mirror = locate_ticket(resolved, id)?;
     let ticket = match resolved.store.get_ticket(id)? {
         Some(ticket) => ticket,

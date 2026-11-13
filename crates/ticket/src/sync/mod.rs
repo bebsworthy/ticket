@@ -332,6 +332,9 @@ pub fn sync_full(
     reindex: bool,
     interactive: bool,
 ) -> Result<Output, TicketError> {
+    // TCK-0136: the whole run (flags included) holds the cross-process
+    // mirror lock; the TTY picker releases it around each human prompt.
+    let mut lock = mirror::lock::acquire(resolved)?;
     let reindexed = if reindex {
         Some(resolved.store.rebuild_fts()?)
     } else {
@@ -424,7 +427,19 @@ pub fn sync_full(
             if record.duplicate.is_some() {
                 continue; // TCK-0103: manual move only — the listing says how
             }
-            if let Some(choice) = resolve::pick_one(resolved, &record)? {
+            // Never hold the lock across a human prompt; whatever another
+            // process wrote meanwhile is re-checked after reacquiring.
+            let before = resolve::conflict_snapshot(resolved, &record.path);
+            let choice = lock.released(resolved, || resolve::pick_one(resolved, &record))??;
+            if let Some(choice) = choice {
+                if resolve::conflict_snapshot(resolved, &record.path) != before {
+                    eprintln!(
+                        "note: {} changed while the picker was open — skipped; run `ticket \
+                         sync` again to see it",
+                        record.path
+                    );
+                    continue;
+                }
                 match choice {
                     resolve::Resolution::KeepFile => {
                         imported.push(resolve::apply_keep_file(resolved, &record.path)?);

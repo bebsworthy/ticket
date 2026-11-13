@@ -1,0 +1,422 @@
+//! TCK-0136 cross-process mirror lock, through REAL child processes of the
+//! binary (hermetic temp worlds — `$HOME`, `$TICKET_REGISTRY`,
+//! `$TICKET_EMBED_MODELS_DIR` exported before every invocation, CWD in the
+//! temp project).
+//!
+//! Test-only hooks: `TICKET_TEST_HOLD_MIRROR_LOCK_MS` parks an `update`
+//! while it holds the lock (right after its import pass) and
+//! `TICKET_TEST_MIRROR_LOCK_NOTICE_MS` / `TICKET_TEST_SERVER_LOCK_WAIT_MS`
+//! shorten the waiter's notice cadence and the server's bounded wait.
+//!
+//! | case | proves |
+//! |------|--------|
+//! | (a) | B waits behind A; both exit 0, B's write lands after A's |
+//! | (b) | B prints `waiting for mirror lock held by pid <A> (…)`, exits 0 |
+//! | (b′) | an API PATCH behind a held lock answers 409 `ok:false` `conflict`; reads are not blocked |
+//! | (c) | A SIGKILLed while holding → the kernel frees the lock at once |
+//! | (d) | 8 concurrent updates of one ticket: no conflict warning, `sync` exit 0 |
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use fs2::FileExt;
+use serde_json::Value;
+use tempfile::{tempdir, TempDir};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+
+struct World {
+    home: TempDir,
+    _registry: TempDir,
+    _project: TempDir,
+    registry_file: PathBuf,
+    root: PathBuf,
+}
+
+fn world() -> World {
+    let home = tempdir().expect("home tempdir");
+    let registry = tempdir().expect("registry tempdir");
+    let project = tempdir().expect("project tempdir");
+    let registry_file = registry.path().join("projects.toml");
+    let root = project.path().canonicalize().expect("canonical root");
+    let w = World {
+        home,
+        _registry: registry,
+        _project: project,
+        registry_file,
+        root,
+    };
+    let out = run(&w, &[], &["init", "KITE"], None);
+    assert_eq!(out.status.code(), Some(0), "init failed:\n{}", both(&out));
+    let out = run(&w, &[], &["task", "new", "Shared ticket"], None);
+    assert_eq!(out.status.code(), Some(0), "new failed:\n{}", both(&out));
+    w
+}
+
+fn command(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .env("HOME", w.home.path())
+        .env("TICKET_REGISTRY", &w.registry_file)
+        .env("TICKET_EMBED_MODELS_DIR", w.home.path().join("models"))
+        .env_remove("TICKET_PROJECT")
+        .env_remove("TICKET_WORKTREE")
+        .env_remove("TICKET_TEST_HOLD_MIRROR_LOCK_MS")
+        .env_remove("TICKET_TEST_POISON_MIRROR")
+        .current_dir(&w.root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command
+}
+
+fn spawn(w: &World, extra_env: &[(&str, &str)], args: &[&str], stdin: Option<&str>) -> Child {
+    let mut child = command(w, extra_env, args).spawn().expect("spawn ticket");
+    let mut pipe = child.stdin.take().expect("stdin pipe");
+    if let Some(input) = stdin {
+        pipe.write_all(input.as_bytes()).expect("write stdin");
+    }
+    drop(pipe);
+    child
+}
+
+fn run(w: &World, extra_env: &[(&str, &str)], args: &[&str], stdin: Option<&str>) -> Output {
+    spawn(w, extra_env, args, stdin)
+        .wait_with_output()
+        .expect("ticket finished")
+}
+
+fn both(out: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn lock_file(w: &World) -> PathBuf {
+    w.root.join(".ticket/ticket.db-mirror.lock")
+}
+
+/// Wait until the lock file names `pid` as its holder (written right
+/// after acquiring) — the holder is then parked in the hold hook.
+fn wait_for_holder(w: &World, pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let needle = format!("pid {pid}\n");
+    while Instant::now() < deadline {
+        if std::fs::read_to_string(lock_file(w)).is_ok_and(|text| text.starts_with(&needle)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("pid {pid} never took the mirror lock");
+}
+
+/// `true` when nobody holds the lock (a fresh descriptor can take it).
+fn lock_is_free(w: &World) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_file(w))
+        .expect("open lock file");
+    let free = file.try_lock_exclusive().is_ok();
+    if free {
+        let _ = FileExt::unlock(&file);
+    }
+    free
+}
+
+fn ticket_title(w: &World) -> String {
+    let out = run(w, &[], &["--json", "task", "KITE-0001"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let json: Value = serde_json::from_slice(&out.stdout).expect("json");
+    json["data"]["ticket"]["title"]
+        .as_str()
+        .expect("title")
+        .to_string()
+}
+
+#[test]
+fn a_second_writer_waits_behind_the_holder_and_both_succeed() {
+    let w = world();
+    let a = spawn(
+        &w,
+        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "800")],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"Written by A"}"#),
+    );
+    wait_for_holder(&w, a.id());
+    let started = Instant::now();
+    let b = run(
+        &w,
+        &[],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"Written by B"}"#),
+    );
+    let b_took = started.elapsed();
+    let a = a.wait_with_output().expect("A finished");
+    assert_eq!(a.status.code(), Some(0), "A: {}", both(&a));
+    assert_eq!(b.status.code(), Some(0), "B: {}", both(&b));
+    assert!(b_took >= Duration::from_millis(300), "B waited: {b_took:?}");
+    for out in [&a, &b] {
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("conflict"),
+            "{}",
+            both(out)
+        );
+    }
+    // B ran strictly after A: its title is the last write.
+    assert_eq!(ticket_title(&w), "Written by B");
+    assert!(lock_is_free(&w));
+}
+
+#[test]
+fn a_waiting_writer_names_the_holder_every_notice_interval() {
+    let w = world();
+    let a = spawn(
+        &w,
+        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "1200")],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"status":"doing"}"#),
+    );
+    let a_pid = a.id();
+    wait_for_holder(&w, a_pid);
+    let b = run(
+        &w,
+        &[("TICKET_TEST_MIRROR_LOCK_NOTICE_MS", "200")],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"After the wait"}"#),
+    );
+    let a = a.wait_with_output().expect("A finished");
+    assert_eq!(a.status.code(), Some(0), "A: {}", both(&a));
+    assert_eq!(b.status.code(), Some(0), "B: {}", both(&b));
+    let stderr = String::from_utf8_lossy(&b.stderr);
+    let expected = format!(
+        "waiting for mirror lock held by pid {a_pid} (ticket task KITE-0001 update, since "
+    );
+    assert!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with(&expected))
+            .count()
+            >= 2,
+        "periodic notice naming A:\n{stderr}"
+    );
+    assert_eq!(ticket_title(&w), "After the wait");
+}
+
+#[test]
+fn a_sigkilled_holder_frees_the_lock_immediately() {
+    let w = world();
+    let mut a = spawn(
+        &w,
+        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "60000")],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"Never lands"}"#),
+    );
+    wait_for_holder(&w, a.id());
+    assert!(!lock_is_free(&w), "A holds the lock");
+    a.kill().expect("SIGKILL A");
+    a.wait().expect("reap A");
+    assert!(lock_is_free(&w), "the kernel released A's flock");
+    let started = Instant::now();
+    let b = run(
+        &w,
+        &[],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"B after the crash"}"#),
+    );
+    assert_eq!(b.status.code(), Some(0), "B: {}", both(&b));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "B never waited on a dead holder: {:?}",
+        started.elapsed()
+    );
+    assert!(!String::from_utf8_lossy(&b.stderr).contains("waiting for mirror lock"));
+    assert_eq!(ticket_title(&w), "B after the crash");
+    let sync = run(&w, &[], &["sync"], None);
+    assert_eq!(sync.status.code(), Some(0), "sync: {}", both(&sync));
+}
+
+#[test]
+fn concurrent_updates_of_one_ticket_never_report_a_spurious_conflict() {
+    let w = world();
+    let patches = [
+        r#"{"status":"doing"}"#,
+        r#"{"title":"Concurrent title one"}"#,
+        r#"{"release":3}"#,
+        r#"{"title":"Concurrent title two"}"#,
+        r#"{"status":"todo"}"#,
+        r#"{"title":"Concurrent title three"}"#,
+        r#"{"release":null}"#,
+        r#"{"title":"Concurrent title four"}"#,
+    ];
+    let children: Vec<Child> = patches
+        .iter()
+        .map(|patch| spawn(&w, &[], &["task", "KITE-0001", "update"], Some(patch)))
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().expect("update finished");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "update: {}", both(&out));
+        assert!(
+            !stderr.contains("conflict") && !stderr.contains("warning"),
+            "no mirror conflict or warning: {stderr}"
+        );
+    }
+    let sync = run(&w, &[], &["sync"], None);
+    assert_eq!(sync.status.code(), Some(0), "sync: {}", both(&sync));
+    let dirs: Vec<String> = std::fs::read_dir(w.root.join("docs/tasks"))
+        .expect("task dir")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("KITE-0001-"))
+        .collect();
+    assert_eq!(dirs.len(), 1, "exactly one ticket directory: {dirs:?}");
+}
+
+// --- server: the bounded wait -------------------------------------------------------
+
+struct Serve {
+    child: Child,
+    port: u16,
+    _stderr: BufReader<std::process::ChildStderr>,
+    _spa: TempDir,
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn serve(w: &World, wait_ms: &str) -> Serve {
+    let spa = tempdir().expect("spa tempdir");
+    std::fs::write(spa.path().join("index.html"), "<html></html>").expect("spa index");
+    let mut child = command(w, &[("TICKET_TEST_SERVER_LOCK_WAIT_MS", wait_ms)], &[])
+        .env("TICKET_SPA_DIR", spa.path())
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let mut reader = BufReader::new(child.stderr.take().expect("stderr"));
+    let mut startup = String::new();
+    reader.read_line(&mut startup).expect("startup line");
+    let port: u16 = startup
+        .rsplit(':')
+        .next()
+        .and_then(|tail| tail.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
+    Serve {
+        child,
+        port,
+        _stderr: reader,
+        _spa: spa,
+    }
+}
+
+/// One HTTP/1.1 request (Connection: close) → (status, JSON body).
+fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("timeout");
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("write request");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read reply");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("header terminator");
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status: u16 = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("status code");
+    let body = &raw[split + 4..];
+    // Chunked replies: take the JSON object between the first `{` and the
+    // last `}` (the bodies here are single small chunks).
+    let start = body.iter().position(|b| *b == b'{').expect("json start");
+    let end = body.iter().rposition(|b| *b == b'}').expect("json end");
+    let json = serde_json::from_slice(&body[start..=end]).expect("json body");
+    (status, json)
+}
+
+#[test]
+fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait() {
+    let w = world();
+    let server = serve(&w, "300");
+
+    // Hold the lock from this test process (another process, as far as
+    // the server is concerned), with holder lines like a real holder's.
+    let mut held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_file(&w))
+        .expect("open lock");
+    held.try_lock_exclusive().expect("test takes the lock");
+    held.set_len(0).expect("truncate");
+    write!(
+        held,
+        "pid 4242\ncommand ticket sync\nsince 2026-11-13T00:00:00Z\n"
+    )
+    .expect("holder lines");
+
+    let started = Instant::now();
+    let (status, json) = http(
+        server.port,
+        "PATCH",
+        "/api/tasks/KITE-0001",
+        r#"{"title":"From the API"}"#,
+    );
+    let took = started.elapsed();
+    assert_eq!(status, 409, "{json}");
+    assert_eq!(json["ok"], Value::Bool(false), "{json}");
+    assert_eq!(json["error"]["code"], "conflict", "{json}");
+    let message = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("held by pid 4242 (ticket sync, since 2026-11-13T00:00:00Z)"),
+        "{message}"
+    );
+    assert_eq!(json["error"]["details"]["holder"]["pid"], 4242, "{json}");
+    assert!(
+        took >= Duration::from_millis(250),
+        "bounded wait honored: {took:?}"
+    );
+
+    // Reads never take the lock.
+    let (status, _) = http(server.port, "GET", "/api/tasks/KITE-0001", "");
+    assert_eq!(status, 200);
+
+    FileExt::unlock(&held).expect("release");
+    drop(held);
+    let (status, json) = http(
+        server.port,
+        "PATCH",
+        "/api/tasks/KITE-0001",
+        r#"{"title":"From the API"}"#,
+    );
+    assert_eq!(status, 200, "{json}");
+    assert_eq!(json["data"]["ticket"]["title"], "From the API", "{json}");
+    drop(server);
+    assert_eq!(ticket_title(&w), "From the API");
+}

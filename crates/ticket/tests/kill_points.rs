@@ -26,6 +26,9 @@
 //! | 5 | regen temp-write ↔ rename | old file intact + `.tmp` stray, retry lands, sync exit 0 |
 //! | 6 | lost+found write ↔ overwrite | archive on disk BEFORE the overwrite (order proven), retry converges, both archives kept |
 //! | 7 | asset file+state row ↔ metadata row (TCK-0086) | add aborts after the file lands → orphan adopted by the next pass, sync exit 0 (test: `assets.rs::spawned_poison_orphan_is_adopted_by_the_next_pass`) |
+//!
+//! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
+//! (the kernel releases a dead holder's flock — never a stale lock).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -163,6 +166,25 @@ fn assert_aborted(out: &Output, what: &str) {
     }
 }
 
+/// TCK-0136: the mirror lock is free after every crash — the kernel
+/// releases a dead process's flock (SIGKILL/SIGABRT alike), so there is
+/// never a stale lock for the next command to wait on.
+fn assert_lock_free(w: &World) {
+    use fs2::FileExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(w.root.join(".ticket/ticket.db-mirror.lock"))
+        .expect("open the mirror lock file");
+    assert!(
+        file.try_lock_exclusive().is_ok(),
+        "the mirror lock must be free after a crash"
+    );
+    let _ = FileExt::unlock(&file);
+}
+
 // --- row 4's crasher: a REAL process dying inside an open transaction --------------
 
 /// The child half of the row-4 test: when `$TCK0031_CRASH_DB` is set it
@@ -233,6 +255,7 @@ fn row1_db_commit_vs_mirror_write_heals_clean() {
         &["task", "KP1-0001", "move", "doing"],
     );
     assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
     // The file kept its previous whole bytes (the half-write lives only
     // in the abandoned temp file).
     assert_eq!(md5_of(&file), before, "old file bytes intact");
@@ -282,6 +305,7 @@ fn row2_mirror_write_vs_state_update_heals_through_one_resolution() {
         &["task", "KP2-0001", "move", "doing"],
     );
     assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
     // The NEW bytes landed (file newer than its record).
     let landed = std::fs::read_to_string(&file).unwrap();
     assert!(landed.contains("status: doing"), "{landed}");
@@ -367,6 +391,7 @@ fn sigkill_mid_transaction_applies_nothing_and_heals() {
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
 
     let _ = spawn_txn_crasher(&w);
+    assert_lock_free(&w);
 
     let (status, title): (String, String) = db(&w)
         .query_row("SELECT status, title FROM tickets", [], |row| {
@@ -402,6 +427,7 @@ fn row5_regen_temp_write_vs_rename_old_file_intact_retry_wins() {
         &["task", "KP5-0001", "move", "doing"],
     );
     assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
     assert_eq!(md5_of(&file), before, "old file intact through the crash");
     let strays: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -465,6 +491,7 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
         &["sync", "--keep-db", "KP6-0001:ticket.md"],
     );
     assert_aborted(&out, "poisoned keep-db must abort");
+    assert_lock_free(&w);
     let lost: Vec<String> = {
         let dir = w.root.join(".ticket/lost+found");
         let mut names: Vec<String> = std::fs::read_dir(&dir)

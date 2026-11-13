@@ -223,6 +223,10 @@ Media attached to a ticket (TCK-0086): `{ id (a-NNNNNN), ticket, filename, mime,
   ticket.db        # SQLite (WAL mode): tickets, comments, questions, links,
                    # themes, counters, FTS index, mirror file hashes,
                    # assets (metadata only — §4.6), (optional, M4) embeddings
+  ticket.db-mirror.lock  # the cross-process mirror lock (§10, TCK-0136):
+                   # advisory flock; contents informational (holder pid,
+                   # command, since); never deleted; covered by the same
+                   # ignore rule as the DB's -wal/-shm sidecars
 ```
 
 `config.toml`:
@@ -269,7 +273,7 @@ created_at = "2026-08-24T16:30:00Z"
   fingerprint rides `mirror_state.ticket_revision`. `--keep-file` /
   `--keep-db` name it by its exact path (no ticket id). Restoring a
   project from markdown alone restores the column order.
-- Directory name = `<ID>-<title_slug>`; **the directory is renamed when the title changes** — via `git mv` when the project is a git repo, plain rename otherwise. The ID remains the stable identity for all references and links.
+- Directory name = `<ID>-<title_slug>`; **the directory is renamed when the title changes** — a plain atomic rename, in a git repo or not (TCK-0136: no `git mv`, so a rename never touches a git index or stages anything; git's similarity-based rename detection records the move as a rename at `git add -A`/commit time — a near-empty `ticket.md` whose title line is most of its bytes may pair as delete+add for that one file). The ID remains the stable identity for all references and links.
 - `ticket.md` layout:
 
 ```markdown
@@ -352,7 +356,7 @@ registered_at = "2026-08-24T16:30:00Z"
      - `W`'s config declares a **different** shortcode → `W` is its own project (resolved as itself).
      - `M` has no config → `W`'s own config if present.
      - The walk **never climbs past `W`** (in `local` mode too): with no project at `W` and no redirect target, resolution fails with the step-4 error, naming `W` (`details.stopped_at_worktree`) — it never adopts an enclosing directory's `.ticket/`.
-     - **Mirror writes land in `M`'s working tree** — `ticket.md`/`spec.md`/`_board.md`/assets and the `git mv` of a title-change rename run against `M`, never on the worktree's branch (by design: ticket state is committed from the main checkout).
+     - **Mirror writes land in `M`'s working tree** — `ticket.md`/`spec.md`/`_board.md`/assets and title-change directory renames (plain renames, TCK-0136 — nothing is staged into `M`'s index) run against `M`, never on the worktree's branch (by design: ticket state is committed from the main checkout). Writes from several worktrees share `M`'s `.ticket/`, so they are serialized by its mirror lock (§10).
      - Escape hatch: `TICKET_WORKTREE=local` disables the redirect (the worktree's own `.ticket/` and per-worktree database — the pre-TCK-0104 behavior, with the TCK-0102/0103 protections). An empty value means unset; any other value fails with an `invalid` error (exit 1) when a linked worktree is met. No CLI flag.
      - Visibility: no per-command output. `project show --json` gains an additive `resolved_from_worktree: <W>` field on a redirected resolution (absent otherwise; the markdown view is unchanged). When `W` has its own `.ticket/ticket.db` holding ticket rows that the redirect now bypasses, the CLI prints one stderr `note:` per process naming it and `TICKET_WORKTREE=local` (stdout, `--json` and the exit code unchanged). `ticket serve` started in a worktree serves `M`'s project.
   4. Nothing found → error listing the registered projects and hinting at `ticket init`.
@@ -543,7 +547,15 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ## 10. Concurrency & integrity
 
-- SQLite WAL; all writers (CLI processes, server) coordinate through the DB.
+- SQLite WAL; database writes from every writer (CLI processes, server) coordinate through the DB.
+- **The mirror lock (TCK-0136).** Mirror work is serialized across processes by one advisory exclusive lock on `<root>/.ticket/ticket.db-mirror.lock` (§5.1; with the worktree redirect, `root` is the main checkout, so every agent worktree shares it). A mutating command holds it for its whole import → database write → regeneration batch (and `ticket sync` for its whole run), so no process ever observes another's half-finished batch; every git subprocess runs under it too. Reads (`show`, `list`, `search`, `GET /api/sync`, audit-only `sync`) take nothing.
+  - The kernel releases it when the holder dies (SIGKILL included): there is never a stale lock to clean up. The holder writes `pid <n>` / `command <ticket subcommand>` / `since <utc>` into the file after acquiring (best effort; informational only).
+  - **CLI:** a contended command waits **indefinitely**, printing `waiting for mirror lock held by pid N (<command>, since <utc>)` to stderr every 5 s; Ctrl-C is the way out, and nothing has been written while it waits.
+  - **Server:** an API request waits at most **10 s** (it holds the per-project mutex while it waits), then answers **409 `ok:false`** code `conflict` naming the holder (`details.holder`, `details.lock`) — retryable.
+  - Human prompts never hold it: `task <ID> edit` releases it while `$EDITOR` runs (and re-imports before writing), the `sync` picker releases it around each prompt (a path that changed meanwhile is skipped with a note), and `delete --purge` takes it after the typed confirmation.
+  - It is always taken before any SQLite write transaction, never inside one (the only deadlock shape). Reentrant within one process thread.
+  - A filesystem that cannot lock (ENOLCK/ENOTSUP on some network mounts) proceeds unlocked with one stderr `warning:` per process — the lock never bricks the tool.
+  - Git subprocesses retry index contention (`index.lock` — e.g. the user's own `git commit` in the checkout, which the mirror lock cannot see) for up to 5 s, then fail as a conflict naming `<gitdir>/index.lock`; a leftover `index.lock` is never deleted.
 - **Last-write-wins** in v1; optimistic locking (`expect_revision`) is a documented v2 candidate if multi-agent contention proves real.
 - ID counters allocated inside the insert transaction (no reuse even on crash); ticket allocation is floored at the highest `<ID>-*` directory in the task dir, so an empty DB over a committed mirror never re-issues an id (§5.2.1, TCK-0102).
 - Mirror integrity: per-file hashes in `mirror_state`, atomic writes, the sync engine (§5.2.1); `ticket sync` repairs a mirror interrupted by a crash.
@@ -569,6 +581,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.7.1 (2026-11-13, TCK-0136):** §5.1/§10: the cross-process mirror lock — `.ticket/ticket.db-mirror.lock`, an advisory flock serializing every mutation's import → write → regeneration batch and every git subprocess across processes (CLI waits indefinitely with a 5 s `waiting for mirror lock held by pid N (…)` notice; API requests wait ≤ 10 s, then 409 `ok:false` `conflict`; never held across a human prompt; unlocked with one warning where flock is unsupported). Removes the spurious "both sides changed" conflict from interleaved concurrent writers. §5.2/§5.3: title-change directory renames are plain atomic renames — no `git mv`, so concurrent agents never contend on (or stage into) the main checkout's index; git records the rename at commit time. No CLI, output-format or schema change.
 
 - **0.7.1 (2026-11-12, TCK-0123):** §7 History timeline: the forecast's pace samples the last 30 active days (any recorded status change, within a year) instead of the last 30 calendar days — idle days no longer drag the projection out after a pause.
 

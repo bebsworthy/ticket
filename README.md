@@ -25,7 +25,7 @@ cargo install --path crates/ticket
 ## Quickstart
 
 ```sh
-cd my-project && git init    # a git repo gets `git mv` mirror renames
+cd my-project && git init    # optional: commit the markdown mirror with git
 ticket init PRJ              # .ticket/{config.toml,ticket.db} + registry
 ticket skill install         # agent skill + AGENTS.md usage block (idempotent)
 

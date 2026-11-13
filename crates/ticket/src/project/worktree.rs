@@ -82,6 +82,27 @@ pub fn detect_linked_worktree(dir: &Path) -> Option<LinkedWorktree> {
     })
 }
 
+/// The git directory of the checkout rooted at `root` (TCK-0136): `.git`
+/// itself when it is a directory, the `gitdir:` target of a `.git` file
+/// (a linked worktree's per-worktree gitdir, where its `index` and
+/// `index.lock` live), `None` when there is no readable `.git`. File reads
+/// only — no `git` subprocess.
+pub fn git_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let meta = fs::metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some(dot_git);
+    }
+    if !meta.is_file() || meta.len() > POINTER_FILE_MAX_BYTES {
+        return None;
+    }
+    let pointer = fs::read_to_string(&dot_git).ok()?;
+    Some(absolute_against(
+        root,
+        Path::new(parse_gitdir_line(&pointer)?),
+    ))
+}
+
 /// The path of a `.git` file's `gitdir: <path>` line (git's own reader
 /// strips only the trailing line ending, so do we).
 fn parse_gitdir_line(contents: &str) -> Option<&str> {

@@ -43,3 +43,29 @@ pub const TICKET_DIR_NAME: &str = ".ticket";
 /// File name of the embedded SQLite database inside [`TICKET_DIR_NAME`]
 /// (SPEC §5.1). WAL sidecar files (`-wal`, `-shm`) land next to it.
 pub const TICKET_DB_FILE: &str = "ticket.db";
+
+/// The cross-process mirror lock (TCK-0136, SPEC §10): an advisory
+/// exclusive `flock` on `<root>/.ticket/ticket.db-mirror.lock` serializes
+/// every mirror batch (import → DB write → regeneration) and every git
+/// subprocess across processes. Named after the database so the usual
+/// `.ticket/*.db*` ignore rule for the WAL sidecars covers it; the file is
+/// never deleted (unlinking a flock file races a waiter onto a dead inode).
+pub const MIRROR_LOCK_FILE: &str = "ticket.db-mirror.lock";
+
+/// How often a CLI process waiting on the mirror lock prints
+/// `waiting for mirror lock held by pid N (…)` to stderr (TCK-0136). The
+/// CLI waits indefinitely; this is only the notice cadence.
+/// `$TICKET_TEST_MIRROR_LOCK_NOTICE_MS` shortens it in tests.
+pub const MIRROR_LOCK_NOTICE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest a server API request waits on the mirror lock before it
+/// answers 409 `ok:false` code `conflict` (TCK-0136): a request parked on
+/// the flock holds the per-project mutex, so it must not wait forever.
+/// `$TICKET_TEST_SERVER_LOCK_WAIT_MS` shortens it in tests.
+pub const SERVER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long `mirror::git::run` retries a git command that failed on
+/// index contention (`<gitdir>/index.lock` — a user's own `git commit` or
+/// `status` in the checkout, which the mirror lock cannot see) before it
+/// fails with a Conflict naming the lock file (TCK-0136).
+pub const GIT_INDEX_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);

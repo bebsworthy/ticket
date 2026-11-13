@@ -163,6 +163,8 @@ pub fn order_set_with(
     input: &str,
 ) -> Result<Output, TicketError> {
     let ids = parse_order_input(input)?;
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
     // Import a hand-edited `_board.md` (and nothing else) before deciding
     // anything against the column — the TCK-0017 import-first rule.
     let mut report = mirror::board::board_pass(resolved)?;

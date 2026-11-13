@@ -195,6 +195,13 @@ impl Store {
         &self.conn
     }
 
+    /// `true` when no transaction is open on this connection (TCK-0136):
+    /// the mirror lock asserts it at acquire — the lock is always taken
+    /// before any SQLite write transaction, never inside one.
+    pub fn is_autocommit(&self) -> bool {
+        self.conn.is_autocommit()
+    }
+
     /// Allocate the next number for `kind` (SPEC §4.1: counters are
     /// per-project, monotonic from 1, never reused). The read-increment
     /// pair runs inside `BEGIN IMMEDIATE`, so allocations from concurrent

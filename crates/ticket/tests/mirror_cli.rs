@@ -1,6 +1,7 @@
-//! TCK-0010 mirror tests through the real binary: the git-repo rename path
-//! (`git mv` — asserted via `git status --porcelain` rename records), the
-//! non-git plain-rename path, the git-failure fallback warning, the
+//! TCK-0010 mirror tests through the real binary: the rename paths (plain
+//! atomic renames in and out of git repos since TCK-0136 — the index is
+//! never touched, a held `index.lock` is irrelevant, git records the
+//! rename at commit time, concurrent renames all land), the
 //! missing-directory regeneration warning, and the crash simulation (the
 //! `TICKET_TEST_POISON_MIRROR` hook aborts a real child process between
 //! the DB commit and the mirror write — old files stay whole,
@@ -72,64 +73,192 @@ fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
 
-fn porcelain(project: &TempDir) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(project.path())
-        .args(["status", "--porcelain"])
-        .output()
-        .expect("git status");
-    String::from_utf8(out.stdout).expect("utf8 porcelain")
-}
-
 // --- rename paths ---------------------------------------------------------------------
 
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+/// Skip the calling test when git is missing (TCK-0136 rename tests).
+macro_rules! require_git {
+    () => {
+        if !git_available() {
+            eprintln!("skipping: `git` not found on PATH — this mirror rename test needs it");
+            return;
+        }
+    };
+}
+
+/// Run git in the project (identity + no signing via `-c`, repository
+/// overrides removed so it can only touch the temp repo); asserts success.
+fn git(project: &TempDir, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(project.path())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf8 git output")
+}
+
+/// The index's raw bytes (absent → empty): "the index is untouched" is
+/// asserted byte-for-byte.
+fn index_bytes(project: &TempDir) -> Vec<u8> {
+    std::fs::read(project.path().join(".git/index")).unwrap_or_default()
+}
+
+/// Commit the current tree as the baseline (the rename tests rename a
+/// committed directory, the real-world shape).
+fn commit_all(project: &TempDir, message: &str) {
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-q", "-m", message]);
+}
+
+/// (e) TCK-0136: a title change is a plain rename — no git call at all —
+/// so a held `.git/index.lock` (another git process mid-commit) neither
+/// blocks nor warns, and the index is left exactly as it was.
 #[test]
-fn git_repo_title_change_moves_the_directory_with_git_mv() {
+fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
+    require_git!();
     let (registry, project) = sandbox(true);
     let id = new_ticket(&registry, &project, "Old title here");
+    commit_all(&project, "baseline");
+    let index_before = index_bytes(&project);
+    let index_lock = project.path().join(".git/index.lock");
+    std::fs::write(&index_lock, "").unwrap();
+
+    ticket(&registry)
+        .current_dir(project.path())
+        .args(["task", &id, "update"])
+        .write_stdin(r#"{"title":"New title here"}"#)
+        .assert()
+        .code(0)
+        .stderr(contains("warning").not());
+
     let task_dir = project.path().join("docs/tasks");
-    let old_dir = task_dir.join("TCK-0001-Old_Title_Here");
-    assert!(
-        old_dir.is_dir(),
-        "mirror directory exists: {}",
-        old_dir.display()
-    );
-
-    // git mv operates on tracked entries: commit the baseline first, so
-    // the rename shows as R in porcelain (delete+add would show A/D).
-    for command in [vec!["add", "-A"], vec!["commit", "-q", "-m", "baseline"]] {
-        let status = std::process::Command::new("git")
-            .current_dir(project.path())
-            .args(&command)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .status()
-            .expect("git baseline");
-        assert!(status.success(), "git {command:?} failed");
-    }
-
-    update_title(&registry, &project, &id, "New title here");
+    assert!(!task_dir.join("TCK-0001-Old_Title_Here").exists());
     let new_dir = task_dir.join("TCK-0001-New_Title_Here");
     assert!(new_dir.is_dir(), "renamed directory exists");
-    assert!(!old_dir.exists(), "old directory is gone");
-    let porcelain = porcelain(&project);
-    // ticket.md is R+M (renamed by git mv, then rewritten by the render);
-    // the untouched files are plain renames.
-    assert!(
-        porcelain.contains(
-            "RM docs/tasks/TCK-0001-Old_Title_Here/ticket.md -> \
-             docs/tasks/TCK-0001-New_Title_Here/ticket.md"
-        ) && porcelain.contains(
-            "R  docs/tasks/TCK-0001-Old_Title_Here/spec.md -> \
-             docs/tasks/TCK-0001-New_Title_Here/spec.md"
-        ),
-        "git mv records renames (porcelain R):\n{porcelain}"
-    );
-    // The moved files are the live render (title updated inside, too).
     let text = std::fs::read_to_string(new_dir.join("ticket.md")).unwrap();
     assert!(text.contains("title: New title here"));
+    assert!(index_lock.exists(), "a foreign index.lock is never touched");
+    assert_eq!(
+        index_bytes(&project),
+        index_before,
+        "the index is untouched"
+    );
+}
+
+/// (f) TCK-0136: git's rename detection records the plain rename at
+/// `git add -A` + commit time (`R` in `git show --name-status`).
+#[test]
+fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
+    require_git!();
+    let (registry, project) = sandbox(true);
+    let id = new_ticket(&registry, &project, "Before the move");
+    // A realistic body so similarity detection has content to pair.
+    ticket(&registry)
+        .current_dir(project.path())
+        .args(["task", &id, "desc", "set"])
+        .write_stdin("A description long enough to dominate the title line.\n\nSecond paragraph.\n")
+        .assert()
+        .code(0);
+    commit_all(&project, "baseline");
+    update_title(&registry, &project, &id, "After the move");
+    // Nothing staged by ticket itself.
+    assert_eq!(git(&project, &["diff", "--cached", "--name-status"]), "");
+    commit_all(&project, "rename");
+    let status = git(&project, &["show", "--name-status", "--format=", "HEAD"]);
+    for name in ["ticket.md", "spec.md", "questions.md"] {
+        let line = status
+            .lines()
+            .find(|line| line.ends_with(&format!("TCK-0001-After_The_Move/{name}")))
+            .unwrap_or_else(|| panic!("{name} in the commit:\n{status}"));
+        assert!(
+            line.starts_with('R') && line.contains(&format!("TCK-0001-Before_The_Move/{name}")),
+            "{name} recorded as a rename:\n{status}"
+        );
+    }
+}
+
+/// (g) TCK-0136: 8 concurrent title renames of distinct tickets all exit
+/// 0 with no warning, none touches the index, and `ticket sync` is clean.
+#[test]
+fn concurrent_title_renames_all_succeed_without_touching_the_index() {
+    require_git!();
+    let (registry, project) = sandbox(true);
+    let ids: Vec<String> = (0..8)
+        .map(|n| new_ticket(&registry, &project, &format!("Ticket number {n}")))
+        .collect();
+    commit_all(&project, "baseline");
+    let index_before = index_bytes(&project);
+
+    let bin = assert_cmd::cargo::cargo_bin("ticket");
+    let children: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| {
+            let mut child = std::process::Command::new(&bin)
+                .current_dir(project.path())
+                .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+                .env_remove("TICKET_PROJECT")
+                .env_remove("TICKET_TEST_POISON_MIRROR")
+                .args(["task", id, "update"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn update");
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(format!("{{\"title\":\"Renamed concurrently {n}\"}}").as_bytes())
+                .expect("patch");
+            child
+        })
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().expect("update finishes");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "update failed: {stderr}");
+        assert!(!stderr.contains("warning"), "no warning: {stderr}");
+    }
+    assert_eq!(
+        index_bytes(&project),
+        index_before,
+        "the index is untouched"
+    );
+    let task_dir = project.path().join("docs/tasks");
+    for n in 0..8 {
+        let dir = task_dir.join(format!("TCK-{:04}-Renamed_Concurrently_{n}", n + 1));
+        assert!(dir.join("ticket.md").is_file(), "{} renamed", dir.display());
+    }
+    ticket(&registry)
+        .current_dir(project.path())
+        .arg("sync")
+        .assert()
+        .code(0);
 }
 
 #[test]
@@ -144,23 +273,6 @@ fn non_git_title_change_is_a_plain_rename_without_warnings() {
     for name in ["ticket.md", "spec.md", "questions.md"] {
         assert!(dir.join(name).is_file(), "{name} present");
     }
-}
-
-#[test]
-fn git_failure_falls_back_to_a_plain_rename_with_a_warning() {
-    let (registry, project) = sandbox(true);
-    let id = new_ticket(&registry, &project, "Untracked source");
-    // No `git add`: `git mv` refuses untracked sources → fallback expected.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"title":"Renamed anyway"}"#)
-        .assert()
-        .code(0)
-        .stderr(contains("falling back to a plain rename"));
-    let task_dir = project.path().join("docs/tasks");
-    assert!(!task_dir.join("TCK-0001-Untracked_Source").exists());
-    assert!(task_dir.join("TCK-0001-Renamed_Anyway").is_dir());
 }
 
 #[test]

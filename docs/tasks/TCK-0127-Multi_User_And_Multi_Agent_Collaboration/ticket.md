@@ -1,16 +1,17 @@
 ---
 id: TCK-0127
 title: Multi-user and multi-agent collaboration
-status: backlog
+status: doing
 theme: mirror-sync
 release:
 created: 2026-11-13T07:27:43Z
-modified: 2026-11-13T16:17:52Z
+modified: 2026-11-13T20:04:18Z
 closed:
-status_changed: 2026-11-13T07:27:43Z
+status_changed: 2026-11-13T20:04:18Z
 history:
 - backlog@2026-11-13T07:27:43Z
-revision: 8de269697301604e
+- doing@2026-11-13T20:04:18Z
+revision: 477bd352be3c3bef
 blocks: []
 related: [TCK-0138]
 parent:

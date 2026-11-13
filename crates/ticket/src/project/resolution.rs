@@ -20,8 +20,9 @@
 //! the redirect off (the worktree's own `.ticket/`, the pre-TCK-0104
 //! per-worktree database); any other non-empty value is an error once a
 //! linked worktree is met. `--project`/`TICKET_PROJECT` are untouched.
-//! Consequence by design: mirror writes (including `git mv` renames)
-//! land in `M`'s working tree, not on the worktree's branch.
+//! Consequence by design: mirror writes (including title-change directory
+//! renames — plain renames since TCK-0136) land in `M`'s working tree, not
+//! on the worktree's branch, serialized by `M`'s mirror lock.
 //!
 //! [`resolve_with`] is the injectable core (explicit start directory and
 //! registry — what the tests use); [`resolve`] wraps it with the process
