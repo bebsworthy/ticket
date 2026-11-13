@@ -5,13 +5,13 @@ status: backlog
 theme: core
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T10:43:16Z
+modified: 2026-11-13T16:17:52Z
 closed:
 status_changed: 2026-11-13T07:28:26Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: 40a8189eb6b10b1a
-blocks: [TCK-0138]
+revision: 7d11425ebd27e55d
+blocks: [TCK-0138, TCK-0139]
 related: []
 parent: TCK-0127
 ---

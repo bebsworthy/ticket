@@ -5,12 +5,12 @@ status: backlog
 theme: agent-integration
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T10:43:16Z
+modified: 2026-11-13T16:17:52Z
 closed:
 status_changed: 2026-11-13T07:28:26Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: 57e4de07e7d07d4b
+revision: 388b97c08611d9ad
 blocks: []
 related: []
 parent: TCK-0127

@@ -49,12 +49,12 @@ Replace per-checkout sequential ids (`TCK-0042`, `counters.ticket`), which colli
 - `list --sort num` becomes `--sort created`. `num` is kept as a hidden `PossibleValue` alias.
 
 **Migration algorithm** (new `crates/ticket/src/migrate/`, the removable part)
-1. **Select projects.** Take `Registry::load_default().entries()`, or only the `--project` entry. Group them by `git rev-parse --show-toplevel` (no git means a standalone project). A missing path is skipped with a note.
+1. **Select projects.** Take every `Registry::load_default().entries()` project. There is no per-project run (the global `--project` flag is refused for `migrate ids`): cross-project mentions are rewritten in one pass, and a later run for another project would find the first one already migrated and never rewrite its mentions. Group them by `git rev-parse --show-toplevel` (no git means a standalone project). A missing path is skipped with a note.
 2. **Preflight**, nothing written yet. A project is already migrated when no `tickets.id` is legacy-shaped and no legacy `<SC>-NNNN-*` dir remains. It is refused (skipped with a reason, overall exit 1) when:
    - `git status --porcelain` shows tracked changes, or untracked paths under the task dir;
    - the `sync_with` audit is not clean (drift, conflicts, missing/extra, TCK-0103 duplicates);
    - or `.ticket/ticket.db.pre-ids-*` exists alongside a migrated DB (that case is a resume, step 6).
-3. **Map.** Process old ids in `num` order. `h = sha256("ticket-id-v1\0{sc}\0{old}")`, base32-encoded (51 chars). The suffix is the first `suffix_len(n)` chars, extended one char at a time while it is all digits or collides with an id already assigned in this run. The same ticket set always yields the same map, which covers re-runs and two clones.
+3. **Map.** Build the map of **every** selected project before anything is written (step 5 needs all of them for cross-project mentions). Per project, process old ids in `num` order. `h = sha256("ticket-id-v1\0{sc}\0{old}")`, base32-encoded (51 chars). The suffix is the first `suffix_len(n)` chars, extended one char at a time while it is all digits or collides with an id already assigned in this run. The same ticket set always yields the same map, which covers re-runs and two clones.
 4. **Back up.** `VACUUM INTO '.ticket/ticket.db.pre-ids-<YYYYMMDDTHHMMSSZ>'`. That is a consistent WAL snapshot, a new store fn, and the `/.ticket/*.db*` ignore covers it. For a non-git project, also copy the task dir to `.ticket/tasks.pre-ids-<utc>/`. Then write the marker `.ticket/MIGRATING-IDS` (backup path + map). While the marker exists, `project/resolution.rs::resolve_with_mode` refuses every other command with Conflict, exit 1, "ID migration in progress — run `ticket migrate ids`".
 5. **DB, as ONE transaction** (`store/aliases.rs::migrate_ticket_ids`): `BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON` (FKs lack `ON UPDATE CASCADE`). For each pair:
    - Re-key `tickets.id`, `blocks.blocker/blocked` and `related.a/b`, re-normalizing `a<b` by delete+insert.
@@ -64,12 +64,12 @@ Replace per-checkout sequential ids (`TCK-0042`, `counters.ticket`), which colli
    - Insert into `ticket_aliases`.
 
    Then **rewrite mentions** in every ticket, tombstones included: `title`, `description`, `spec`, `comments.text` and `src_text`, `questions.question` and `answer_text`, `suggestions.text`, and `assets.caption`. Comments are handled by rewriting `src_text` first and then running the existing `reanchor_in_tx(old_doc, new_doc)`, so the exact phase re-finds every quote even when L≥5 shifts columns. Next, `recompute_hashes` (the id is revision-covered, so every revision moves; `modified_at` is **kept**) and `fts::reindex_ticket_in_tx`. Finally COMMIT, which is where the FKs are checked.
-   - **Matching rule.** A token `<SC>-<D>` is rewritten only when `<SC>` is this project's shortcode exactly (case-sensitive) and `D` is a maximal digit run. The char before it must be absent or not `[A-Za-z0-9-]`. The char after must be absent or not `[A-Za-z0-9]`, so `-` is allowed and the path mention `TCK-0042-Slug/` becomes the new dir name. `<SC>-<D>` must also be a key of the map. Code spans are included. Other projects' ids, `tck-0042`, `TCK-42` and bare numbers are left alone.
+   - **Matching rule.** A token `<SC>-<D>` is rewritten only when `<SC>` is the shortcode of a project in this run, exactly (case-sensitive), and `D` is a maximal digit run. The char before it must be absent or not `[A-Za-z0-9-]`. The char after must be absent or not `[A-Za-z0-9]`, so `-` is allowed and the path mention `TCK-0042-Slug/` becomes the new dir name. `<SC>-<D>` must also be a key of that project's map. Code spans are included. Unregistered shortcodes, `tck-0042`, `TCK-42` and bare numbers are left alone.
 6. **Files** (resumable, driven from `ticket_aliases`):
-   - For each alias with a `<old>-<slug>` dir and no `<new>-*` dir, run `rename_dir` (git mv; make it `pub(crate)`) to `<new>-<slug>`. Assets move with the dir.
+   - For each alias with a `<old>-<slug>` dir and no `<new>-*` dir, run `rename_dir` (a plain rename since TCK-0136, which lands first; make it `pub(crate)`) to `<new>-<slug>`. Assets move with the dir.
    - Then run `regenerate_ticket_forced` for every ticket. That writes `ticket.md`/`spec.md`/`questions.md` and applies the slug renames that rewritten titles cause. Then regenerate `_board.md`.
    - Re-run the audit. If it is clean, delete the marker; otherwise exit 2 and keep it.
-7. **Commit**, per repo: `git add -A -- <task_dir>…` for that repo's projects, then `git commit -m "chore: migrate ticket ids to hash ids (TCK, KITE)"`, with a per-project count in the body. If the commit fails, the error is reported (exit 1); the migration itself stands.
+7. **Commit**, per repo, through TCK-0136's `mirror::git::run` (index.lock retry): `git add -A -- <task_dir>…` for that repo's projects, then `git commit -m "chore: migrate ticket ids to hash ids (TCK, KITE)"`, with a per-project count in the body. If the commit fails, the error is reported (exit 1); the migration itself stands.
 
 A re-run is a no-op for done projects. After a crash it resumes at step 6: the DB is migrated, the marker is present, and the dirty-tree check is waived for paths under the task dir.
 
@@ -159,5 +159,5 @@ There is no FK on `new_id`: aliases outlive a purge, and an alias whose target w
 Decided by the owner; where the text above says otherwise, these win.
 
 - **Dirty-tree rule:** refuse on tracked changes and on anything (tracked or untracked) under the task dir; untracked files elsewhere are ignored.
-- **Cross-project mentions:** rewritten too. All registered projects migrate in one run, so the full old→new mapping is known; a mention of an unregistered or unknown shortcode is left alone.
+- **Cross-project mentions:** rewritten too (applied to steps 1, 3 and 5 above). All registered projects migrate in one run, so the full old→new mapping is known; a mention of an unregistered or unknown shortcode is left alone.
 - **`was` in markdown:** shown in the `task <ID>` view (contract change: goldens + `MD_FMT_VERSION`).

@@ -36,7 +36,7 @@ trailing newline: the last line parses without one, and a temp-repo probe showed
 output inserts it anyway. The render always writes it.
 
 **Sync unit.** `history.log` is a fourth mirror file. Its own `mirror_state` row gives drift
-classification, `.tmp` stray handling, `git mv` on rename and purge for free.
+classification, `.tmp` stray handling, the directory rename and purge for free.
 - It imports through the **`ticket.md` arm**: when either file drifted, `decide_drifted_file`
   builds one `ParsedTicketMd` from the on-disk `ticket.md` plus the folded log, and
   `apply_ticket_md` runs unchanged (replace-whole-when-different; a history-only edit keeps
@@ -58,7 +58,8 @@ classification, `.tmp` stray handling, `git mv` on rename and purge for free.
 - Called from `init_with` on both the fresh branch and `init_on_existing_config`'s rule-3
   no-op, so re-running `ticket init` installs it. Written even outside git (harmless).
 - Init output gains `gitattributes: <path> (updated|present)`; `InitData` gains a field
-  (additive JSON). TCK-0131 and TCK-0135 add their lines to the same block.
+  (additive JSON). TCK-0131, TCK-0132 and TCK-0135 add their lines to the same block through
+  this helper; whichever lands first builds it exactly as specified here.
 
 **Unchanged:** `hashes::revision` still covers the folded `status_history` (no stored
 revision moves). `status_changed:` stays in `ticket.md`: it is the only stamp a legacy ticket

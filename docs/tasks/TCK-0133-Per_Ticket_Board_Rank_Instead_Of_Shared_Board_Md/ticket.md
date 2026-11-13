@@ -5,13 +5,13 @@ status: backlog
 theme: mirror-sync
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T10:43:16Z
+modified: 2026-11-13T16:17:52Z
 closed:
 status_changed: 2026-11-13T07:28:26Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: 42997629a1887465
-blocks: [TCK-0135]
+revision: 525210050bd5d075
+blocks: [TCK-0135, TCK-0139]
 related: []
 parent: TCK-0127
 ---

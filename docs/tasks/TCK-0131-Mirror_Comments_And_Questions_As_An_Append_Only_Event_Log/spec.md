@@ -13,7 +13,7 @@ Comments and questions travel between clones. Each ticket's `<ID>-<slug>/discuss
 - `v`: the format version. A line with a higher `v` than this build knows makes the file a conflict ("written by a newer ticket"). Unknown keys are also a conflict: the rule is never a silent drop (same as `deny_unknown_fields` in `parse_ticket_md`).
 - `eid`: the first 16 hex characters of sha256 over the canonical line with `"eid":""`. The id is content-addressed, so union duplicates collapse, a backfill re-run reproduces the same eids, and a mangled line fails verification (that is a conflict).
 - `at` and `n`: the ordering key is `(at, n, eid)`, a hybrid logical clock. The writer sets `at = max(now_utc(), domain rule)`. The domain rules are the existing `monotonic_after` ones, such as an answer date strictly after the question's dates. `n` is `1 + max n` among the log's events that share the same `at`, and 0 when there are none. Every event written after seeing an event E therefore sorts after E: causal order holds without vector clocks. Concurrent events (neither side saw the other) are ordered arbitrarily but deterministically by `eid`.
-- `by`: the **TCK-0137 actor slot**. It is optional, `null` or omitted in v1, parsed and stored with the event, and ignored by the fold. TCK-0137 fills it without a format bump.
+- `by`: the **TCK-0137 actor slot**. It is optional, `null` or omitted in v1, parsed and stored with the event, and ignored by the fold. TCK-0137 fills it without a format bump; the key name `by` is fixed.
 - Ops and their payloads:
   - `comment.add {target, rev, from, to, src, text, was?}`: `rev` = the `target_revision` document hash.
   - `comment.edit {text}`
@@ -76,7 +76,7 @@ Comments and questions travel between clones. Each ticket's `<ID>-<slug>/discuss
 - `store/schema.rs`: one migration at the next free version after TCK-0128. It adds:
   - `discussion_events(eid PK, ticket, at, n, op, line)` with an index on `(ticket, at, n, eid)`
   - `comments.created_at` (backfilled from `date`)
-  - alias rows: reuse TCK-0128's alias table with a `kind` column if it has one, else a new `discussion_aliases(ticket, old, new, PK(ticket, old))`
+  - alias rows: a new `discussion_aliases(ticket, old, new, PK(ticket, old))` (TCK-0128's `ticket_aliases` has no kind column)
 
   It also bumps `consts.rs STORAGE_SCHEMA_VERSION`. The post_fn performs the backfill (see below).
 - New `store/discussion.rs`: append, list, replay, fold persistence, and alias lookup. New pure `discussion.rs` (crate root, beside `comments.rs`): the line codec, eid, and fold.
@@ -89,7 +89,7 @@ Comments and questions travel between clones. Each ticket's `<ID>-<slug>/discuss
 - `mirror/import.rs`: `decide_drifted_file` gains the `discussion.jsonl` arm, which is never "both sides changed". `force_import_file` gains its keep-file arm.
 - `sync/mod.rs`: `run_imports_and_adoptions` adds replay per ticket, and `adopt_dir` replays the adopted directory's log after creating the row.
 - `sync/resolve.rs`: `apply_keep_file` / `apply_keep_db` and `conflict_diff` for the log.
-- `project/commands.rs`: `init_with` / `init_on_existing_config` ensure `<task_dir>/**/discussion.jsonl merge=union` in `.gitattributes`. Use the shared helper with TCK-0130 / TCK-0132, whichever lands first.
+- `project/commands.rs`: `init_with` / `init_on_existing_config` ensure `<task_dir>/**/discussion.jsonl merge=union` in `.gitattributes` through TCK-0130's `project::gitattributes::ensure` block (build it as TCK-0130 specifies if this lands first).
 - `render/`: goldens that print ids (`show-comments.md`, `questions-md.md`, `question-list-open.md`, `question-revised.md`, `content-summary-comments.txt`) need a deterministic id seam: reuse TCK-0128's test RNG seed.
 - SPA: ids are opaque, so there are no format assumptions. `lib/questions.ts` `focus=` deep links with a legacy qid should resolve through the API's alias lookup (the detail payload carries the new id). Add one vitest for it.
 

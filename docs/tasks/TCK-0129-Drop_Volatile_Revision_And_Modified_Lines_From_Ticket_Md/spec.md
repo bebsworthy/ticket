@@ -41,16 +41,17 @@ consumer already reads them.
   line, so plain git merges edits to different fields without the TCK-0135 driver. Fields that
   always change together stay as one group without blank lines: `status` / `closed` /
   `status_changed`. Groups, in order:
-  `id` · `title` · `status, closed, status_changed` · `theme` · `release` · `created` ·
+  `id, was` (TCK-0128's `was:` never changes after the migration) · `title` ·
+  `status, closed, status_changed, history` (`history` until TCK-0130 moves it out) · `theme` · `release` · `created` ·
   `blocks` · `related` · `parent` · (TCK-0133 `rank`) · (TCK-0137 `assignee`) · (`deleted`).
   YAML and `serde_yaml` accept blank lines in a mapping. The parser accepts both the old
   dense layout and the new one (canonical = new), and "outdated" detection (see Migration)
   treats a dense file as needing one regeneration. Same-field edits on both sides, including
   concurrent additions to a flow list such as `blocks: [..]`, still conflict; that is
   TCK-0135's job.
-- **Field order:** `id, title, status, theme, release, created, closed, status_changed,
-  history, blocks, related, parent[, deleted]`. TCK-0130 removes `history`; TCK-0133 adds
-  `rank`.
+- **Field order** is the group order above: `id, was, title, status, closed, status_changed,
+  history, theme, release, created, blocks, related, parent[, rank][, assignee][, deleted]`.
+  TCK-0130 removes `history`; TCK-0133 adds `rank`; TCK-0137 adds `assignee`.
 - **Catch-up regeneration** (the shared hook TCK-0130 and TCK-0133 extend). A clean file is
   never rewritten today; the stale count only counts it (`audit_one_ticket`, `sync/mod.rs`).
   New `mirror::import::legacy_frontmatter_keys(bytes)` line-scans the frontmatter for retired
@@ -79,7 +80,8 @@ consumer already reads them.
 
 ## Migration of existing files
 
-No schema change (`STORAGE_SCHEMA_VERSION` stays 11). For every registered project (all on
+No schema change. TCK-0130 and TCK-0133 extend the same catch-up flag, so land the three
+together and run the per-repo sync once: every file is rewritten once, in one format commit. For every registered project (all on
 this machine): after TCK-0128's migration, run `ticket sync` (rewrites outdated clean files)
 and commit. Drifted or conflicted files keep their bytes and lose the lines on their next
 import or resolution. Other clones get the files through git as ordinary content. Old files
@@ -121,7 +123,8 @@ and `check-goldens.sh` needs nothing. Precedent: TCK-0116/0118 changed the mirro
 
 - **Adjacent lines still conflict.** In a temp-repo probe, one side changing `title:` and
   the other `status:` on the next line conflicted, because git merges touching hunks as one
-  conflict. Removing volatile lines is necessary, not sufficient (see the open question).
+  conflict. Removing volatile lines is necessary, not sufficient; the blank-line layout above fixes it for
+  edits to different fields.
 - A script grepping `revision:` out of `ticket.md` breaks. None in-repo: the skill and SPA
   don't read it; `task <ID>` and `--json` remain the sources.
 - A fresh clone's `modified_at` is older than the true last activity (documented).

@@ -15,11 +15,10 @@ the SPEC §4.1 `card_rank` row and the `board.rs` docs must say so.
   (`yaml_scalar` quotes number-like values; `0755`-style zeros read as octal), and an integer
   is easy to hand-edit. Bare `rank:` when `card_rank` is NULL (closed tickets, q-000019, or a
   malformed DB key).
-- Placed between `created:` and `closed:`. A probe showed git conflicts on changes to
-  *adjacent* lines; `created` never changes, and `closed` changes only with a move, which
-  also re-ranks. So a drag can only collide with a move of the same card. Order after
-  TCK-0129/0130: `id, title, status, theme, release, created, rank, closed, status_changed,
-  blocks, related, parent[, deleted]`. Rendered in `render_ticket_md_with_parent`.
+- Placed in its own blank-line-separated group after `parent:` (TCK-0129 layout), so a
+  rank change never shares a hunk with another field. Order after TCK-0129/0130: `id, was,
+  title, status, closed, status_changed, theme, release, created, blocks, related, parent,
+  rank[, assignee][, deleted]`. Rendered in `render_ticket_md_with_parent`.
 - **Not revision-covered**, as before (`hashes.rs` docs). Every rank write already
   regenerates the mirror in the same command, so `mirror_state` stays current. A DB-side
   rank written in a crash window can be overwritten by a file rank: last-write-wins on order
@@ -33,6 +32,12 @@ the SPEC §4.1 `card_rank` row and the `board.rs` docs must say so.
 - With a status change in the same file (a pulled move), the file's rank wins and the card
   keeps its moved-to place, as with `status_changed`. A status edit whose rank still equals
   the old key appends to the bottom, as today. In a closed status the rank is ignored.
+- **Conflict-marked rank (no merge driver).** Before parsing, `ticket.md` bytes go through
+  `resolve_rank_markers`: when every conflict-marker hunk in the file contains only `rank:`
+  lines (one per side, plus an optional diff3 base section), the hunk is replaced by the
+  lower valid key and parsing continues; the file is regenerated clean after the import.
+  Any other marker hunk leaves the file unparseable: a conflict, as for any marked file
+  (TCK-0135). This is how the "lower key wins" decision holds without the driver.
 - Applied via a new `Store::set_card_rank_imported(id, Option<&str>)`: bumps `modified_at`
   (monotonic), never the revision, like `apply_board_order`. `rank` joins the import note's
   `fields`.
@@ -105,6 +110,9 @@ so no golden moves and `MD_FMT_VERSION` stays.
 
 - Retirement tests replace the `mirror/board.rs` units: clean → deleted; drifted → kept,
   warned.
+- `resolve_rank_markers` units: a rank-only hunk (2-way and diff3) takes the lower key; a
+  hunk mixing rank and another line stays a conflict; an invalid key on one side takes the
+  valid one.
 - `tests/mirror.rs`: the byte-exact example re-pinned (open: number; closed: bare).
 - `tests/import.rs`: a rank-only edit reorders, bumps `modified_at` and leaves the revision;
   out of range or a non-integer conflicts with the file preserved; status plus rank keeps the

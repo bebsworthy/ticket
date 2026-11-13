@@ -36,7 +36,7 @@ While paused, `import_pass` skips the auto-import and adoption arms. The import 
 
 **4. Pre-mutation adoption.** If `task_dir.mtime_ns` changed (a directory was added, removed or renamed) or the check pass runs, `adopt_new_dirs` adopts. It is extracted from `run_imports_and_adoptions` and shared by sync and preflight, with the same shape rules, the `mirror_states_with_prefix` emptiness check and the deferred `finish_adoption` parents. It adopts unknown, adoption-shaped directories up to the same cap; past the cap it warns `run ticket sync`. TCK-0102 is unchanged: while the DB has no ticket row, preflight does nothing and the existing hint stands.
 
-**5. Hooks.** `preflight` runs at the top of `mirror::import_pass`, which covers update, move, edit, content, delete, restore, link and assets. It is also called explicitly by `task::new_with_parent` and by `task/order.rs` before its `board_pass` (the two mutation cores that skip `import_pass`). Unmoved, it costs one `mirror_meta` read, HEAD plus ref reads and one stat. `project::resolution::resolve` (CLI reads) prints one stderr line when `fp_now != git.reconciled`. It says `note: … the next mutation or ticket sync imports the changes` when not paused, or the pause warning when paused. stdout, `--json` and exit codes stay unchanged, as with TCK-0102.
+**5. Hooks.** `preflight` runs at the top of `mirror::import_pass`, which covers update, move, edit, content, delete, restore, link and assets. It is also called explicitly by `task::new_with_parent` and by `task/order.rs` before its `board_pass` (the two mutation cores that skip `import_pass`). Unmoved, it costs one `mirror_meta` read, HEAD plus ref reads and one stat. Read commands print nothing when HEAD moved (decided): the pause warning appears only on mutations and in `ticket sync`; reads keep their stdout, `--json`, stderr and exit codes.
 
 **6. SSE watcher.** In `server/events.rs`, `ensure_hub` also receives the project's `Arc<Mutex<ResolvedProject>>`, taken from `AppState::project` in `events_endpoint`. Each 250 ms tick in `poll_external_changes` first compares the fingerprint and `task_dir` mtime with the hub's last values. That costs about four syscalls and needs no new dependency (`notify` is not in Cargo.toml and is not needed). When they change, it runs `preflight` under the project mutex using try-lock semantics (if the lock is busy, the next tick retries). Imports bump `data_version`, and the existing reconcile announces them as `task` synthetics. A paused or conflicted outcome emits the existing `Change::sync(conflicts, missing, extra)`, so the SPA's `syncNotice` shows it with no wire change. Run under 0136's mirror lock.
 
@@ -60,12 +60,12 @@ While paused, `import_pass` skips the auto-import and adoption arms. The import 
   - `run_audit`/`audit_one_ticket` and `run_imports_and_adoptions` load priors only for files already Drifted (an indexed lookup), so a clean 10k audit pays nothing.
   - Extract `adopt_new_dirs`.
   - `sync_full` records the fingerprint and clears the pause after `build_report` inputs settle (before the `Change::sync` emit).
-- `task/mod.rs` (`new_with_parent`), `task/order.rs` (before `board_pass`), `project/resolution.rs` (`resolve` hint), `server/events.rs` (watcher), `server/mod.rs` (hand the project handle to the hub).
+- `task/mod.rs` (`new_with_parent`), `task/order.rs` (before `board_pass`), `server/events.rs` (watcher), `server/mod.rs` (hand the project handle to the hub).
 
 ## Contract changes
 - Schema version moves up by one (append-only).
 - SPEC: §5.2.1 gets new paragraphs on regressed files, git movement and the pause, and pre-mutation adoption; the "nothing adopts automatically" wording is narrowed to the empty-DB case. §7 gets the watcher's mirror detection, and §10 gets one line. One CHANGELOG line in the same commit.
-- No new CLI flag, help text or markdown render, so `MD_FMT_VERSION` and the goldens stay. New stderr lines (read note, pause warning) and additive `--json` `regressed`.
+- No new CLI flag, help text or markdown render, so `MD_FMT_VERSION` and the goldens stay. One new stderr line (the pause warning, mutations only) and additive `--json` `regressed`.
 - Exit codes: a paused mutation exits 2 (needs-attention); reads never change exit.
 
 ## Test plan
@@ -78,7 +78,7 @@ While paused, `import_pass` skips the auto-import and adoption arms. The import 
   - (c) Two clones in two hermetic worlds sharing a bare remote: B pulls A's edit plus a new directory; mutating an unrelated ticket imports and adopts (notes) and exits 0.
   - (d) A pull touching 30 tickets pauses; `sync` imports and exits 0.
   - (e) `sync --keep-file <path>` rolls back a regressed file.
-  - (f) After HEAD moves, `ticket list` prints the stderr note and its stdout is byte-identical.
+  - (f) After HEAD moves, `ticket list` prints nothing extra on stderr and its stdout is byte-identical.
   - (g) A fresh DB still gets only the TCK-0102 hint.
 - `tests/sse.rs`: a fabricated HEAD bump plus a new directory produce a `task` event within 3 ticks; a paused case produces a `sync` event.
 - `tests/kill_points.rs` row 8: a poison hook aborts after the preflight imports and before the fingerprint record; the next run imports nothing new and `sync` exits 0.
@@ -91,7 +91,7 @@ While paused, `import_pass` skips the auto-import and adoption arms. The import 
 4. R1/R2 in `decide_drifted_file`, plus the `ConflictRecord` field and the audit priors.
 5. Extract `adopt_new_dirs`, then `preflight`, then the hooks.
 6. `sync_full` recording.
-7. The `resolve` hint.
+7. (No read-path change: reads stay silent.)
 8. The watcher. It needs 0136's lock for concurrent safety, so land 0136 first or put this step behind it.
 9. SPEC, CHANGELOG, ARCHITECTURE §3/§4 and the gates (`just check`, the embeddings leg, perf, e2e).
 
@@ -100,7 +100,7 @@ While paused, `import_pass` skips the auto-import and adoption arms. The import 
 - **The mtime prefilter undercounts** writes within 2 s of our own, and tools that preserve mtimes (`cp -p`, `rsync -t`). This affects only the pause verdict; the per-file guard still runs at import time.
 - **The DB is branch-unaware.** Tickets that exist only on another branch that was synced while checked out show as `missing` after switching back (today's behavior). `switch` pauses rather than adopting.
 - **The watcher now writes the DB**, a first. It must hold the project mutex and the 0136 lock; its own commit bumps `data_version` and is announced via reconcile (normal path).
-- **Integration with siblings:** 0128 changes the id-shape helpers that `adopt_new_dirs` uses; 0130 and 0131 must route their new files through R1/R2. 0131's grow-only regeneration of a log that lacks events must yield to a regressed verdict (and to the pause), or a checkout of an old branch gets dirtied anyway.
+- **Integration with siblings:** 0128 changes the id-shape helpers that `adopt_new_dirs` uses; 0130 and 0131 (linked as blockers, so already landed) must route their new files through R1/R2. 0131's grow-only regeneration of a log that lacks events must yield to a regressed verdict (and to the pause), or a checkout of an old branch gets dirtied anyway.
 
 ## Resolved questions (2026-11-13)
 

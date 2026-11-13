@@ -5,14 +5,14 @@ status: backlog
 theme: core
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T10:43:16Z
+modified: 2026-11-13T16:17:53Z
 closed:
 status_changed: 2026-11-13T07:28:26Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: ad47458c6af94ad3
-blocks: [TCK-0134]
-related: []
+revision: 66eb9f1f509b11f5
+blocks: [TCK-0128, TCK-0134]
+related: [TCK-0139]
 parent: TCK-0127
 ---
 
@@ -21,5 +21,6 @@ parent: TCK-0127
 With the worktree redirect, every agent's `git mv` title-renames run against the main checkout's index at the same time (`index.lock` contention, surprise staged renames).
 
 - Take an advisory lock file in `.ticket/` around every git subprocess and the mirror write batch.
-- Retry on `index.lock` with a bounded backoff; report clearly when it times out.
-- Re-evaluate the worktree redirect once the layout tickets land: consider writing the mirror into the worktree's own tree so ticket changes ride the agent's branch.
+- Drop `git mv`: directory renames become plain renames, recorded by git's rename detection at commit time, so agents never touch the main checkout's index.
+- Waiters wait indefinitely with a periodic notice naming the holder; the server try-acquires with a bounded wait.
+- Keep the worktree redirect; a per-worktree database is evaluated in TCK-0139.

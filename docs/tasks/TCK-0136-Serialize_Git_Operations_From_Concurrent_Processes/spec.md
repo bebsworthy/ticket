@@ -4,7 +4,7 @@ With the TCK-0104 redirect, every agent worktree writes the main checkout's mirr
 
 Mirror batches from two processes can also interleave. Process B writes a file between its DB commit and its `mirror_state` upsert, and process A's pre-mutation `import_pass` classifies that file as drifted with a stale recorded revision. A then reports a spurious "both sides changed" conflict and exits 2.
 
-The fix is to serialize this work with one advisory lock, retry `index.lock` contention with a bounded backoff, and report clearly when the wait times out. Re-evaluating the redirect is analysis only (see the last section).
+The fix: serialize mirror work across processes with one advisory lock, and drop `git mv` for directory renames so agents never touch the main checkout's index. Re-evaluating the redirect is analysis only (see the last section; follow-up TCK-0139).
 
 ## Design
 
@@ -13,10 +13,10 @@ The fix is to serialize this work with one advisory lock, retry `index.lock` con
 **Primitive.** `fs2::FileExt` (already a dependency; the precedent is `project/registry.rs::save`) gives `flock` on macOS and Linux and `LockFileEx` on Windows. It is advisory and exclusive. **The kernel releases it on process death, SIGKILL included, so there is never a stale lock to clean up.** The file's contents are informational only. After acquiring, the holder truncates the file and writes `pid <n>\ncommand <ticket subcommand>\nsince <utc>\n`, which a timed-out waiter quotes.
 
 `try_lock_exclusive` errors are handled as follows:
-- **WouldBlock:** the lock is contended. Retry on a backoff (10 ms doubling to 200 ms per sleep) until `MIRROR_LOCK_WAIT = 30 s` (a const in `consts.rs`; tests shorten it through a test-only env hook, as with `TICKET_SSE_HEARTBEAT_MS`).
+- **WouldBlock:** the lock is contended. Retry on a backoff (10 ms doubling to 200 ms per sleep) **with no timeout** (decided), printing `waiting for mirror lock held by pid N (<command>, since <utc>)` to stderr every `MIRROR_LOCK_NOTICE = 5 s` (a const in `consts.rs`; tests shorten it through a test-only env hook, as with `TICKET_SSE_HEARTBEAT_MS`).
 - **Any other error** (ENOLCK/ENOTSUP on some network filesystems): proceed **unlocked**, with one stderr `warning:` per process. An advisory lock must never brick the tool.
 
-On timeout the command fails with `ErrorKind::Conflict`, exit 1: `` another ticket process holds <path> (pid N, `ticket sync`, since <utc>) — waited 30s; retry once it finishes ``, with `details: {lock, pid, command, since}`. Nothing has been written at that point (see the ordering rule).
+A CLI waiter never fails on the lock: Ctrl-C (or killing it) is the way out, and nothing has been written while it waits (see the ordering rule).
 
 **Scope and reentrancy.** `mirror/lock.rs` (new) provides `acquire(resolved) -> Result<MirrorLock, TicketError>`, a RAII guard. A thread-local depth map keyed by lock path makes it reentrant on one thread: a nested acquire only increments the depth, and the flock is dropped at depth 0. This matters because flock is per open-file-description, so a second `open` + `flock` in the same process would deadlock against itself. The guard is `!Send`.
 
@@ -32,42 +32,42 @@ Read paths (show, list, search, `GET /api/sync` audit, `sync` audit-only) take n
 
 **Git subprocess helper.** `mirror::git::run(resolved, args) -> GitOutcome` is the one way to spawn git. It runs under the lock with `current_dir(root)`, `stdin(null)` and `LC_ALL=C` (so stderr is matchable), and treats a failure as **index contention** when stderr names `index.lock` or `<gitdir>/index.lock` exists. The gitdir comes from 0134's `worktree::git_dirs`, or `<root>/.git` before 0134.
 
-Contention is retried with a backoff of 25 ms doubling to 400 ms, for up to `GIT_INDEX_LOCK_WAIT = 5 s`. That covers a user's own `git commit`/`status` in the main checkout, which our flock cannot see. After the timeout, `rename_dir` keeps its plain-rename fallback, so the mirror stays consistent and the DB write is already committed. The warning gets a specific form: `` warning: git index is locked (<gitdir>/index.lock held >5s — another git command is running, or a crashed git left it behind) — renamed <old> → <new> without git mv; record it with `git add -A <old> <new>` ``. A leftover `index.lock` is never deleted; that is git's own guidance. Other git failures keep today's exact warning text. 0128's per-repo commit and 0135's `git config` registration must go through the same helper.
+Contention is retried with a backoff of 25 ms doubling to 400 ms, for up to `GIT_INDEX_LOCK_WAIT = 5 s`, which covers a user's own `git commit`/`status` in the checkout (our flock cannot see those). After that the command fails with a Conflict naming `<gitdir>/index.lock`; a leftover `index.lock` is never deleted (git's own guidance). **`rename_dir` no longer spawns git** (decided): every directory rename is a plain atomic `rename`, and git's similarity-based rename detection records it at `git add -A`/commit time. The helper's only callers are TCK-0128's per-repo migration commit and TCK-0135's `git config` registration.
 
-**The server.** API cores already serialize in-process on `Arc<Mutex<ResolvedProject>>` (`server/api.rs::run_core`); the flock adds the cross-process half. 0134's watcher pass uses a try-acquire (one attempt; on contention it retries on the next tick) so a 250 ms tick never parks for 30 s.
+**The server.** API cores already serialize in-process on `Arc<Mutex<ResolvedProject>>` (`server/api.rs::run_core`); the flock adds the cross-process half. API handlers do **not** wait indefinitely: a request parked on the flock would hold the project mutex and freeze every other request. They retry with the same backoff for up to `SERVER_LOCK_WAIT = 10 s`, then answer 409 `ok:false` code `conflict` naming the holder (the SPA shows a retryable toast). 0134's watcher pass uses a single try-acquire per tick (on contention it retries on the next tick).
 
 ## Files & functions to change (verified)
-- `consts.rs`: `MIRROR_LOCK_FILE`, `MIRROR_LOCK_WAIT`, `GIT_INDEX_LOCK_WAIT`.
+- `consts.rs`: `MIRROR_LOCK_FILE`, `MIRROR_LOCK_NOTICE`, `SERVER_LOCK_WAIT`, `GIT_INDEX_LOCK_WAIT`.
 - New `mirror/lock.rs` (guard, depth map, holder info, test hooks) and new `mirror/git.rs` (`run`, contention detection).
-- `mirror/mod.rs`: `rename_dir` calls `git::run` (retry, then the specific warning, then fallback). The listed entry points acquire the lock.
+- `mirror/mod.rs`: `rename_dir` becomes a plain rename (drop the `git mv` call and its fallback warning). The listed entry points acquire the lock.
 - `mirror/board.rs::board_pass`.
 - `store/mod.rs`: `pub fn is_autocommit(&self)`, wrapping rusqlite `Connection::is_autocommit`.
 - The cores listed above in `task/mod.rs`, `task/order.rs`, `assets.rs`, `questions.rs`, `sync/mod.rs` and `sync/resolve.rs` (picker release).
 - No dependency change.
 
 ## Contract changes
-- SPEC §5.1 (the lock file in the `.ticket/` layout), §5.2 rename bullet (retry plus the index-lock warning), §5.3 worktree bullet (writes from worktrees are serialized), §10 (replace "all writers coordinate through the DB" with the lock rule: holder info, the 30 s wait, exit 1 on timeout).
+- SPEC §5.1 (the lock file in the `.ticket/` layout), §5.2 rename bullet (plain rename, no `git mv`), §5.3 worktree bullet (writes from worktrees are serialized), §10 (replace "all writers coordinate through the DB" with the lock rule: holder info, the indefinite CLI wait with a 5 s notice, the server's 10 s bounded wait and 409).
 - One CHANGELOG line in the same commit. ARCHITECTURE §5 "Concurrency"; CONVENTIONS gotchas: never unlink the lock file; take it before any transaction; never hold it across a human prompt.
 - No CLI, help or markdown change, so no golden or `MD_FMT_VERSION` move. No schema change. New error and warning strings only.
 
 ## Test plan
-- **Unit tests (`mirror/lock.rs`):** nested acquire on one thread does not deadlock and releases at depth 0; thread A holds while thread B, with a 100 ms test wait, gets the Conflict naming A's pid; an injected unsupported-lock error proceeds with the warning.
-- **`tests/mirror_lock.rs` (new, spawned binary, hermetic `World` as in `kill_points.rs`).** Test-only hooks `TICKET_TEST_HOLD_MIRROR_LOCK_MS` (sleep while holding, inside `update_with` after its import) and `TICKET_TEST_MIRROR_LOCK_WAIT_MS`. Cases:
+- **Unit tests (`mirror/lock.rs`):** nested acquire on one thread does not deadlock and releases at depth 0; thread A holds while thread B waits and emits the notice naming A's pid, then acquires after A releases; an injected unsupported-lock error proceeds with the warning.
+- **`tests/mirror_lock.rs` (new, spawned binary, hermetic `World` as in `kill_points.rs`).** Test-only hooks `TICKET_TEST_HOLD_MIRROR_LOCK_MS` (sleep while holding, inside `update_with` after its import) and `TICKET_TEST_MIRROR_LOCK_NOTICE_MS`. Cases:
   - (a) B waits behind A, and both exit 0.
-  - (b) B times out: exit 1, the message carries the holder, and B's DB row is unchanged.
+  - (b) B prints the waiting notice naming A's pid (notice interval shortened by the hook) and completes after A, exit 0. Server variant: an API PATCH behind a held lock answers 409 `ok:false` after the (shortened) bounded wait.
   - (c) A is SIGKILLed while holding; B acquires within 1 s.
   - (d) The interleave race: 8 processes updating one ticket concurrently all exit 0 with no `mirror conflict` warning, and `ticket sync` exits 0. Without the lock this flakes; that is the regression proof.
 - **`tests/mirror_cli.rs` (skipped without git):**
-  - (e) A pre-created `.git/index.lock` plus a title change, with a 300 ms test wait, produce the new warning, and the directory is renamed.
-  - (f) A thread removes `index.lock` after 100 ms; `git diff --cached --name-status` shows `R`.
-  - (g) 8 concurrent title renames of distinct tickets produce no fallback warning, `git status --porcelain` shows only renames, and sync exits 0.
+  - (e) A pre-created `.git/index.lock` plus a title change: the directory is renamed with no git call and no warning, and the index is untouched.
+  - (f) After a title change, `git add -A && git commit` records a rename (`git show --name-status` shows `R`).
+  - (g) 8 concurrent title renames of distinct tickets all exit 0, none touches the index, and `ticket sync` exits 0.
   - (h) The same across two linked worktrees via the redirect (the `worktree_cli.rs` helper).
-  - The existing `git_failure_falls_back_to_a_plain_rename_with_a_warning` passes unchanged.
+  - The existing `git_failure_falls_back_to_a_plain_rename_with_a_warning` test is removed (no git call remains in renames).
 - **Other gates:** the perf leg is unchanged (reads lock nothing); `kill_points.rs` gains a check that the lock is free after every SIGKILL row; `just check`, the embeddings leg and `scripts/e2e-loop.sh` stay green.
 
 ## Step order
 1. `consts` plus `mirror/lock.rs` with unit tests.
-2. `mirror/git.rs` and the `rename_dir` retry, with tests (e)–(f).
+2. `mirror/git.rs` (index.lock retry); `rename_dir` as a plain rename, with tests (e)–(f).
 3. Entry-point guards.
 4. Core-level guards, with the `edit_with` and picker release points.
 5. `is_autocommit` assert.
@@ -77,7 +77,7 @@ Contention is retried with a backoff of 25 ms doubling to 400 ms, for up to `GIT
 Land this before 0134's watcher step and 0128's migration commit, because both depend on the helper and the lock.
 
 ## Risks
-- A long `sync` (a 10k adoption) can exceed the 30 s wait for concurrent agents. They fail cleanly with exit 1 and a named holder; retrying is safe.
+- A long `sync` (a 10k adoption) makes concurrent agents wait; they print the holder every 5 s and proceed when it ends. API requests get a 409 after 10 s instead.
 - An unlocked fallback on exotic filesystems reopens the race there; the warning makes that visible.
 - Holder info is best effort: there is a brief window after acquire before the rewrite.
 - A missed core shows up only as narrower locking, because the entry-point guards still serialize file batches.
@@ -89,9 +89,9 @@ Land this before 0134's watcher step and 0128's migration commit, because both d
   - Every regeneration would also project *other* agents' DB changes into this agent's branch. Deterministic renders merge cleanly when identical, but the branches carry unrelated ticket churn.
   - Rejected.
 - **C, per-worktree DB (`TICKET_WORKTREE=local` as default), files as truth:** this matches 0127's principle. A worktree becomes a clone, and ticket changes ride the branch and merge back, which 0134 imports as an `advance`. It needs 0128–0133 plus 0131 (comments/questions in files). It also breaks the live agent↔human loop, since a question an agent asks reaches the human only at merge.
-- **Recommendation:** keep A as the default. After the layout tickets land, file a follow-up to evaluate C behind the existing env (no config knob).
+- **Recommendation:** keep A as the default. Evaluating C after the layout tickets land is filed as TCK-0139 (behind the existing env, no config knob).
 
-  **R1, a cheap win:** when resolution came through a worktree (`resolved.via_worktree.is_some()`), use a plain rename instead of `git mv`. Agents would then never touch the main checkout's index: no `index.lock` contention and no surprise staged renames. Git's similarity-based rename detection still pairs the paths at `git add -A`/commit time, because only the title line changes. This is a SPEC §5.3 behavior change, so it is listed as a question, not built here.
+  **R1, a cheap win** (superseded: the decision below drops `git mv` for every rename): when resolution came through a worktree (`resolved.via_worktree.is_some()`), use a plain rename instead of `git mv`. Agents would then never touch the main checkout's index: no `index.lock` contention and no surprise staged renames. Git's similarity-based rename detection still pairs the paths at `git add -A`/commit time, because only the title line changes. This is a SPEC §5.3 behavior change, so it is listed as a question, not built here.
 
 ## Resolved questions (2026-11-13)
 

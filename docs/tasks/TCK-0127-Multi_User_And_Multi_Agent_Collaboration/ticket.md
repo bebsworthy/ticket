@@ -5,12 +5,12 @@ status: backlog
 theme: mirror-sync
 release:
 created: 2026-11-13T07:27:43Z
-modified: 2026-11-13T07:27:56Z
+modified: 2026-11-13T16:17:52Z
 closed:
 status_changed: 2026-11-13T07:27:43Z
 history:
 - backlog@2026-11-13T07:27:43Z
-revision: be3a5cad24bbff7e
+revision: 8de269697301604e
 blocks: []
 related: [TCK-0138]
 parent:
@@ -37,3 +37,9 @@ Design principles (decided):
 - **Hash IDs via a one-shot migration**: every repo using ticket is on this machine. It goes first, so the layout work builds on it.
 
 Comparable prior art: beads (steveyegge/beads) v0.20–0.50: JSONL, a merge driver, hash IDs, a stale-import guard, a sync branch, atomic claims.
+
+Rollout (2026-11-13 review):
+
+- TCK-0136 first (lock, no more `git mv`), then TCK-0128 (the ID migration).
+- Land TCK-0129, TCK-0130 and TCK-0133 together and run one catch-up `ticket sync` per repo, so the format changes in one commit instead of three.
+- Agent worktrees keep the TCK-0104 redirect, so their mirror writes still land uncommitted in the main checkout (accepted for now). A per-worktree database is evaluated in TCK-0139.
