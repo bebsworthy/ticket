@@ -75,6 +75,10 @@ struct Fixture {
     _project: TempDir,
     registry_file: PathBuf,
     root: PathBuf,
+    /// TCK-0128: the id of fixture ticket #5000 (`show`'s target) — hash
+    /// ids are drawn, so it is captured (the store is seeded for a stable
+    /// fixture).
+    mid_id: String,
 }
 
 fn fixture() -> &'static Fixture {
@@ -100,7 +104,9 @@ fn fixture() -> &'static Fixture {
         .expect("fixture init");
 
         let resolved = resolve_with(None, &root, &reg).expect("fixture resolve");
+        resolved.store.set_id_seed(0x0128_0031);
         let store = &resolved.store;
+        let mut mid_id = String::new();
         let statuses = [
             TicketStatus::Idea,
             TicketStatus::Backlog,
@@ -135,6 +141,9 @@ fn fixture() -> &'static Fixture {
                 )
                 .expect("fixture ticket");
             let id = ticket.id.clone();
+            if index + 1 == 5000 {
+                mid_id = id.clone();
+            }
             // Realistic description: 3-9 mixed lines.
             let desc: String = (0..3 + index % 7)
                 .map(|line| {
@@ -212,6 +221,7 @@ fn fixture() -> &'static Fixture {
             _project: project,
             registry_file,
             root,
+            mid_id,
         };
         // Leave the database checkpointed and warm: the bulk generation
         // leaves a large WAL whose FIRST reader pays one-time recovery
@@ -308,7 +318,8 @@ fn perf_fixture_materializes_the_mirror() {
 #[test]
 #[ignore]
 fn perf_show_under_budget() {
-    let (elapsed, code) = timed(&["task", "PRF-5000"]);
+    let id = fixture().mid_id.clone();
+    let (elapsed, code) = timed(&["task", &id]);
     assert_eq!(code, 0);
     assert_budget("show", elapsed, SHOW);
 }
@@ -319,6 +330,16 @@ fn perf_list_under_budget() {
     let (elapsed, code) = timed(&["list"]);
     assert_eq!(code, 0);
     assert_budget("list", elapsed, LIST);
+}
+
+/// TCK-0128: creation order is `(created_at, id)` now (`num` is a local
+/// sequence) — the same budget, walked through `idx_tickets_created`.
+#[test]
+#[ignore]
+fn perf_list_created_order_under_budget() {
+    let (elapsed, code) = timed(&["list", "--sort", "created", "--all"]);
+    assert_eq!(code, 0);
+    assert_budget("list --sort created", elapsed, LIST);
 }
 
 #[test]
@@ -356,8 +377,10 @@ fn perf_probe_plans() {
             .expect("sqlite3");
         println!("PLAN {sql}\n{}", String::from_utf8_lossy(&out.stdout));
     };
-    explain("SELECT id FROM tickets ORDER BY num LIMIT 50");
-    explain("SELECT id, num, title FROM tickets WHERE deleted_at IS NULL ORDER BY num LIMIT 50");
+    explain("SELECT id FROM tickets ORDER BY created_at, id LIMIT 50");
+    explain(
+        "SELECT id, num, title FROM tickets WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 50",
+    );
     let out = C::new("sqlite3")
         .arg(f.root.join(".ticket/ticket.db"))
         .arg("SELECT COUNT(*) FROM tickets; SELECT COUNT(*) FROM mirror_state;")
@@ -372,7 +395,7 @@ fn perf_probe_plans() {
     println!("indexes:\n{}", String::from_utf8_lossy(&out.stdout));
     // Phase timings through the real binary, repeated for stability.
     for args in [
-        vec!["task", "PRF-5000"],
+        vec!["task", f.mid_id.as_str()],
         vec!["list"],
         vec!["search", "fixture"],
     ] {

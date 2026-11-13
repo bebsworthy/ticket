@@ -34,6 +34,9 @@ struct World {
     _project: TempDir,
     registry_file: PathBuf,
     root: PathBuf,
+    /// TCK-0128: the shared ticket's (random hash) id, captured at creation;
+    /// `KITE-0001` in args is a placeholder for it.
+    id: String,
 }
 
 fn world() -> World {
@@ -48,12 +51,19 @@ fn world() -> World {
         _project: project,
         registry_file,
         root,
+        id: String::new(),
     };
     let out = run(&w, &[], &["init", "KITE"], None);
     assert_eq!(out.status.code(), Some(0), "init failed:\n{}", both(&out));
     let out = run(&w, &[], &["task", "new", "Shared ticket"], None);
     assert_eq!(out.status.code(), Some(0), "new failed:\n{}", both(&out));
-    w
+    let id = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .expect("the new id")
+        .to_string();
+    assert!(ticket::ids::is_hash_id("KITE", &id), "{id}");
+    World { id, ..w }
 }
 
 fn command(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
@@ -67,7 +77,7 @@ fn command(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
         .env_remove("TICKET_TEST_HOLD_MIRROR_LOCK_MS")
         .env_remove("TICKET_TEST_POISON_MIRROR")
         .current_dir(&w.root)
-        .args(args)
+        .args(args.iter().map(|arg| arg.replace("KITE-0001", &w.id)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -201,7 +211,8 @@ fn a_waiting_writer_names_the_holder_every_notice_interval() {
     assert_eq!(b.status.code(), Some(0), "B: {}", both(&b));
     let stderr = String::from_utf8_lossy(&b.stderr);
     let expected = format!(
-        "waiting for mirror lock held by pid {a_pid} (ticket task KITE-0001 update, since "
+        "waiting for mirror lock held by pid {a_pid} (ticket task {} update, since ",
+        w.id
     );
     assert!(
         stderr
@@ -279,7 +290,7 @@ fn concurrent_updates_of_one_ticket_never_report_a_spurious_conflict() {
         .expect("task dir")
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("KITE-0001-"))
+        .filter(|name| name.starts_with(&format!("{}-", w.id)))
         .collect();
     assert_eq!(dirs.len(), 1, "exactly one ticket directory: {dirs:?}");
 }
@@ -385,7 +396,7 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     let (status, json) = http(
         server.port,
         "PATCH",
-        "/api/tasks/KITE-0001",
+        &format!("/api/tasks/{}", w.id),
         r#"{"title":"From the API"}"#,
     );
     let took = started.elapsed();
@@ -404,7 +415,7 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     );
 
     // Reads never take the lock.
-    let (status, _) = http(server.port, "GET", "/api/tasks/KITE-0001", "");
+    let (status, _) = http(server.port, "GET", &format!("/api/tasks/{}", w.id), "");
     assert_eq!(status, 200);
 
     FileExt::unlock(&held).expect("release");
@@ -412,7 +423,7 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     let (status, json) = http(
         server.port,
         "PATCH",
-        "/api/tasks/KITE-0001",
+        &format!("/api/tasks/{}", w.id),
         r#"{"title":"From the API"}"#,
     );
     assert_eq!(status, 200, "{json}");

@@ -1,9 +1,9 @@
-**[DELETED]** 2026-08-23 — soft-deleted; `ticket task TCK-0007 restore` recovers it
+**[DELETED]** 2026-08-23 — soft-deleted; `ticket task TCK-smen restore` recovers it
 
-# TCK-0007 · Search across tickets      [TODO]
+# TCK-smen · Search across tickets      [TODO]
 
 theme: search · release: 2 · created 2026-08-21 · modified 2026-08-21 09:30
-open questions: 0 · open comments: 0 · revision: 041b2e33fa95e4b9
+open questions: 0 · open comments: 0 · revision: aae29feec5db9770
 
 ## Description
 

@@ -17,6 +17,26 @@ use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{NewQuestion, QuestionFilter};
 use ticket::task::new_with;
 
+#[path = "common/ids.rs"]
+mod ids;
+
+thread_local! {
+    /// TCK-0128: this test's placeholder ↔ real id map (`TCK-0001` = the
+    /// first ticket created, …).
+    static IDS: ids::Ids = ids::Ids::new();
+}
+
+/// `text` with every placeholder id replaced by the real one.
+fn r(text: &str) -> String {
+    IDS.with(|ids| ids.real(text))
+}
+
+/// Create a ticket through the `task new` core and learn its id.
+fn create(resolved: &mut ResolvedProject, title: &str) {
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None).unwrap();
+    IDS.with(|ids| ids.learn(out.data["id"].as_str().unwrap()));
+}
+
 // --- sandbox ------------------------------------------------------------------
 
 struct Sandbox {
@@ -63,7 +83,7 @@ impl Sandbox {
     fn with_ticket() -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, "Questions", TicketStatus::Todo, None, None).unwrap();
+        create(&mut resolved, "Questions");
         (sb, resolved)
     }
 }
@@ -95,8 +115,8 @@ fn seed_question(resolved: &ResolvedProject, id: &str) {
         .conn()
         .execute(
             "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             (?1, 'TCK-0001', '2026-08-20T09:00:00Z', 'open', 'seeded')",
-            params![id],
+             (?1, ?2, '2026-08-20T09:00:00Z', 'open', 'seeded')",
+            params![id, r("TCK-0001")],
         )
         .unwrap();
 }
@@ -109,7 +129,7 @@ fn batch_add_allocates_q_ids_with_suggestions_in_one_transaction() {
     let inserted = resolved
         .store
         .add_questions(
-            "TCK-0001",
+            &r("TCK-0001"),
             &batch(&[
                 ("You want A or B?", &["A", "B"]),
                 ("What is the target release?", &[]),
@@ -146,10 +166,10 @@ fn batch_add_allocates_q_ids_with_suggestions_in_one_transaction() {
     // seam `task show` reads.
     let all = resolved
         .store
-        .list_questions("TCK-0001", &QuestionFilter::default())
+        .list_questions(&r("TCK-0001"), &QuestionFilter::default())
         .unwrap();
     assert_eq!(all.len(), 3);
-    let counts = resolved.store.ticket_counts("TCK-0001").unwrap();
+    let counts = resolved.store.ticket_counts(&r("TCK-0001")).unwrap();
     assert_eq!(counts.open_questions, 3);
     assert_eq!(
         counts.open_question_ids,
@@ -164,14 +184,14 @@ fn batch_add_allocates_q_ids_with_suggestions_in_one_transaction() {
 #[test]
 fn failed_batch_rolls_back_rows_counter_and_modified_at() {
     let (_sb, resolved) = Sandbox::with_ticket();
-    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&r("TCK-0001")).unwrap().unwrap();
     // Counter at 0, but q-000001 already exists (raw SQL, the fixture quirk):
     // the allocation collides INSIDE the transaction and everything rolls
     // back — the rolled-back number was never assigned.
     seed_question(&resolved, "q-000001");
     let err = resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("first", &[]), ("second", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("first", &[]), ("second", &[])]))
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
     assert_eq!(counter(&resolved, "question"), 0, "counter rolled back");
@@ -181,7 +201,7 @@ fn failed_batch_rolls_back_rows_counter_and_modified_at() {
         .query_row("SELECT COUNT(*) FROM questions", (), |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 1, "only the seeded row remains");
-    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let after = resolved.store.get_ticket(&r("TCK-0001")).unwrap().unwrap();
     assert_eq!(
         after.modified_at, before.modified_at,
         "a failed batch never bumps modified_at"
@@ -195,7 +215,7 @@ fn failed_batch_rolls_back_rows_counter_and_modified_at() {
         .unwrap();
     let inserted = resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("again", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("again", &[])]))
         .unwrap();
     assert_eq!(inserted[0].question.id, "q-000001");
 }
@@ -208,7 +228,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     resolved
         .store
         .add_questions(
-            "TCK-0001",
+            &r("TCK-0001"),
             &batch(&[("You want A or B?", &["Every write", "Debounced"])]),
         )
         .unwrap();
@@ -216,7 +236,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     // Approve suggestion 2 (1-based CLI index): approved flag + answered.
     let view = resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 2)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 2)
         .unwrap();
     assert_eq!(view.question.status, "answered");
     assert_eq!(
@@ -230,7 +250,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     // Multi-select: approving ANOTHER suggestion is legal.
     let view = resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     assert_eq!(
         view.suggestions
@@ -243,7 +263,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     // Answer overwrites the single slot and refreshes its date.
     let answered = resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "Every write. Consistency wins.")
+        .answer_question(&r("TCK-0001"), "q-000001", "Every write. Consistency wins.")
         .unwrap();
     assert_eq!(answered.question.status, "answered");
     assert_eq!(
@@ -253,7 +273,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     let first_date = answered.question.answer_date.clone().unwrap();
     let rewritten = resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "Debounced after all.")
+        .answer_question(&r("TCK-0001"), "q-000001", "Debounced after all.")
         .unwrap();
     assert_eq!(
         rewritten.question.answer_text.as_deref(),
@@ -264,7 +284,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
     // Answered → resolved.
     let resolved_view = resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     assert_eq!(resolved_view.question.status, "resolved");
     // The answer survives resolution (rendered nowhere in the collapsed id
@@ -279,7 +299,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
         let rows = resolved
             .store
             .list_questions(
-                "TCK-0001",
+                &r("TCK-0001"),
                 &QuestionFilter {
                     status: Some(status),
                 },
@@ -296,11 +316,11 @@ fn resolve_on_open_explains_answer_or_approve_first() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("open one", &["a"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("open one", &["a"])]))
         .unwrap();
     let err = resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
@@ -315,19 +335,19 @@ fn resolve_twice_is_the_idempotent_error() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("q", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("q", &[])]))
         .unwrap();
     resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "do it")
+        .answer_question(&r("TCK-0001"), "q-000001", "do it")
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     let err = resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("already resolved"), "{}", err.message);
@@ -338,12 +358,12 @@ fn approve_index_guard_names_the_valid_range() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("pick one", &["a", "b"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("pick one", &["a", "b"])]))
         .unwrap();
     for bad in [0usize, 3, 99] {
         let err = resolved
             .store
-            .approve_suggestion("TCK-0001", "q-000001", bad)
+            .approve_suggestion(&r("TCK-0001"), "q-000001", bad)
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Invalid);
         assert!(
@@ -358,11 +378,11 @@ fn approve_index_guard_names_the_valid_range() {
     // A suggestion-less question has no valid index at all.
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("no options", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("no options", &[])]))
         .unwrap();
     let err = resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000002", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000002", 1)
         .unwrap_err();
     assert!(
         err.message.contains("has no suggestions") && err.message.contains("answer"),
@@ -372,11 +392,11 @@ fn approve_index_guard_names_the_valid_range() {
     // Re-approving the same suggestion is the idempotent error.
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     let err = resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap_err();
     assert!(err.message.contains("already approved"), "{}", err.message);
 }
@@ -386,19 +406,19 @@ fn resolved_questions_are_terminal_for_answer_and_approve() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("done?", &["x"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("done?", &["x"])]))
         .unwrap();
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     let err = resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "late")
+        .answer_question(&r("TCK-0001"), "q-000001", "late")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("resolved"), "{}", err.message);
@@ -409,7 +429,7 @@ fn resolved_questions_are_terminal_for_answer_and_approve() {
     );
     let err = resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 2)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 2)
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("resolved"), "{}", err.message);
@@ -422,24 +442,24 @@ fn reopen_keeps_the_answer_clears_approvals_and_stamps_revised() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("build it?", &["yes", "no"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("build it?", &["yes", "no"])]))
         .unwrap();
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     let answered = resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "build the check")
+        .answer_question(&r("TCK-0001"), "q-000001", "build the check")
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
 
     let reopened = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     assert_eq!(reopened.question.status, "answered");
     assert_eq!(
@@ -458,12 +478,12 @@ fn reopen_keeps_the_answer_clears_approvals_and_stamps_revised() {
     // the new answer is dated after the reopen.
     let rewritten = resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "skip the check")
+        .answer_question(&r("TCK-0001"), "q-000001", "skip the check")
         .unwrap();
     assert!(rewritten.question.answer_date.clone().unwrap() > revised);
     let done = resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     assert_eq!(done.question.status, "resolved");
     assert_eq!(done.question.answer_text.as_deref(), Some("skip the check"));
@@ -472,7 +492,7 @@ fn reopen_keeps_the_answer_clears_approvals_and_stamps_revised() {
     // A second reopen moves the stamp strictly forward.
     let again = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     assert!(again.question.revised_at.unwrap() > revised);
 }
@@ -482,19 +502,19 @@ fn reopen_of_an_approval_only_question_lands_open() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("pick", &["a", "b"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("pick", &["a", "b"])]))
         .unwrap();
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 2)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 2)
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     let reopened = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     assert_eq!(reopened.question.status, "open");
     assert!(reopened.suggestions.iter().all(|s| !s.approved));
@@ -503,14 +523,14 @@ fn reopen_of_an_approval_only_question_lands_open() {
     assert_eq!(
         resolved
             .store
-            .ticket_counts("TCK-0001")
+            .ticket_counts(&r("TCK-0001"))
             .unwrap()
             .open_questions,
         1
     );
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
 }
 
@@ -519,11 +539,11 @@ fn reopen_refuses_unresolved_questions_and_deleted_tickets() {
     let (_sb, resolved) = Sandbox::with_ticket();
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("q", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("q", &[])]))
         .unwrap();
     let err = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
@@ -534,32 +554,32 @@ fn reopen_refuses_unresolved_questions_and_deleted_tickets() {
     );
     resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "a")
+        .answer_question(&r("TCK-0001"), "q-000001", "a")
         .unwrap();
     let err = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap_err();
     assert!(err.message.contains("is answered"), "{}", err.message);
     let unchanged = resolved
         .store
-        .list_questions("TCK-0001", &QuestionFilter { status: None })
+        .list_questions(&r("TCK-0001"), &QuestionFilter { status: None })
         .unwrap();
     assert_eq!(unchanged[0].question.revised_at, None, "no partial write");
 
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     let err = resolved
         .store
-        .reopen_question("TCK-0001", "q-999999")
+        .reopen_question(&r("TCK-0001"), "q-999999")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
-    resolved.store.soft_delete_ticket("TCK-0001").unwrap();
+    resolved.store.soft_delete_ticket(&r("TCK-0001")).unwrap();
     let err = resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
 }
@@ -569,37 +589,37 @@ fn unknown_qid_is_not_found_and_deleted_tickets_refuse() {
     let (_sb, resolved) = Sandbox::with_ticket();
     let err = resolved
         .store
-        .resolve_question("TCK-0001", "q-999999")
+        .resolve_question(&r("TCK-0001"), "q-999999")
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
     assert!(
         err.message
-            .contains("question q-999999 not found on ticket TCK-0001"),
+            .contains(&r("question q-999999 not found on ticket TCK-0001")),
         "{}",
         err.message
     );
 
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("q", &[])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("q", &[])]))
         .unwrap();
-    resolved.store.soft_delete_ticket("TCK-0001").unwrap();
+    resolved.store.soft_delete_ticket(&r("TCK-0001")).unwrap();
     let refusals: Vec<TicketError> = [
         resolved
             .store
-            .add_questions("TCK-0001", &batch(&[("no", &[])]))
+            .add_questions(&r("TCK-0001"), &batch(&[("no", &[])]))
             .map(|_| ()),
         resolved
             .store
-            .answer_question("TCK-0001", "q-000001", "x")
+            .answer_question(&r("TCK-0001"), "q-000001", "x")
             .map(|_| ()),
         resolved
             .store
-            .approve_suggestion("TCK-0001", "q-000001", 1)
+            .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
             .map(|_| ()),
         resolved
             .store
-            .resolve_question("TCK-0001", "q-000001")
+            .resolve_question(&r("TCK-0001"), "q-000001")
             .map(|_| ()),
     ]
     .into_iter()
@@ -616,7 +636,7 @@ fn unknown_qid_is_not_found_and_deleted_tickets_refuse() {
     // list still answers on the tombstoned ticket.
     let rows = resolved
         .store
-        .list_questions("TCK-0001", &QuestionFilter::default())
+        .list_questions(&r("TCK-0001"), &QuestionFilter::default())
         .unwrap();
     assert_eq!(rows.len(), 1);
 }
@@ -631,7 +651,7 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
         let mut resolved = sb.resolved();
         ticket::task::content_with(
             &mut resolved,
-            "TCK-0001",
+            &r("TCK-0001"),
             ticket::store::ContentTarget::Desc,
             ticket::task::ContentOp::Set,
             std::io::Cursor::new(b"body\n".to_vec()),
@@ -640,30 +660,30 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
         .unwrap();
     }
     let resolved = sb.resolved();
-    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&r("TCK-0001")).unwrap().unwrap();
     assert_ne!(before.desc_hash, "");
 
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("q1", &["a", "b"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("q1", &["a", "b"])]))
         .unwrap();
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "final answer")
+        .answer_question(&r("TCK-0001"), "q-000001", "final answer")
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0001", "q-000001")
+        .resolve_question(&r("TCK-0001"), "q-000001")
         .unwrap();
     resolved
         .store
-        .reopen_question("TCK-0001", "q-000001")
+        .reopen_question(&r("TCK-0001"), "q-000001")
         .unwrap();
-    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let after = resolved.store.get_ticket(&r("TCK-0001")).unwrap().unwrap();
     assert_eq!(after.desc_hash, before.desc_hash);
     assert_eq!(after.spec_hash, before.spec_hash);
     assert_eq!(after.revision, before.revision);
@@ -676,34 +696,34 @@ fn question_ops_bump_modified_at_and_never_touch_hashes_or_revision() {
 #[test]
 fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
     let (_sb, mut resolved) = Sandbox::with_ticket();
-    new_with(&mut resolved, "Beta host", TicketStatus::Todo, None, None).unwrap();
-    new_with(&mut resolved, "Gamma host", TicketStatus::Todo, None, None).unwrap();
+    create(&mut resolved, "Beta host");
+    create(&mut resolved, "Gamma host");
 
     // q-000001 on TCK-0001 (answered via approve), q-000002 on TCK-0002
     // (open), q-000003 on TCK-0003 (resolved via answer+resolve).
     resolved
         .store
-        .add_questions("TCK-0001", &batch(&[("pick one", &["a", "b"])]))
+        .add_questions(&r("TCK-0001"), &batch(&[("pick one", &["a", "b"])]))
         .unwrap();
     resolved
         .store
-        .add_questions("TCK-0002", &batch(&[("still open", &[])]))
+        .add_questions(&r("TCK-0002"), &batch(&[("still open", &[])]))
         .unwrap();
     resolved
         .store
-        .add_questions("TCK-0003", &batch(&[("done already", &[])]))
+        .add_questions(&r("TCK-0003"), &batch(&[("done already", &[])]))
         .unwrap();
     resolved
         .store
-        .approve_suggestion("TCK-0001", "q-000001", 1)
+        .approve_suggestion(&r("TCK-0001"), "q-000001", 1)
         .unwrap();
     resolved
         .store
-        .answer_question("TCK-0003", "q-000003", "went with none")
+        .answer_question(&r("TCK-0003"), "q-000003", "went with none")
         .unwrap();
     resolved
         .store
-        .resolve_question("TCK-0003", "q-000003")
+        .resolve_question(&r("TCK-0003"), "q-000003")
         .unwrap();
 
     // The inbox pair: open + answered, oldest first, titles joined, the
@@ -717,11 +737,11 @@ fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
         .map(|row| row.view.question.id.as_str())
         .collect();
     assert_eq!(ids, vec!["q-000001", "q-000002"]);
-    assert_eq!(inbox[0].view.question.ticket, "TCK-0001");
+    assert_eq!(inbox[0].view.question.ticket, r("TCK-0001"));
     assert_eq!(inbox[0].title, "Questions");
     assert!(inbox[0].view.suggestions[0].approved);
     assert!(!inbox[0].view.suggestions[1].approved);
-    assert_eq!(inbox[1].view.question.ticket, "TCK-0002");
+    assert_eq!(inbox[1].view.question.ticket, r("TCK-0002"));
     assert_eq!(inbox[1].title, "Beta host");
 
     // Single status and the unfiltered mode.
@@ -749,7 +769,7 @@ fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
     // ticket-scoped list) and their rows carry the deletion state.
     assert!(!inbox[0].ticket_deleted);
     assert!(!inbox[1].ticket_deleted);
-    resolved.store.soft_delete_ticket("TCK-0002").unwrap();
+    resolved.store.soft_delete_ticket(&r("TCK-0002")).unwrap();
     let after = resolved
         .store
         .list_questions_project(&["open", "answered"])

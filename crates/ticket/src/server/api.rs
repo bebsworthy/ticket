@@ -698,7 +698,8 @@ fn filter_rows_by_text(data: &mut Value, needle: &str, limit: usize) {
     };
     rows.retain(|row| {
         let field = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("");
-        row_matches_text(field("id"), field("title"), &needle)
+        let was = row.get("was").and_then(Value::as_str);
+        row_matches_text(field("id"), was, field("title"), &needle)
     });
     let total = rows.len();
     if limit != 0 {
@@ -714,23 +715,38 @@ fn filter_rows_by_text(data: &mut Value, needle: &str, limit: usize) {
 }
 
 /// The `q` match (`needle` already trimmed + lowercased): a title
-/// substring, OR (TCK-0113) a partial ticket number — digits (an optional
-/// leading `#`) found in the id's number (`91`, `#0091` → TCK-0091), or
-/// `PREFIX-digits` as an id prefix (`tck-009` → TCK-0090..0099). A bare
-/// prefix (`tck`) never matches by id: it would match every row. The SPA
-/// mirrors this rule for its sub-threshold client-side filter
-/// (`spa/src/lib/boardFilters.ts` `textMatches`).
-fn row_matches_text(id: &str, title: &str, needle: &str) -> bool {
+/// substring, OR a partial ticket id (TCK-0113, widened by TCK-0128) —
+/// `[0-9a-z]` (an optional leading `#`) found inside the id's suffix
+/// (`k3v`, `#k3v9` → TCK-k3v9), digits also inside the legacy `was` number
+/// (`91`, `#0091` → the ticket migrated from TCK-0091), or `PREFIX-xxx` as
+/// a prefix of the id or of `was` (`tck-k3` → TCK-k3v9, `tck-009` → the
+/// tickets migrated from TCK-0090..0099). A bare prefix (`tck`) never
+/// matches by id: it would match every row. The SPA mirrors this rule for
+/// its sub-threshold client-side filter (`spa/src/lib/boardFilters.ts`
+/// `textMatches`).
+fn row_matches_text(id: &str, was: Option<&str>, title: &str, needle: &str) -> bool {
     if needle.is_empty() || title.to_lowercase().contains(needle) {
         return true;
     }
     let id = id.to_lowercase();
-    let digits = needle.strip_prefix('#').unwrap_or(needle);
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        let number = id.rsplit('-').next().unwrap_or("");
-        return number.contains(digits);
+    let was = was.map(str::to_lowercase);
+    let fragment = needle.strip_prefix('#').unwrap_or(needle);
+    if !fragment.is_empty()
+        && fragment
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+    {
+        let suffix = id.rsplit('-').next().unwrap_or("");
+        if suffix.contains(fragment) {
+            return true;
+        }
+        let digits = fragment.bytes().all(|b| b.is_ascii_digit());
+        return digits
+            && was
+                .as_deref()
+                .is_some_and(|was| was.rsplit('-').next().unwrap_or("").contains(fragment));
     }
-    let Some((prefix, number)) = needle.split_once('-') else {
+    let Some((prefix, rest)) = needle.rsplit_once('-') else {
         return false;
     };
     let prefix_ok = prefix
@@ -739,8 +755,12 @@ fn row_matches_text(id: &str, title: &str, needle: &str) -> bool {
         .is_some_and(|b| b.is_ascii_lowercase())
         && prefix
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    prefix_ok && number.bytes().all(|b| b.is_ascii_digit()) && id.starts_with(needle)
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    prefix_ok
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+        && (id.starts_with(needle) || was.as_deref().is_some_and(|was| was.starts_with(needle)))
 }
 
 /// `POST /api/tasks {title,status?,theme?,release?}` — validated by the
@@ -1727,6 +1747,7 @@ async fn asset_bytes(
     }
     let loaded = run_core(&state, &headers, move |resolved| {
         asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
+        let id = resolved.store.resolve_ticket_id(&id)?; // TCK-0128 alias
         let asset = resolved.store.get_asset(&id, &aid)?;
         crate::mirror::ensure_unique_dir(resolved, &id)?; // TCK-0103: no silent pick
         let mirror = crate::mirror::locate_ticket(resolved, &id)?;
@@ -2198,13 +2219,17 @@ mod tests {
 
     #[test]
     fn q_matches_titles_and_partial_ticket_numbers() {
-        let hit = |needle: &str| row_matches_text("TCK-0091", "Question editing", needle);
+        let hit = |needle: &str| {
+            row_matches_text("TCK-k3v9", Some("TCK-0091"), "Question editing", needle)
+        };
         assert!(hit("question edit")); // title substring
-        assert!(hit("91") && hit("0091") && hit("#0091") && hit("009")); // digits in the number
-        assert!(hit("tck-009") && hit("tck-0091") && hit("tck-")); // id prefix
+        assert!(hit("k3v") && hit("#k3v9") && hit("3v9")); // inside the hash suffix
+        assert!(hit("91") && hit("0091") && hit("#0091") && hit("009")); // the was number
+        assert!(hit("tck-k3") && hit("tck-009") && hit("tck-0091") && hit("tck-")); // prefixes
         assert!(!hit("tck")); // a bare prefix would match every row
-        assert!(!hit("92") && !hit("tck-1") && !hit("abc-0091") && !hit("#"));
-        assert!(!row_matches_text("TCK-0010", "x", "0091"));
+        assert!(!hit("92") && !hit("tck-1") && !hit("abc-0091") && !hit("#") && !hit("zz"));
+        assert!(!row_matches_text("TCK-0010", None, "x", "0091"));
+        assert!(!row_matches_text("TCK-m2x7", None, "x", "0091")); // no was, no digits hit
     }
 
     #[test]

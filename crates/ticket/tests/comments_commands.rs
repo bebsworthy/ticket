@@ -67,10 +67,12 @@ impl Sandbox {
     fn with_desc(desc: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
-        new_with(&mut resolved, "Anchors", TicketStatus::Todo, None, None).unwrap();
+        let out = new_with(&mut resolved, "Anchors", TicketStatus::Todo, None, None).unwrap();
+        let id = out.data["id"].as_str().unwrap().to_string();
+        TICKET.with(|cell| *cell.borrow_mut() = id);
         content_with(
             &mut resolved,
-            "TCK-0001",
+            &r("TCK-0001"),
             ContentTarget::Desc,
             ContentOp::Set,
             std::io::Cursor::new(desc.as_bytes().to_vec()),
@@ -83,6 +85,17 @@ impl Sandbox {
 
 const DOC: &str = "alpha beta\n\ngamma delta\n";
 
+thread_local! {
+    /// TCK-0128: the real (hash) id of this test's ticket — `with_desc`
+    /// records it; `TCK-0001` in the tests is its placeholder.
+    static TICKET: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// `text` with the placeholder `TCK-0001` replaced by the real id.
+fn r(text: &str) -> String {
+    TICKET.with(|id| text.replace("TCK-0001", &id.borrow()))
+}
+
 // --- add ----------------------------------------------------------------------
 
 #[test]
@@ -90,7 +103,7 @@ fn add_prints_the_rendered_comment_block() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     let out = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -130,7 +143,7 @@ fn add_src_text_mismatch_warns_and_extraction_wins() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     let out = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -153,7 +166,7 @@ fn add_src_text_mismatch_warns_and_extraction_wins() {
     // A matching hint stays silent.
     let out = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -170,7 +183,7 @@ fn add_rejects_empty_text_bad_anchors_and_bad_targets() {
     for text in ["", "   \n  "] {
         let err = add_with(
             &mut resolved,
-            "TCK-0001",
+            &r("TCK-0001"),
             "desc",
             "L1-C1",
             "L1-C2",
@@ -187,7 +200,7 @@ fn add_rejects_empty_text_bad_anchors_and_bad_targets() {
     }
     let err = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "title",
         "L1-C1",
         "L1-C2",
@@ -201,7 +214,16 @@ fn add_rejects_empty_text_bad_anchors_and_bad_targets() {
         err.message
     );
     for raw in ["1-1", "L1", "L1-C", "nope"] {
-        let err = add_with(&mut resolved, "TCK-0001", "desc", raw, "L1-C2", None, "x").unwrap_err();
+        let err = add_with(
+            &mut resolved,
+            &r("TCK-0001"),
+            "desc",
+            raw,
+            "L1-C2",
+            None,
+            "x",
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("is not a line-char position"),
             "{raw}: {}",
@@ -211,7 +233,7 @@ fn add_rejects_empty_text_bad_anchors_and_bad_targets() {
     // Real-bounds errors flow through the command layer too.
     let err = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L9-C1",
         "L9-C2",
@@ -233,7 +255,7 @@ fn add_trims_only_the_trailing_stdin_newline() {
     // `echo`/heredoc piping appends one newline: stored text drops it.
     let out = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C2",
@@ -250,7 +272,7 @@ fn add_trims_only_the_trailing_stdin_newline() {
     // Interior newlines are content and survive.
     let out = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C2",
@@ -263,7 +285,7 @@ fn add_trims_only_the_trailing_stdin_newline() {
     for text in ["\n", "  \n ", "\n\n"] {
         let err = add_with(
             &mut resolved,
-            "TCK-0001",
+            &r("TCK-0001"),
             "desc",
             "L1-C1",
             "L1-C2",
@@ -282,7 +304,7 @@ fn list_renders_the_compact_table() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -292,7 +314,7 @@ fn list_renders_the_compact_table() {
     .unwrap();
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "spec",
         "L1-C1",
         "L1-C1",
@@ -300,10 +322,10 @@ fn list_renders_the_compact_table() {
         "second remark",
     )
     .unwrap_err(); // spec is empty — refused, not listed
-    set_status_with(&mut resolved, "TCK-0001", "c-000001", false).unwrap();
+    set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap();
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L3-C1",
         "L3-C6",
@@ -312,7 +334,7 @@ fn list_renders_the_compact_table() {
     )
     .unwrap();
 
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(
         out.markdown,
         "| ID | Target | Range | Status | Text |\n|---|---|---|---|---|\n\
@@ -320,20 +342,27 @@ fn list_renders_the_compact_table() {
          | c-000002 | desc | L3-C1 → L3-C6 | open | third |"
     );
     // Filters.
-    let open = list_with(&mut resolved, "TCK-0001", None, Some("open"), false).unwrap();
+    let open = list_with(&mut resolved, &r("TCK-0001"), None, Some("open"), false).unwrap();
     assert!(open.markdown.contains("c-000002") && !open.markdown.contains("c-000001"));
-    let closed = list_with(&mut resolved, "TCK-0001", None, Some("closed"), false).unwrap();
+    let closed = list_with(&mut resolved, &r("TCK-0001"), None, Some("closed"), false).unwrap();
     assert!(closed.markdown.contains("c-000001") && !closed.markdown.contains("c-000002"));
-    let desc = list_with(&mut resolved, "TCK-0001", Some("desc"), Some("all"), false).unwrap();
+    let desc = list_with(
+        &mut resolved,
+        &r("TCK-0001"),
+        Some("desc"),
+        Some("all"),
+        false,
+    )
+    .unwrap();
     assert_eq!(desc.markdown.matches("c-000").count(), 2);
     // Invalid filter words are Invalid.
-    let err = list_with(&mut resolved, "TCK-0001", None, Some("bogus"), false).unwrap_err();
+    let err = list_with(&mut resolved, &r("TCK-0001"), None, Some("bogus"), false).unwrap_err();
     assert!(
         err.message.contains("must be one of open|closed|all"),
         "{}",
         err.message
     );
-    let err = list_with(&mut resolved, "TCK-0001", Some("title"), None, false).unwrap_err();
+    let err = list_with(&mut resolved, &r("TCK-0001"), Some("title"), None, false).unwrap_err();
     assert!(err.message.contains("must be one of desc|spec"));
 }
 
@@ -343,7 +372,7 @@ fn list_previews_truncate_at_50_chars_and_flatten_newlines() {
     let long = "x".repeat(60);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C2",
@@ -351,7 +380,7 @@ fn list_previews_truncate_at_50_chars_and_flatten_newlines() {
         &long,
     )
     .unwrap();
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert!(
         out.markdown.contains(&format!("| {}… |", "x".repeat(50))),
         "{}",
@@ -360,7 +389,7 @@ fn list_previews_truncate_at_50_chars_and_flatten_newlines() {
     let multiline = "line one\nline two";
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C2",
@@ -368,7 +397,7 @@ fn list_previews_truncate_at_50_chars_and_flatten_newlines() {
         multiline,
     )
     .unwrap();
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert!(
         out.markdown.contains("| line one line two |"),
         "{}",
@@ -381,7 +410,7 @@ fn list_json_carries_full_rows_and_the_all_flag() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -389,14 +418,14 @@ fn list_json_carries_full_rows_and_the_all_flag() {
         "one",
     )
     .unwrap();
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(out.data["total"], 1);
     assert_eq!(out.data["shown"], 1);
     assert_eq!(out.data["rows"][0]["text"], "one");
-    remove_with(&mut resolved, "TCK-0001", "c-000001").unwrap();
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    remove_with(&mut resolved, &r("TCK-0001"), "c-000001").unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(out.data["total"], 0, "removed hidden by default");
-    let out = list_with(&mut resolved, "TCK-0001", None, None, true).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, true).unwrap();
     assert_eq!(out.data["total"], 1, "--all shows the tombstone");
     assert!(out.data["rows"][0].get("deleted_at").is_some());
 }
@@ -408,7 +437,7 @@ fn close_reopen_print_the_one_line_summary() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -416,13 +445,13 @@ fn close_reopen_print_the_one_line_summary() {
         "x",
     )
     .unwrap();
-    let out = set_status_with(&mut resolved, "TCK-0001", "c-000001", false).unwrap();
+    let out = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap();
     assert_eq!(out.markdown, "c-000001 closed (desc @L1-C1→L1-C6)");
-    let err = set_status_with(&mut resolved, "TCK-0001", "c-000001", false).unwrap_err();
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap_err();
     assert!(err.message.contains("already closed"));
-    let out = set_status_with(&mut resolved, "TCK-0001", "c-000001", true).unwrap();
+    let out = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", true).unwrap();
     assert_eq!(out.markdown, "c-000001 reopened (desc @L1-C1→L1-C6)");
-    let err = set_status_with(&mut resolved, "TCK-0001", "c-000001", true).unwrap_err();
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", true).unwrap_err();
     assert!(err.message.contains("already reopened"));
 }
 
@@ -431,7 +460,7 @@ fn edit_rewrites_text_and_touches_the_date() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -439,22 +468,22 @@ fn edit_rewrites_text_and_touches_the_date() {
         "first",
     )
     .unwrap();
-    let before = list_with(&mut resolved, "TCK-0001", None, None, false)
+    let before = list_with(&mut resolved, &r("TCK-0001"), None, None, false)
         .unwrap()
         .data["rows"][0]["date"]
         .as_str()
         .unwrap()
         .to_string();
-    let out = edit_with(&mut resolved, "TCK-0001", "c-000001", "rewritten").unwrap();
+    let out = edit_with(&mut resolved, &r("TCK-0001"), "c-000001", "rewritten").unwrap();
     assert!(out.markdown.contains("rewritten  · open · "));
-    let after = list_with(&mut resolved, "TCK-0001", None, None, false)
+    let after = list_with(&mut resolved, &r("TCK-0001"), None, None, false)
         .unwrap()
         .data["rows"][0]["date"]
         .as_str()
         .unwrap()
         .to_string();
     assert!(after >= before, "date = last touch ({before} -> {after})");
-    let err = edit_with(&mut resolved, "TCK-0001", "c-000001", "  ").unwrap_err();
+    let err = edit_with(&mut resolved, &r("TCK-0001"), "c-000001", "  ").unwrap_err();
     assert!(err.message.contains("empty comment text"));
 }
 
@@ -463,7 +492,7 @@ fn remove_prints_one_line_and_hides_the_comment() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -471,10 +500,10 @@ fn remove_prints_one_line_and_hides_the_comment() {
         "x",
     )
     .unwrap();
-    let out = remove_with(&mut resolved, "TCK-0001", "c-000001").unwrap();
+    let out = remove_with(&mut resolved, &r("TCK-0001"), "c-000001").unwrap();
     assert_eq!(out.markdown, "c-000001 removed (desc @L1-C1→L1-C6)");
     assert!(out.data["deleted_at"].is_string());
-    let show = ticket::task::show_with(&mut resolved, "TCK-0001").unwrap();
+    let show = ticket::task::show_with(&mut resolved, &r("TCK-0001")).unwrap();
     assert!(!show.markdown.contains("## Comments on"));
     assert!(show.markdown.contains("open comments: 0"));
 }
@@ -486,7 +515,7 @@ fn soft_deleted_ticket_refuses_comment_ops_but_lists() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -495,10 +524,18 @@ fn soft_deleted_ticket_refuses_comment_ops_but_lists() {
     )
     .unwrap();
     let mut reader = || Ok(String::new());
-    ticket::task::delete_with(&mut resolved, "TCK-0001", false, false, false, &mut reader).ok();
+    ticket::task::delete_with(
+        &mut resolved,
+        &r("TCK-0001"),
+        false,
+        false,
+        false,
+        &mut reader,
+    )
+    .ok();
     let err = add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C2",
@@ -512,25 +549,25 @@ fn soft_deleted_ticket_refuses_comment_ops_but_lists() {
         "{}",
         err.message
     );
-    let err = set_status_with(&mut resolved, "TCK-0001", "c-000001", false).unwrap_err();
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap_err();
     assert!(err.message.contains("restore"));
     // list still answers on the tombstoned ticket.
-    let out = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(out.data["total"], 1);
 }
 
 #[test]
 fn unknown_cid_is_not_found() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
-    let err = set_status_with(&mut resolved, "TCK-0001", "c-999999", false).unwrap_err();
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-999999", false).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
     assert!(
         err.message
-            .contains("comment c-999999 not found on ticket TCK-0001"),
+            .contains(&r("comment c-999999 not found on ticket TCK-0001")),
         "{}",
         err.message
     );
-    let err = remove_with(&mut resolved, "TCK-0001", "c-999999").unwrap_err();
+    let err = remove_with(&mut resolved, &r("TCK-0001"), "c-999999").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
 
@@ -539,7 +576,7 @@ fn drift_renders_without_quote_or_range() {
     let (_sb, mut resolved) = Sandbox::with_desc(DOC);
     add_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         "desc",
         "L1-C1",
         "L1-C6",
@@ -550,14 +587,14 @@ fn drift_renders_without_quote_or_range() {
     // Move the document: the pinned revision goes stale → drifted.
     content_with(
         &mut resolved,
-        "TCK-0001",
+        &r("TCK-0001"),
         ContentTarget::Desc,
         ContentOp::Set,
         std::io::Cursor::new(b"totally different\n".to_vec()),
         false,
     )
     .unwrap();
-    let show = ticket::task::show_with(&mut resolved, "TCK-0001").unwrap();
+    let show = ticket::task::show_with(&mut resolved, &r("TCK-0001")).unwrap();
     assert!(show.markdown.contains("## Comments on description"));
     assert!(
         show.markdown.contains("(drifted · @"),
@@ -571,7 +608,7 @@ fn drift_renders_without_quote_or_range() {
     let drifted = &show.data["comments"][0];
     assert_eq!(drifted["drifted"], true);
     // The list table keeps the STORED range (a listing, not a render).
-    let list = list_with(&mut resolved, "TCK-0001", None, None, false).unwrap();
+    let list = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert!(list
         .markdown
         .contains("| c-000001 | desc | L1-C1 → L1-C6 | open |"));

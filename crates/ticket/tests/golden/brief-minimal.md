@@ -1,7 +1,7 @@
-# Brief · TCK-0005 — Links between tickets
+# Brief · TCK-ba2n — Links between tickets
 
 theme: - · release: - · created 2026-08-20 · modified 2026-08-20 09:20
-revision: ddb4199f0d55e095 · mirror: docs/tasks/TCK-0005-Links_Between_Tickets/
+revision: 47aeab93c2648e44 · mirror: docs/tasks/TCK-ba2n-Links_Between_Tickets/
 
 ## Description
 
@@ -9,7 +9,7 @@ revision: ddb4199f0d55e095 · mirror: docs/tasks/TCK-0005-Links_Between_Tickets/
 
 ## Reporting back
 
-- start: `ticket task TCK-0005 move doing`
-- ask: `ticket task TCK-0005 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
-- record: `ticket task TCK-0005 spec append` for plan notes
-- finish: `ticket task TCK-0005 move done`
+- start: `ticket task TCK-ba2n move doing`
+- ask: `ticket task TCK-ba2n question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
+- record: `ticket task TCK-ba2n spec append` for plan notes
+- finish: `ticket task TCK-ba2n move done`

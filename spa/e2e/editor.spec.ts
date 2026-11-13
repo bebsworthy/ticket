@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -38,6 +39,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_EDITOR_PORT ?? 7888);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("editor e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("editor e2e needs `npm run build` first");
@@ -58,7 +63,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -66,6 +71,13 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   /** API GET of a served desc (byte-assertions against the real server). */
@@ -88,11 +100,11 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Link target", "--status", "todo"]); // EDT-0004
     // EDT-0002 carries a comment anchored to desc line 5 — the re-anchor
     // report the save toast must surface.
-    cli(["task", "EDT-0002", "desc", "set"], {
+    cli(["task", r("EDT-0002"), "desc", "set"], {
       input: "# Comment host\n\nLine A above the anchor.\n\nThe anchored sentence lives here.\n\nAfter line.\n",
     });
     cli(
-      ["task", "EDT-0002", "comment", "add", "--target", "desc", "--from", "L5-C1", "--to", "L5-C34"],
+      ["task", r("EDT-0002"), "comment", "add", "--target", "desc", "--from", "L5-C1", "--to", "L5-C34"],
       { input: "Please double-check this sentence." },
     );
 
@@ -132,7 +144,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     page,
     request,
   }) => {
-    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.goto(r(`${base}/EDT/t/EDT-0001`));
     // D4 (TCK-0035): read by default — open an explicit edit session.
     await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
@@ -149,7 +161,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(toast.first()).toContainText("desc: ");
 
     const expectedTyped = canonical(`${typed}\t`);
-    const served = await descGet("EDT-0001");
+    const served = await descGet(r("EDT-0001"));
     expect(served.content).toBe(expectedTyped); // byte-equal canonical
     // D4: save returned to read; re-enter the session to eyeball the
     // rendered canonical fence in the split preview.
@@ -163,9 +175,12 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     // The CRLF/BOM/trailing-newline proof, injected through the crash
     // guard (the textarea's API value can never carry CRLF — see header).
     const dirty = "﻿CRLF\r\nlines\r\n\r\n\n\n";
-    await page.evaluate((draft) => {
-      localStorage.setItem("ticket.spa.draft.EDT-0001.desc", draft);
-    }, dirty);
+    await page.evaluate(
+      ([key, draft]) => {
+        localStorage.setItem(key!, draft!);
+      },
+      [r("ticket.spa.draft.EDT-0001.desc"), dirty],
+    );
     await page.reload();
     // The dirty crash guard FORCES the editor back open (D4 guarantee).
     await expect(page.getByTestId("editor-source")).toBeVisible({ timeout: 5000 });
@@ -173,7 +188,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toContainText("CRLF");
     await page.getByTestId("editor-save").click();
     await expect(page.getByTestId("editor-toast").first()).toContainText("desc: ");
-    const servedCanonical = await descGet("EDT-0001");
+    const servedCanonical = await descGet(r("EDT-0001"));
     expect(servedCanonical.content).toBe("CRLF\nlines\n"); // exactly the twin's bytes
     await page.reload();
     await page.getByTestId("editor-edit").click();
@@ -184,7 +199,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   test("external CLI write while dirty: banner + draft intact; reload sources adopts; sidebar stays live", async ({
     page,
   }) => {
-    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.goto(r(`${base}/EDT/t/EDT-0001`));
     // D4 (TCK-0035): read by default — open an explicit edit session.
     await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
@@ -195,7 +210,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-save")).toBeEnabled();
 
     // A CLI subprocess rewrites the same document (cross-process SSE).
-    cli(["task", "EDT-0001", "desc", "set"], { input: "external rewrite\n" });
+    cli(["task", r("EDT-0001"), "desc", "set"], { input: "external rewrite\n" });
 
     const banner = page.getByTestId("external-change");
     await expect(banner).toBeVisible({ timeout: 4000 });
@@ -215,12 +230,12 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     page,
     request,
   }) => {
-    await page.goto(`${base}/EDT/t/EDT-0002`);
+    await page.goto(r(`${base}/EDT/t/EDT-0002`));
     await page.getByTestId("editor-edit").click(); // D4: read by default
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
     const revBefore = await page.getByTestId("meta-revision").textContent();
-    const current = (await descGet("EDT-0002")).content;
+    const current = (await descGet(r("EDT-0002"))).content;
     // Insert a paragraph ABOVE the anchored sentence (line 5) — the anchor
     // must shift (exact re-anchor, no drift).
     const edited = current.replace(
@@ -236,7 +251,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
       "comments: 1 re-anchored (0 fuzzy), 0 drifted",
     );
     // The served bytes are canonical and the revision/hash display moved.
-    expect((await descGet("EDT-0002")).content).toBe(edited);
+    expect((await descGet(r("EDT-0002"))).content).toBe(edited);
     await expect
       .poll(async () => page.getByTestId("meta-revision").textContent())
       .not.toBe(revBefore);
@@ -254,24 +269,24 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
       // The other tab watches the board BEFORE the mutation. (EDT-0003
       // blocks EDT-0004, so the blocked indicator belongs to EDT-0004.)
       await page2.goto(`${base}/EDT`);
-      const boardCard = page2.locator('[data-id="EDT-0004"]');
+      const boardCard = page2.locator(r('[data-id="EDT-0004"]'));
       await expect(boardCard).toBeVisible();
       await expect(boardCard.locator('[data-testid="blocked-indicator"]')).toHaveCount(0);
 
-      await page.goto(`${base}/EDT/t/EDT-0003`);
+      await page.goto(r(`${base}/EDT/t/EDT-0003`));
       await page.getByTestId("relations-add").click();
       await page.getByTestId("relations-picker-kind").selectOption("blocks");
       const search = page.getByTestId("relations-picker-search");
-      await search.fill("EDT-0004"); // id-shaped needle (the exact-id probe)
+      await search.fill(r("EDT-0004")); // id-shaped needle (the exact-id probe)
       await page
         .getByTestId("relations-picker-result")
-        .filter({ hasText: "EDT-0004" })
+        .filter({ hasText: r("EDT-0004") })
         .first()
         .click();
 
       // The panel shows the chip…
       await expect(
-        page.getByTestId("relations-blocks").locator('[data-testid="relations-chip"][data-id="EDT-0004"]'),
+        page.getByTestId("relations-blocks").locator(r('[data-testid="relations-chip"][data-id="EDT-0004"]')),
       ).toBeVisible();
       // …and the OTHER TAB's board badge flips via SSE.
       await expect(boardCard.locator('[data-testid="blocked-indicator"]')).toBeVisible({
@@ -279,7 +294,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
       });
 
       // Remove flows back the same way.
-      await page.locator('[data-testid="relations-remove"][data-id="EDT-0004"]').click();
+      await page.locator(r('[data-testid="relations-remove"][data-id="EDT-0004"]')).click();
       await expect(
         page.getByTestId("relations-blocks").locator('[data-testid="relations-chip"]'),
       ).toHaveCount(0);
@@ -292,7 +307,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   });
 
   test("dirty guards: tab switch and route leave confirm; dismiss keeps the editor", async ({ page }) => {
-    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.goto(r(`${base}/EDT/t/EDT-0001`));
     // D4 (TCK-0035): read by default — open an explicit edit session.
     await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
@@ -327,7 +342,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   // dirty leave guard as the nav buttons, and open floating surfaces keep
   // the Escape for themselves.
   test("esc (detail) routes back to the board; the dirty guard applies (TCK-0048)", async ({ page }) => {
-    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.goto(r(`${base}/EDT/t/EDT-0001`));
     await expect(page.getByTestId("detail")).toBeVisible();
 
     // Clean Escape → straight back to the board (no confirm).
@@ -335,7 +350,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("board")).toBeVisible();
 
     // Dirty Escape: dismissed confirm keeps the editor…
-    await page.goto(`${base}/EDT/t/EDT-0001`);
+    await page.goto(r(`${base}/EDT/t/EDT-0001`));
     await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
     await expect(source).toBeVisible();
@@ -354,7 +369,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   });
 
   test("esc with the relations picker open stays on the detail (TCK-0048)", async ({ page }) => {
-    await page.goto(`${base}/EDT/t/EDT-0003`);
+    await page.goto(r(`${base}/EDT/t/EDT-0003`));
     await expect(page.getByTestId("detail")).toBeVisible();
     await page.getByTestId("relations-add").click();
     await expect(page.getByTestId("relations-picker")).toBeVisible();
@@ -373,7 +388,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   test("dark mode: edit footer reads with the theme, not the UA black (TCK-0043)", async ({ page }) => {
     // Theme choice persists in localStorage — set dark BEFORE the app boots.
     await page.addInitScript(() => localStorage.setItem("ticket.spa.theme", "dark"));
-    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.goto(r(`${base}/EDT/t/EDT-0004`));
     await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-source")).toBeVisible();
 
@@ -413,11 +428,11 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   test("fresh ticket: the empty pane invites, zero chips stay home, the tab softens (TCK-0052)", async ({
     page,
   }) => {
-    await page.goto(`${base}/EDT/t/EDT-0003`);
+    await page.goto(r(`${base}/EDT/t/EDT-0003`));
     const empty = page.getByTestId("editor-empty");
     await expect(empty).toBeVisible();
     await expect(empty).toContainText("No description yet — what does done look like?");
-    await expect(empty).toContainText("ticket task EDT-0003 desc set");
+    await expect(empty).toContainText(r("ticket task EDT-0003 desc set"));
     await expect(page.getByTestId("editor-lines")).toHaveCount(0);
     // TCK-0099: one Edit — the toolbar's; the invitation points at it.
     await expect(page.getByTestId("editor-empty-edit")).toHaveCount(0);
@@ -437,7 +452,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-read")).toBeVisible();
     await expect(page.getByTestId("editor-empty")).toHaveCount(0);
     await expect(page.getByTestId("editor-lines")).toHaveCount(0); // TCK-0099: no lines counter
-    expect((await descGet("EDT-0003")).content).toBe("born from the invitation\n");
+    expect((await descGet(r("EDT-0003"))).content).toBe("born from the invitation\n");
   });
 
   // TCK-0076: the detail id line IS the copy affordance — one click (or
@@ -450,19 +465,19 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   test("clicking the id line copies `<ID> — <title>` and says so (TCK-0076)", async ({
     page,
   }) => {
-    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.goto(r(`${base}/EDT/t/EDT-0004`));
     const copyId = page.getByTestId("copy-id");
     await expect(copyId).toBeVisible();
-    await expect(copyId).toHaveText("EDT-0004");
+    await expect(copyId).toHaveText(r("EDT-0004"));
     await copyId.click();
     await expect(page.getByTestId("editor-toast").first()).toContainText(
-      "EDT-0004 — Link target",
+      r("EDT-0004 — Link target"),
     );
     // Keyboard parity: the affordance is a real button (focus + Enter).
     await copyId.focus();
     await copyId.press("Enter");
     await expect(page.getByTestId("editor-toast").last()).toContainText(
-      "EDT-0004 — Link target",
+      r("EDT-0004 — Link target"),
     );
   });
 
@@ -476,12 +491,12 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   }) => {
     const title = () =>
       request
-        .get(`${base}/api/tasks/EDT-0004`)
+        .get(r(`${base}/api/tasks/EDT-0004`))
         .then((response) => response.json() as Promise<{ data: { ticket: { title: string } } }>)
         .then((body) => body.data.ticket.title);
     expect(await title()).toBe("Link target");
 
-    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.goto(r(`${base}/EDT/t/EDT-0004`));
     await expect(page.getByTestId("detail-title")).toContainText("Link target");
 
     // Pencil → focused, prefilled editor; Enter saves.
@@ -493,16 +508,16 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await input.press("Enter");
     await expect(input).toHaveCount(0);
     await expect(page.getByTestId("detail-title")).toContainText("Renamed link target");
-    await expect(page.getByTestId("editor-toast").first()).toHaveText("renamed EDT-0004");
+    await expect(page.getByTestId("editor-toast").first()).toHaveText(r("renamed EDT-0004"));
     expect(await title()).toBe("Renamed link target"); // server truth
 
     // The board card carries the new title (fresh fetch of the refetched
     // list — the SSE leg is the unit suite's ProjectFeed contract).
     await page.goto(`${base}/EDT`);
-    await expect(page.locator('[data-id="EDT-0004"]')).toContainText("Renamed link target");
+    await expect(page.locator(r('[data-id="EDT-0004"]'))).toContainText("Renamed link target");
 
     // Escape cancels with zero writes.
-    await page.goto(`${base}/EDT/t/EDT-0004`);
+    await page.goto(r(`${base}/EDT/t/EDT-0004`));
     await page.getByTestId("title-edit").click();
     await input.fill("Ghost rename");
     await input.press("Escape");

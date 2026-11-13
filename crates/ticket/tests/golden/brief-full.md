@@ -1,7 +1,7 @@
-# Brief · TCK-0006 — Markdown output contract and list
+# Brief · TCK-pca9 — Markdown output contract and list
 
 theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 09:15
-revision: cae7fbbaa2f51cd4 · mirror: docs/tasks/TCK-0006-Markdown_Output_Contract_And_List/
+revision: 1e548931ccbb2962 · mirror: docs/tasks/TCK-pca9-Markdown_Output_Contract_And_List/
 
 ## Description
 
@@ -52,9 +52,9 @@ resolved questions: q-000004
 
 ## Links
 
-blocks: TCK-0002 (Init and project registry), TCK-0003 (Ticket CRUD and lifecycle)
-blocked-by: TCK-0001 (Rust workspace and CLI scaffold)
-related: TCK-0004 (Content commands for desc and spec)
+blocks: TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry)
+blocked-by: TCK-y35y (Rust workspace and CLI scaffold)
+related: TCK-pds6 (Content commands for desc and spec)
 
 ## Open comments
 
@@ -64,7 +64,7 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 
 ## Reporting back
 
-- start: `ticket task TCK-0006 move doing`
-- ask: `ticket task TCK-0006 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
-- record: `ticket task TCK-0006 spec append` for plan notes
-- finish: `ticket task TCK-0006 move done`
+- start: `ticket task TCK-pca9 move doing`
+- ask: `ticket task TCK-pca9 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
+- record: `ticket task TCK-pca9 spec append` for plan notes
+- finish: `ticket task TCK-pca9 move done`

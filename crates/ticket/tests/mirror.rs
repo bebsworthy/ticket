@@ -132,6 +132,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
         |row| {
             Ok(ticket::model::Ticket {
                 id: row.get(0)?,
+                was: None,
                 num: row.get(1)?,
                 title: row.get(2)?,
                 status: row.get(3)?,
@@ -364,7 +365,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
     let dir = owned_dir(&resolved, &id);
     assert_eq!(
         dir.file_name().unwrap().to_string_lossy(),
-        "TCK-0001-Implement_The_Smurf_In_The_Zorglub"
+        format!("{id}-Implement_The_Smurf_In_The_Zorglub")
     );
     assert_eq!(
         std::fs::read(dir.join("ticket.md")).unwrap(),
@@ -817,7 +818,7 @@ fn title_change_renames_directory_via_plain_rename_without_git() {
     let new_dir = owned_dir(&resolved, &id);
     assert_ne!(old_dir, new_dir);
     assert!(!old_dir.exists(), "old directory is gone (fs::rename)");
-    assert!(new_dir.ends_with("TCK-0001-New_Title_Here"));
+    assert!(new_dir.ends_with(format!("{id}-New_Title_Here")));
     assert_mirror_matches_db(&resolved, &id);
     // A same-slug re-render does NOT rename (target equals current).
     let stable = new_dir.clone();
@@ -835,15 +836,15 @@ fn slug_collision_with_a_foreign_directory_disambiguates_with_suffixes() {
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "First title");
     // Hand-create the directory the next title wants: foreign occupant.
-    std::fs::create_dir_all(resolved.task_dir.join("TCK-0001-Wanted_Slug")).expect("mkdir");
+    std::fs::create_dir_all(resolved.task_dir.join(format!("{id}-Wanted_Slug"))).expect("mkdir");
     patch(r#"{"title":"wanted slug"}"#, &mut resolved, &id);
     let dir = state_owned_dir(&resolved, &id);
     assert_eq!(
         dir.file_name().unwrap().to_string_lossy(),
-        "TCK-0001-Wanted_Slug-2",
+        format!("{id}-Wanted_Slug-2"),
         "occupied target takes -2; the foreign directory is untouched"
     );
-    assert!(resolved.task_dir.join("TCK-0001-Wanted_Slug").exists());
+    assert!(resolved.task_dir.join(format!("{id}-Wanted_Slug")).exists());
     // The files under the disambiguated directory still match a fresh
     // render (the parity helper's "exactly one <id>- dir" premise does not
     // hold here by construction, so check the bytes directly).
@@ -875,7 +876,7 @@ fn slug_collision_with_a_foreign_directory_disambiguates_with_suffixes() {
         .unwrap()
         .to_string_lossy()
         .ends_with("Wanted_Slug_Two"));
-    assert!(resolved.task_dir.join("TCK-0001-Wanted_Slug").exists());
+    assert!(resolved.task_dir.join(format!("{id}-Wanted_Slug")).exists());
 }
 
 #[test]

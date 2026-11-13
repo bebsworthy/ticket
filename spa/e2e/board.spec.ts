@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -38,6 +39,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_FIXTURE_PORT ?? 7887);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("board e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("board e2e needs `npm run build` first");
@@ -49,7 +54,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -57,6 +62,13 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -74,9 +86,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Old registry cleanup", "--status", "done"]); // BRD-0004
     cli(["task", "new", "Abandoned spike", "--status", "canceled"]); // BRD-0005
     // BRD-0001 is blocked by BRD-0003; BRD-0002 carries TWO open questions.
-    cli(["task", "BRD-0001", "link", "add", "blocked-by", "BRD-0003"]);
+    cli(["task", r("BRD-0001"), "link", "add", "blocked-by", r("BRD-0003")]);
     cli(
-      ["task", "BRD-0002", "question", "add"],
+      ["task", r("BRD-0002"), "question", "add"],
       {
         input: [
           JSON.stringify({ question: "Who smurfs the smurfs?", suggestions: [] }),
@@ -127,27 +139,27 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       if (/^\/api\/tasks\/[^/]+/.test(path)) perCard.push(path);
     });
     await page.goto(`${base}/BRD`);
-    const blockedCard = page.locator('[data-id="BRD-0001"]');
+    const blockedCard = page.locator(r('[data-id="BRD-0001"]'));
     await expect(blockedCard).toBeVisible();
     await expect(blockedCard.locator('[data-testid="blocked-indicator"]')).toBeVisible();
-    const questions = page.locator('[data-id="BRD-0002"] [data-testid="open-questions-badge"]');
+    const questions = page.locator(r('[data-id="BRD-0002"] [data-testid="open-questions-badge"]'));
     await expect(questions).toHaveText("2Q");
     // The unblocked, question-free card shows neither badge.
-    await expect(page.locator('[data-id="BRD-0003"] [data-testid="blocked-indicator"]')).toHaveCount(0);
-    await expect(page.locator('[data-id="BRD-0003"] [data-testid="open-questions-badge"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0003"] [data-testid="blocked-indicator"]'))).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0003"] [data-testid="open-questions-badge"]'))).toHaveCount(0);
     expect(perCard).toEqual([]);
   });
 
   test("a closed blocker clears the blocked badge; reopening restores it (TCK-0093, SSE)", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    const indicator = page.locator('[data-id="BRD-0001"] [data-testid="blocked-indicator"]');
+    const indicator = page.locator(r('[data-id="BRD-0001"] [data-testid="blocked-indicator"]'));
     await expect(indicator).toBeVisible();
     // BRD-0003 (BRD-0001's only blocker) closes from the CLI: the edge
     // stays, but nothing OPEN blocks BRD-0001 any more.
-    cli(["task", "BRD-0003", "move", "done"]);
+    cli(["task", r("BRD-0003"), "move", "done"]);
     await expect(indicator).toHaveCount(0, { timeout: 4000 });
     // Back to doing (restores the fixture for the specs below).
-    cli(["task", "BRD-0003", "move", "doing"]);
+    cli(["task", r("BRD-0003"), "move", "doing"]);
     await expect(indicator).toBeVisible({ timeout: 4000 });
   });
 
@@ -157,10 +169,10 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(toggle).toHaveText(/Closed \(2\)/);
     await expect(page.locator('[data-status="done"]')).toHaveCount(0);
     await toggle.click();
-    await expect(page.locator('[data-status="done"] [data-id="BRD-0004"]')).toBeVisible();
-    await expect(page.locator('[data-status="canceled"] [data-id="BRD-0005"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="done"] [data-id="BRD-0004"]'))).toBeVisible();
+    await expect(page.locator(r('[data-status="canceled"] [data-id="BRD-0005"]'))).toBeVisible();
     await page.reload();
-    await expect(page.locator('[data-status="done"] [data-id="BRD-0004"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="done"] [data-id="BRD-0004"]'))).toBeVisible();
     // Collapse again (leaves a clean state + proves the toggle round-trips).
     await page.getByTestId("closed-toggle").click();
     await expect(page.locator('[data-status="done"]')).toHaveCount(0);
@@ -169,7 +181,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
   test("pointer drag moves the card; the status survives reload", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    const card = page.locator('[data-id="BRD-0002"]');
+    const card = page.locator(r('[data-id="BRD-0002"]'));
     const target = page.locator('[data-status="todo"]');
     await expect(card).toBeVisible();
     const from = await card.boundingBox();
@@ -182,10 +194,10 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.mouse.move(to.x + to.width / 2, to.y + 24, { steps: 12 });
     await page.mouse.up();
 
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0002"]'))).toBeVisible();
     await page.reload();
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
-    await expect(page.locator('[data-status="idea"] [data-id="BRD-0002"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0002"]'))).toBeVisible();
+    await expect(page.locator(r('[data-status="idea"] [data-id="BRD-0002"]'))).toHaveCount(0);
   });
 
   // TCK-0039: TicketCard's scoped `.card.svelte-x { position: relative }`
@@ -199,7 +211,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     page,
   }) => {
     await page.goto(`${base}/BRD`);
-    const card = page.locator('[data-id="BRD-0002"]');
+    const card = page.locator(r('[data-id="BRD-0002"]'));
     await expect(card).toBeVisible();
     const from = await card.boundingBox();
     if (!from) throw new Error("missing card box");
@@ -239,14 +251,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     }));
     expect(after.cssText).toBe("");
     expect(after.position).toBe("relative");
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0002"]'))).toBeVisible();
   });
 
   test("a completed drop clears the card's inline drag styles (no slot displacement)", async ({
     page,
   }) => {
     await page.goto(`${base}/BRD`);
-    const card = page.locator('[data-id="BRD-0002"]');
+    const card = page.locator(r('[data-id="BRD-0002"]'));
     await expect(card).toBeVisible();
     const from = await card.boundingBox();
     if (!from) throw new Error("missing card box");
@@ -266,12 +278,12 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     }));
     expect(after.cssText).toBe("");
     expect(after.position).toBe("relative");
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0002"]'))).toBeVisible();
   });
 
   test("a failed PATCH (mocked 422) reverts the card and toasts the message", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    await page.route("**/api/tasks/BRD-0003", (route) =>
+    await page.route(r("**/api/tasks/BRD-0003"), (route) =>
       route.fulfill({
         status: 422,
         contentType: "application/json",
@@ -285,7 +297,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
         }),
       }),
     );
-    const card = page.locator('[data-id="BRD-0003"]');
+    const card = page.locator(r('[data-id="BRD-0003"]'));
     const target = page.locator('[data-status="todo"]');
     const from = await card.boundingBox();
     const to = await target.boundingBox();
@@ -296,15 +308,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.mouse.up();
 
     // Reverted: the card never left `doing`.
-    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible();
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0003"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-status="doing"] [data-id="BRD-0003"]'))).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0003"]'))).toHaveCount(0);
     await expect(page.getByTestId("board-toast")).toContainText("invalid status");
-    await page.unroute("**/api/tasks/BRD-0003");
+    await page.unroute(r("**/api/tasks/BRD-0003"));
   });
 
   test("keyboard menu move (no pointer): Move to… sets the status", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    const menu = page.locator('[data-id="BRD-0001"] [data-testid="card-menu-button"]');
+    const menu = page.locator(r('[data-id="BRD-0001"] [data-testid="card-menu-button"]'));
     await menu.focus();
     await menu.press("Enter"); // open the kebab menu (keyboard activation)
     const move = page.getByTestId("card-menu-move");
@@ -318,9 +330,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("ArrowDown"); // back -> idea
     await page.keyboard.press("ArrowDown"); // idea -> backlog
     await page.keyboard.press("Enter");
-    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0001"]'))).toBeVisible();
     await page.reload();
-    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0001"]'))).toBeVisible();
   });
 
   test("two boards in two tabs + one CLI move -> both update within ~1s", async ({ page, browser }) => {
@@ -329,15 +341,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     try {
       await page.goto(`${base}/BRD`);
       await page2.goto(`${base}/BRD`);
-      await expect(page.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
-      await expect(page2.locator('[data-status="backlog"] [data-id="BRD-0001"]')).toBeVisible();
+      await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0001"]'))).toBeVisible();
+      await expect(page2.locator(r('[data-status="backlog"] [data-id="BRD-0001"]'))).toBeVisible();
 
       // A CLI subprocess moves the ticket (the SSE contract: the server
       // pushes a `task` event; both tabs refetch their lists).
       const started = Date.now();
-      cli(["task", "BRD-0001", "move", "doing"]);
+      cli(["task", r("BRD-0001"), "move", "doing"]);
       const inColumn = async (target: typeof page) =>
-        (await target.locator('[data-status="doing"] [data-id="BRD-0001"]').count()) > 0;
+        (await target.locator(r('[data-status="doing"] [data-id="BRD-0001"]')).count()) > 0;
       await expect(async () => {
         if (!(await inColumn(page))) throw new Error("tab 1 not updated");
       }).toPass({ timeout: 4000 });
@@ -360,26 +372,26 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   // end cleared: state-neutral for the serial flow after them.
   test("a set filter rides the URL and survives a reload", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0001"]'))).toBeVisible();
     await page.getByTestId("filter-theme").selectOption("web-ui");
-    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0); // unthemed: filtered away
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toHaveCount(0); // unthemed: filtered away
     await expect(page).toHaveURL(/\?theme=web-ui$/);
     await page.reload();
     await expect(page.getByTestId("filter-theme")).toHaveValue("web-ui"); // restored on mount
-    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0);
-    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0001"]'))).toBeVisible();
     await page.getByTestId("filter-clear").click();
-    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toBeVisible();
     await expect(page).toHaveURL(/\/BRD$/);
   });
 
   test("a deep link filters on first paint (?theme=web-ui)", async ({ page }) => {
     await page.goto(`${base}/BRD?theme=web-ui`);
-    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible(); // the only themed card
-    await expect(page.locator('[data-id="BRD-0002"]')).toHaveCount(0);
-    await expect(page.locator('[data-id="BRD-0003"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0001"]'))).toBeVisible(); // the only themed card
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0003"]'))).toHaveCount(0);
     await page.getByTestId("filter-clear").click();
-    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toBeVisible();
   });
 
   test("columns order by the tickets' per-status rank (TCK-0080)", async ({ page }) => {
@@ -390,22 +402,22 @@ test.describe("board (spawned server, hermetic temp project)", () => {
         .evaluateAll((els) => els.map((el) => el.getAttribute("data-id")));
     // The fixtures were created in id order and never dragged: creation
     // order IS the seeded rank order (the v5 backfill spaces by num).
-    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="doing"] [data-id="BRD-0003"]'))).toBeVisible();
     // At this point of the serial flow the two-tab test has moved
     // BRD-0001 into doing (appended — its rank is newer than BRD-0003's
     // creation seed), so rank order reads [BRD-0003, BRD-0001].
-    expect(await doingIds()).toEqual(["BRD-0003", "BRD-0001"]);
+    expect(await doingIds()).toEqual([r("BRD-0003"), r("BRD-0001")]);
   });
 
   test("the detail route PATCHes release and the board column follows", async ({
     page,
     request,
   }) => {
-    await page.goto(`${base}/BRD/t/BRD-0002`);
+    await page.goto(r(`${base}/BRD/t/BRD-0002`));
     // A metadata PATCH through the detail API; the board shows the card.
     await page.goto(`${base}/BRD`);
-    await expect(page.locator('[data-id="BRD-0002"]')).toBeVisible();
-    const payload = (await (await request.get(`${base}/api/tasks/BRD-0002`)).json()).data.ticket;
+    await expect(page.locator(r('[data-id="BRD-0002"]'))).toBeVisible();
+    const payload = (await (await request.get(r(`${base}/api/tasks/BRD-0002`))).json()).data.ticket;
     expect(payload.priority).toBeUndefined(); // the field is gone (TCK-0080)
   });
 
@@ -422,7 +434,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // BRD-0001 is the LAST card in `doing` at this point of the serial
     // flow (rank order: BRD-0001's late append sits below BRD-0003) —
     // the worst case the ticket reported.
-    const kebab = page.locator('[data-id="BRD-0001"] [data-testid="card-menu-button"]');
+    const kebab = page.locator(r('[data-id="BRD-0001"] [data-testid="card-menu-button"]'));
     await kebab.click();
     await page.getByTestId("card-menu-move").click();
     await expect(page.getByTestId("card-menu")).toBeVisible();
@@ -472,18 +484,18 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await kebab.click();
     await page.getByTestId("card-menu-move").click();
     await expect(page.getByTestId("card-menu")).toBeVisible();
-    const flip = await page.evaluate(() => {
+    const flip = await page.evaluate((cardSelector) => {
       const menu = document.querySelector<HTMLElement>('[data-testid="card-menu"]');
       // Scope to the SAME card the kebab clicked (querySelector alone would
       // grab the first card in the column and "prove" the menu misplaced).
       const kebabEl = document
-        .querySelector<HTMLElement>('[data-id="BRD-0001"]')
+        .querySelector<HTMLElement>(cardSelector)
         ?.querySelector<HTMLElement>('[data-testid="card-menu-button"]');
       if (!menu || !kebabEl) return null;
       const m = menu.getBoundingClientRect();
       const k = kebabEl.getBoundingClientRect();
       return { top: m.top, bottom: m.bottom, kebabTop: k.top, vh: window.innerHeight };
-    });
+    }, r('[data-id="BRD-0001"]'));
     expect(flip).not.toBeNull();
     expect(flip!.top).toBeGreaterThanOrEqual(0);
     expect(flip!.bottom).toBeLessThanOrEqual(flip!.vh);
@@ -512,7 +524,16 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await title.fill("Composer-born ticket");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0006"]')).toBeVisible();
+    // TCK-0128: the UI-minted hash id is learned from the API.
+    await expect
+      .poll(async () => {
+        const body = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+        return body.data.rows.length;
+      })
+      .toBe(1);
+    const born = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+    expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0006");
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0006"]'))).toBeVisible();
     // The create's SSE push refetches /api/projects, so the switcher bumps
     // to 6 with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
     await expect(brdOption).toHaveText(/BRD · 6/, { timeout: 1500 });
@@ -523,12 +544,12 @@ test.describe("board (spawned server, hermetic temp project)", () => {
         const body = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
         return body.data.rows.map((row: { id: string }) => row.id);
       })
-      .toEqual(["BRD-0006"]);
+      .toEqual([r("BRD-0006")]);
     // TCK-0052 ride-along: the composer-born ticket is title-only — the
     // exact fresh-ticket shape — so its detail shows the invitation, and
     // the zero-count chips stay home (direct URL: deterministic, no
     // card-click ambiguity).
-    await page.goto(`${base}/BRD/t/BRD-0006`);
+    await page.goto(r(`${base}/BRD/t/BRD-0006`));
     await expect(page.getByTestId("editor-empty")).toBeVisible();
     await expect(page.getByTestId("open-comments-count")).toHaveCount(0);
     await expect(page.getByTestId("open-questions-count")).toHaveCount(0);
@@ -577,7 +598,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   }) => {
     await page.goto(`${base}/BRD?group=theme`);
     const todo = page.locator('[data-status="todo"]');
-    await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
+    await expect(todo.locator(r('[data-id="BRD-0006"]'))).toBeVisible();
     // Deep link groups on first paint: todo is all-ungrouped here.
     await expect(todo.locator('[data-group=""] .gname')).toHaveText("No theme");
     await expect(todo.locator('[data-group=""] .count')).toHaveText("2");
@@ -602,7 +623,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // lands in the matching section of the target column.
     await page.getByTestId("group-select").selectOption("theme");
     await expect(page).toHaveURL(/\?group=theme$/);
-    const card = page.locator('[data-status="todo"] [data-group=""] [data-id="BRD-0006"]');
+    const card = page.locator(r('[data-status="todo"] [data-group=""] [data-id="BRD-0006"]'));
     const backlog = page.locator('[data-status="backlog"]');
     const from = await card.boundingBox();
     const to = await backlog.boundingBox();
@@ -613,11 +634,11 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // pointer via elementFromPoint — one hop per frame like a real drag.
     await page.mouse.move(to.x + to.width / 2, to.y + 40, { steps: 12 });
     await page.mouse.up();
-    await expect(page.locator('[data-status="backlog"] [data-group=""] [data-id="BRD-0006"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="backlog"] [data-group=""] [data-id="BRD-0006"]'))).toBeVisible();
 
     // State-neutral tail: BRD-0006 back in todo, lens off, param gone.
-    await cli(["task", "BRD-0006", "move", "todo"]);
-    await expect(todo.locator('[data-id="BRD-0006"]')).toBeVisible();
+    await cli(["task", r("BRD-0006"), "move", "todo"]);
+    await expect(todo.locator(r('[data-id="BRD-0006"]'))).toBeVisible();
     await page.getByTestId("group-select").selectOption("none");
     await expect(page).toHaveURL(/\/BRD$/);
   });
@@ -635,7 +656,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Bulk two", "--status", "todo"]); // BRD-0008
     cli(["task", "new", "Bulk three", "--status", "todo"]); // BRD-0009
     // SSE settle: the freshly seeded cards ride the tasks refetch.
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toBeVisible({
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0009"]'))).toBeVisible({
       timeout: 4000,
     });
 
@@ -643,22 +664,22 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // then BRD-0006, 0007, 0008, 0009. j rests on the first card; each x
     // adds it to the bulk set and advances the cursor.
     await page.keyboard.press("j");
-    await expect(page.locator('[data-id="BRD-0002"].selected')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0002"].selected'))).toBeVisible();
     await page.keyboard.press("x");
     await page.keyboard.press("x");
     await page.keyboard.press("x");
     const bar = page.getByTestId("bulk-bar");
     await expect(bar).toBeVisible(); // above one pick
     await expect(page.getByTestId("bulk-count")).toHaveText("3 selected");
-    await expect(page.locator('[data-id="BRD-0002"].picked')).toBeVisible();
-    await expect(page.locator('[data-id="BRD-0006"].picked')).toBeVisible();
-    await expect(page.locator('[data-id="BRD-0007"].picked')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0002"].picked'))).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0006"].picked'))).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0007"].picked'))).toBeVisible();
 
     // Bulk move: key 4 = doing — one PATCH per selected card; the poll
     // rides the same SSE settle idiom as the two-tab test above.
     await page.keyboard.press("4");
     await expect(async () => {
-      for (const id of ["BRD-0002", "BRD-0006", "BRD-0007"]) {
+      for (const id of [r("BRD-0002"), r("BRD-0006"), r("BRD-0007")]) {
         if ((await page.locator(`[data-status="doing"] [data-id="${id}"]`).count()) === 0) {
           throw new Error(`${id} not in doing yet`);
         }
@@ -697,8 +718,8 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     context,
   }) => {
     await page.goto(`${base}/BRD`);
-    const link = page.locator('[data-id="BRD-0008"] [data-testid="card-open"]');
-    await expect(link).toHaveAttribute("href", "/BRD/t/BRD-0008");
+    const link = page.locator(r('[data-id="BRD-0008"] [data-testid="card-open"]'));
+    await expect(link).toHaveAttribute("href", r("/BRD/t/BRD-0008"));
 
     for (const open of [
       () => link.click({ modifiers: ["ControlOrMeta"] }),
@@ -706,14 +727,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     ]) {
       const [tab] = await Promise.all([context.waitForEvent("page"), open()]);
       await tab.waitForLoadState();
-      expect(tab.url()).toBe(`${base}/BRD/t/BRD-0008`);
+      expect(tab.url()).toBe(r(`${base}/BRD/t/BRD-0008`));
       await tab.close();
       await expect(page).toHaveURL(`${base}/BRD`); // the board stayed put
     }
 
     // A drag that ends back on its own column: the drop's click must not
     // follow the link.
-    const card = page.locator('[data-id="BRD-0008"]');
+    const card = page.locator(r('[data-id="BRD-0008"]'));
     const from = await card.boundingBox();
     if (!from) throw new Error("missing card box");
     const x = from.x + from.width / 2;
@@ -732,24 +753,24 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.evaluate(() => ((window as unknown as { __sameDoc: boolean }).__sameDoc = true));
     await link.click();
     await expect(page.getByTestId("peek").getByTestId("detail")).toBeVisible();
-    await expect(page).toHaveURL(`${base}/BRD?peek=BRD-0008`);
+    await expect(page).toHaveURL(r(`${base}/BRD?peek=BRD-0008`));
     await page.getByTestId("peek-full").click();
     await expect(page.getByTestId("detail")).toBeVisible();
     await expect(page.getByTestId("peek")).toHaveCount(0);
-    await expect(page).toHaveURL(`${base}/BRD/t/BRD-0008`);
+    await expect(page).toHaveURL(r(`${base}/BRD/t/BRD-0008`));
     expect(await page.evaluate(() => (window as unknown as { __sameDoc?: boolean }).__sameDoc)).toBe(true);
   });
 
   test("h/l walk the columns; c opens the composer in the cursor's lane (TCK-0098)", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    await expect(page.locator('[data-id="BRD-0008"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0008"]'))).toBeVisible();
     await page.keyboard.press("l"); // idea/backlog are empty: todo's first card
-    await expect(page.locator('[data-id="BRD-0008"].selected')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0008"].selected'))).toBeVisible();
     await page.keyboard.press("l");
-    await expect(page.locator('[data-id="BRD-0003"].selected')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0003"].selected'))).toBeVisible();
     await page.keyboard.press("j");
     await page.keyboard.press("h"); // row 1 → todo's row 1
-    await expect(page.locator('[data-id="BRD-0009"].selected')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0009"].selected'))).toBeVisible();
 
     await page.keyboard.press("c");
     await expect(page.getByTestId("ticket-composer")).toBeVisible();
@@ -770,7 +791,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     page,
   }) => {
     await page.goto(`${base}/BRD?theme=web-ui`);
-    await expect(page.locator('[data-id="BRD-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="BRD-0001"]'))).toBeVisible();
     const lanes = page.locator('[data-testid="board"] .columns').first();
     const before = await lanes.boundingBox();
     await page.locator('[data-status="backlog"] [data-testid="column-new"]').click();
@@ -781,8 +802,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("composer-theme")).toHaveValue("web-ui");
     await page.getByTestId("composer-title").fill("Lane-born ticket");
     await page.keyboard.press("Enter");
+    // TCK-0128: learn the UI-minted hash id (BRD-0010) from the API.
+    await expect
+      .poll(async () => (await (await fetch(`${base}/api/tasks?q=Lane-born`)).json()).data.rows.length)
+      .toBe(1);
+    const born = await (await fetch(`${base}/api/tasks?q=Lane-born`)).json();
+    expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0010");
     // BRD-0010 lands in backlog under the still-active theme filter.
-    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0010"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0010"]'))).toBeVisible();
     await expect(page).toHaveURL(/\?theme=web-ui$/);
   });
 
@@ -808,33 +835,33 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       await page.locator(`[data-id="${id}"] [data-testid="card-menu-button"]`).click();
       await page.getByTestId(item).click();
     };
-    await expect(page.locator('[data-status="doing"] [data-id="BRD-0007"]')).toBeVisible();
-    await menu("BRD-0007", "card-menu-top");
-    await expect.poll(doingIds).toEqual(["BRD-0007", "BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006"]);
+    await expect(page.locator(r('[data-status="doing"] [data-id="BRD-0007"]'))).toBeVisible();
+    await menu(r("BRD-0007"), "card-menu-top");
+    await expect.poll(doingIds).toEqual([r("BRD-0007"), r("BRD-0003"), r("BRD-0001"), r("BRD-0002"), r("BRD-0006")]);
     await page.reload();
-    await expect.poll(doingIds).toEqual(["BRD-0007", "BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006"]);
-    await menu("BRD-0007", "card-menu-bottom");
-    await expect.poll(doingIds).toEqual(["BRD-0003", "BRD-0001", "BRD-0002", "BRD-0006", "BRD-0007"]);
+    await expect.poll(doingIds).toEqual([r("BRD-0007"), r("BRD-0003"), r("BRD-0001"), r("BRD-0002"), r("BRD-0006")]);
+    await menu(r("BRD-0007"), "card-menu-bottom");
+    await expect.poll(doingIds).toEqual([r("BRD-0003"), r("BRD-0001"), r("BRD-0002"), r("BRD-0006"), r("BRD-0007")]);
 
     // Delete: a dismissed confirm deletes nothing…
     page.once("dialog", (dialog) => void dialog.dismiss());
-    await menu("BRD-0010", "card-menu-delete");
-    await expect(page.locator('[data-id="BRD-0010"]')).toBeVisible();
+    await menu(r("BRD-0010"), "card-menu-delete");
+    await expect(page.locator(r('[data-id="BRD-0010"]'))).toBeVisible();
     // …an accepted one soft-deletes; the toast's Undo restores.
     page.once("dialog", (dialog) => void dialog.accept());
-    await menu("BRD-0010", "card-menu-delete");
-    await expect(page.locator('[data-id="BRD-0010"]')).toHaveCount(0);
+    await menu(r("BRD-0010"), "card-menu-delete");
+    await expect(page.locator(r('[data-id="BRD-0010"]'))).toHaveCount(0);
     // Soft: the row is tombstoned (show still answers, flagged deleted).
-    expect((await (await request.get(`${base}/api/tasks/BRD-0010`)).json()).data.deleted).toBe(true);
-    await page.getByTestId("board-toast").filter({ hasText: "deleted BRD-0010" }).getByRole("button").click();
-    await expect(page.locator('[data-status="backlog"] [data-id="BRD-0010"]')).toBeVisible({ timeout: 4000 });
+    expect((await (await request.get(r(`${base}/api/tasks/BRD-0010`))).json()).data.deleted).toBe(true);
+    await page.getByTestId("board-toast").filter({ hasText: r("deleted BRD-0010") }).getByRole("button").click();
+    await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0010"]'))).toBeVisible({ timeout: 4000 });
   });
 
   test("a drop on the collapsed Closed rail closes the card as done (TCK-0098)", async ({ page }) => {
     await page.goto(`${base}/BRD`);
     const rail = page.getByTestId("closed-toggle");
     await expect(rail).toHaveAttribute("aria-expanded", "false");
-    const card = page.locator('[data-id="BRD-0009"]');
+    const card = page.locator(r('[data-id="BRD-0009"]'));
     const from = await card.boundingBox();
     const to = await rail.boundingBox();
     if (!from || !to) throw new Error("missing card or rail box");
@@ -843,14 +870,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
     await expect(rail).toHaveClass(/drop-target/);
     await page.mouse.up();
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0009"]'))).toHaveCount(0);
     await expect(rail).toContainText("Closed (3)");
     await rail.click();
-    await expect(page.locator('[data-status="done"] [data-id="BRD-0009"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="done"] [data-id="BRD-0009"]'))).toBeVisible();
     // State-neutral tail: collapse again (localStorage) and reopen the card.
     await rail.click();
-    cli(["task", "BRD-0009", "move", "todo"]);
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0009"]')).toBeVisible({ timeout: 4000 });
+    cli(["task", r("BRD-0009"), "move", "todo"]);
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0009"]'))).toBeVisible({ timeout: 4000 });
   });
 
   // TCK-0110: backlog = [BRD-0010], todo = [BRD-0008, BRD-0009],
@@ -860,19 +887,19 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.locator('[data-status="todo"] [data-testid="lane-collapse"]').click();
     const rail = page.locator('[data-testid="lane-rail"][data-status="todo"]');
     await expect(rail).toContainText("todo (2)");
-    await expect(page.locator('[data-id="BRD-0008"]')).toHaveCount(0);
+    await expect(page.locator(r('[data-id="BRD-0008"]'))).toHaveCount(0);
     await page.reload();
     await expect(rail).toBeVisible();
 
     // h/l skip the folded lane: j seats on backlog's BRD-0010 (restored
     // by the delete/undo test), l crosses the folded todo into doing.
     await page.keyboard.press("j");
-    await expect(page.locator('[data-id="BRD-0010"]')).toHaveClass(/selected/);
+    await expect(page.locator(r('[data-id="BRD-0010"]'))).toHaveClass(/selected/);
     await page.keyboard.press("l");
-    await expect(page.locator('[data-id="BRD-0003"]')).toHaveClass(/selected/);
+    await expect(page.locator(r('[data-id="BRD-0003"]'))).toHaveClass(/selected/);
 
     // Drop a doing card onto the folded todo rail.
-    const card = page.locator('[data-id="BRD-0003"]');
+    const card = page.locator(r('[data-id="BRD-0003"]'));
     const from = await card.boundingBox();
     const to = await rail.boundingBox();
     if (!from || !to) throw new Error("missing card or rail box");
@@ -885,9 +912,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
     // State-neutral tail: unfold (persisted) and put the card back.
     await rail.click();
-    await expect(page.locator('[data-status="todo"] [data-id="BRD-0003"]')).toBeVisible();
-    cli(["task", "BRD-0003", "move", "doing"]);
-    await expect(page.locator('[data-status="doing"] [data-id="BRD-0003"]')).toBeVisible({ timeout: 4000 });
+    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0003"]'))).toBeVisible();
+    cli(["task", r("BRD-0003"), "move", "doing"]);
+    await expect(page.locator(r('[data-status="doing"] [data-id="BRD-0003"]'))).toBeVisible({ timeout: 4000 });
     await page.reload();
     await expect(page.locator('[data-testid="lane-rail"]')).toHaveCount(0);
   });
@@ -895,25 +922,25 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   test("the peek drawer follows the cursor, closes on Esc and Back, deep-links (TCK-0111)", async ({ page }) => {
     await page.goto(`${base}/BRD`);
     const peekId = page.getByTestId("peek").getByTestId("copy-id");
-    await page.locator('[data-id="BRD-0008"] [data-testid="card-title"]').click();
-    await expect(peekId).toHaveText("BRD-0008");
+    await page.locator(r('[data-id="BRD-0008"] [data-testid="card-title"]')).click();
+    await expect(peekId).toHaveText(r("BRD-0008"));
     // j follows (replace — no new history entry), Space toggles.
     await page.keyboard.press("j");
-    await expect(peekId).toHaveText("BRD-0009");
-    await expect(page).toHaveURL(`${base}/BRD?peek=BRD-0009`);
+    await expect(peekId).toHaveText(r("BRD-0009"));
+    await expect(page).toHaveURL(r(`${base}/BRD?peek=BRD-0009`));
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("peek")).toHaveCount(0);
     await expect(page).toHaveURL(`${base}/BRD`);
-    await expect(page.locator('[data-id="BRD-0009"]')).toHaveClass(/selected/); // cursor kept
+    await expect(page.locator(r('[data-id="BRD-0009"]'))).toHaveClass(/selected/); // cursor kept
     await page.keyboard.press(" ");
-    await expect(peekId).toHaveText("BRD-0009");
+    await expect(peekId).toHaveText(r("BRD-0009"));
     // Back closes it without remounting the board (the cursor survives).
     await page.goBack();
     await expect(page.getByTestId("peek")).toHaveCount(0);
-    await expect(page.locator('[data-id="BRD-0009"]')).toHaveClass(/selected/);
+    await expect(page.locator(r('[data-id="BRD-0009"]'))).toHaveClass(/selected/);
     // Deep link + the close button.
-    await page.goto(`${base}/BRD?peek=BRD-0001`);
-    await expect(peekId).toHaveText("BRD-0001");
+    await page.goto(r(`${base}/BRD?peek=BRD-0001`));
+    await expect(peekId).toHaveText(r("BRD-0001"));
     await page.getByTestId("peek-close").click();
     await expect(page.getByTestId("peek")).toHaveCount(0);
   });
@@ -924,15 +951,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.goto(`${base}/BRD`);
     await page.getByTestId("view-list").click();
     const list = page.getByTestId("board-list");
-    await expect(list.locator('[data-status="todo"] [data-id="BRD-0008"]')).toBeVisible();
+    await expect(list.locator(r('[data-status="todo"] [data-id="BRD-0008"]'))).toBeVisible();
     await expect(page.locator(".columns")).toHaveCount(0);
     await expect(list.locator('[data-status="done"] [data-testid="list-group-head"]')).toHaveAttribute("aria-expanded", "false");
     await page.reload();
     await expect(list).toBeVisible(); // the view is remembered
 
     // Split view: the peek opens BESIDE the list, not over it.
-    await list.locator('[data-id="BRD-0008"] [data-testid="card-title"]').click();
-    await expect(page.getByTestId("peek").getByTestId("copy-id")).toHaveText("BRD-0008");
+    await list.locator(r('[data-id="BRD-0008"] [data-testid="card-title"]')).click();
+    await expect(page.getByTestId("peek").getByTestId("copy-id")).toHaveText(r("BRD-0008"));
     const listBox = await list.boundingBox();
     const peekBox = await page.getByTestId("peek").boundingBox();
     if (!listBox || !peekBox) throw new Error("missing list or peek box");
@@ -940,21 +967,21 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
     // Digits move the cursor row (4 = doing), and back (3 = todo).
     await page.keyboard.press("4");
-    await expect(list.locator('[data-status="doing"] [data-id="BRD-0008"]')).toBeVisible();
+    await expect(list.locator(r('[data-status="doing"] [data-id="BRD-0008"]'))).toBeVisible();
     await page.keyboard.press("3");
-    await expect(list.locator('[data-status="todo"] [data-id="BRD-0008"]')).toBeVisible();
+    await expect(list.locator(r('[data-status="todo"] [data-id="BRD-0008"]'))).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("peek")).toHaveCount(0);
 
     // Folding a section hides its rows.
     await list.locator('[data-status="todo"] [data-testid="list-group-head"]').click();
-    await expect(list.locator('[data-id="BRD-0008"]')).toHaveCount(0);
+    await expect(list.locator(r('[data-id="BRD-0008"]'))).toHaveCount(0);
     await list.locator('[data-status="todo"] [data-testid="list-group-head"]').click();
-    await expect(list.locator('[data-id="BRD-0008"]')).toBeVisible();
+    await expect(list.locator(r('[data-id="BRD-0008"]'))).toBeVisible();
 
     // The row menu paints over the rows and sticky section headers below
     // it (a transformed kebab slot once trapped its fixed layer).
-    await list.locator('[data-id="BRD-0008"] [data-testid="card-menu-button"]').click();
+    await list.locator(r('[data-id="BRD-0008"] [data-testid="card-menu-button"]')).click();
     await expect(page.getByTestId("card-menu")).toBeVisible();
     const allHit = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>('[data-testid="card-menu"] [data-menu-item]')].every((item) => {

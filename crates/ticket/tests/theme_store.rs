@@ -511,8 +511,9 @@ fn delete_of_unreferenced_theme_works_and_re_add_recovers() {
 #[test]
 fn delete_guard_live_referrers_block_listing_ids() {
     let (_, store) = store();
-    create_ticket(&store, "First themed", Some("cli"));
-    create_ticket(&store, "Second themed", Some("cli"));
+    let first_row = create_ticket(&store, "First themed", Some("cli"));
+    let second_row = create_ticket(&store, "Second themed", Some("cli"));
+    let (first, second) = (first_row.id.clone(), second_row.id.clone());
     let err = store.theme_delete("cli").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
     assert!(
@@ -521,22 +522,26 @@ fn delete_guard_live_referrers_block_listing_ids() {
         err.message
     );
     assert!(
-        err.message.contains("\n- TCK-0001 · First themed"),
+        err.message.contains(&format!("\n- {first} · First themed")),
         "referrer bullet with id and title: {}",
         err.message
     );
     assert!(
-        err.message.contains("\n- TCK-0002 · Second themed"),
+        err.message
+            .contains(&format!("\n- {second} · Second themed")),
         "{}",
         err.message
     );
-    assert_eq!(
-        err.details["referrers"],
-        serde_json::json!([
-            { "id": "TCK-0001", "title": "First themed" },
-            { "id": "TCK-0002", "title": "Second themed" },
-        ])
-    );
+    // TCK-0128: referrers order by (created_at, id) — a same-second pair
+    // follows the hash order.
+    let mut expected = vec![
+        serde_json::json!({ "id": first, "title": "First themed" }),
+        serde_json::json!({ "id": second, "title": "Second themed" }),
+    ];
+    if (&second_row.created_at, &second) < (&first_row.created_at, &first) {
+        expected.reverse();
+    }
+    assert_eq!(err.details["referrers"], serde_json::json!(expected));
     assert!(store.get_theme("cli").unwrap().is_some(), "theme kept");
 }
 
@@ -545,11 +550,11 @@ fn delete_guard_tombstoned_referrer_blocks() {
     // Spec prose: "Tombstoned tickets still block delete (data comes back
     // on restore)" — the implemented guard ignores deleted_at.
     let (_, store) = store();
-    create_ticket(&store, "Doomed but themed", Some("cli"));
-    store.soft_delete_ticket("TCK-0001").unwrap();
+    let doomed = create_ticket(&store, "Doomed but themed", Some("cli")).id;
+    store.soft_delete_ticket(&doomed).unwrap();
     let err = store.theme_delete("cli").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
-    assert!(err.message.contains("TCK-0001"), "{}", err.message);
+    assert!(err.message.contains(&doomed), "{}", err.message);
     assert!(store.get_theme("cli").unwrap().is_some());
 }
 
@@ -557,18 +562,18 @@ fn delete_guard_tombstoned_referrer_blocks() {
 fn delete_succeeds_after_purge_or_theme_change_of_referrers() {
     // Purge path.
     let (_dir_a, store_a) = store();
-    create_ticket(&store_a, "Purge me", Some("cli"));
-    store_a.purge_ticket("TCK-0001").unwrap();
+    let purged = create_ticket(&store_a, "Purge me", Some("cli")).id;
+    store_a.purge_ticket(&purged).unwrap();
     let deleted = store_a.theme_delete("cli").unwrap();
     assert_eq!(deleted.slug, "cli");
     assert!(store_a.get_theme("cli").unwrap().is_none());
 
     // Re-theme path on a fresh store.
     let (_dir, store) = store();
-    create_ticket(&store, "Re-theme me", Some("cli"));
+    let retheme = create_ticket(&store, "Re-theme me", Some("cli")).id;
     store
         .update_ticket(
-            "TCK-0001",
+            &retheme,
             &TicketPatch {
                 theme: Some(Some("core".to_string())),
                 ..TicketPatch::default()
@@ -577,7 +582,7 @@ fn delete_succeeds_after_purge_or_theme_change_of_referrers() {
         .unwrap();
     store.theme_delete("cli").unwrap();
     // The ticket itself is untouched by the theme's death.
-    let ticket = store.get_ticket("TCK-0001").unwrap().unwrap();
+    let ticket = store.get_ticket(&retheme).unwrap().unwrap();
     assert_eq!(ticket.theme.as_deref(), Some("core"));
 }
 
@@ -621,8 +626,8 @@ fn themes_list_orders_by_slug_with_delete_guard_refcounts() {
     );
 
     create_ticket(&store, "Live", Some("cli"));
-    create_ticket(&store, "Dead", Some("cli"));
-    store.soft_delete_ticket("TCK-0002").unwrap();
+    let dead = create_ticket(&store, "Dead", Some("cli")).id;
+    store.soft_delete_ticket(&dead).unwrap();
     let rows = store.themes_list().unwrap();
     let cli = rows.iter().find(|row| row.theme.slug == "cli").unwrap();
     assert_eq!(

@@ -9,6 +9,17 @@
 use assert_cmd::Command;
 use tempfile::{tempdir, TempDir};
 
+#[path = "common/ids.rs"]
+mod ids;
+
+thread_local! {
+    /// TCK-0128: this test's placeholder ↔ real id map. `run` learns every
+    /// `task new` id and translates args/stdin; `stdout_of`/`stderr_of`
+    /// translate real ids back, so assertions keep the placeholders
+    /// (`TCK-0001` = the first ticket created).
+    static IDS: ids::Ids = ids::Ids::new();
+}
+
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
@@ -33,21 +44,31 @@ fn run(
     args: &[&str],
     stdin: &str,
 ) -> assert_cmd::assert::Assert {
+    let args: Vec<String> = IDS.with(|ids| args.iter().map(|arg| ids.real(arg)).collect());
+    let stdin = IDS.with(|ids| ids.real(stdin));
     let mut cmd = ticket(registry);
     cmd.current_dir(project.path())
-        .args(args)
+        .args(&args)
         .write_stdin(stdin);
-    cmd.assert()
+    let result = cmd.assert();
+    let creates = args
+        .windows(2)
+        .any(|pair| pair[0] == "task" && pair[1] == "new");
+    if creates && result.get_output().status.success() {
+        let stdout = String::from_utf8(result.get_output().stdout.clone()).expect("utf8");
+        IDS.with(|ids| ids.learn_output(&stdout));
+    }
+    result
 }
 
 fn stdout_of(result: &assert_cmd::assert::Assert) -> String {
     let output = result.get_output().stdout.clone();
-    String::from_utf8(output).expect("utf8 stdout")
+    IDS.with(|ids| ids.fake(&String::from_utf8(output).expect("utf8 stdout")))
 }
 
 fn stderr_of(result: &assert_cmd::assert::Assert) -> String {
     let output = result.get_output().stderr.clone();
-    String::from_utf8(output).expect("utf8 stderr")
+    IDS.with(|ids| ids.fake(&String::from_utf8(output).expect("utf8 stderr")))
 }
 
 /// New ticket + desc content; returns nothing (ids are TCK-0001…).

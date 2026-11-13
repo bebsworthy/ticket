@@ -26,7 +26,7 @@ fn project() -> (tempfile::TempDir, Store) {
 }
 
 fn ticket_with_desc(store: &Store, desc: &str) -> String {
-    store
+    let id = store
         .create_ticket(
             "TCK",
             NewTicket {
@@ -36,9 +36,10 @@ fn ticket_with_desc(store: &Store, desc: &str) -> String {
                 release: None,
             },
         )
-        .unwrap();
-    store.set_ticket_description("TCK-0001", desc).unwrap();
-    "TCK-0001".to_string()
+        .unwrap()
+        .id;
+    store.set_ticket_description(&id, desc).unwrap();
+    id
 }
 
 fn anchor(line: usize, char: usize) -> Anchor {
@@ -149,7 +150,7 @@ fn reversed_spans_are_rejected() {
 #[test]
 fn empty_documents_refuse_anchoring() {
     let (_tmp, store) = project();
-    store
+    let id = store
         .create_ticket(
             "TCK",
             NewTicket {
@@ -159,8 +160,9 @@ fn empty_documents_refuse_anchoring() {
                 release: None,
             },
         )
-        .unwrap();
-    let err = add(&store, "TCK-0001", anchor(1, 1), anchor(1, 1)).unwrap_err();
+        .unwrap()
+        .id;
+    let err = add(&store, &id, anchor(1, 1), anchor(1, 1)).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
         err.message
@@ -171,7 +173,7 @@ fn empty_documents_refuse_anchoring() {
     // The spec target names the spec document.
     let err = store
         .add_comment(
-            "TCK-0001",
+            &id,
             ContentTarget::Spec,
             anchor(1, 1),
             anchor(1, 1),
@@ -633,12 +635,12 @@ fn unknown_comment_or_ticket_is_not_found() {
     assert_eq!(err.kind, ErrorKind::NotFound);
     assert!(
         err.message
-            .contains("comment c-999999 not found on ticket TCK-0001"),
+            .contains(&format!("comment c-999999 not found on ticket {id}")),
         "{}",
         err.message
     );
     // A comment of ANOTHER ticket is not reachable through this one.
-    store
+    let other = store
         .create_ticket(
             "TCK",
             NewTicket {
@@ -648,9 +650,10 @@ fn unknown_comment_or_ticket_is_not_found() {
                 release: None,
             },
         )
-        .unwrap();
-    store.set_ticket_description("TCK-0002", DOC).unwrap();
-    let (c, _) = add(&store, "TCK-0002", anchor(1, 1), anchor(1, 2)).unwrap();
+        .unwrap()
+        .id;
+    store.set_ticket_description(&other, DOC).unwrap();
+    let (c, _) = add(&store, &other, anchor(1, 1), anchor(1, 2)).unwrap();
     let err = store.set_comment_status(&id, &c.id, false).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }

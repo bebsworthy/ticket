@@ -199,7 +199,9 @@ describe("sort, group, summary", () => {
   it("sorts by start, by most recent close (open last), or by id", () => {
     expect(sortTimelines([a, b, c], "start").map((t) => t.row.id)).toEqual(["TCK-0021", "TCK-0020", "TCK-0022"]);
     expect(sortTimelines([c, b, a], "closed").map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
-    expect(sortTimelines([c, a, b], "id").map((t) => t.row.id)).toEqual(["TCK-0020", "TCK-0021", "TCK-0022"]);
+    // "id" is creation order (TCK-0128: `created_at`, then id — hash ids
+    // carry no sequence): TCK-0021 was created 12 days ago, TCK-0020 9.
+    expect(sortTimelines([c, a, b], "id").map((t) => t.row.id)).toEqual(["TCK-0021", "TCK-0020", "TCK-0022"]);
   });
 
   it("groups by theme, the ungrouped bucket last", () => {

@@ -163,7 +163,7 @@ pub fn parse_board_md(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, Ticket
             let id = id.trim();
             if !plausible_id(id) {
                 return Err(numbered(format!(
-                    "bullet {id:?} is not a ticket id (expected the <PROJECT>-<number> shape)"
+                    "bullet {id:?} is not a ticket id (expected the <PROJECT>-<id> shape)"
                 )));
             }
             match current {
@@ -204,18 +204,28 @@ pub fn parse_board_md(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, Ticket
         .collect())
 }
 
-/// Loose ticket-id shape for board bullets (`<PROJECT>-<digits>`); real
+/// Resolve every bullet through the alias table (TCK-0128: a board file
+/// hand-edited with legacy ids imports onto the migrated tickets).
+fn resolve_board_ids(
+    resolved: &ResolvedProject,
+    sections: Vec<(String, Vec<String>)>,
+) -> Result<Vec<(String, Vec<String>)>, TicketError> {
+    sections
+        .into_iter()
+        .map(|(status, ids)| {
+            let ids = ids
+                .iter()
+                .map(|id| resolved.store.resolve_ticket_id(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((status, ids))
+        })
+        .collect()
+}
+
+/// Loose ticket-id shape for board bullets (`<PROJECT>-<hash|digits>`); real
 /// existence/membership validation is the store apply's job.
 fn plausible_id(id: &str) -> bool {
-    let Some((prefix, digits)) = id.rsplit_once('-') else {
-        return false;
-    };
-    !prefix.is_empty()
-        && prefix
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        && !digits.is_empty()
-        && digits.bytes().all(|byte| byte.is_ascii_digit())
+    crate::ids::looks_like_id(id)
 }
 
 /// The current board-order fingerprint: sha256 of the canonical render of
@@ -337,7 +347,7 @@ pub(crate) fn resolve_board_drift(
             // Rule 6: the sanctioned hand edit — the DB is untouched since
             // the file was generated, so the edit imports.
             if !rows.is_empty() && rows.iter().any(|row| row.ticket_revision == fingerprint) {
-                let parsed = parse_board_md(&bytes)?;
+                let parsed = resolve_board_ids(resolved, parse_board_md(&bytes)?)?;
                 let changed = match resolved.store.apply_board_order(&parsed) {
                     Ok(changed) => changed,
                     Err(err) => {
@@ -414,7 +424,7 @@ pub(crate) fn force_import(resolved: &ResolvedProject) -> Result<ImportNote, Tic
             format!("cannot read the mirror file {rel_path}: {err}"),
         )
     })?;
-    let parsed = parse_board_md(&bytes)?;
+    let parsed = resolve_board_ids(resolved, parse_board_md(&bytes)?)?;
     let _changed = resolved.store.apply_board_order(&parsed)?;
     let sections = resolved.store.board_sections()?;
     let content = render_board_md(&sections);

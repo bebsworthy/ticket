@@ -1,16 +1,18 @@
 ---
 id: TCK-0128
 title: Hash ticket IDs with one-shot migration
-status: backlog
+status: done
 theme: storage
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T16:17:52Z
-closed:
-status_changed: 2026-11-13T07:28:26Z
+modified: 2026-11-13T21:45:46Z
+closed: 2026-11-13T21:45:46Z
+status_changed: 2026-11-13T21:45:46Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: ae69a969916dc89d
+- doing@2026-11-13T20:34:03Z
+- done@2026-11-13T21:45:46Z
+revision: c8cccd58fc3ad1ea
 blocks: [TCK-0129, TCK-0130, TCK-0131, TCK-0132, TCK-0133, TCK-0134, TCK-0135, TCK-0137]
 related: []
 parent: TCK-0127

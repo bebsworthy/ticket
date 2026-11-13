@@ -19,9 +19,21 @@
 /// `status_changed_at` column + backfill); `9` since TCK-0116 (the
 /// `parents` table — one parent per ticket, stored on the child); `10`
 /// since TCK-0116 (`mirror_parents`); `11` since TCK-0118 (the tickets
-/// `status_history` column); migrations are append-only, so this only
-/// ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 11;
+/// `status_history` column); `12` since TCK-0128 (the `ticket_aliases`
+/// table + the `(created_at, id)` order index); migrations are
+/// append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 12;
+
+/// The birthday budget of hash ticket ids (TCK-0128, SPEC §4.1): a project
+/// about to hold its `n`-th ticket draws suffixes of the smallest length
+/// `L ≥ 4` with `n² / (2·32^L) ≤` this value — L=4 up to 724 tickets, 5 up
+/// to 4096, 6 up to 23170 ([`crate::ids::suffix_len`]).
+pub const ID_BIRTHDAY_BUDGET: f64 = 0.25;
+
+/// The marker file of an in-flight `ticket migrate ids` run (TCK-0128),
+/// under `.ticket/`: it holds the backup path and the old→new map. While
+/// it exists every other command refuses the project (Conflict, exit 1).
+pub const MIGRATING_IDS_MARKER: &str = "MIGRATING-IDS";
 
 /// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly

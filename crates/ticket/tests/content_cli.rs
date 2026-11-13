@@ -63,6 +63,7 @@ fn ticket_row(project: &TempDir, id: &str) -> Ticket {
             |r| {
                 Ok(Ticket {
                     id: r.get(0)?,
+                    was: None,
                     num: r.get(1)?,
                     title: r.get(2)?,
                     status: r.get(3)?,

@@ -14,22 +14,25 @@ fn query() -> ListQuery {
     ListQuery::default()
 }
 
-/// Row ids of a list output, in order (ordering is `num` ASC).
-fn ids(out: &ticket::envelope::Output) -> Vec<String> {
+/// Row ids of a list output, in order (ordering is `(created_at, id)`
+/// ASC — the fixture's creation stamps are distinct), as the fixture's
+/// placeholders (TCK-0128: the real ids are seeded hash ids).
+fn ids(fx: &Fixture, out: &ticket::envelope::Output) -> Vec<String> {
     out.data["rows"]
         .as_array()
         .expect("rows array")
         .iter()
-        .map(|row| row["id"].as_str().expect("id").to_string())
+        .map(|row| fx.ids.fake(row["id"].as_str().expect("id")))
         .collect()
 }
 
 #[test]
 fn default_scope_is_open_and_not_deleted() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(&resolved, &query()).expect("list");
     assert_eq!(
-        ids(&out),
+        ids(&fx, &out),
         ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0005", "TCK-0006"]
     );
     assert_eq!(out.data["total"], 5);
@@ -41,7 +44,8 @@ fn default_scope_is_open_and_not_deleted() {
 
 #[test]
 fn all_disables_both_defaults() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(
         &resolved,
         &ListQuery {
@@ -51,19 +55,21 @@ fn all_disables_both_defaults() {
     )
     .expect("list");
     assert_eq!(
-        ids(&out),
+        ids(&fx, &out),
         ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005", "TCK-0006", "TCK-0007"]
     );
     // Closed and deleted rows render as plain rows (five fixed columns).
-    assert!(out.markdown.contains("| TCK-0004 | done |"));
-    assert!(out
-        .markdown
-        .contains("| TCK-0007 | todo | Search across tickets | search |"));
+    assert!(out.markdown.contains(&fx.ids.real("| TCK-0004 | done |")));
+    assert!(out.markdown.contains(
+        &fx.ids
+            .real("| TCK-0007 | todo | Search across tickets | search |")
+    ));
 }
 
 #[test]
 fn group_words_and_flags_select_the_groups() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let by_word = list_with(
         &resolved,
         &ListQuery {
@@ -80,9 +86,9 @@ fn group_words_and_flags_select_the_groups() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&by_word), ids(&by_flag));
+    assert_eq!(ids(&fx, &by_word), ids(&fx, &by_flag));
     assert_eq!(
-        ids(&by_word),
+        ids(&fx, &by_word),
         ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0005", "TCK-0006"],
         "open group == the default scope"
     );
@@ -103,13 +109,14 @@ fn group_words_and_flags_select_the_groups() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&closed), ["TCK-0004"]);
+    assert_eq!(ids(&fx, &closed), ["TCK-0004"]);
     assert_eq!(closed.markdown, closed_flag.markdown);
 }
 
 #[test]
 fn repeated_status_filters_intersect() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(
         &resolved,
         &ListQuery {
@@ -118,7 +125,7 @@ fn repeated_status_filters_intersect() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&out), ["TCK-0001", "TCK-0006"], "todo ∩ open");
+    assert_eq!(ids(&fx, &out), ["TCK-0001", "TCK-0006"], "todo ∩ open");
 
     // A disjoint intersection matches nothing: empty table, no hint.
     let empty = list_with(
@@ -129,7 +136,7 @@ fn repeated_status_filters_intersect() {
         },
     )
     .expect("list");
-    assert!(ids(&empty).is_empty());
+    assert!(ids(&fx, &empty).is_empty());
     assert_eq!(empty.data["total"], 0);
     assert_eq!(
         empty.markdown,
@@ -139,7 +146,8 @@ fn repeated_status_filters_intersect() {
 
 #[test]
 fn theme_release_and_composition() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let theme = list_with(
         &resolved,
         &ListQuery {
@@ -148,7 +156,7 @@ fn theme_release_and_composition() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&theme), ["TCK-0002", "TCK-0006"]);
+    assert_eq!(ids(&fx, &theme), ["TCK-0002", "TCK-0006"]);
 
     let theme_all = list_with(
         &resolved,
@@ -159,7 +167,7 @@ fn theme_release_and_composition() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&theme_all), ["TCK-0002", "TCK-0004", "TCK-0006"]);
+    assert_eq!(ids(&fx, &theme_all), ["TCK-0002", "TCK-0004", "TCK-0006"]);
 
     let release = list_with(
         &resolved,
@@ -170,7 +178,7 @@ fn theme_release_and_composition() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&release), ["TCK-0007"]);
+    assert_eq!(ids(&fx, &release), ["TCK-0007"]);
 
     // Filters compose with AND.
     let combined = list_with(
@@ -183,7 +191,7 @@ fn theme_release_and_composition() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&combined), ["TCK-0003"]);
+    assert_eq!(ids(&fx, &combined), ["TCK-0003"]);
 
     // An unknown theme slug is a query that matches nothing (filters are
     // queries; absence of a match is an answer, not an error).
@@ -195,12 +203,13 @@ fn theme_release_and_composition() {
         },
     )
     .expect("list");
-    assert!(ids(&unknown).is_empty());
+    assert!(ids(&fx, &unknown).is_empty());
 }
 
 #[test]
 fn limit_semantics_and_the_exact_hint_line() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let cut = list_with(
         &resolved,
         &ListQuery {
@@ -209,7 +218,7 @@ fn limit_semantics_and_the_exact_hint_line() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&cut), ["TCK-0001", "TCK-0002"]);
+    assert_eq!(ids(&fx, &cut), ["TCK-0001", "TCK-0002"]);
     assert_eq!(cut.data["shown"], 2);
     assert_eq!(cut.data["total"], 5);
     assert_eq!(cut.data["truncated"], true);
@@ -226,7 +235,7 @@ fn limit_semantics_and_the_exact_hint_line() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&exact).len(), 5);
+    assert_eq!(ids(&fx, &exact).len(), 5);
     assert!(!exact.markdown.contains("…("));
 
     // 0 = unlimited.
@@ -239,14 +248,15 @@ fn limit_semantics_and_the_exact_hint_line() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&unlimited).len(), 7);
+    assert_eq!(ids(&fx, &unlimited).len(), 7);
     assert_eq!(unlimited.data["limit"], 0);
     assert!(!unlimited.markdown.contains("…("));
 }
 
 #[test]
 fn invalid_status_values_error_with_deterministic_text() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     for bad in ["bogus", "Doing", "open closed"] {
         let err = list_with(
             &resolved,
@@ -269,7 +279,8 @@ fn invalid_status_values_error_with_deterministic_text() {
 
 #[test]
 fn json_rows_carry_full_ticket_fields() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(&resolved, &query()).expect("list");
     let row = &out.data["rows"][0];
     for field in [

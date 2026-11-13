@@ -85,7 +85,8 @@ pub fn cmd_order_set(status: &str, ctx: &CliContext) -> Result<Output, TicketErr
 /// Parse the stdin listing: one ticket per non-blank line, the ID being
 /// the line's first token after an optional `-`/`*` bullet or `N.`
 /// numbering; anything after the ID is ignored (so `- TCK-0001 · title`
-/// works). IDs are matched case-insensitively. A line whose first token is
+/// works). IDs are matched case-insensitively ([`crate::ids::canonical`]:
+/// upper-case prefix, lower-case suffix). A line whose first token is
 /// not ID-shaped is an error — a silently dropped line would reorder the
 /// column differently from what the caller wrote.
 pub fn parse_order_input(input: &str) -> Result<Vec<String>, TicketError> {
@@ -111,14 +112,14 @@ pub fn parse_order_input(input: &str) -> Result<Vec<String>, TicketError> {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
                 format!(
-                    "line {}: expected a ticket ID (e.g. PRJ-0042), found {:?} — give one ID \
+                    "line {}: expected a ticket ID (e.g. PRJ-k3v9), found {:?} — give one ID \
                      per line, top of the column first",
                     index + 1,
                     line.trim()
                 ),
             ));
         }
-        let id = token.to_ascii_uppercase();
+        let id = crate::ids::canonical(token);
         if ids.contains(&id) {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
@@ -137,20 +138,10 @@ pub fn parse_order_input(input: &str) -> Result<Vec<String>, TicketError> {
     Ok(ids)
 }
 
-/// `PREFIX-digits` with an alphanumeric prefix starting with a letter.
+/// Either id shape (TCK-0128), any case: `PREFIX-<hash>` or
+/// `PREFIX-<digits>` once canonicalized.
 fn looks_like_id(token: &str) -> bool {
-    let Some((prefix, digits)) = token.rsplit_once('-') else {
-        return false;
-    };
-    prefix
-        .chars()
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && prefix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
+    crate::ids::looks_like_id(&crate::ids::canonical(token))
 }
 
 /// Reorder one column: validate every listed id (exists, live, in this
@@ -163,6 +154,18 @@ pub fn order_set_with(
     input: &str,
 ) -> Result<Output, TicketError> {
     let ids = parse_order_input(input)?;
+    // TCK-0128: legacy ids resolve through their aliases.
+    let ids = ids
+        .iter()
+        .map(|id| resolved.store.resolve_ticket_id(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    if let Some(dup) = ids.iter().find(|id| !seen.insert(id.as_str())) {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("{dup} is listed twice — each ticket may appear once"),
+        ));
+    }
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     // Import a hand-edited `_board.md` (and nothing else) before deciding

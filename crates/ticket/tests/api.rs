@@ -10,8 +10,78 @@
 
 mod common;
 
-use common::api::{api_server, api_server_pair, dump_db, dump_mirror_tree, request, run_cli};
+use common::api::{api_server, api_server_pair, dump_db, dump_mirror_tree, Reply};
+use common::ids::Ids;
 use serde_json::{json, Value};
+
+// TCK-0128: ids are random hash ids. Each test (its own thread) keeps the
+// legacy-looking ids it always wrote as PLACEHOLDERS (`TCK-0001` = the
+// first ticket created in TCK, …): the wrappers below translate every
+// request path/body and CLI argv/stdin, and learn each created id.
+thread_local! {
+    static IDS: Ids = Ids::new();
+}
+
+/// Placeholders → real ids.
+fn r(text: &str) -> String {
+    IDS.with(|ids| ids.real(text))
+}
+
+/// Real ids → placeholders.
+fn fake(text: &str) -> String {
+    IDS.with(|ids| ids.fake(text))
+}
+
+fn learn(id: &str) {
+    IDS.with(|ids| {
+        ids.learn(id);
+    });
+}
+
+/// [`common::api::request`] with placeholder translation; a successful
+/// `POST /api/tasks` learns the created id.
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Reply {
+    let body = body.map(r);
+    let reply = common::api::request(port, method, &r(path), headers, body.as_deref());
+    if method == "POST" && path.split('?').next() == Some("/api/tasks") && reply.status == 200 {
+        if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
+            learn(id);
+        }
+    }
+    reply
+}
+
+/// [`common::api::run_cli`] with placeholder translation; a successful
+/// `task new` learns the created id.
+fn run_cli<I, S>(
+    registry: &std::path::Path,
+    cwd: &std::path::Path,
+    args: I,
+    stdin: Option<&str>,
+) -> std::process::Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|arg| r(arg.as_ref())).collect();
+    let stdin = stdin.map(r);
+    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let creates = args
+        .windows(2)
+        .any(|pair| pair[0] == "task" && pair[1] == "new");
+    if creates && out.status.success() {
+        IDS.with(|ids| {
+            ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+        });
+    }
+    out
+}
 
 fn ok(port: u16, method: &str, path: &str, body: Option<&str>) -> Value {
     let reply = request(port, method, path, &[], body);
@@ -59,12 +129,12 @@ fn task_crud_and_content_routes() {
         "/api/tasks",
         Some(r#"{"title":"Route matrix","theme":"core","release":1}"#),
     );
-    assert_eq!(created["ticket"]["id"], json!("TCK-0001"));
+    assert_eq!(created["ticket"]["id"], json!(&r("TCK-0001")));
     assert_eq!(created["ticket"]["theme"], json!("core"));
     assert_eq!(created["ticket"]["release"], json!(1));
 
     // show
-    let shown = ok(port, "GET", "/api/tasks/TCK-0001", None);
+    let shown = ok(port, "GET", &r("/api/tasks/TCK-0001"), None);
     assert_eq!(shown["ticket"]["title"], json!("Route matrix"));
     assert_eq!(shown["deleted"], json!(false));
 
@@ -72,7 +142,7 @@ fn task_crud_and_content_routes() {
     let patched = ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001",
+        &r("/api/tasks/TCK-0001"),
         Some(r#"{"theme":null,"release":2}"#),
     );
     assert_eq!(patched["ticket"]["theme"], Value::Null);
@@ -82,20 +152,20 @@ fn task_crud_and_content_routes() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/desc",
+        &r("/api/tasks/TCK-0001/desc"),
         Some(r#"{"content":"First description line.\n"}"#),
     );
-    let desc = ok(port, "GET", "/api/tasks/TCK-0001/desc", None);
+    let desc = ok(port, "GET", &r("/api/tasks/TCK-0001/desc"), None);
     assert_eq!(desc["target"], json!("desc"));
     assert_eq!(desc["content"], json!("First description line.\n"));
     assert!(desc["hash"].is_string());
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/desc/append",
+        &r("/api/tasks/TCK-0001/desc/append"),
         Some(r#"{"content":"Appended line.\n"}"#),
     );
-    let desc = ok(port, "GET", "/api/tasks/TCK-0001/desc", None);
+    let desc = ok(port, "GET", &r("/api/tasks/TCK-0001/desc"), None);
     // Append joins blocks with exactly one blank line (the CLI rule).
     assert_eq!(
         desc["content"],
@@ -104,10 +174,10 @@ fn task_crud_and_content_routes() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"Spec body.\n"}"#),
     );
-    let spec = ok(port, "GET", "/api/tasks/TCK-0001/spec", None);
+    let spec = ok(port, "GET", &r("/api/tasks/TCK-0001/spec"), None);
     assert_eq!(spec["target"], json!("spec"));
     assert_eq!(spec["content"], json!("Spec body.\n"));
 
@@ -116,14 +186,14 @@ fn task_crud_and_content_routes() {
     let (code, body) = status(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":""}"#),
     );
     assert_eq!(code, 422);
     assert_eq!(error_code(&body), "invalid");
 
     // restore-on-live is Invalid (the shared store error)
-    let (code, body) = status(port, "POST", "/api/tasks/TCK-0001/restore", None);
+    let (code, body) = status(port, "POST", &r("/api/tasks/TCK-0001/restore"), None);
     assert_eq!(code, 422);
     assert_eq!(error_code(&body), "invalid");
     assert!(body["error"]["message"]
@@ -140,7 +210,7 @@ fn comments_and_questions_lifecycles() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"One two three four.\n"}"#),
     );
 
@@ -148,7 +218,7 @@ fn comments_and_questions_lifecycles() {
     let comment = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/comments",
+        &r("/api/tasks/TCK-0001/comments"),
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first word"}"#),
     );
     assert_eq!(comment["id"], json!("c-000001"));
@@ -156,34 +226,34 @@ fn comments_and_questions_lifecycles() {
     let listed = ok(
         port,
         "GET",
-        "/api/tasks/TCK-0001/comments?status=open",
+        &r("/api/tasks/TCK-0001/comments?status=open"),
         None,
     );
     assert_eq!(listed["total"], json!(1));
     ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         Some(r#"{"text":"edited text"}"#),
     );
     let closed = ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         Some(r#"{"status":"closed"}"#),
     );
     assert_eq!(closed["status"], json!("closed"));
     let listed = ok(
         port,
         "GET",
-        "/api/tasks/TCK-0001/comments?status=open",
+        &r("/api/tasks/TCK-0001/comments?status=open"),
         None,
     );
     assert_eq!(listed["total"], json!(0));
     ok(
         port,
         "DELETE",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         None,
     );
 
@@ -191,36 +261,36 @@ fn comments_and_questions_lifecycles() {
     let question = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"{"question":"Proceed?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
     );
     assert_eq!(question["rows"][0]["id"], json!("q-000001"));
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"[{"question":"Second?"},{"question":"Third?"}]"#),
     );
-    let open = ok(port, "GET", "/api/tasks/TCK-0001/questions", None);
+    let open = ok(port, "GET", &r("/api/tasks/TCK-0001/questions"), None);
     assert_eq!(open["total"], json!(3));
     let answered = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"[{"question":"Second?"}]"#),
     );
     assert_eq!(answered["added"], json!(1));
     let approved = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/approve",
+        &r("/api/tasks/TCK-0001/questions/q-000001/approve"),
         Some(r#"{"suggestion":1}"#),
     );
     assert_eq!(approved["suggestions"][0]["approved"], json!(true));
     let answered = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/answer",
+        &r("/api/tasks/TCK-0001/questions/q-000001/answer"),
         Some(r#"{"text":"go"}"#),
     );
     assert_eq!(answered["status"], json!("answered"));
@@ -228,7 +298,7 @@ fn comments_and_questions_lifecycles() {
     let resolved = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/resolve",
+        &r("/api/tasks/TCK-0001/questions/q-000001/resolve"),
         None,
     );
     assert_eq!(resolved["status"], json!("resolved"));
@@ -250,38 +320,38 @@ fn questions_inbox_project_wide_join() {
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0002/questions",
+        &r("/api/tasks/TCK-0002/questions"),
         Some(r#"{"question":"Still open?"}"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0003/questions",
+        &r("/api/tasks/TCK-0003/questions"),
         Some(r#"{"question":"Settled?"}"#),
     );
     // q-000001 answered via approve, q-000003 answered then resolved.
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/approve",
+        &r("/api/tasks/TCK-0001/questions/q-000001/approve"),
         Some(r#"{"suggestion":1}"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0003/questions/q-000003/answer",
+        &r("/api/tasks/TCK-0003/questions/q-000003/answer"),
         Some(r#"{"text":"went with none"}"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0003/questions/q-000003/resolve",
+        &r("/api/tasks/TCK-0003/questions/q-000003/resolve"),
         None,
     );
 
@@ -294,7 +364,7 @@ fn questions_inbox_project_wide_join() {
     ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0002",
+        &r("/api/tasks/TCK-0002"),
         Some(r#"{"status":"doing","theme":"web-ui"}"#),
     );
 
@@ -309,11 +379,11 @@ fn questions_inbox_project_wide_join() {
     assert_eq!(both["total"], json!(2));
     assert_eq!(both["shown"], json!(2));
     assert_eq!(both["rows"][0]["id"], json!("q-000001"));
-    assert_eq!(both["rows"][0]["ticket"], json!("TCK-0001"));
+    assert_eq!(both["rows"][0]["ticket"], json!(&r("TCK-0001")));
     assert_eq!(both["rows"][0]["ticket_title"], json!("Alpha ticket"));
     assert_eq!(both["rows"][0]["suggestions"][0]["approved"], json!(true));
     assert_eq!(both["rows"][1]["id"], json!("q-000002"));
-    assert_eq!(both["rows"][1]["ticket"], json!("TCK-0002"));
+    assert_eq!(both["rows"][1]["ticket"], json!(&r("TCK-0002")));
     assert_eq!(both["rows"][1]["ticket_title"], json!("Beta ticket"));
     // The soft-delete flag rides every row (Run 2 F3), false until a
     // ticket is soft-deleted — asserted below on the deleted corner.
@@ -357,7 +427,7 @@ fn questions_inbox_project_wide_join() {
 
     // A soft-deleted ticket's questions stay listed, the row flagged
     // (the inbox's deleted chip, Run 2 F3).
-    ok(port, "DELETE", "/api/tasks/TCK-0002", None);
+    ok(port, "DELETE", &r("/api/tasks/TCK-0002"), None);
     let after = ok(port, "GET", "/api/questions", None);
     assert_eq!(after["total"], json!(1));
     assert_eq!(after["rows"][0]["id"], json!("q-000002"));
@@ -373,7 +443,7 @@ fn links_themes_list_and_search() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"searchneedle here\n"}"#),
     );
 
@@ -381,17 +451,17 @@ fn links_themes_list_and_search() {
     let link = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/links",
-        Some(r#"{"kind":"blocks","other":"TCK-0002"}"#),
+        &r("/api/tasks/TCK-0001/links"),
+        Some(&r(r#"{"kind":"blocks","other":"TCK-0002"}"#)),
     );
     assert_eq!(link["kind"], json!("blocks"));
-    assert_eq!(link["from"], json!("TCK-0001"));
-    assert_eq!(link["to"], json!("TCK-0002"));
+    assert_eq!(link["from"], json!(&r("TCK-0001")));
+    assert_eq!(link["to"], json!(&r("TCK-0002")));
     ok(
         port,
         "DELETE",
-        "/api/tasks/TCK-0001/links",
-        Some(r#"{"kind":"blocks","other":"TCK-0002"}"#),
+        &r("/api/tasks/TCK-0001/links"),
+        Some(&r(r#"{"kind":"blocks","other":"TCK-0002"}"#)),
     );
 
     // themes
@@ -440,21 +510,25 @@ fn links_themes_list_and_search() {
     // q filter (API-only title substring)
     let filtered = ok(port, "GET", "/api/tasks?q=beta", None);
     assert_eq!(filtered["total"], json!(1));
-    assert_eq!(filtered["rows"][0]["id"], json!("TCK-0002"));
-    // TCK-0113: q also matches a partial ticket number (digits in the id's
-    // number, or a PREFIX-digits id prefix) — never a bare prefix.
-    let by_number = ok(port, "GET", "/api/tasks?q=%230002", None);
+    assert_eq!(filtered["rows"][0]["id"], json!(&r("TCK-0002")));
+    // TCK-0113/TCK-0128: q also matches a partial ticket id (the hash
+    // suffix, an optional `#`, or a PREFIX-xxx id prefix) — never a bare
+    // prefix.
+    let beta = r("TCK-0002");
+    let suffix = beta.rsplit('-').next().expect("suffix").to_string();
+    let by_number = ok(port, "GET", &format!("/api/tasks?q=%23{suffix}"), None);
     assert_eq!(by_number["total"], json!(1));
-    assert_eq!(by_number["rows"][0]["id"], json!("TCK-0002"));
-    let by_prefix = ok(port, "GET", "/api/tasks?q=tck-0002", None);
-    assert_eq!(by_prefix["rows"][0]["id"], json!("TCK-0002"));
+    assert_eq!(by_number["rows"][0]["id"], json!(beta));
+    let prefix = beta.to_lowercase();
+    let by_prefix = ok(port, "GET", &format!("/api/tasks?q={prefix}"), None);
+    assert_eq!(by_prefix["rows"][0]["id"], json!(beta));
     let bare = ok(port, "GET", "/api/tasks?q=tck", None);
     assert_eq!(bare["total"], json!(0));
 
     // search (scope + limit)
     let hits = ok(port, "GET", "/api/search?q=searchneedle&scope=spec", None);
     assert_eq!(hits.as_array().expect("hits").len(), 1);
-    assert_eq!(hits[0]["id"], json!("TCK-0001"));
+    assert_eq!(hits[0]["id"], json!(&r("TCK-0001")));
     let empty = ok(
         port,
         "GET",
@@ -476,6 +550,17 @@ fn tasks_q_filter_runs_before_the_limit_window() {
     create(port, "needle one");
     create(port, "needle two");
     create(port, "needle three");
+    // TCK-0128: creation order is `(created_at, id)` — pin distinct stamps
+    // so the order under test is the creation order, not a hash tie-break.
+    let conn = rusqlite::Connection::open(server.root.join(".ticket/ticket.db")).expect("db");
+    for n in 1..=4 {
+        conn.execute(
+            "UPDATE tickets SET created_at = ?1 WHERE id = ?2",
+            [format!("2025-12-01T00:00:0{n}Z"), r(&format!("TCK-{n:04}"))],
+        )
+        .expect("pin created_at");
+    }
+    drop(conn);
 
     // The needle lives beyond row 1: the old composition reported
     // total:0 (the window was cut before the filter ran).
@@ -485,7 +570,7 @@ fn tasks_q_filter_runs_before_the_limit_window() {
     assert_eq!(page["truncated"], json!(true));
     assert_eq!(page["limit"], json!(1));
     assert_eq!(page["rows"].as_array().expect("rows").len(), 1);
-    assert_eq!(page["rows"][0]["id"], json!("TCK-0002")); // num ASC kept
+    assert_eq!(page["rows"][0]["id"], json!(&r("TCK-0002"))); // creation order kept
 
     // Without an explicit limit the window is the CLI default (50): every
     // match fits, nothing truncated.
@@ -514,11 +599,11 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
         create(port, title);
     }
     for (id, status) in [
-        ("TCK-0001", "done"),
-        ("TCK-0002", "done"),
-        ("TCK-0003", "done"),
-        ("TCK-0004", "done"),
-        ("TCK-0005", "canceled"),
+        (&r("TCK-0001"), "done"),
+        (&r("TCK-0002"), "done"),
+        (&r("TCK-0003"), "done"),
+        (&r("TCK-0004"), "done"),
+        (&r("TCK-0005"), "canceled"),
     ] {
         ok(
             port,
@@ -529,14 +614,22 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
     }
     // Pin distinct close times out of `num` order (a foreign write — the
     // close stamps are second-precision `now`, all equal in a fast test).
-    // TCK-0003/0004 tie: `num` DESC breaks it.
+    // TCK-0003/0004 tie: `(created_at, id)` DESC breaks it (TCK-0128) —
+    // creation stamps are pinned too, in creation order.
     let conn = rusqlite::Connection::open(server.root.join(".ticket/ticket.db")).expect("db");
+    for n in 1..=7 {
+        conn.execute(
+            "UPDATE tickets SET created_at = ?1 WHERE id = ?2",
+            [format!("2025-12-01T00:00:0{n}Z"), r(&format!("TCK-{n:04}"))],
+        )
+        .expect("pin created_at");
+    }
     for (id, closed_at) in [
-        ("TCK-0001", "2026-01-05T00:00:00Z"),
-        ("TCK-0002", "2026-01-01T00:00:00Z"),
-        ("TCK-0003", "2026-01-04T00:00:00Z"),
-        ("TCK-0004", "2026-01-04T00:00:00Z"),
-        ("TCK-0005", "2026-01-03T00:00:00Z"),
+        (&r("TCK-0001"), "2026-01-05T00:00:00Z"),
+        (&r("TCK-0002"), "2026-01-01T00:00:00Z"),
+        (&r("TCK-0003"), "2026-01-04T00:00:00Z"),
+        (&r("TCK-0004"), "2026-01-04T00:00:00Z"),
+        (&r("TCK-0005"), "2026-01-03T00:00:00Z"),
     ] {
         conn.execute(
             "UPDATE tickets SET closed_at = ?1 WHERE id = ?2",
@@ -551,7 +644,7 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
             .as_array()
             .expect("rows")
             .iter()
-            .map(|row| row["id"].as_str().expect("id").to_string())
+            .map(|row| fake(row["id"].as_str().expect("id")))
             .collect()
     };
 
@@ -581,7 +674,8 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
     assert_eq!(ids(&open), ["TCK-0006", "TCK-0007"]);
 
     // The CLI twin: TCK-0122 board order — done, then canceled, each most
-    // recently closed first; `--sort num` is creation order.
+    // recently closed first; `--sort num` (the hidden alias of `created`)
+    // is creation order.
     let cli = run_cli(
         &server.registry_file,
         &server.root,
@@ -628,38 +722,43 @@ fn list_rows_carry_badge_counts() {
     ] {
         create(port, title);
     }
-    for other in ["TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005"] {
+    for other in [
+        &r("TCK-0002"),
+        &r("TCK-0003"),
+        &r("TCK-0004"),
+        &r("TCK-0005"),
+    ] {
         ok(
             port,
             "POST",
-            "/api/tasks/TCK-0001/links",
+            &r("/api/tasks/TCK-0001/links"),
             Some(&format!(r#"{{"kind":"blocked-by","other":"{other}"}}"#)),
         );
     }
     ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0003",
+        &r("/api/tasks/TCK-0003"),
         Some(r#"{"status":"done"}"#),
     );
     ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0004",
+        &r("/api/tasks/TCK-0004"),
         Some(r#"{"status":"canceled"}"#),
     );
-    ok(port, "DELETE", "/api/tasks/TCK-0005", None);
+    ok(port, "DELETE", &r("/api/tasks/TCK-0005"), None);
     // Two open questions + one answered (not open) on the blocked ticket.
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"[{"question":"One?"},{"question":"Two?"},{"question":"Three?"}]"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000003/answer",
+        &r("/api/tasks/TCK-0001/questions/q-000003/answer"),
         Some(r#"{"text":"done"}"#),
     );
 
@@ -673,11 +772,11 @@ fn list_rows_carry_badge_counts() {
             .unwrap_or_else(|| panic!("{id} missing from {data}"))
     };
     let open = ok(port, "GET", "/api/tasks?status=open", None);
-    let blocked = row(&open, "TCK-0001");
+    let blocked = row(&open, &r("TCK-0001"));
     assert_eq!(blocked["open_questions"], json!(2), "{blocked}");
     assert_eq!(blocked["total_blockers"], json!(4), "{blocked}");
     assert_eq!(blocked["open_blockers"], json!(1), "{blocked}");
-    let free = row(&open, "TCK-0006");
+    let free = row(&open, &r("TCK-0006"));
     assert_eq!(free["open_questions"], json!(0));
     assert_eq!(free["total_blockers"], json!(0));
     assert_eq!(free["open_blockers"], json!(0));
@@ -688,15 +787,18 @@ fn list_rows_carry_badge_counts() {
     ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0002",
+        &r("/api/tasks/TCK-0002"),
         Some(r#"{"status":"done"}"#),
     );
-    let after = row(&ok(port, "GET", "/api/tasks?status=open", None), "TCK-0001");
+    let after = row(
+        &ok(port, "GET", "/api/tasks?status=open", None),
+        &r("TCK-0001"),
+    );
     assert_eq!(after["open_blockers"], json!(0), "{after}");
     assert_eq!(after["total_blockers"], json!(4), "{after}");
     // Closed scopes carry the counts too (a done blocker has none itself).
     let closed = ok(port, "GET", "/api/tasks?status=closed", None);
-    assert_eq!(row(&closed, "TCK-0002")["open_blockers"], json!(0));
+    assert_eq!(row(&closed, &r("TCK-0002"))["open_blockers"], json!(0));
 
     // The CLI twin's --json rows are the same shape.
     let cli = run_cli(
@@ -707,7 +809,7 @@ fn list_rows_carry_badge_counts() {
     );
     assert_eq!(cli.status.code(), Some(0));
     let envelope: Value = serde_json::from_slice(&cli.stdout).expect("cli list envelope");
-    let cli_row = row(&envelope["data"], "TCK-0001");
+    let cli_row = row(&envelope["data"], &r("TCK-0001"));
     assert_eq!(cli_row["open_questions"], json!(2));
     assert_eq!(cli_row["total_blockers"], json!(4));
     assert_eq!(cli_row["open_blockers"], json!(0));
@@ -742,7 +844,7 @@ fn strict_bodies_and_query_strings() {
     let (code, body) = status(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/desc",
+        &r("/api/tasks/TCK-0001/desc"),
         Some(r#"{"content":"x","extra":true}"#),
     );
     assert_eq!(code, 422);
@@ -752,7 +854,7 @@ fn strict_bodies_and_query_strings() {
     let (code, body) = status(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         Some(r#"{"text":"a","status":"open"}"#),
     );
     assert_eq!(code, 422);
@@ -811,7 +913,10 @@ fn x_ticket_project_header_selects_and_opens_registry_projects() {
         Some(r#"{"title":"Other project task"}"#),
     );
     assert_eq!(created.status, 200, "{}", created.body_str());
-    assert_eq!(created.json()["data"]["ticket"]["id"], json!("ALP-0001"));
+    assert_eq!(
+        created.json()["data"]["ticket"]["id"],
+        json!(&r("ALP-0001"))
+    );
 
     // The primary does not see it; ALP does (store cached per project).
     let primary = ok(port, "GET", "/api/tasks", None);
@@ -829,11 +934,11 @@ fn x_ticket_project_header_selects_and_opens_registry_projects() {
     // The ALP mirror landed in the ALP project dir, not the primary's.
     let alp_root = other.expect("alp root");
     assert!(alp_root
-        .join("docs/tasks/ALP-0001-Other_project_task/ticket.md")
+        .join(r("docs/tasks/ALP-0001-Other_project_task/ticket.md"))
         .is_file());
     assert!(!server
         .root
-        .join("docs/tasks/ALP-0001-Other_project_task")
+        .join(r("docs/tasks/ALP-0001-Other_project_task"))
         .exists());
 
     // Unknown code → the shared resolution error in a 404 envelope.
@@ -862,23 +967,23 @@ fn purge_requires_the_exact_confirmation_body() {
     create(port, "Keep me");
 
     // ?purge=1 without a body → 422, nothing destroyed.
-    let (code, body) = status(port, "DELETE", "/api/tasks/TCK-0001?purge=1", None);
+    let (code, body) = status(port, "DELETE", &r("/api/tasks/TCK-0001?purge=1"), None);
     assert_eq!(code, 422);
     assert!(body["error"]["message"]
         .as_str()
         .expect("message")
-        .contains("purge TCK-0001"));
+        .contains(&r("purge TCK-0001")));
     assert_eq!(
-        ok(port, "GET", "/api/tasks/TCK-0001", None)["ticket"]["id"],
-        json!("TCK-0001")
+        ok(port, "GET", &r("/api/tasks/TCK-0001"), None)["ticket"]["id"],
+        json!(&r("TCK-0001"))
     );
 
     // Wrong confirmation (right shape, wrong id).
     let (code, _) = status(
         port,
         "DELETE",
-        "/api/tasks/TCK-0001?purge=1",
-        Some(r#"{"confirm":"purge TCK-0002"}"#),
+        &r("/api/tasks/TCK-0001?purge=1"),
+        Some(&r(r#"{"confirm":"purge TCK-0002"}"#)),
     );
     assert_eq!(code, 422);
 
@@ -886,8 +991,8 @@ fn purge_requires_the_exact_confirmation_body() {
     let (code, _) = status(
         port,
         "DELETE",
-        "/api/tasks/TCK-0001?purge=1",
-        Some(r#"{"confirm":"purge TCK-0001","force":true}"#),
+        &r("/api/tasks/TCK-0001?purge=1"),
+        Some(&r(r#"{"confirm":"purge TCK-0001","force":true}"#)),
     );
     assert_eq!(code, 422);
 
@@ -895,20 +1000,20 @@ fn purge_requires_the_exact_confirmation_body() {
     let purged = ok(
         port,
         "DELETE",
-        "/api/tasks/TCK-0001?purge=1",
-        Some(r#"{"confirm":"purge TCK-0001"}"#),
+        &r("/api/tasks/TCK-0001?purge=1"),
+        Some(&r(r#"{"confirm":"purge TCK-0001"}"#)),
     );
-    assert_eq!(purged["purged"], json!("TCK-0001"));
-    let (code, _) = status(port, "GET", "/api/tasks/TCK-0001", None);
+    assert_eq!(purged["purged"], json!(&r("TCK-0001")));
+    let (code, _) = status(port, "GET", &r("/api/tasks/TCK-0001"), None);
     assert_eq!(code, 404);
     // The mirror directory is gone with it.
-    assert!(!server.root.join("docs/tasks/TCK-0001-Purge_me").exists());
+    assert!(!server.root.join(r("docs/tasks/TCK-0001-Purge_me")).exists());
 
     // Soft delete + restore cycle (no purge).
-    ok(port, "DELETE", "/api/tasks/TCK-0002", None);
-    let shown = ok(port, "GET", "/api/tasks/TCK-0002", None);
+    ok(port, "DELETE", &r("/api/tasks/TCK-0002"), None);
+    let shown = ok(port, "GET", &r("/api/tasks/TCK-0002"), None);
     assert_eq!(shown["deleted"], json!(true));
-    let restored = ok(port, "POST", "/api/tasks/TCK-0002/restore", None);
+    let restored = ok(port, "POST", &r("/api/tasks/TCK-0002/restore"), None);
     assert_eq!(restored["ticket"]["deleted_at"], Value::Null);
 }
 
@@ -922,12 +1027,14 @@ fn sync_get_is_pure_and_reports_conflicts_with_resolve_commands() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"Original line.\n"}"#),
     );
 
     // A hand edit creates importable drift (the DB side has not moved).
-    let spec_path = server.root.join("docs/tasks/TCK-0001-Sync_purity/spec.md");
+    let spec_path = server
+        .root
+        .join(r("docs/tasks/TCK-0001-Sync_purity/spec.md"));
     let hand_edit = "Original line.\nhand edit line\n";
     std::fs::write(&spec_path, hand_edit).expect("hand edit");
 
@@ -951,7 +1058,7 @@ fn sync_get_is_pure_and_reports_conflicts_with_resolve_commands() {
     );
     assert_eq!(
         record["commands"]["keep_db"],
-        json!("ticket sync --keep-db  TCK-0001:spec.md") // two spaces, byte-pinned
+        json!(&r("ticket sync --keep-db  TCK-0001:spec.md")) // two spaces, byte-pinned
     );
 
     // Purity proof: a second GET reports byte-identically and the world
@@ -989,7 +1096,7 @@ fn sync_post_resolves_both_sides_conflicts_by_path() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"Base line.\n"}"#),
     );
 
@@ -997,14 +1104,16 @@ fn sync_post_resolves_both_sides_conflicts_by_path() {
     // always converges (every mutating core imports first), so like
     // `tests/resolve_cli.rs` the fixture moves the DB side with a direct
     // SQL write outside the import pass.
-    let spec_path = server.root.join("docs/tasks/TCK-0001-Resolve_me/spec.md");
+    let spec_path = server
+        .root
+        .join(r("docs/tasks/TCK-0001-Resolve_me/spec.md"));
     std::fs::write(&spec_path, "Base line.\nhand edit\n").expect("hand edit");
     rusqlite::Connection::open(server.root.join(".ticket/ticket.db"))
         .expect("open db")
         .execute(
             "UPDATE tickets SET release = 9, modified_at = '2026-08-24T10:00:00Z', \
-             revision = 'ffffffffffffffff' WHERE id = 'TCK-0001'",
-            (),
+             revision = 'ffffffffffffffff' WHERE id = ?1",
+            [r("TCK-0001")],
         )
         .expect("move the db side");
 
@@ -1013,7 +1122,7 @@ fn sync_post_resolves_both_sides_conflicts_by_path() {
     let mutated = request(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001",
+        &r("/api/tasks/TCK-0001"),
         &[],
         Some(r#"{"title":"Resolve me moved"}"#),
     );
@@ -1085,12 +1194,12 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        &r("/api/tasks/TCK-0001/spec"),
         Some(r#"{"content":"Original line.\n"}"#),
     );
     let spec = server
         .root
-        .join("docs/tasks/TCK-0001-Importable_Drift/spec.md");
+        .join(r("docs/tasks/TCK-0001-Importable_Drift/spec.md"));
     std::fs::write(&spec, "Original line.\nhand edit line\n").expect("hand edit");
     let audit = request(port, "GET", "/api/sync", &[], None);
     assert_eq!(audit.status, 409, "{}", audit.body_str());
@@ -1099,7 +1208,7 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
         record["path"]
             .as_str()
             .expect("path")
-            .ends_with("/TCK-0001-Importable_Drift/spec.md"),
+            .ends_with(&r("/TCK-0001-Importable_Drift/spec.md")),
         "{}",
         record
     );
@@ -1120,17 +1229,19 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0002/spec",
+        &r("/api/tasks/TCK-0002/spec"),
         Some(r#"{"content":"Base line.\n"}"#),
     );
-    let spec = server.root.join("docs/tasks/TCK-0002-Both_Sides/spec.md");
+    let spec = server
+        .root
+        .join(r("docs/tasks/TCK-0002-Both_Sides/spec.md"));
     std::fs::write(&spec, "Base line.\nhand edit\n").expect("hand edit");
     rusqlite::Connection::open(server.root.join(".ticket/ticket.db"))
         .expect("open db")
         .execute(
             "UPDATE tickets SET release = 9, modified_at = '2026-08-24T10:00:00Z', \
-             revision = 'ffffffffffffffff' WHERE id = 'TCK-0002'",
-            (),
+             revision = 'ffffffffffffffff' WHERE id = ?1",
+            [r("TCK-0002")],
         )
         .expect("move the db side");
 
@@ -1144,7 +1255,7 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
             record["path"]
                 .as_str()
                 .expect("path")
-                .ends_with("/TCK-0002-Both_Sides/spec.md")
+                .ends_with(&r("/TCK-0002-Both_Sides/spec.md"))
         })
         .expect("both-sides record")
         .clone();
@@ -1182,7 +1293,7 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
             record["path"]
                 .as_str()
                 .expect("path")
-                .ends_with("/TCK-0002-Both_Sides/spec.md")
+                .ends_with(&r("/TCK-0002-Both_Sides/spec.md"))
         })
         .expect("cli both-sides record");
     assert_eq!(
@@ -1206,9 +1317,9 @@ fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
     create(port, "Inner");
     create(port, "Leaf");
     for (id, other) in [
-        ("TCK-0004", "TCK-0003"),
-        ("TCK-0003", "TCK-0002"),
-        ("TCK-0002", "TCK-0001"),
+        (&r("TCK-0004"), &r("TCK-0003")),
+        (&r("TCK-0003"), &r("TCK-0002")),
+        (&r("TCK-0002"), &r("TCK-0001")),
     ] {
         ok(
             port,
@@ -1217,16 +1328,19 @@ fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
             Some(&format!(r#"{{"kind":"blocked-by","other":"{other}"}}"#)),
         );
     }
-    let chain = ok(port, "GET", "/api/tasks/TCK-0004/chain", None);
-    assert_eq!(chain["id"], json!("TCK-0004"));
-    assert_eq!(chain["chain"], json!(["TCK-0003", "TCK-0002", "TCK-0001"]));
+    let chain = ok(port, "GET", &r("/api/tasks/TCK-0004/chain"), None);
+    assert_eq!(chain["id"], json!(&r("TCK-0004")));
+    assert_eq!(
+        chain["chain"],
+        json!([&r("TCK-0003"), &r("TCK-0002"), &r("TCK-0001")])
+    );
     // Mid-chain and unblocked.
-    let chain = ok(port, "GET", "/api/tasks/TCK-0002/chain", None);
-    assert_eq!(chain["chain"], json!(["TCK-0001"]));
-    let chain = ok(port, "GET", "/api/tasks/TCK-0001/chain", None);
+    let chain = ok(port, "GET", &r("/api/tasks/TCK-0002/chain"), None);
+    assert_eq!(chain["chain"], json!([&r("TCK-0001")]));
+    let chain = ok(port, "GET", &r("/api/tasks/TCK-0001/chain"), None);
     assert_eq!(chain["chain"], json!([]), "unblocked -> empty chain");
     // Unknown id keeps the shared not-found envelope.
-    let (code, body) = status(port, "GET", "/api/tasks/TCK-9999/chain", None);
+    let (code, body) = status(port, "GET", &r("/api/tasks/TCK-9999/chain"), None);
     assert_eq!(code, 404);
     assert_eq!(error_code(&body), "not-found");
 
@@ -1244,7 +1358,7 @@ fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
         "/api/tasks",
         Some(r#"{"title":"Dead user","theme":"cli"}"#),
     );
-    ok(port, "DELETE", "/api/tasks/TCK-0006", None); // soft delete keeps the ref
+    ok(port, "DELETE", &r("/api/tasks/TCK-0006"), None); // soft delete keeps the ref
     let themes = ok(port, "GET", "/api/themes", None);
     let cli = themes
         .as_array()
@@ -1261,7 +1375,7 @@ fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
     let reply = request(port, "GET", "/api/health", &[], None);
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("cache-control"), "no-store");
-    let reply = request(port, "GET", "/api/tasks/TCK-0004/chain", &[], None);
+    let reply = request(port, "GET", &r("/api/tasks/TCK-0004/chain"), &[], None);
     assert_eq!(reply.header("cache-control"), "no-store");
     let reply = request(port, "GET", "/api/no-such-route", &[], None);
     assert_eq!(reply.status, 404);
@@ -1273,16 +1387,26 @@ fn chain_route_walks_the_blocked_path_and_usage_counts_live_refs() {
     let closing = ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/links",
-        Some(r#"{"kind":"blocked-by","other":"TCK-0004"}"#),
+        &r("/api/tasks/TCK-0001/links"),
+        Some(&r(r#"{"kind":"blocked-by","other":"TCK-0004"}"#)),
     );
-    assert_eq!(
-        closing["cycle"],
-        json!(["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0001"])
-    );
+    // The cycle is rotated to start at its smallest id (TCK-0128: the hash
+    // order, no longer creation order).
+    let ring: Vec<String> = ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"]
+        .iter()
+        .map(|p| r(p))
+        .collect();
+    let start = (0..ring.len())
+        .min_by_key(|&i| ring[i].clone())
+        .expect("min");
+    let mut expected: Vec<String> = (0..ring.len())
+        .map(|k| ring[(start + k) % ring.len()].clone())
+        .collect();
+    expected.push(expected[0].clone());
+    assert_eq!(closing["cycle"], json!(expected));
     assert_eq!(
         closing["warning"],
-        json!("⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0003 → TCK-0004 → TCK-0001"),
+        json!(format!("⚠ blocks cycle detected: {}", expected.join(" → "))),
         "the warning field is the CLI markdown line byte-for-byte"
     );
 }
@@ -1319,8 +1443,11 @@ fn chain_route_survives_a_2000_deep_chain() {
         &format!("/api/tasks/TCK-{DEPTH:04}/chain"),
         None,
     );
-    assert_eq!(chain["id"], json!("TCK-2000"));
-    let expected: Vec<String> = (1..DEPTH).rev().map(|k| format!("TCK-{k:04}")).collect();
+    assert_eq!(chain["id"], json!(&r("TCK-2000")));
+    let expected: Vec<String> = (1..DEPTH)
+        .rev()
+        .map(|k| r(&format!("TCK-{k:04}")))
+        .collect();
     assert_eq!(chain["chain"], json!(expected), "the full 1999-link path");
     // The process survived the walk: it still answers.
     ok(port, "GET", "/api/health", None);
@@ -1337,36 +1464,36 @@ fn brief_route_returns_the_rendered_brief() {
     ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/desc",
+        &r("/api/tasks/TCK-0001/desc"),
         Some(r#"{"content":"Do the thing, carefully.\n"}"#),
     );
     ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions",
+        &r("/api/tasks/TCK-0001/questions"),
         Some(r#"{"question":"Which way?"}"#),
     );
-    let brief = ok(port, "GET", "/api/tasks/TCK-0001/brief", None);
-    assert_eq!(brief["id"], json!("TCK-0001"));
+    let brief = ok(port, "GET", &r("/api/tasks/TCK-0001/brief"), None);
+    assert_eq!(brief["id"], json!(&r("TCK-0001")));
     assert!(brief["revision"].is_string());
     let text = brief["brief"].as_str().expect("brief string");
     assert!(
-        text.starts_with("# Brief · TCK-0001 — The briefed ticket"),
+        text.starts_with(&r("# Brief · TCK-0001 — The briefed ticket")),
         "{text}"
     );
     assert!(text.contains("Do the thing, carefully."));
     assert!(text.contains("q-000001"));
     assert!(text.contains("## Reporting back"));
     // Soft-deleted and unknown ids share the not-found envelope.
-    ok(port, "DELETE", "/api/tasks/TCK-0002", None);
-    let (code, body) = status(port, "GET", "/api/tasks/TCK-0002/brief", None);
+    ok(port, "DELETE", &r("/api/tasks/TCK-0002"), None);
+    let (code, body) = status(port, "GET", &r("/api/tasks/TCK-0002/brief"), None);
     assert_eq!(code, 404);
     assert_eq!(error_code(&body), "not-found");
-    let (code, body) = status(port, "GET", "/api/tasks/TCK-9999/brief", None);
+    let (code, body) = status(port, "GET", &r("/api/tasks/TCK-9999/brief"), None);
     assert_eq!(code, 404);
     assert_eq!(error_code(&body), "not-found");
     // The house no-store header rides the route like every /api reply.
-    let reply = request(port, "GET", "/api/tasks/TCK-0001/brief", &[], None);
+    let reply = request(port, "GET", &r("/api/tasks/TCK-0001/brief"), &[], None);
     assert_eq!(reply.header("cache-control"), "no-store");
 }
 
@@ -1385,8 +1512,8 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
         create(port, title);
     }
     let task_dir = server.root.join("docs/tasks");
-    let dir_a = task_dir.join("KITE-0004-FromA");
-    let dir_b = task_dir.join("KITE-0004-FromB");
+    let dir_a = task_dir.join(r("KITE-0004-FromA"));
+    let dir_b = task_dir.join(r("KITE-0004-FromB"));
     std::fs::create_dir_all(&dir_b).expect("mkdir FromB");
     for name in ["ticket.md", "spec.md", "questions.md"] {
         let text = std::fs::read_to_string(dir_a.join(name)).expect("generated bytes");
@@ -1402,7 +1529,7 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
     let patched = request(
         port,
         "PATCH",
-        "/api/tasks/KITE-0004",
+        &r("/api/tasks/KITE-0004"),
         &[],
         Some(r#"{"title":"Renamed over the api"}"#),
     );
@@ -1414,8 +1541,8 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
     assert!(warnings.iter().all(|w| w
         .as_str()
         .expect("warning")
-        .contains("duplicate id: KITE-0004 is carried by 2 directories")));
-    assert!(!task_dir.join("KITE-0004-Renamed_over_the_api").exists());
+        .contains(&r("duplicate id: KITE-0004 is carried by 2 directories"))));
+    assert!(!task_dir.join(r("KITE-0004-Renamed_over_the_api")).exists());
 
     let audit = request(port, "GET", "/api/sync", &[], None);
     assert_eq!(audit.status, 409, "{}", audit.body_str());
@@ -1423,23 +1550,39 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
     assert_eq!(data["counts"]["conflicts"], json!(1));
     let conflicts = data["conflicts"].as_array().expect("conflicts");
     assert_eq!(conflicts.len(), 2, "{data}");
-    assert_eq!(conflicts[0]["path"], json!("docs/tasks/KITE-0004-FromA"));
-    assert_eq!(conflicts[1]["path"], json!("docs/tasks/KITE-0004-FromB"));
+    assert_eq!(
+        conflicts[0]["path"],
+        json!(&r("docs/tasks/KITE-0004-FromA"))
+    );
+    assert_eq!(
+        conflicts[1]["path"],
+        json!(&r("docs/tasks/KITE-0004-FromB"))
+    );
     assert_eq!(
         conflicts[0]["duplicate"]["registered"],
-        json!("docs/tasks/KITE-0004-FromA")
+        json!(&r("docs/tasks/KITE-0004-FromA"))
     );
-    assert_eq!(
-        conflicts[1]["commands"]["move"],
-        json!("mv docs/tasks/KITE-0004-FromB docs/tasks/KITE-0005-FromB")
-    );
+    // TCK-0128: the free id is a fresh random draw, not counter + 1.
+    let move_cmd = conflicts[1]["commands"]["move"]
+        .as_str()
+        .expect("move")
+        .to_string();
+    let prefix = r("mv docs/tasks/KITE-0004-FromB docs/tasks/");
+    let target = move_cmd
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("-FromB"))
+        .unwrap_or_else(|| panic!("{move_cmd}"));
+    assert!(common::ids::is_hash("KITE", target), "{move_cmd}");
+    assert_ne!(target, r("KITE-0004"));
 
     let refused = request(
         port,
         "POST",
         "/api/sync",
         &[],
-        Some(r#"{"keep_db":["docs/tasks/KITE-0004-FromB/ticket.md"]}"#),
+        Some(&r(
+            r#"{"keep_db":["docs/tasks/KITE-0004-FromB/ticket.md"]}"#,
+        )),
     );
     assert_eq!(refused.status, 409, "{}", refused.body_str());
     let body = refused.json();
@@ -1447,7 +1590,7 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
     assert!(body["error"]["message"]
         .as_str()
         .expect("message")
-        .contains("mv docs/tasks/KITE-0004-FromB docs/tasks/KITE-0005-FromB"));
+        .contains(&r("mv docs/tasks/KITE-0004-FromB docs/tasks/KITE-")));
 
     let ran = request(port, "POST", "/api/sync", &[], Some("{}"));
     assert_eq!(ran.status, 409, "{}", ran.body_str());
@@ -1492,8 +1635,19 @@ fn history_route_lists_every_status_with_the_history() {
         .iter()
         .map(|row| row["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, [walked.as_str(), open.as_str()]);
-    let row = &data["rows"][0];
+    // TCK-0128: same-second creations tie-break by id (random) — compare
+    // as a set and pick the walked row by id.
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    let mut expected = [walked.as_str(), open.as_str()];
+    expected.sort_unstable();
+    assert_eq!(sorted, expected);
+    let row = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(walked))
+        .expect("walked row");
     let statuses: Vec<&str> = row["history"]
         .as_array()
         .unwrap()
@@ -1514,4 +1668,167 @@ fn history_route_lists_every_status_with_the_history() {
     // Unknown query keys stay strict.
     let (code, body) = status(port, "GET", "/api/history?limit=5", None);
     assert_eq!(code, 422, "{body}");
+}
+
+// --- TCK-0128: legacy ids resolve on every per-ticket route --------------------------
+
+/// The alias mirror of `tests/task_cli.rs`'s matrix: a migrated ticket
+/// (its legacy id recorded in `ticket_aliases`) answers every per-ticket
+/// route under the LEGACY id, every response carries the canonical hash
+/// id, and the `q` filter also hits the legacy number (`was`).
+#[test]
+fn legacy_ids_resolve_on_every_per_ticket_route() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Migrated ticket");
+    create(port, "Plain neighbour");
+    let id = r("TCK-0001");
+    let other = r("TCK-0002");
+    assert!(common::ids::is_hash("TCK", &id), "{id}");
+    ticket::store::Store::open(&server.root)
+        .expect("store")
+        .record_alias("TCK-0042", &id)
+        .expect("alias");
+    // Any case resolves; the alias is not a placeholder (never learned).
+    let legacy = "TCK-0042";
+
+    let shown = ok(port, "GET", "/api/tasks/tck-0042", None);
+    assert_eq!(shown["ticket"]["id"], json!(id));
+    assert_eq!(shown["ticket"]["was"], json!(legacy));
+    let shown = ok(port, "GET", &format!("/api/tasks/{legacy}"), None);
+    assert_eq!(shown["ticket"]["id"], json!(id));
+
+    let patched = ok(
+        port,
+        "PATCH",
+        &format!("/api/tasks/{legacy}"),
+        Some(r#"{"title":"Migrated ticket renamed"}"#),
+    );
+    assert_eq!(patched["ticket"]["id"], json!(id));
+    assert_eq!(patched["ticket"]["title"], json!("Migrated ticket renamed"));
+
+    for target in ["desc", "spec"] {
+        ok(
+            port,
+            "PUT",
+            &format!("/api/tasks/{legacy}/{target}"),
+            Some(r#"{"content":"One two three four.\n"}"#),
+        );
+        ok(
+            port,
+            "POST",
+            &format!("/api/tasks/{legacy}/{target}/append"),
+            Some(r#"{"content":"More.\n"}"#),
+        );
+        let doc = ok(port, "GET", &format!("/api/tasks/{legacy}/{target}"), None);
+        assert_eq!(doc["content"], json!("One two three four.\n\nMore.\n"));
+    }
+
+    let comment = ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{legacy}/comments"),
+        Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C3","text":"first"}"#),
+    );
+    assert_eq!(comment["id"], json!("c-000001"), "{comment}");
+    let listed = ok(port, "GET", &format!("/api/tasks/{legacy}/comments"), None);
+    assert_eq!(listed["total"], json!(1));
+    ok(
+        port,
+        "PATCH",
+        &format!("/api/tasks/{legacy}/comments/c-000001"),
+        Some(r#"{"status":"closed"}"#),
+    );
+    ok(
+        port,
+        "DELETE",
+        &format!("/api/tasks/{legacy}/comments/c-000001"),
+        None,
+    );
+
+    let question = ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{legacy}/questions"),
+        Some(r#"{"question":"Proceed?","suggestions":[{"text":"yes"}]}"#),
+    );
+    assert_eq!(question["ticket"], json!(id), "{question}");
+    ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{legacy}/questions/q-000001/answer"),
+        Some(r#"{"text":"yes"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{legacy}/questions/q-000001/resolve"),
+        None,
+    );
+    let questions = ok(
+        port,
+        "GET",
+        &format!("/api/tasks/{legacy}/questions?status=resolved"),
+        None,
+    );
+    assert_eq!(questions["rows"][0]["id"], json!("q-000001"), "{questions}");
+
+    // Links: the legacy id as the path id AND as the other end.
+    let link = ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{legacy}/links"),
+        Some(&format!(r#"{{"kind":"blocks","other":"{other}"}}"#)),
+    );
+    assert_eq!(link["from"], json!(id));
+    let related = ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{other}/links"),
+        Some(&format!(r#"{{"kind":"related","other":"{legacy}"}}"#)),
+    );
+    // `related` is stored normalized (a < b): the pair, either way round.
+    let mut pair = [
+        related["from"].as_str().unwrap_or_default().to_string(),
+        related["to"].as_str().unwrap_or_default().to_string(),
+    ];
+    pair.sort();
+    let mut want = [id.clone(), other.clone()];
+    want.sort();
+    assert_eq!(pair, want, "{related}");
+    let links = ok(port, "GET", &format!("/api/tasks/{legacy}"), None)["links"].clone();
+    assert!(links.to_string().contains(&other), "{links}");
+    let chain = ok(port, "GET", &format!("/api/tasks/{other}/chain"), None);
+    assert_eq!(chain["chain"], json!([id]));
+    let chain = ok(port, "GET", &format!("/api/tasks/{legacy}/chain"), None);
+    assert_eq!(chain["id"], json!(id));
+
+    let brief = ok(port, "GET", &format!("/api/tasks/{legacy}/brief"), None);
+    assert_eq!(brief["id"], json!(id));
+    let similar = ok(port, "GET", &format!("/api/tasks/{legacy}/similar"), None);
+    assert!(similar.is_object() || similar.is_array(), "{similar}");
+    let assets = ok(port, "GET", &format!("/api/tasks/{legacy}/assets"), None);
+    assert_eq!(assets["assets"], json!([]), "{assets}");
+
+    ok(port, "DELETE", &format!("/api/tasks/{legacy}"), None);
+    let shown = ok(port, "GET", &format!("/api/tasks/{legacy}"), None);
+    assert_eq!(shown["deleted"], json!(true));
+    let restored = ok(port, "POST", &format!("/api/tasks/{legacy}/restore"), None);
+    assert_eq!(restored["ticket"]["id"], json!(id), "{restored}");
+
+    // `q`: the legacy number (digits, `#`-prefixed, a PREFIX-digits prefix)
+    // finds the migrated ticket — and only it.
+    for needle in ["0042", "%230042", "tck-004"] {
+        let found = ok(port, "GET", &format!("/api/tasks?q={needle}"), None);
+        assert_eq!(found["total"], json!(1), "q={needle}: {found}");
+        assert_eq!(found["rows"][0]["id"], json!(id));
+        assert_eq!(found["rows"][0]["was"], json!(legacy));
+    }
+    // Unknown legacy ids stay a plain 404 naming the canonical spelling.
+    let (code, body) = status(port, "GET", "/api/tasks/tck-0043", None);
+    assert_eq!(code, 404, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("TCK-0043"));
 }

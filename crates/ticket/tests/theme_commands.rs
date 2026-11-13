@@ -217,7 +217,7 @@ fn list_renders_the_exact_seeded_table_and_json_rows() {
 fn rename_of_referenced_theme_updates_the_registry_not_the_ticket() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(
+    let created = new_with(
         &mut resolved,
         "Uses the cli theme",
         TicketStatus::Todo,
@@ -225,8 +225,9 @@ fn rename_of_referenced_theme_updates_the_registry_not_the_ticket() {
         None,
     )
     .unwrap();
-    let ticket_before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
-    let show_before = show_with(&mut resolved, "TCK-0001").unwrap();
+    let id = created.data["id"].as_str().unwrap().to_string();
+    let ticket_before = resolved.store.get_ticket(&id).unwrap().unwrap();
+    let show_before = show_with(&mut resolved, &id).unwrap();
 
     rename_with(
         &resolved,
@@ -242,9 +243,9 @@ fn rename_of_referenced_theme_updates_the_registry_not_the_ticket() {
     // The ticket row is byte-identical (TCK-0005 invariance) and keeps
     // rendering its slug — tickets render slugs (stable identity), the
     // registry is where names live (TCK-0009 owns any render change).
-    let ticket_after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let ticket_after = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(ticket_after, ticket_before);
-    let show_after = show_with(&mut resolved, "TCK-0001").unwrap();
+    let show_after = show_with(&mut resolved, &id).unwrap();
     assert_eq!(show_after.markdown, show_before.markdown);
     assert!(show_after.markdown.contains("theme: cli ·"));
 
@@ -272,7 +273,7 @@ fn rename_without_fields_refuses_and_restates_the_slug_rule() {
 fn delete_guard_error_lists_referrers_as_bullets() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(
+    let one = new_with(
         &mut resolved,
         "One",
         TicketStatus::Todo,
@@ -280,7 +281,7 @@ fn delete_guard_error_lists_referrers_as_bullets() {
         None,
     )
     .unwrap();
-    new_with(
+    let two = new_with(
         &mut resolved,
         "Two",
         TicketStatus::Todo,
@@ -295,6 +296,9 @@ fn delete_guard_error_lists_referrers_as_bullets() {
         "{}",
         err.message
     );
-    assert!(err.message.contains("- TCK-0001 · One"), "{}", err.message);
-    assert!(err.message.contains("- TCK-0002 · Two"), "{}", err.message);
+    for (out, title) in [(&one, "One"), (&two, "Two")] {
+        let id = out.data["id"].as_str().unwrap();
+        let bullet = format!("- {id} · {title}");
+        assert!(err.message.contains(&bullet), "{}", err.message);
+    }
 }

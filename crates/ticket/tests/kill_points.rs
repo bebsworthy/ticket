@@ -38,6 +38,9 @@ use tempfile::{tempdir, TempDir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 
+#[path = "common/ids.rs"]
+mod ids;
+
 /// One hermetic world: temp HOME + registry + project. Every binary
 /// invocation inside it exports the full guard set BEFORE the process
 /// starts.
@@ -47,6 +50,9 @@ struct World {
     _project: TempDir,
     registry_file: PathBuf,
     root: PathBuf,
+    /// TCK-0128: `<SC>-0001`… in args are placeholders for the hash ids
+    /// `task new` printed (learned by [`run`]).
+    ids: ids::Ids,
 }
 
 fn world(shortcode: &str) -> World {
@@ -61,6 +67,7 @@ fn world(shortcode: &str) -> World {
         _project: project,
         registry_file,
         root,
+        ids: ids::Ids::new(),
     };
     let out = run(&w, &[], &["init", shortcode]);
     assert_eq!(out.status.code(), Some(0), "init failed:\n{}", both(&out));
@@ -76,14 +83,18 @@ fn run(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
         .env_remove("TICKET_PROJECT")
         .current_dir(&w.root)
-        .args(args)
+        .args(args.iter().map(|arg| w.ids.real(arg)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().expect("ticket run finished")
+    let out = command.output().expect("ticket run finished");
+    if args.starts_with(&["task", "new"]) && out.status.success() {
+        w.ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+    }
+    out
 }
 
 fn both(out: &Output) -> String {
@@ -338,13 +349,15 @@ fn row2_mirror_write_vs_state_update_heals_through_one_resolution() {
     sync_clean(&w);
 }
 
-/// Row 3 — kill between the counter increment and the ticket insert
-/// (the insert rolled back): the post-crash state is a burned counter
-/// value with no ticket. The gap is accepted by design — the next
-/// `task new` SKIPS the burned number (never reuse) — and sync is clean.
-/// The window sits inside one SQLite transaction and cannot be hooked,
-/// so the test reconstructs the exact post-crash state by direct SQL
-/// (the `conflicted()` precedent for foreign-tool shapes).
+/// Row 3 — kill between the local-sequence increment and the ticket
+/// insert (the insert rolled back): the post-crash state is a burned
+/// `counters.ticket` value with no ticket. TCK-0128: the counter is only
+/// the local `num` sequence now (ids are random hash ids), so the gap is
+/// accepted by design — the next `task new` takes the next `num`, its id
+/// is a fresh hash id nothing reuses — and sync is clean. The window sits
+/// inside one SQLite transaction and cannot be hooked, so the test
+/// reconstructs the exact post-crash state by direct SQL (the
+/// `conflicted()` precedent for foreign-tool shapes).
 #[test]
 fn row3_counter_gap_is_accepted_and_never_reused() {
     let w = world("KP3");
@@ -362,21 +375,28 @@ fn row3_counter_gap_is_accepted_and_never_reused() {
 
     let out = run(&w, &[], &["task", "new", "Counter three"]);
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("KP3-0004"),
-        "the burned KP3-0003 must be skipped, never reused:\n{stdout}"
-    );
+    let third = w.ids.id("KP3-0003");
+    assert!(ids::is_hash("KP3", &third), "{third}");
 
-    let ids: Vec<String> = {
+    let rows: Vec<(String, i64)> = {
         let conn = db(&w);
-        let mut stmt = conn.prepare("SELECT id FROM tickets ORDER BY num").unwrap();
-        stmt.query_map([], |row| row.get::<_, String>(0))
+        let mut stmt = conn
+            .prepare("SELECT id, num FROM tickets ORDER BY num")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
             .unwrap()
             .flatten()
             .collect()
     };
-    assert_eq!(ids, vec!["KP3-0001", "KP3-0002", "KP3-0004"]);
+    assert_eq!(
+        rows,
+        vec![
+            (w.ids.id("KP3-0001"), 1),
+            (w.ids.id("KP3-0002"), 2),
+            (third, 4)
+        ],
+        "the burned local num 3 is skipped, never reused"
+    );
     sync_clean(&w);
 }
 
@@ -479,8 +499,8 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
     db(&w)
         .execute(
             "UPDATE tickets SET revision = 'ffffffffffffffff', \
-             modified_at = '2026-08-24T10:00:00Z' WHERE id = 'KP6-0001'",
-            [],
+             modified_at = '2026-08-24T10:00:00Z' WHERE id = ?1",
+            [w.ids.id("KP6-0001")],
         )
         .expect("db side moves");
 

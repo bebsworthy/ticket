@@ -12,6 +12,54 @@ use predicates::str::{contains, is_empty};
 use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
+#[path = "common/ids.rs"]
+mod ids;
+
+thread_local! {
+    /// TCK-0128: one placeholder map per project root (`TCK-0001` = the
+    /// project's first created ticket) — ids are random hash ids.
+    static IDS: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, ids::Ids>> =
+        Default::default();
+}
+
+/// Rewrite the placeholders of `project` in `text` to its real ids.
+fn r(project: &TempDir, text: &str) -> String {
+    IDS.with(|map| {
+        map.borrow()
+            .get(project.path())
+            .map(|ids| ids.real(text))
+            .unwrap_or_else(|| text.to_string())
+    })
+}
+
+/// `r` over an argv.
+fn rargs(project: &TempDir, args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| r(project, arg)).collect()
+}
+
+/// Rewrite the real ids of `project` in `text` back to placeholders.
+fn f(project: &TempDir, text: &str) -> String {
+    IDS.with(|map| {
+        map.borrow()
+            .get(project.path())
+            .map(|ids| ids.fake(text))
+            .unwrap_or_else(|| text.to_string())
+    })
+}
+
+/// A cycle as the engine reports it: rotated to start at the smallest REAL
+/// id, closed back to it, joined with ` → ` (placeholders).
+fn rotated(project: &TempDir, ring: &[&str]) -> Vec<String> {
+    let start = (0..ring.len())
+        .min_by_key(|index| r(project, ring[*index]))
+        .unwrap();
+    let mut out: Vec<String> = (0..ring.len())
+        .map(|k| ring[(start + k) % ring.len()].to_string())
+        .collect();
+    out.push(out[0].clone());
+    out
+}
+
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
@@ -45,10 +93,18 @@ fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
         .stdout
         .clone();
     let text = String::from_utf8(out).expect("utf8 stdout");
-    text.lines()
+    let id = text
+        .lines()
         .next()
         .unwrap_or_else(|| panic!("task new printed no ID line: {text:?}"))
-        .to_string()
+        .to_string();
+    IDS.with(|map| {
+        map.borrow_mut()
+            .entry(project.path().to_path_buf())
+            .or_default()
+            .learn(&id)
+    });
+    id
 }
 
 /// Run one link command and return (exit-relevant) stdout bytes.
@@ -56,7 +112,7 @@ fn link(registry: &TempDir, project: &TempDir, args: &[&str]) -> assert_cmd::ass
     ticket(registry)
         .current_dir(project.path())
         .args(["task"])
-        .args(args)
+        .args(rargs(project, args))
         .assert()
 }
 
@@ -95,16 +151,21 @@ fn sugar_spellings_print_identical_stdout_and_one_row() {
     let text_a = String::from_utf8(out_a).unwrap();
     let text_b = String::from_utf8(out_b).unwrap();
     assert_eq!(
-        text_a, text_b,
-        "byte-identical output for the two sugar spellings"
+        f(&proj_a, &text_a),
+        f(&proj_b, &text_b),
+        "byte-identical output for the two sugar spellings (up to the random ids)"
     );
-    assert_eq!(text_a, "link added: TCK-0002 blocks TCK-0001\n");
+    assert_eq!(text_a, r(&proj_a, "link added: TCK-0002 blocks TCK-0001\n"));
+    assert_eq!(text_b, r(&proj_b, "link added: TCK-0002 blocks TCK-0001\n"));
     for proj in [&proj_a, &proj_b] {
         let conn = db(proj);
         let (rows, stored): (i64, i64) = conn
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM blocks), (SELECT COUNT(*) FROM blocks \
-                 WHERE blocker = 'TCK-0002' AND blocked = 'TCK-0001')",
+                &r(
+                    proj,
+                    "SELECT (SELECT COUNT(*) FROM blocks), (SELECT COUNT(*) FROM blocks \
+                     WHERE blocker = 'TCK-0002' AND blocked = 'TCK-0001')",
+                ),
                 (),
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -119,7 +180,10 @@ fn sugar_spellings_print_identical_stdout_and_one_row() {
         &["TCK-0001", "link", "remove", "blocked-by", "TCK-0002"],
     )
     .code(0)
-    .stdout(contains("link removed: TCK-0002 blocks TCK-0001"));
+    .stdout(contains(r(
+        &proj_a,
+        "link removed: TCK-0002 blocks TCK-0001",
+    )));
     let conn = db(&proj_a);
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM blocks", (), |r| r.get(0))
@@ -147,7 +211,7 @@ fn cycle_warning_is_spec_exact_and_warned_once() {
     .clone();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "link added: TCK-0001 blocks TCK-0002\n"
+        r(&project, "link added: TCK-0001 blocks TCK-0002\n")
     );
 
     // Closing edge: summary line + exactly one spec-exact warning line.
@@ -161,10 +225,18 @@ fn cycle_warning_is_spec_exact_and_warned_once() {
     .stdout
     .clone();
     let text = String::from_utf8(out).unwrap();
+    // The ring is rotated to its smallest (random) id.
+    let ring = rotated(&project, &["TCK-0001", "TCK-0002"]);
     assert_eq!(
         text,
-        "link added: TCK-0002 blocks TCK-0001\n\
-         ⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0001\n"
+        r(
+            &project,
+            &format!(
+                "link added: TCK-0002 blocks TCK-0001\n\
+                 ⚠ blocks cycle detected: {}\n",
+                ring.join(" → ")
+            )
+        )
     );
     assert_eq!(text.matches('⚠').count(), 1);
 
@@ -174,32 +246,44 @@ fn cycle_warning_is_spec_exact_and_warned_once() {
     for (id, other) in [("TCK-0001", "TCK-0002"), ("TCK-0002", "TCK-0001")] {
         ticket(&registry)
             .current_dir(project.path())
-            .args(["--json", "task", id, "link", "remove", "blocks", other])
+            .args(rargs(
+                &project,
+                &["--json", "task", id, "link", "remove", "blocks", other],
+            ))
             .assert()
             .code(0);
     }
     ticket(&registry)
         .current_dir(project.path())
-        .args([
-            "--json", "task", "TCK-0001", "link", "add", "blocks", "TCK-0002",
-        ])
+        .args(rargs(
+            &project,
+            &[
+                "--json", "task", "TCK-0001", "link", "add", "blocks", "TCK-0002",
+            ],
+        ))
         .assert()
         .code(0)
         .stdout(contains(r#""cycle""#).not());
     ticket(&registry)
         .current_dir(project.path())
-        .args([
-            "--json",
-            "task",
-            "TCK-0001",
-            "link",
-            "add",
-            "blocked-by",
-            "TCK-0002",
-        ])
+        .args(rargs(
+            &project,
+            &[
+                "--json",
+                "task",
+                "TCK-0001",
+                "link",
+                "add",
+                "blocked-by",
+                "TCK-0002",
+            ],
+        ))
         .assert()
         .code(0)
-        .stdout(contains(r#""cycle":["TCK-0001","TCK-0002","TCK-0001"]"#));
+        .stdout(contains(r(
+            &project,
+            &format!(r#""cycle":["{}"]"#, ring.join(r#"",""#)),
+        )));
 }
 
 #[test]
@@ -222,7 +306,7 @@ fn four_cycle_warns_links_terminates_and_dag_edges_stay_silent() {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text,
-            format!("link added: {a} blocks {b}\n"),
+            r(&project, &format!("link added: {a} blocks {b}\n")),
             "DAG edge prints the summary line only, no warning"
         );
     }
@@ -234,10 +318,17 @@ fn four_cycle_warns_links_terminates_and_dag_edges_stay_silent() {
         &["TCK-0004", "link", "add", "blocks", "TCK-0001"],
     )
     .code(0)
-    .stdout(contains("link added: TCK-0004 blocks TCK-0001"))
-    .stdout(contains(
-        "⚠ blocks cycle detected: TCK-0001 → TCK-0002 → TCK-0003 → TCK-0004 → TCK-0001",
-    ));
+    .stdout(contains(r(
+        &project,
+        "link added: TCK-0004 blocks TCK-0001",
+    )))
+    .stdout(contains(r(
+        &project,
+        &format!(
+            "⚠ blocks cycle detected: {}",
+            rotated(&project, &["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"]).join(" → ")
+        ),
+    )));
 
     // `links` terminates on every node of the cyclic graph.
     for k in 1..=4 {
@@ -285,7 +376,7 @@ fn links_view_renders_in_markdown_and_json() {
         .clone();
     let text = String::from_utf8(out).unwrap();
     assert_eq!(
-        text,
+        f(&project, &text),
         format!(
             "# TCK-0001 · links\n\nblocks:      {}\nblocked-by:  {}\nrelated:     {}\nparent:      -\nchildren:    -\n",
             "TCK-0002 (Drift detection between the database and…)",
@@ -298,27 +389,28 @@ fn links_view_renders_in_markdown_and_json() {
     // JSON mode: three arrays of {id, title} (full, untruncated titles).
     ticket(&registry)
         .current_dir(project.path())
-        .args(["--json", "task", "TCK-0001", "links"])
+        .args(rargs(&project, &["--json", "task", "TCK-0001", "links"]))
         .assert()
         .code(0)
-        .stdout(contains(r#""id":"TCK-0001""#))
-        .stdout(contains(r#""blocks":[{"id":"TCK-0002","title":"Drift detection between the database and the mirror"}]"#))
-        .stdout(contains(r#""blocked_by":[{"id":"TCK-0003","title":"Third"}]"#))
-        .stdout(contains(r#""related":[{"id":"TCK-0003","title":"Third"}]"#));
+        .stdout(contains(r(&project, r#""id":"TCK-0001""#)))
+        .stdout(contains(r(&project, r#""blocks":[{"id":"TCK-0002","title":"Drift detection between the database and the mirror"}]"#)))
+        .stdout(contains(r(&project, r#""blocked_by":[{"id":"TCK-0003","title":"Third"}]"#)))
+        .stdout(contains(r(&project, r#""related":[{"id":"TCK-0003","title":"Third"}]"#)));
 
     // Post-ID --json folds into the envelope (two-stage re-parse path);
     // object keys are alphabetical (serde_json default) — assert the
     // envelope head and the payload keys, not their order.
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "links", "--json"])
+        .args(rargs(&project, &["task", "TCK-0001", "links", "--json"]))
         .assert()
         .code(0)
         .stdout(contains(r#"{"ok":true,"data":{"blocked_by""#))
-        .stdout(contains(r#""id":"TCK-0001""#))
-        .stdout(contains(
+        .stdout(contains(r(&project, r#""id":"TCK-0001""#)))
+        .stdout(contains(r(
+            &project,
             r#""related":[{"id":"TCK-0003","title":"Third"}]}"#,
-        ));
+        )));
 }
 
 // --- error matrix ----------------------------------------------------------------------
@@ -344,7 +436,10 @@ fn link_error_matrix() {
     )
     .code(1)
     .stdout(is_empty())
-    .stderr(contains("cannot link ticket TCK-0001 to itself"));
+    .stderr(contains(r(
+        &project,
+        "cannot link ticket TCK-0001 to itself",
+    )));
 
     // Unknown other id.
     link(
@@ -353,7 +448,7 @@ fn link_error_matrix() {
         &["TCK-0001", "link", "add", "blocks", "TCK-9999"],
     )
     .code(1)
-    .stderr(contains("ticket TCK-9999 not found"));
+    .stderr(contains(r(&project, "ticket TCK-9999 not found")));
 
     // Unknown from id.
     link(
@@ -362,7 +457,7 @@ fn link_error_matrix() {
         &["TCK-9999", "link", "add", "blocks", "TCK-0001"],
     )
     .code(1)
-    .stderr(contains("ticket TCK-9999 not found"));
+    .stderr(contains(r(&project, "ticket TCK-9999 not found")));
 
     // Cross-project shortcode (and prefix-less junk).
     for other in ["PRJ-0002", "junk"] {
@@ -385,13 +480,16 @@ fn link_error_matrix() {
     )
     .code(1)
     .stdout(is_empty())
-    .stderr(contains("link already exists: TCK-0001 blocks TCK-0002"));
+    .stderr(contains(r(
+        &project,
+        "link already exists: TCK-0001 blocks TCK-0002",
+    )));
 
     // Tombstoned target: --all + restore hints (soft delete keeps links —
     // the existing TCK-0001→TCK-0002 edge survives the tombstone).
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0002", "delete"])
+        .args(rargs(&project, &["task", "TCK-0002", "delete"]))
         .assert()
         .code(0);
     link(
@@ -401,14 +499,17 @@ fn link_error_matrix() {
     )
     .code(1)
     .stdout(is_empty())
-    .stderr(contains("cannot link to deleted ticket TCK-0002"))
+    .stderr(contains(r(
+        &project,
+        "cannot link to deleted ticket TCK-0002",
+    )))
     .stderr(contains("`ticket list --all`"))
-    .stderr(contains("`ticket task TCK-0002 restore`"));
+    .stderr(contains(r(&project, "`ticket task TCK-0002 restore`")));
     // The pre-existing edge is still visible through `links` (soft delete
     // keeps links) — the row survived, with its title.
     link(&registry, &project, &["TCK-0001", "links"])
         .code(0)
-        .stdout(contains("TCK-0002 (Two)"));
+        .stdout(contains(r(&project, "TCK-0002 (Two)")));
 
     // Invalid kind.
     link(
@@ -429,21 +530,30 @@ fn link_error_matrix() {
     )
     .code(1)
     .stdout(is_empty())
-    .stderr(contains("no such link: TCK-0001 related TCK-0003"));
+    .stderr(contains(r(
+        &project,
+        "no such link: TCK-0001 related TCK-0003",
+    )));
     link(
         &registry,
         &project,
         &["TCK-0002", "link", "remove", "blocked-by", "TCK-0003"],
     )
     .code(1)
-    .stderr(contains("no such link: TCK-0002 blocked-by TCK-0003"));
+    .stderr(contains(r(
+        &project,
+        "no such link: TCK-0002 blocked-by TCK-0003",
+    )));
 
     // JSON error envelope on one representative failure.
     ticket(&registry)
         .current_dir(project.path())
-        .args([
-            "--json", "task", "TCK-0001", "link", "add", "blocks", "TCK-0001",
-        ])
+        .args(rargs(
+            &project,
+            &[
+                "--json", "task", "TCK-0001", "link", "add", "blocks", "TCK-0001",
+            ],
+        ))
         .assert()
         .code(1)
         .stdout(contains(r#""code":"invalid""#))
@@ -554,10 +664,13 @@ fn purge_cascades_cli_created_links() {
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "delete", "--purge", "--yes-purge"])
+        .args(rargs(
+            &project,
+            &["task", "TCK-0001", "delete", "--purge", "--yes-purge"],
+        ))
         .assert()
         .code(0)
-        .stdout(contains("purged TCK-0001"))
+        .stdout(contains(r(&project, "purged TCK-0001")))
         .stdout(contains("3 links"));
 
     let conn = db(&project);

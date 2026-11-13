@@ -1,7 +1,7 @@
-# Brief · TCK-0003 — Ticket CRUD and lifecycle
+# Brief · TCK-wjkg — Ticket CRUD and lifecycle
 
 theme: storage · release: 1 · created 2026-08-20 · modified 2026-08-22 09:00
-revision: f72eadf244bb6238 · mirror: docs/tasks/TCK-0003-Ticket_CRUD_And_Lifecycle/
+revision: 48cb75f12bb7bf85 · mirror: docs/tasks/TCK-wjkg-Ticket_CRUD_And_Lifecycle/
 
 ## Description
 
@@ -9,7 +9,7 @@ revision: f72eadf244bb6238 · mirror: docs/tasks/TCK-0003-Ticket_CRUD_And_Lifecy
 
 ## Parent
 
-TCK-0006 · Markdown output contract and list · status: todo
+TCK-pca9 · Markdown output contract and list · status: todo
 
 ### Parent description
 
@@ -34,17 +34,17 @@ Plan line 12
 
 ### Sibling children
 
-- TCK-0002 · Init and project registry · doing
-- TCK-0004 · Content commands for desc and spec · done
+- TCK-z3zt · Init and project registry · doing
+- TCK-pds6 · Content commands for desc and spec · done
 
 ## Links
 
-blocked-by: TCK-0006 (Markdown output contract and list)
-parent: TCK-0006 (Markdown output contract and list)
+blocked-by: TCK-pca9 (Markdown output contract and list)
+parent: TCK-pca9 (Markdown output contract and list)
 
 ## Reporting back
 
-- start: `ticket task TCK-0003 move doing`
-- ask: `ticket task TCK-0003 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
-- record: `ticket task TCK-0003 spec append` for plan notes
-- finish: `ticket task TCK-0003 move done`
+- start: `ticket task TCK-wjkg move doing`
+- ask: `ticket task TCK-wjkg question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
+- record: `ticket task TCK-wjkg spec append` for plan notes
+- finish: `ticket task TCK-wjkg move done`

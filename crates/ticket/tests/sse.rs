@@ -30,7 +30,69 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
 
-use common::api::{run_cli, Reply};
+use common::api::Reply;
+use common::ids::Ids;
+
+// TCK-0128: ids are random hash ids. Each test (its own thread) keeps the
+// legacy-looking ids it always wrote as PLACEHOLDERS (`TCK-0001` = the
+// first ticket created in TCK, …): the wrappers below translate every
+// request path/body and CLI argv/stdin, and learn each created id.
+thread_local! {
+    static IDS: Ids = Ids::new();
+}
+
+/// Placeholders → real ids.
+fn r(text: &str) -> String {
+    IDS.with(|ids| ids.real(text))
+}
+
+/// `ids` sorted — the order of a sorted list of real ids.
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+/// [`common::api::request`] with placeholder translation; a successful
+/// `POST /api/tasks` learns the created id.
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Reply {
+    let body = body.map(r);
+    let reply = common::api::request(port, method, &r(path), headers, body.as_deref());
+    if method == "POST" && path.split('?').next() == Some("/api/tasks") && reply.status == 200 {
+        if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
+            IDS.with(|ids| {
+                ids.learn(id);
+            });
+        }
+    }
+    reply
+}
+
+/// [`common::api::run_cli`] with placeholder translation; a successful
+/// `task new` learns the created id.
+fn run_cli<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>) -> std::process::Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|arg| r(arg.as_ref())).collect();
+    let stdin = stdin.map(r);
+    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let creates = args
+        .windows(2)
+        .any(|pair| pair[0] == "task" && pair[1] == "new");
+    if creates && out.status.success() {
+        IDS.with(|ids| {
+            ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+        });
+    }
+    out
+}
 
 const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 
@@ -130,7 +192,7 @@ fn cli(server: &SseServer, args: &[&str], stdin: Option<&str>) {
 
 /// One API write through the served project's HTTP surface.
 fn api(server: &SseServer, method: &str, path: &str, body: Value) -> Reply {
-    let reply = common::api::request(
+    let reply = request(
         server.port,
         method,
         path,
@@ -154,23 +216,31 @@ fn seed_child_rows(server: &SseServer) -> String {
     cli(server, &["task", "new", "Q&A flow"], None);
     cli(
         server,
-        &["task", "TCK-0001", "desc", "set"],
+        &["task", &r("TCK-0001"), "desc", "set"],
         Some("hello line\n"),
     );
     cli(
         server,
         &[
-            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "task",
+            &r("TCK-0001"),
+            "comment",
+            "add",
+            "--target",
+            "desc",
+            "--from",
+            "L1-C1",
+            "--to",
             "L1-C5",
         ],
         Some("original note"),
     );
     cli(
         server,
-        &["task", "TCK-0001", "question", "add"],
+        &["task", &r("TCK-0001"), "question", "add"],
         Some(r#"{"question":"ship it?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
     );
-    "TCK-0001".to_string()
+    r("TCK-0001")
 }
 
 /// Wait for one per-ticket synthetic child event (the fingerprint
@@ -686,7 +756,7 @@ fn hello_contract_and_api_write_events() {
     assert_eq!(frame.data_json()["id"], "sse-feature");
 
     api(&server, "POST", "/api/tasks", json!({"title": "SSE two"}));
-    let other = "TCK-0002";
+    let other = &r("TCK-0002");
     let _ = client.next_named("task", Duration::from_secs(2));
     api(
         &server,
@@ -707,10 +777,10 @@ fn hello_contract_and_api_write_events() {
         );
     }
     linked.sort();
-    assert_eq!(linked, vec![id.clone(), other.to_string()]);
+    assert_eq!(linked, sorted(vec![id.clone(), other.to_string()]));
 
     // Non-GET on the events route: the house 405 envelope.
-    let reply = common::api::request(server.port, "POST", "/api/events", &[], Some("{}"));
+    let reply = request(server.port, "POST", "/api/events", &[], Some("{}"));
     assert_eq!(reply.status, 405);
     assert_eq!(reply.json()["error"]["code"], "method-not-allowed");
 }
@@ -733,7 +803,7 @@ fn cli_subprocess_writes_surface_quickly() {
         .next_named("task", Duration::from_secs(2))
         .expect("synthetic created event");
     assert_eq!(frame.data_json()["kind"], "created");
-    assert_eq!(frame.data_json()["id"], "TCK-0002");
+    assert_eq!(frame.data_json()["id"], json!(r("TCK-0002")));
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(1),
@@ -741,7 +811,7 @@ fn cli_subprocess_writes_surface_quickly() {
     );
 
     let started = Instant::now();
-    cli(&server, &["task", "TCK-0001", "move", "doing"], None);
+    cli(&server, &["task", &r("TCK-0001"), "move", "doing"], None);
     let frame = client
         .next_named("task", Duration::from_secs(2))
         .expect("synthetic updated event");
@@ -757,13 +827,21 @@ fn cli_subprocess_writes_surface_quickly() {
     // modified_at — so there is no task event to expect).
     cli(
         &server,
-        &["task", "TCK-0001", "desc", "set"],
+        &["task", &r("TCK-0001"), "desc", "set"],
         Some("hello line\n"),
     );
     cli(
         &server,
         &[
-            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "task",
+            &r("TCK-0001"),
+            "comment",
+            "add",
+            "--target",
+            "desc",
+            "--from",
+            "L1-C1",
+            "--to",
             "L1-C1",
         ],
         Some("external note"),
@@ -779,12 +857,12 @@ fn cli_subprocess_writes_surface_quickly() {
 
     // An external soft delete surfaces as `deleted` even though the
     // store never bumps modified_at for it.
-    cli(&server, &["task", "TCK-0002", "delete"], None);
+    cli(&server, &["task", &r("TCK-0002"), "delete"], None);
     let frame = client
         .next_named("task", Duration::from_secs(2))
         .expect("synthetic deleted event");
     assert_eq!(frame.data_json()["kind"], "deleted");
-    assert_eq!(frame.data_json()["id"], "TCK-0002");
+    assert_eq!(frame.data_json()["id"], json!(r("TCK-0002")));
 }
 
 /// The agent-in-terminal Q&A flow (Run 2 finding 1): CLI-subprocess
@@ -813,7 +891,7 @@ fn cli_child_mutations_surface_quickly() {
     op(
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "comment",
             "edit",
             "c-000001",
@@ -824,24 +902,24 @@ fn cli_child_mutations_surface_quickly() {
         "updated",
     );
     op(
-        &["task", "TCK-0001", "comment", "close", "c-000001"],
+        &["task", &r("TCK-0001"), "comment", "close", "c-000001"],
         "comment",
         "closed",
     );
     op(
-        &["task", "TCK-0001", "comment", "reopen", "c-000001"],
+        &["task", &r("TCK-0001"), "comment", "reopen", "c-000001"],
         "comment",
         "reopened",
     );
     op(
-        &["task", "TCK-0001", "comment", "remove", "c-000001"],
+        &["task", &r("TCK-0001"), "comment", "remove", "c-000001"],
         "comment",
         "deleted",
     );
     op(
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "answer",
             "q-000001",
@@ -854,7 +932,7 @@ fn cli_child_mutations_surface_quickly() {
     op(
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "approve",
             "q-000001",
@@ -865,14 +943,14 @@ fn cli_child_mutations_surface_quickly() {
         "approved",
     );
     op(
-        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        &["task", &r("TCK-0001"), "question", "resolve", "q-000001"],
         "question",
         "resolved",
     );
     // TCK-0106: the reopen announces itself (the reopen mass moved), not
     // as an answer op (its resolved → answered flip is credited back).
     op(
-        &["task", "TCK-0001", "question", "reopen", "q-000001"],
+        &["task", &r("TCK-0001"), "question", "reopen", "q-000001"],
         "question",
         "reopened",
     );
@@ -892,7 +970,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         json!({ "text": "api edited, rather longer" }),
     );
     let frame = client
@@ -910,7 +988,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        &r("/api/tasks/TCK-0001/comments/c-000001"),
         json!({ "status": "closed" }),
     );
     let frame = client
@@ -925,7 +1003,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/answer",
+        &r("/api/tasks/TCK-0001/questions/q-000001/answer"),
         json!({ "text": "api answer, sufficiently long" }),
     );
     let frame = client
@@ -941,7 +1019,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/resolve",
+        &r("/api/tasks/TCK-0001/questions/q-000001/resolve"),
         json!({}),
     );
     let frame = client
@@ -951,7 +1029,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/reopen",
+        &r("/api/tasks/TCK-0001/questions/q-000001/reopen"),
         json!({}),
     );
     let frame = client
@@ -978,7 +1056,7 @@ fn first_question_flip_after_insert_batch_is_announced() {
     cli(&server, &["task", "new", "first flip"], None);
     cli(
         &server,
-        &["task", "TCK-0001", "desc", "set"],
+        &["task", &r("TCK-0001"), "desc", "set"],
         Some("hello line\n"),
     );
 
@@ -991,7 +1069,7 @@ fn first_question_flip_after_insert_batch_is_announced() {
     for prompt in ["ship it?", "really?"] {
         cli(
             &server,
-            &["task", "TCK-0001", "question", "add"],
+            &["task", &r("TCK-0001"), "question", "add"],
             Some(&format!(
                 r#"{{"question":"{prompt}","suggestions":[{{"text":"yes"}}]}}"#
             )),
@@ -1014,7 +1092,7 @@ fn first_question_flip_after_insert_batch_is_announced() {
         &server,
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "answer",
             "q-000001",
@@ -1023,7 +1101,7 @@ fn first_question_flip_after_insert_batch_is_announced() {
         ],
         None,
     );
-    expect_child_event(&mut client, "question", "answered", "TCK-0001", started);
+    expect_child_event(&mut client, "question", "answered", &r("TCK-0001"), started);
     assert!(
         client.next_frame(Duration::from_millis(600)).is_none(),
         "exactly one event for the first flip after the batch"
@@ -1033,10 +1111,10 @@ fn first_question_flip_after_insert_batch_is_announced() {
     let started = Instant::now();
     cli(
         &server,
-        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        &["task", &r("TCK-0001"), "question", "resolve", "q-000001"],
         None,
     );
-    expect_child_event(&mut client, "question", "resolved", "TCK-0001", started);
+    expect_child_event(&mut client, "question", "resolved", &r("TCK-0001"), started);
 }
 
 /// The comments twin of the first-flip probe: `comment add` ×2 from
@@ -1048,7 +1126,7 @@ fn first_comment_flip_after_insert_batch_is_announced() {
     cli(&server, &["task", "new", "comment flip"], None);
     cli(
         &server,
-        &["task", "TCK-0001", "desc", "set"],
+        &["task", &r("TCK-0001"), "desc", "set"],
         Some("hello line\n"),
     );
 
@@ -1059,8 +1137,16 @@ fn first_comment_flip_after_insert_batch_is_announced() {
         cli(
             &server,
             &[
-                "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1",
-                "--to", "L1-C5",
+                "task",
+                &r("TCK-0001"),
+                "comment",
+                "add",
+                "--target",
+                "desc",
+                "--from",
+                "L1-C1",
+                "--to",
+                "L1-C5",
             ],
             Some(text),
         );
@@ -1077,10 +1163,10 @@ fn first_comment_flip_after_insert_batch_is_announced() {
     let started = Instant::now();
     cli(
         &server,
-        &["task", "TCK-0001", "comment", "close", "c-000001"],
+        &["task", &r("TCK-0001"), "comment", "close", "c-000001"],
         None,
     );
-    expect_child_event(&mut client, "comment", "closed", "TCK-0001", started);
+    expect_child_event(&mut client, "comment", "closed", &r("TCK-0001"), started);
     assert!(
         client.next_frame(Duration::from_millis(600)).is_none(),
         "exactly one event for the first comment flip after the batch"
@@ -1089,10 +1175,10 @@ fn first_comment_flip_after_insert_batch_is_announced() {
     let started = Instant::now();
     cli(
         &server,
-        &["task", "TCK-0001", "comment", "reopen", "c-000001"],
+        &["task", &r("TCK-0001"), "comment", "reopen", "c-000001"],
         None,
     );
-    expect_child_event(&mut client, "comment", "reopened", "TCK-0001", started);
+    expect_child_event(&mut client, "comment", "reopened", &r("TCK-0001"), started);
 }
 
 /// TCK-0027's Run 2 finding 1 (the loop's cadence repro): rapid
@@ -1113,7 +1199,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     // A second baselined open question for the approve+resolve burst.
     cli(
         &server,
-        &["task", "TCK-0001", "question", "add"],
+        &["task", &r("TCK-0001"), "question", "add"],
         Some(r#"{"question":"second baselined?","suggestions":[{"text":"yes"}]}"#),
     );
 
@@ -1134,7 +1220,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
                 .next_named("question", remaining)
                 .unwrap_or_else(|| panic!("{what}: only {seen:?} of {count} events"));
             let data = frame.data_json();
-            assert_eq!(data["ticket"], "TCK-0001", "{what}: {data}");
+            assert_eq!(data["ticket"], json!(r("TCK-0001")), "{what}: {data}");
             seen.push((
                 data["kind"].as_str().expect("kind").to_string(),
                 data.get("id").is_some(),
@@ -1148,14 +1234,14 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     // `created` AND the flip (the old seed absorb consumed the flip).
     cli(
         &server,
-        &["task", "TCK-0001", "question", "add"],
+        &["task", &r("TCK-0001"), "question", "add"],
         Some(r#"{"question":"rushed one?"}"#),
     );
     cli(
         &server,
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "answer",
             "q-000003",
@@ -1180,18 +1266,18 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     // resolve must survive the approve in the same window).
     cli(
         &server,
-        &["task", "TCK-0001", "question", "add"],
+        &["task", &r("TCK-0001"), "question", "add"],
         Some(r#"{"question":"whole loop?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
     );
     api(
         &server,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000004/approve",
+        &r("/api/tasks/TCK-0001/questions/q-000004/approve"),
         json!({"suggestion": 1}),
     );
     cli(
         &server,
-        &["task", "TCK-0001", "question", "resolve", "q-000004"],
+        &["task", &r("TCK-0001"), "question", "resolve", "q-000004"],
         None,
     );
     assert_eq!(
@@ -1215,7 +1301,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         &server,
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "answer",
             "q-000001",
@@ -1226,7 +1312,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     );
     cli(
         &server,
-        &["task", "TCK-0001", "question", "resolve", "q-000001"],
+        &["task", &r("TCK-0001"), "question", "resolve", "q-000001"],
         None,
     );
     assert_eq!(
@@ -1246,7 +1332,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         &server,
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "question",
             "approve",
             "q-000002",
@@ -1257,7 +1343,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     );
     cli(
         &server,
-        &["task", "TCK-0001", "question", "resolve", "q-000002"],
+        &["task", &r("TCK-0001"), "question", "resolve", "q-000002"],
         None,
     );
     assert_eq!(
@@ -1310,7 +1396,7 @@ fn future_last_event_id_clamps_and_streams() {
     let frame = client
         .next_named("task", Duration::from_secs(2))
         .expect("live events flow after the clamp");
-    assert_eq!(frame.data_json()["id"], "TCK-0003");
+    assert_eq!(frame.data_json()["id"], json!(r("TCK-0003")));
     assert!(frame.id.unwrap_or(0) > 2, "seqs continue past the clamp");
 }
 
@@ -1336,7 +1422,7 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     let mut seeding = SseClient::connect(first.port, &[]);
     let _ = seeding.next_frame(Duration::from_secs(2)); // hello
     for title in ["before restart one", "before restart two"] {
-        let reply = common::api::request(
+        let reply = request(
             first.port,
             "POST",
             "/api/tasks",
@@ -1383,7 +1469,7 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     );
 
     // Live events continue on the persisted seq line (next is 3).
-    let reply = common::api::request(
+    let reply = request(
         second.port,
         "POST",
         "/api/tasks",
@@ -1394,7 +1480,7 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     let frame = client
         .next_named("task", Duration::from_secs(2))
         .expect("live events flow after the restart gap");
-    assert_eq!(frame.data_json()["id"], "TCK-0004");
+    assert_eq!(frame.data_json()["id"], json!(r("TCK-0004")));
     assert_eq!(
         frame.id,
         Some(3),
@@ -1437,8 +1523,7 @@ fn per_ticket_ordering_across_api_and_cli() {
         } else {
             cli(&server, &["task", &id, "move", status], None);
         }
-        let shown =
-            common::api::request(server.port, "GET", &format!("/api/tasks/{id}"), &[], None);
+        let shown = request(server.port, "GET", &format!("/api/tasks/{id}"), &[], None);
         let expected_rev = shown.json()["data"]["ticket"]["revision"]
             .as_str()
             .expect("revision")
@@ -1483,7 +1568,10 @@ fn hundred_rapid_writes_no_loss_and_replay() {
             let created = api(&server, "POST", "/api/tasks", json!({ "title": title }));
             let _ = created;
         }
-        expected.insert(format!("TCK-{:0>4}", index + 1));
+    }
+    // TCK-0128: the wrappers learned each created id, in creation order.
+    for index in 0..TOTAL {
+        expected.insert(r(&format!("TCK-{:0>4}", index + 1)));
     }
 
     let mut seen: Vec<String> = Vec::new();
@@ -1577,14 +1665,14 @@ fn last_event_id_reconnect_mid_stream() {
             replayed.push(frame.data_json()["id"].as_str().expect("id").to_string());
         }
     }
-    assert_eq!(replayed, vec!["TCK-0004", "TCK-0005"]);
+    assert_eq!(replayed, vec![r("TCK-0004"), r("TCK-0005")]);
 
     // The live tail continues after the replay.
     api(&server, "POST", "/api/tasks", json!({"title": "back live"}));
     let frame = second
         .next_named("task", Duration::from_secs(2))
         .expect("live event after replay");
-    assert_eq!(frame.data_json()["id"], "TCK-0006");
+    assert_eq!(frame.data_json()["id"], json!(r("TCK-0006")));
 }
 
 /// The idle stream is silent (the watcher's cheap `data_version` path
@@ -1719,15 +1807,15 @@ fn project_header_selects_an_isolated_feed() {
     let frame = one
         .next_named("task", Duration::from_secs(2))
         .expect("alp event on client one");
-    assert_eq!(frame.data_json()["id"], "ALP-0001");
+    assert_eq!(frame.data_json()["id"], json!(r("ALP-0001")));
     let frame = two
         .next_named("task", Duration::from_secs(2))
         .expect("alp event on client two");
-    assert_eq!(frame.data_json()["id"], "ALP-0001");
+    assert_eq!(frame.data_json()["id"], json!(r("ALP-0001")));
     assert!(started.elapsed() < Duration::from_secs(2));
 
     // A write in the PRIMARY project: invisible on the ALP feed.
-    let reply = common::api::request(
+    let reply = request(
         server.port,
         "POST",
         "/api/tasks",
@@ -1840,7 +1928,7 @@ fn external_asset_writes_reach_connected_views() {
         &server,
         &[
             "task",
-            "TCK-0001",
+            &r("TCK-0001"),
             "asset",
             "add",
             png.to_str().expect("utf8"),
@@ -1851,7 +1939,7 @@ fn external_asset_writes_reach_connected_views() {
         .next_named("asset", Duration::from_secs(2))
         .expect("asset event for the external add");
     assert_eq!(frame.data_json()["kind"], "changed");
-    assert_eq!(frame.data_json()["ticket"], "TCK-0001");
+    assert_eq!(frame.data_json()["ticket"], json!(r("TCK-0001")));
     assert!(
         client
             .next_named("asset", Duration::from_millis(700))
@@ -1860,10 +1948,10 @@ fn external_asset_writes_reach_connected_views() {
     );
 
     // The caption edit (API-only surface) moves the aggregate too.
-    let reply = common::api::request(
+    let reply = request(
         server.port,
         "PATCH",
-        "/api/tasks/TCK-0001/assets/a-000001",
+        &r("/api/tasks/TCK-0001/assets/a-000001"),
         &[],
         Some(r#"{"caption":"probed"}"#),
     );
@@ -1875,7 +1963,7 @@ fn external_asset_writes_reach_connected_views() {
 
     cli(
         &server,
-        &["task", "TCK-0001", "asset", "remove", "a-000001"],
+        &["task", &r("TCK-0001"), "asset", "remove", "a-000001"],
         None,
     );
     let frame = client
@@ -1901,7 +1989,14 @@ fn external_link_writes_reach_connected_views() {
     let started = Instant::now();
     cli(
         &server,
-        &["task", "TCK-0001", "link", "add", "related", "TCK-0002"],
+        &[
+            "task",
+            &r("TCK-0001"),
+            "link",
+            "add",
+            "related",
+            &r("TCK-0002"),
+        ],
         None,
     );
     let mut linked = Vec::new();
@@ -1918,7 +2013,7 @@ fn external_link_writes_reach_connected_views() {
         );
     }
     linked.sort();
-    assert_eq!(linked, vec!["TCK-0001".to_string(), "TCK-0002".to_string()]);
+    assert_eq!(linked, sorted(vec![r("TCK-0001"), r("TCK-0002")]));
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "external link took {:?} to surface",
@@ -1931,7 +2026,14 @@ fn external_link_writes_reach_connected_views() {
 
     cli(
         &server,
-        &["task", "TCK-0001", "link", "remove", "related", "TCK-0002"],
+        &[
+            "task",
+            &r("TCK-0001"),
+            "link",
+            "remove",
+            "related",
+            &r("TCK-0002"),
+        ],
         None,
     );
     let mut unlinked = Vec::new();
@@ -1947,10 +2049,7 @@ fn external_link_writes_reach_connected_views() {
         );
     }
     unlinked.sort();
-    assert_eq!(
-        unlinked,
-        vec!["TCK-0001".to_string(), "TCK-0002".to_string()]
-    );
+    assert_eq!(unlinked, sorted(vec![r("TCK-0001"), r("TCK-0002")]));
 }
 
 /// TCK-0116: the watcher's link fingerprint covers the `parents` table —
@@ -1965,7 +2064,14 @@ fn external_parent_replace_reaches_connected_views() {
     }
     cli(
         &server,
-        &["task", "TCK-0003", "link", "add", "parent", "TCK-0001"],
+        &[
+            "task",
+            &r("TCK-0003"),
+            "link",
+            "add",
+            "parent",
+            &r("TCK-0001"),
+        ],
         None,
     );
     let mut client = SseClient::connect(server.port, &[]);
@@ -1974,7 +2080,14 @@ fn external_parent_replace_reaches_connected_views() {
     while client.next_frame(Duration::from_millis(700)).is_some() {}
     cli(
         &server,
-        &["task", "TCK-0003", "link", "add", "parent", "TCK-0002"],
+        &[
+            "task",
+            &r("TCK-0003"),
+            "link",
+            "add",
+            "parent",
+            &r("TCK-0002"),
+        ],
         None,
     );
     let mut moved = Vec::new();
@@ -1990,7 +2103,9 @@ fn external_parent_replace_reaches_connected_views() {
         );
     }
     moved.sort();
-    assert_eq!(moved, vec!["TCK-0001", "TCK-0002", "TCK-0003"]);
+    let mut want = vec![r("TCK-0001"), r("TCK-0002"), r("TCK-0003")];
+    want.sort();
+    assert_eq!(moved, want);
 }
 
 /// API parity holds for the new fingerprints: an in-process theme rename
@@ -2036,8 +2151,8 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
     api(
         &server,
         "POST",
-        "/api/tasks/TCK-0001/links",
-        json!({"kind": "related", "other": "TCK-0002"}),
+        &r("/api/tasks/TCK-0001/links"),
+        json!({"kind": "related", "other": &r("TCK-0002")}),
     );
     let mut linked = Vec::new();
     while linked.len() < 2 {

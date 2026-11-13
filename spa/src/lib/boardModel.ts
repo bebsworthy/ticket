@@ -99,14 +99,21 @@ export function isDragPointer(pointerType: string): boolean {
   return pointerType === "mouse";
 }
 
+/** Creation order (TCK-0128): `created_at`, then `id` — the server's
+ * `(created_at, id)` tie-break (`num` is a per-clone sequence now). */
+export function compareCreated(a: Ticket, b: Ticket): number {
+  if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /** Open-column order: `card_rank` ascending (lexicographic — the rank
  * keys are fixed-width, so string order IS the column order), ties by
- * `num`. A null rank (shouldn't exist on open cards; hand-edited data)
- * sorts last, still by `num`. */
+ * creation order. A null rank (shouldn't exist on open cards;
+ * hand-edited data) sorts last, still by creation order. */
 function compareOpen(a: Ticket, b: Ticket): number {
   const ar = a.card_rank ?? "\uffff";
   const br = b.card_rank ?? "\uffff";
-  return ar < br ? -1 : ar > br ? 1 : a.num - b.num;
+  return ar < br ? -1 : ar > br ? 1 : compareCreated(a, b);
 }
 
 /** Closed-column order (q-000019): no rank — `closed_at` descending, the
@@ -114,7 +121,7 @@ function compareOpen(a: Ticket, b: Ticket): number {
 function compareClosed(a: Ticket, b: Ticket): number {
   const ac = a.closed_at ?? "";
   const bc = b.closed_at ?? "";
-  return ac < bc ? 1 : ac > bc ? -1 : b.num - a.num;
+  return ac < bc ? 1 : ac > bc ? -1 : compareCreated(b, a);
 }
 
 function isClosedStatus(status: string): boolean {

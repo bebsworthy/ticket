@@ -146,6 +146,12 @@ pub fn new_with_parent(
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0128: `--parent` accepts a legacy id (resolved through its alias).
+    let parent = match parent {
+        Some(parent) => Some(resolved.store.resolve_ticket_id(parent)?),
+        None => None,
+    };
+    let parent = parent.as_deref();
     // The parent's own mirror never names its children (SPEC §5.2), so
     // only the new child's files are written.
     let before = match parent {
@@ -163,17 +169,14 @@ pub fn new_with_parent(
         theme: theme.map(str::to_string),
         release: release.map(i64::from),
     };
-    // TCK-0102: allocation is floored at the highest `<ID>-*` directory on
-    // disk (a fresh DB over a populated task dir must not re-issue a
-    // committed id), and a new ticket never adopts an existing directory —
-    // the in-transaction guard turns that into a Conflict, not a rename.
-    let floor = mirror::highest_dir_number(resolved)?;
+    // TCK-0102/TCK-0128: a new ticket never adopts an existing directory —
+    // a drawn id whose `<ID>-*` directory exists is rejected in-transaction
+    // and redrawn (the random id needs no number floor).
     let ticket = {
         let project: &ResolvedProject = resolved;
         project.store.create_ticket_with_parent(
             &project.shortcode,
             input,
-            floor,
             &|id| mirror::ensure_no_owned_dir(project, id),
             parent,
         )?
@@ -249,6 +252,10 @@ pub fn cmd_show(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// `DELETED` banner. `--json` carries the full comments array (SPEC §4.2
 /// view, `from`/`to` spellings, read-time `drifted`).
 pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let ticket = require(resolved, id)?;
     let links = resolved.store.ticket_link_entries(id)?;
     let counts = resolved.store.ticket_counts(id)?;
@@ -315,11 +322,22 @@ pub fn update_with(
     id: &str,
     mut stdin: impl Read,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let mut raw = String::new();
     stdin
         .read_to_string(&mut raw)
         .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read the patch: {err}")))?;
-    let patch = parse_patch(&raw)?;
+    let mut patch = parse_patch(&raw)?;
+    // TCK-0128: a position target may be a legacy id.
+    match &mut patch.position {
+        Some(BoardPosition::After(target)) | Some(BoardPosition::Before(target)) => {
+            *target = resolved.store.resolve_ticket_id(target)?;
+        }
+        _ => {}
+    }
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
@@ -380,6 +398,10 @@ pub fn move_positioned_with(
     status: TicketStatus,
     position: Option<BoardPosition>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let patch = TicketPatch {
         status: Some(status),
         position,
@@ -436,6 +458,10 @@ pub fn edit_with(
     stdin_tty: bool,
     editor: Option<String>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     if !stdin_tty {
         return Err(TicketError::new(
             ErrorKind::Invalid,
@@ -614,6 +640,10 @@ pub fn content_with(
     mut input: impl Read,
     allow_empty: bool,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     match op {
         ContentOp::Get => {
             let ticket = require(resolved, id)?;
@@ -806,6 +836,10 @@ pub fn delete_with(
     stdin_tty: bool,
     read_line: &mut dyn FnMut() -> std::io::Result<String>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     if purge {
         // TCK-0103: purge removes every `<ID>-*` directory — with two
         // directories carrying the id that would destroy another ticket.
@@ -961,6 +995,10 @@ pub fn cmd_restore(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// error semantics). Restore returns the ticket to its exact prior state —
 /// delete/restore never touch other columns.
 pub fn restore_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     let before = require(resolved, id)?;
@@ -1038,6 +1076,12 @@ pub fn link_with(
     kind: LinkKind,
     other: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let other = &resolved.store.resolve_ticket_id(other)?;
+    let other: &str = other;
     require(resolved, id)?;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
@@ -1126,6 +1170,10 @@ pub fn cmd_links(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// or three arrays of `{id, title}` under `--json` (full titles — JSON is
 /// the machine channel; truncation is a markdown-display concern only).
 pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let ticket = require(resolved, id)?;
     let entries = resolved.store.ticket_link_entries(id)?;
     let list = |items: &[LinkEntry]| {
@@ -1158,6 +1206,10 @@ pub fn links_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
 /// "not blocked" when empty) so `--json` consumers and humans read the
 /// same shape.
 pub fn chain_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let ticket = require(resolved, id)?;
     let chain = resolved.store.ticket_blocked_chain(id)?;
     let markdown = if chain.is_empty() {
@@ -1230,9 +1282,15 @@ pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketErr
 /// the board-badge counts ([`list_row_json`], TCK-0097).
 pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output, TicketError> {
     let status_set = resolve_status_set(query)?;
-    if let Some(parent) = &query.parent {
-        require(resolved, parent)?;
-    }
+    // TCK-0128: `--parent` accepts a legacy id (resolved through its alias).
+    let parent = match &query.parent {
+        Some(parent) => {
+            let parent = resolved.store.resolve_ticket_id(parent)?;
+            require(resolved, &parent)?;
+            Some(parent)
+        }
+        None => None,
+    };
     let limit = query.limit.unwrap_or(render::LIST_DEFAULT_LIMIT);
 
     // An explicit-but-empty status intersection (e.g. `--status todo
@@ -1254,7 +1312,7 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
         let mut filter = TicketFilter {
             themes: query.themes.clone(),
             release: query.release.map(i64::from),
-            parent: query.parent.clone(),
+            parent,
             deleted: if query.all {
                 DeletedFilter::Include
             } else {

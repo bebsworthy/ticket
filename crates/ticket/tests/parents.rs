@@ -97,6 +97,16 @@ fn kind_of(out: &Output) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Two ids in the order the engine lists children created in the same
+/// second: `(created_at, id)` — i.e. by id (TCK-0128 hash ids are random).
+fn by_id<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
 /// A parent P (backlog) with children C1, C2 (backlog) — no message yet.
 fn family(resolved: &mut ResolvedProject) -> (String, String, String) {
     let p = new(resolved, "Feature", TicketStatus::Backlog);
@@ -236,11 +246,13 @@ fn child_moves_suggest_the_most_advanced_open_status_in_both_directions() {
         )]
     );
     let data = payload(&out);
+    let (a, b) = by_id(&c1, &c2);
+    let open_children = [a, b];
     assert_eq!(
         data["parent_hint"],
         json!({
             "parent": p, "parent_status": "backlog", "suggested_status": "doing",
-            "kind": "match", "open_children": [c1, c2],
+            "kind": "match", "open_children": open_children,
         })
     );
     assert_eq!(data["warnings"][0], json!(out.advisories[0]));
@@ -368,6 +380,7 @@ fn closing_a_parent_with_open_children_warns_with_the_fix_commands() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let (p, c1, c2) = family(&mut resolved);
+    let (c1, c2) = by_id(&c1, &c2);
     let out = mv(&mut resolved, &p, TicketStatus::Done);
     let expected = format!(
         "warning: {p} closed with 2 open children: {c1}, {c2}.\n  \
@@ -541,12 +554,15 @@ fn list_rows_carry_the_parent_fields_and_filter_by_parent() {
             all: true,
             ..ListQuery::default()
         }),
-        vec![c1.clone(), c2.clone()]
+        {
+            let (a, b) = by_id(&c1, &c2);
+            vec![a.to_string(), b.to_string()]
+        }
     );
     let err = list_with(
         &resolved,
         &ListQuery {
-            parent: Some("TCK-0999".into()),
+            parent: Some("TCK-zzzz".into()),
             ..ListQuery::default()
         },
     )
@@ -569,18 +585,20 @@ fn show_and_links_views_carry_parent_and_children() {
     let (p, c1, c2) = family(&mut resolved);
     mv(&mut resolved, &c2, TicketStatus::Canceled);
     let show = show_with(&mut resolved, &p).unwrap();
+    let (a, b) = by_id(&c1, &c2);
     assert!(show
         .markdown
-        .contains(&format!("\nchildren: {c1}, {c2} (1/2 done)\n")));
+        .contains(&format!("\nchildren: {a}, {b} (1/2 done)\n")));
     assert_eq!(show.data["parent"], Value::Null);
-    assert_eq!(
-        show.data["children"],
-        json!([
-            {"id": c1, "title": "Slice one", "status": "backlog"},
-            {"id": c2, "title": "Slice two", "status": "canceled"},
-        ])
-    );
-    assert_eq!(show.data["links"]["children"], json!([c1, c2]));
+    let one = json!({"id": c1, "title": "Slice one", "status": "backlog"});
+    let two = json!({"id": c2, "title": "Slice two", "status": "canceled"});
+    let children = if c1 < c2 {
+        json!([one, two])
+    } else {
+        json!([two, one])
+    };
+    assert_eq!(show.data["children"], children);
+    assert_eq!(show.data["links"]["children"], json!([a, b]));
     let show = show_with(&mut resolved, &c1).unwrap();
     assert!(show
         .markdown
@@ -767,17 +785,27 @@ fn adoption_with_a_parent_cycle_conflicts_on_one_ticket_md_only() {
         let _ = std::fs::remove_file(sb.project_path.join(".ticket").join(sidecar));
     }
     let resolved = sb.resolved();
+    // Directories adopt in name (= id) order: the second one conflicts.
+    let (first, second) = by_id(&a, &b);
+    let (first, second) = (first.to_string(), second.to_string());
+    let second_title = if second == b { "B" } else { "A" };
     for round in 0..2 {
         let out = sync_with(&resolved, false, false, false).unwrap();
         assert_eq!(out.data["counts"]["conflicts"], 1, "{}", out.markdown);
         let path = out.data["conflicts"][0]["path"].as_str().unwrap();
-        assert!(path.ends_with(&format!("{b}-B/ticket.md")), "{path}");
+        assert!(
+            path.ends_with(&format!("{second}-{second_title}/ticket.md")),
+            "{path}"
+        );
         if round == 0 {
             assert!(out.markdown.contains("parent cycle"), "{}", out.markdown);
         }
     }
-    assert_eq!(resolved.store.parent_of(&a).unwrap(), Some(b.clone()));
-    assert_eq!(resolved.store.parent_of(&b).unwrap(), None);
+    assert_eq!(
+        resolved.store.parent_of(&first).unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(resolved.store.parent_of(&second).unwrap(), None);
 }
 
 // --- DB-side parent changes vs hand edits (review finding 1) ------------------------------
@@ -895,7 +923,7 @@ fn create_with_parent_is_atomic() {
     };
     let err = resolved
         .store
-        .create_ticket_with_parent("TCK", input, 0, &|_| Ok(()), Some(&p))
+        .create_ticket_with_parent("TCK", input, &|_| Ok(()), Some(&p))
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid, "{}", err.message);
     assert!(resolved.store.get_ticket("TCK-0002").unwrap().is_none());
@@ -925,8 +953,15 @@ fn create_with_parent_is_atomic() {
 #[test]
 fn cli_prints_messages_on_stderr_with_exit_0_and_json_warnings() {
     let project = common::api::cli_project("TCK");
-    let run =
-        |args: &[&str]| common::api::run_cli(&project.registry_file, &project.root, args, None);
+    let ids = common::ids::Ids::new();
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| ids.real(arg)).collect();
+        let out = common::api::run_cli(&project.registry_file, &project.root, &args, None);
+        if args.get(1).map(String::as_str) == Some("new") && out.status.success() {
+            ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+        }
+        out
+    };
     run(&["task", "new", "Feature", "--status", "backlog"]);
     let out = run(&[
         "task", "new", "--parent", "TCK-0001", "Slice", "--status", "doing",
@@ -934,10 +969,10 @@ fn cli_prints_messages_on_stderr_with_exit_0_and_json_warnings() {
     assert_eq!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(
+        stderr.contains(&ids.real(
             "note: TCK-0002 created as doing — its parent TCK-0001 is in backlog. Move it to \
              match: ticket task TCK-0001 move doing\n"
-        ),
+        )),
         "{stderr}"
     );
     let out = run(&["--json", "task", "TCK-0001", "move", "done"]);
@@ -947,34 +982,114 @@ fn cli_prints_messages_on_stderr_with_exit_0_and_json_warnings() {
     assert!(body["data"]["warnings"][0]
         .as_str()
         .unwrap()
-        .starts_with("warning: TCK-0001 closed with 1 open child: TCK-0002."));
+        .starts_with(&ids.real("warning: TCK-0001 closed with 1 open child: TCK-0002.")));
     assert!(out.stderr.is_empty(), "json mode keeps stderr quiet");
     let out = run(&["list", "--parent", "TCK-0001"]);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("| TCK-0002 | doing | Slice |"));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(&ids.real("| TCK-0002 | doing | Slice |"))
+    );
     // Bad parent on create: nothing is created.
-    let out = run(&["task", "new", "--parent", "TCK-0099", "Orphan"]);
+    let out = run(&["task", "new", "--parent", "TCK-zzzz", "Orphan"]);
     assert_eq!(out.status.code(), Some(1));
     let out = run(&["--json", "list", "--all"]);
     let body: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(body["data"]["total"], 2);
 }
 
+/// Sort every `open_children` array in place (twin id orders differ).
+fn sort_id_lists(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == "open_children" {
+                    if let Value::Array(items) = child {
+                        items.sort_by_key(|item| item.to_string());
+                    }
+                }
+                sort_id_lists(child);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(sort_id_lists),
+        _ => {}
+    }
+}
+
+/// TCK-0128: the twins allocate different random ids, so the parity
+/// comparison maps each side's ids back to placeholders before comparing
+/// (dumps and mirror trees; `_board.md`'s hash embeds the ids).
+fn assert_twins_equal(
+    cli_root: &std::path::Path,
+    cli_ids: &common::ids::Ids,
+    api_root: &std::path::Path,
+    api_ids: &common::ids::Ids,
+) {
+    use common::api::{dump_db, dump_mirror_tree};
+    let mask_board = |dump: String| -> String {
+        dump.lines()
+            .map(|line| {
+                if line.contains("_board.md") {
+                    match line.find("hash=") {
+                        Some(start) => {
+                            let end = line[start..]
+                                .find(" |")
+                                .map_or(line.len(), |offset| start + offset);
+                            format!("{}hash=<HASH>{}", &line[..start], &line[end..])
+                        }
+                        None => line.to_string(),
+                    }
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        mask_board(cli_ids.fake(&dump_db(cli_root))),
+        mask_board(api_ids.fake(&dump_db(api_root))),
+        "sqlite dumps differ (modulo timestamps and ids)"
+    );
+    let tree = |root: &std::path::Path, ids: &common::ids::Ids| -> Vec<String> {
+        let dump = ids.fake(&dump_mirror_tree(&root.join("docs/tasks")));
+        let mut sections: Vec<String> = dump.split("== ").map(str::to_string).collect();
+        sections.sort();
+        sections
+    };
+    assert_eq!(
+        tree(cli_root, cli_ids),
+        tree(api_root, api_ids),
+        "mirror trees differ (modulo timestamps and ids)"
+    );
+}
+
 #[test]
 fn cli_and_api_parity_for_parent_ops() {
-    use common::api::{api_server, assert_worlds_equal, cli_project, request, run_cli};
+    use common::api::{api_server, cli_project, request, run_cli};
     let cli = cli_project("TCK");
     let server = api_server("TCK");
     let port = server.port;
+    let cli_ids = common::ids::Ids::new();
+    let api_ids = common::ids::Ids::new();
     let cli_json = |args: &[&str], stdin: Option<&str>| -> Value {
-        let mut full = vec!["--json"];
-        full.extend_from_slice(args);
+        let mut full = vec!["--json".to_string()];
+        full.extend(args.iter().map(|arg| cli_ids.real(arg)));
         let out = run_cli(&cli.registry_file, &cli.root, &full, stdin);
-        serde_json::from_slice(&out.stdout).unwrap()
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if args.get(1) == Some(&"new") && body["ok"] == json!(true) {
+            cli_ids.learn(body["data"]["id"].as_str().unwrap());
+        }
+        body
     };
     let api = |method: &str, path: &str, body: Option<&str>| -> Value {
-        let reply = request(port, method, path, &[], body);
+        let path = api_ids.real(path);
+        let body = body.map(|body| api_ids.real(body));
+        let reply = request(port, method, &path, &[], body.as_deref());
         assert_eq!(reply.status, 200, "{method} {path}: {}", reply.body_str());
-        reply.json()
+        let value = reply.json();
+        if method == "POST" && path == "/api/tasks" {
+            api_ids.learn(value["data"]["id"].as_str().unwrap());
+        }
+        value
     };
     // Same scenario, both sides; compare the advisory channels.
     let pairs: Vec<(Value, Value)> = vec![
@@ -1049,8 +1164,24 @@ fn cli_and_api_parity_for_parent_ops() {
             "replaced",
             "kind",
         ] {
+            // Id lists (open_children) follow each twin's own hash
+            // order: compare them as sets.
+            // The children (TCK-0002/0003) are listed in each twin's own
+            // hash order inside the warning prose: name them alike there.
+            let normalize = |ids: &common::ids::Ids, value: &Value| -> Value {
+                let mut text = ids.fake(&value.to_string());
+                if key == "warnings" {
+                    text = text
+                        .replace("TCK-0002", "TCK-CHILD")
+                        .replace("TCK-0003", "TCK-CHILD");
+                }
+                let mut value: Value = serde_json::from_str(&text).unwrap();
+                sort_id_lists(&mut value);
+                value
+            };
             assert_eq!(
-                cli_body["data"][key], api_body["data"][key],
+                normalize(&cli_ids, &cli_body["data"][key]),
+                normalize(&api_ids, &api_body["data"][key]),
                 "step {index} {key}"
             );
         }
@@ -1059,20 +1190,23 @@ fn cli_and_api_parity_for_parent_ops() {
     assert_eq!(pairs[5].1["data"]["parent_hint"]["kind"], "open_children");
     // Read surfaces.
     let rows = api("GET", "/api/tasks?parent=TCK-0001&status=open", None);
-    assert_eq!(rows["data"]["rows"][0]["id"], "TCK-0002");
-    assert_eq!(rows["data"]["rows"][0]["parent"], "TCK-0001");
+    assert_eq!(rows["data"]["rows"][0]["id"], json!(api_ids.id("TCK-0002")));
+    assert_eq!(
+        rows["data"]["rows"][0]["parent"],
+        json!(api_ids.id("TCK-0001"))
+    );
     assert_eq!(rows["data"]["total"], 1);
     let detail = api("GET", "/api/tasks/TCK-0001", None);
     assert_eq!(
         detail["data"]["children"],
-        json!([{"id": "TCK-0002", "title": "Slice", "status": "doing"}])
+        json!([{"id": api_ids.id("TCK-0002"), "title": "Slice", "status": "doing"}])
     );
     let detail = api("GET", "/api/tasks/TCK-0002", None);
     assert_eq!(
         detail["data"]["parent"],
-        json!({"id": "TCK-0001", "title": "Feature", "status": "done"})
+        json!({"id": api_ids.id("TCK-0001"), "title": "Feature", "status": "done"})
     );
-    let reply = request(port, "GET", "/api/tasks?parent=TCK-0999", &[], None);
+    let reply = request(port, "GET", "/api/tasks?parent=TCK-zzzz", &[], None);
     assert_eq!(reply.status, 404);
     let reply = request(
         port,
@@ -1082,5 +1216,5 @@ fn cli_and_api_parity_for_parent_ops() {
         Some(r#"{"title":"Bad","parent":7}"#),
     );
     assert_eq!(reply.status, 422);
-    assert_worlds_equal(&cli.root, &server.root, &server.root.join("docs/tasks"));
+    assert_twins_equal(&cli.root, &cli_ids, &server.root, &api_ids);
 }

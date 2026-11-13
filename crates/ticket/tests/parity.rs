@@ -17,11 +17,211 @@
 
 mod common;
 
-use common::api::{
-    api_server, assert_error_envelopes_equal, assert_worlds_equal, cli_expect, cli_project,
-    request, run_cli,
-};
+use std::path::Path;
+
+use common::api::{api_server, cli_project, dump_db, dump_mirror_tree, Reply};
+use common::ids::Ids;
 use serde_json::Value;
+
+// TCK-0128: ids are random hash ids, so the two twins allocate DIFFERENT
+// ids for the same scenario. Each world keeps its own placeholder map
+// (`TCK-0001` = that world's first ticket): CLI steps translate through
+// `CLI_IDS`, API steps through `API_IDS`, and every cross-world comparison
+// maps each side's real ids back to placeholders first.
+thread_local! {
+    static CLI_IDS: Ids = Ids::new();
+    static API_IDS: Ids = Ids::new();
+}
+
+/// Placeholders → this test's API-world ids.
+fn api_r(text: &str) -> String {
+    API_IDS.with(|ids| ids.real(text))
+}
+
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Reply {
+    let body = body.map(api_r);
+    let reply = common::api::request(port, method, &api_r(path), headers, body.as_deref());
+    if method == "POST" && path.split('?').next() == Some("/api/tasks") && reply.status == 200 {
+        if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
+            API_IDS.with(|ids| {
+                ids.learn(id);
+            });
+        }
+    }
+    reply
+}
+
+fn request_bytes(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Reply {
+    common::api::request_bytes(port, method, &api_r(path), headers, body)
+}
+
+fn run_cli<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>) -> std::process::Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let real = |text: &str| CLI_IDS.with(|ids| ids.real(text));
+    let args: Vec<String> = args.into_iter().map(|arg| real(arg.as_ref())).collect();
+    let stdin = stdin.map(real);
+    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let creates = args
+        .windows(2)
+        .any(|pair| pair[0] == "task" && pair[1] == "new");
+    if creates && out.status.success() {
+        CLI_IDS.with(|ids| {
+            ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+        });
+    }
+    out
+}
+
+fn cli_expect<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>, code: i32)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let output = run_cli(registry, cwd, args, stdin);
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "cli step failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+fn cli_fake(text: &str) -> String {
+    CLI_IDS.with(|ids| ids.fake(text))
+}
+
+fn api_fake(text: &str) -> String {
+    API_IDS.with(|ids| ids.fake(text))
+}
+
+/// A dump with its world's ids mapped back to placeholders, then made
+/// order-independent where the engine sorts by id: lines sorted within
+/// each `== section ==` (rowid order follows id-sorted write loops), the
+/// two cells of a normalized `related` row (`a < b` over the REAL ids)
+/// sorted, and the board file's id-bearing hash masked.
+fn canonical_dump(dump: &str) -> String {
+    let mut out = String::new();
+    let mut section: Vec<String> = Vec::new();
+    let mut header: Option<String> = None;
+    let flush = |header: &Option<String>, section: &mut Vec<String>, out: &mut String| {
+        section.sort();
+        if let Some(header) = header {
+            out.push_str(header);
+            out.push('\n');
+        }
+        for line in section.drain(..) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    };
+    for line in dump.lines() {
+        if line.starts_with("== ") && line.ends_with(" ==") {
+            flush(&header, &mut section, &mut out);
+            header = Some(line.to_string());
+            continue;
+        }
+        let mut line = line.to_string();
+        if header.as_deref() == Some("== related ==") {
+            let cells: Vec<(&str, &str)> = line
+                .split(" | ")
+                .filter_map(|cell| cell.split_once('='))
+                .collect();
+            let mut values: Vec<&str> = cells.iter().map(|(_, value)| *value).collect();
+            values.sort_unstable();
+            line = cells
+                .iter()
+                .zip(values)
+                .map(|((key, _), value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        // The board file's bytes name real ids (its hash differs per world);
+        // its CONTENT is compared, id-mapped, by the mirror-tree dump.
+        if line.starts_with("path=\"") && line.contains("/_board.md\" | hash=\"") {
+            line = line
+                .split(" | ")
+                .map(|cell| {
+                    if cell.starts_with("hash=") {
+                        "hash=<ID-HASH>".to_string()
+                    } else {
+                        cell.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        section.push(line);
+    }
+    flush(&header, &mut section, &mut out);
+    out
+}
+
+/// A mirror-tree dump with ids mapped back: entries re-sorted by their
+/// (placeholder) path, file lines kept in order except the items of the
+/// id-sorted `blocks:`/`related:` flow lists.
+fn canonical_tree(dump: &str) -> String {
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    for line in dump.lines() {
+        if line.starts_with("== ") && line.ends_with(" ==") {
+            entries.push((line.to_string(), Vec::new()));
+            continue;
+        }
+        let mut line = line.to_string();
+        for key in ["blocks: [", "related: ["] {
+            if let Some(rest) = line.strip_prefix(key).and_then(|r| r.strip_suffix(']')) {
+                let mut items: Vec<&str> = rest.split(", ").filter(|i| !i.is_empty()).collect();
+                items.sort();
+                line = format!("{key}{}]", items.join(", "));
+            }
+        }
+        if let Some((_, lines)) = entries.last_mut() {
+            lines.push(line);
+        }
+    }
+    entries.sort();
+    entries
+        .into_iter()
+        .map(|(header, lines)| format!("{header}\n{}\n", lines.join("\n")))
+        .collect()
+}
+
+/// The parity assertion (TCK-0128 form of `common::api::assert_worlds_equal`).
+fn assert_worlds_equal(cli_root: &Path, api_root: &Path, api_task_dir: &Path) {
+    let cli_dump = canonical_dump(&cli_fake(&dump_db(cli_root)));
+    let api_dump = canonical_dump(&api_fake(&dump_db(api_root)));
+    assert_eq!(
+        cli_dump, api_dump,
+        "sqlite dumps differ (modulo timestamps and ids)"
+    );
+    let cli_tree = canonical_tree(&cli_fake(&dump_mirror_tree(&cli_root.join("docs/tasks"))));
+    let api_tree = canonical_tree(&api_fake(&dump_mirror_tree(api_task_dir)));
+    assert_eq!(
+        cli_tree, api_tree,
+        "mirror trees differ (modulo timestamps and ids)"
+    );
+}
+
+/// [`common::api::assert_error_envelopes_equal`] with each side's ids
+/// mapped back to placeholders.
+fn assert_error_envelopes_equal(cli_envelope: &str, api_body: &str, what: &str) {
+    common::api::assert_error_envelopes_equal(&cli_fake(cli_envelope), &api_fake(api_body), what);
+}
 
 /// Run one API step and require 200 + `ok:true`; returns the parsed body.
 fn expect_ok(port: u16, method: &str, path: &str, body: Option<&str>) -> Value {
@@ -295,7 +495,7 @@ fn cli_and_api_produce_identical_worlds() {
         std::fs::read(cli.root.join("out.txt")).expect("cli bytes"),
         asset_bytes
     );
-    let fetched = common::api::request(
+    let fetched = request(
         port,
         "GET",
         "/api/tasks/TCK-0001/assets/a-000001",
@@ -404,7 +604,8 @@ fn cli_and_api_produce_identical_worlds() {
     let api_body: Value = serde_json::from_slice(&api_search.body).expect("api search json");
     assert_eq!(cli_body["ok"], serde_json::json!(true));
     assert_eq!(
-        cli_body["data"], api_body["data"],
+        cli_fake(&cli_body["data"].to_string()),
+        api_fake(&api_body["data"].to_string()),
         "search payloads differ between the twins"
     );
 
@@ -427,7 +628,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let png: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
     ];
-    let reply = common::api::request_bytes(
+    let reply = request_bytes(
         port,
         "POST",
         "/api/tasks/TCK-0001/assets?filename=shot.png",
@@ -442,7 +643,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
         .to_string();
     assert_eq!(body["data"]["asset"]["mime"], "image/png");
 
-    let reply = common::api::request(
+    let reply = request(
         port,
         "GET",
         "/api/tasks/TCK-0001/assets/a-000001",
@@ -457,7 +658,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     assert_eq!(reply.body, png);
 
     // Conditional GET: a matching ETag is a header-only 304.
-    let reply = common::api::request(
+    let reply = request(
         port,
         "GET",
         "/api/tasks/TCK-0001/assets/a-000001",
@@ -469,7 +670,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     // SVG uploads sniff to octet-stream and serve attachment-only — never
     // inline, never image/svg+xml (SPEC §5.3).
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
-    let reply = common::api::request_bytes(
+    let reply = request_bytes(
         port,
         "POST",
         "/api/tasks/TCK-0001/assets?filename=evil.svg",
@@ -477,7 +678,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
         Some(svg),
     );
     assert_eq!(reply.status, 200, "{}", reply.body_str());
-    let reply = common::api::request(
+    let reply = request(
         port,
         "GET",
         "/api/tasks/TCK-0001/assets/a-000002",
@@ -493,7 +694,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     // Empty body: 422 with the house envelope (the CLI's piping-mistake
     // message — the same read path, no half-read-body RST race that an
     // over-cap raw-TCP upload would hit).
-    let reply = common::api::request_bytes(
+    let reply = request_bytes(
         port,
         "POST",
         "/api/tasks/TCK-0001/assets?filename=empty.bin",

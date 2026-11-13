@@ -7,6 +7,10 @@ use std::path::PathBuf;
 
 use tempfile::{tempdir, TempDir};
 
+#[path = "common/ids.rs"]
+mod idmap;
+use idmap::Ids;
+
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
@@ -83,26 +87,37 @@ fn cli_list() -> ListQuery {
     }
 }
 
-/// Five todo tickets, one doing, one backlog, two closed.
-fn seeded(sandbox: &Sandbox) -> ResolvedProject {
+/// Five todo tickets, one doing, one backlog, two closed — learned as the
+/// placeholders TCK-0001..TCK-0009 (TCK-0128: the real ids are random).
+fn seeded(sandbox: &Sandbox) -> (ResolvedProject, Ids) {
     let mut resolved = sandbox.resolved();
+    let map = Ids::new();
     for title in ["A", "B", "C", "D", "E"] {
-        new_ticket(&mut resolved, title, TicketStatus::Todo); // 0001..0005
+        map.learn(&new_ticket(&mut resolved, title, TicketStatus::Todo)); // 0001..0005
     }
-    new_ticket(&mut resolved, "Doing", TicketStatus::Doing); // 0006
-    new_ticket(&mut resolved, "Backlog", TicketStatus::Backlog); // 0007
-    new_ticket(&mut resolved, "Done", TicketStatus::Done); // 0008
-    new_ticket(&mut resolved, "Canceled", TicketStatus::Canceled); // 0009
-    resolved
+    map.learn(&new_ticket(&mut resolved, "Doing", TicketStatus::Doing)); // 0006
+    map.learn(&new_ticket(&mut resolved, "Backlog", TicketStatus::Backlog)); // 0007
+    map.learn(&new_ticket(&mut resolved, "Done", TicketStatus::Done)); // 0008
+    map.learn(&new_ticket(
+        &mut resolved,
+        "Canceled",
+        TicketStatus::Canceled,
+    )); // 0009
+    (resolved, map)
+}
+
+/// Real ids → placeholders (whole-list comparisons).
+fn fake(map: &Ids, ids: Vec<String>) -> Vec<String> {
+    ids.iter().map(|id| map.fake(id)).collect()
 }
 
 #[test]
 fn list_sorts_by_lane_then_column_position() {
     let sandbox = sandbox();
-    let resolved = seeded(&sandbox);
+    let (resolved, map) = seeded(&sandbox);
     let out = list_with(&resolved, &cli_list()).expect("list");
     assert_eq!(
-        ids(&out),
+        fake(&map, ids(&out)),
         [
             "TCK-0006", "TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005", "TCK-0007",
             "TCK-0008", "TCK-0009"
@@ -115,16 +130,16 @@ fn list_sorts_by_lane_then_column_position() {
     assert!(rows[7]["board_position"].is_null(), "closed: no position");
     assert!(out
         .markdown
-        .contains("\n| 5 | TCK-0005 | todo | E | - | 0 |"));
+        .contains(&map.real("\n| 5 | TCK-0005 | todo | E | - | 0 |")));
     assert!(out
         .markdown
-        .contains("\n| - | TCK-0008 | done | Done | - | 0 |"));
+        .contains(&map.real("\n| - | TCK-0008 | done | Done | - | 0 |")));
 }
 
 #[test]
 fn position_counts_the_whole_column_whatever_the_filters() {
     let sandbox = sandbox();
-    let resolved = seeded(&sandbox);
+    let (resolved, map) = seeded(&sandbox);
     let out = list_with(
         &resolved,
         &ListQuery {
@@ -135,22 +150,22 @@ fn position_counts_the_whole_column_whatever_the_filters() {
         },
     )
     .expect("list");
-    assert_eq!(ids(&out), ["TCK-0001", "TCK-0002"]);
+    assert_eq!(fake(&map, ids(&out)), ["TCK-0001", "TCK-0002"]);
     // A parent filter that keeps only the third todo ticket still reports
     // its column position, not its row index.
     let mut resolved = sandbox.resolved();
     link_with(
         &mut resolved,
-        "TCK-0003",
+        &map.real("TCK-0003"),
         LinkAction::Add,
         LinkKind::Parent,
-        "TCK-0007",
+        &map.real("TCK-0007"),
     )
     .expect("link");
     let out = list_with(
         &resolved,
         &ListQuery {
-            parent: Some("TCK-0007".to_string()),
+            parent: Some(map.id("TCK-0007")),
             board_order: true,
             ..ListQuery::default()
         },
@@ -162,15 +177,22 @@ fn position_counts_the_whole_column_whatever_the_filters() {
 #[test]
 fn order_set_puts_listed_first_and_keeps_the_rest() {
     let sandbox = sandbox();
-    let mut resolved = seeded(&sandbox);
+    let (mut resolved, map) = seeded(&sandbox);
     let out = order_set_with(
         &mut resolved,
         TicketStatus::Todo,
-        "TCK-0004\n- tck-0002 · B\n",
+        // Case-folded ids resolve (TCK-0128 canonical: upper prefix, lower suffix).
+        &format!(
+            "{}\n- {} · B\n",
+            map.id("TCK-0004"),
+            map.id("TCK-0002")
+                .to_ascii_uppercase()
+                .replace("TCK-", "tck-")
+        ),
     )
     .expect("order set");
     assert_eq!(
-        ids(&out),
+        fake(&map, ids(&out)),
         ["TCK-0004", "TCK-0002", "TCK-0001", "TCK-0003", "TCK-0005"]
     );
     assert!(out.markdown.starts_with("order · todo · 3 moved\n\n| # |"));
@@ -180,33 +202,37 @@ fn order_set_puts_listed_first_and_keeps_the_rest() {
         "TCK-0002 and TCK-0005 keep their slots"
     );
     // The mirror's board file follows.
-    assert!(sandbox
-        .board_file()
-        .contains("## todo\n- TCK-0004\n- TCK-0002\n- TCK-0001\n- TCK-0003\n- TCK-0005\n"));
+    assert!(sandbox.board_file().contains(
+        &map.real("## todo\n- TCK-0004\n- TCK-0002\n- TCK-0001\n- TCK-0003\n- TCK-0005\n")
+    ));
     // `get` reads the same order back; repeating the set is a no-op.
     let got = order_get_with(&resolved, TicketStatus::Todo).expect("get");
     assert_eq!(
-        ids(&got),
+        fake(&map, ids(&got)),
         ["TCK-0004", "TCK-0002", "TCK-0001", "TCK-0003", "TCK-0005"]
     );
-    let again = order_set_with(&mut resolved, TicketStatus::Todo, "TCK-0004\nTCK-0002\n")
-        .expect("order set again");
+    let again = order_set_with(
+        &mut resolved,
+        TicketStatus::Todo,
+        &map.real("TCK-0004\nTCK-0002\n"),
+    )
+    .expect("order set again");
     assert!(again.markdown.starts_with("order · todo · 0 moved"));
 }
 
 #[test]
 fn order_set_refuses_bad_input_without_writing() {
     let sandbox = sandbox();
-    let mut resolved = seeded(&sandbox);
+    let (mut resolved, map) = seeded(&sandbox);
     let before = sandbox.board_file();
     for (input, kind) in [
-        ("TCK-0006\n", ErrorKind::Invalid),  // doing, not todo
-        ("TCK-0099\n", ErrorKind::NotFound), // unknown
-        ("TCK-0001\nTCK-0001\n", ErrorKind::Invalid),
-        ("TCK-0001\nnot an id\n", ErrorKind::Invalid),
-        ("\n  \n", ErrorKind::Invalid),
+        (map.real("TCK-0006\n"), ErrorKind::Invalid), // doing, not todo
+        (map.real("TCK-0099\n"), ErrorKind::NotFound), // unknown
+        (map.real("TCK-0001\nTCK-0001\n"), ErrorKind::Invalid),
+        (map.real("TCK-0001\nnot an id\n"), ErrorKind::Invalid),
+        ("\n  \n".to_string(), ErrorKind::Invalid),
     ] {
-        let err = order_set_with(&mut resolved, TicketStatus::Todo, input).unwrap_err();
+        let err = order_set_with(&mut resolved, TicketStatus::Todo, &input).unwrap_err();
         assert_eq!(err.kind, kind, "input {input:?}: {}", err.message);
     }
     assert_eq!(sandbox.board_file(), before, "nothing written");
@@ -215,20 +241,22 @@ fn order_set_refuses_bad_input_without_writing() {
 #[test]
 fn order_input_accepts_bullets_numbering_and_trailing_text() {
     assert_eq!(
-        parse_order_input("1. TCK-0003 first\n* TCK-0001\n- TCK-0002, later\n\nTCK-0010\n")
-            .expect("parse"),
-        ["TCK-0003", "TCK-0001", "TCK-0002", "TCK-0010"]
+        parse_order_input(
+            "1. TCK-0003 first\n* tck-K3V9\n- TCK-0002, later\n\nTCK-0010\nTCK-m2x7\n"
+        )
+        .expect("parse"),
+        ["TCK-0003", "TCK-k3v9", "TCK-0002", "TCK-0010", "TCK-m2x7"]
     );
 }
 
 #[test]
 fn move_top_and_bottom_place_the_card() {
     let sandbox = sandbox();
-    let mut resolved = seeded(&sandbox);
+    let (mut resolved, map) = seeded(&sandbox);
     // Same status + --top: a reorder.
     move_positioned_with(
         &mut resolved,
-        "TCK-0005",
+        &map.real("TCK-0005"),
         TicketStatus::Todo,
         Some(BoardPosition::Top),
     )
@@ -236,26 +264,26 @@ fn move_top_and_bottom_place_the_card() {
     // Into another column at its top.
     move_positioned_with(
         &mut resolved,
-        "TCK-0007",
+        &map.real("TCK-0007"),
         TicketStatus::Todo,
         Some(BoardPosition::Top),
     )
     .expect("move top");
     move_positioned_with(
         &mut resolved,
-        "TCK-0007",
+        &map.real("TCK-0007"),
         TicketStatus::Todo,
         Some(BoardPosition::Bottom),
     )
     .expect("bottom");
     let got = order_get_with(&resolved, TicketStatus::Todo).expect("get");
     assert_eq!(
-        ids(&got),
+        fake(&map, ids(&got)),
         ["TCK-0005", "TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0007"]
     );
     let err = move_positioned_with(
         &mut resolved,
-        "TCK-0001",
+        &map.real("TCK-0001"),
         TicketStatus::Done,
         Some(BoardPosition::Top),
     )
@@ -266,26 +294,35 @@ fn move_top_and_bottom_place_the_card() {
 #[test]
 fn next_skips_blocked_tickets() {
     let sandbox = sandbox();
-    let mut resolved = seeded(&sandbox);
+    let (mut resolved, map) = seeded(&sandbox);
     // TCK-0006 (doing) blocks TCK-0001, the head of todo.
     link_with(
         &mut resolved,
-        "TCK-0006",
+        &map.real("TCK-0006"),
         LinkAction::Add,
         LinkKind::Blocks,
-        "TCK-0001",
+        &map.real("TCK-0001"),
     )
     .expect("link");
     let out = next_with(&mut resolved, TicketStatus::Todo, false).expect("next");
-    assert_eq!(out.data["id"], "TCK-0002");
-    assert_eq!(out.data["skipped"][0]["id"], "TCK-0001");
-    assert!(out.markdown.starts_with("# TCK-0002 · B"));
-    assert_eq!(out.notes, ["skipped TCK-0001: blocked by TCK-0006"]);
+    assert_eq!(out.data["id"], map.id("TCK-0002").as_str());
+    assert_eq!(out.data["skipped"][0]["id"], map.id("TCK-0001").as_str());
+    assert!(out.markdown.starts_with(&map.real("# TCK-0002 · B")));
+    assert_eq!(
+        out.notes,
+        [map.real("skipped TCK-0001: blocked by TCK-0006")]
+    );
 
     // A closed blocker no longer blocks.
-    move_positioned_with(&mut resolved, "TCK-0006", TicketStatus::Done, None).expect("done");
+    move_positioned_with(
+        &mut resolved,
+        &map.real("TCK-0006"),
+        TicketStatus::Done,
+        None,
+    )
+    .expect("done");
     let out = next_with(&mut resolved, TicketStatus::Todo, true).expect("next brief");
-    assert_eq!(out.data["id"], "TCK-0001");
+    assert_eq!(out.data["id"], map.id("TCK-0001").as_str());
     assert!(out.notes.is_empty());
 
     // Empty column: an ordinary answer, not an error.

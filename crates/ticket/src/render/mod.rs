@@ -112,7 +112,11 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// closed and deleted rows) and sorts by board order by default; the new
 /// `order` / `next` commands reuse the list and show renders.
 /// MD_FMT_VERSION moves to `4` with the re-pinned list goldens.
-pub const MD_FMT_VERSION: u32 = 4;
+/// TCK-0128 **changes the shape and the values**: ticket ids become hash
+/// ids (`TCK-k3v9` — every fixture id, and with it every revision, moves),
+/// and the show view's meta line gains ` · was <legacy id>` on a migrated
+/// ticket. MD_FMT_VERSION moves to `5` with every golden re-pinned.
+pub const MD_FMT_VERSION: u32 = 5;
 
 /// How many characters of a target's title render inline (show relations,
 /// links view) before truncating to `…`. Char-boundary safe; JSON channels
@@ -172,6 +176,10 @@ pub fn ticket_show(
         header_date(&ticket.created_at),
         header_datetime(&ticket.modified_at),
     );
+    // TCK-0128: a migrated ticket names the legacy id it carried.
+    if let Some(was) = &ticket.was {
+        meta.push_str(&format!(" · was {was}"));
+    }
     // Relations: `blocks` + `blocked-by` share one `·`-joined line,
     // `related` sits on its own; each part (and the whole block) is omitted
     // entirely when empty — no `related: -` placeholders.

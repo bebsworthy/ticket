@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -30,6 +31,10 @@ const bin = join(repoRoot, "target", "debug", "ticket");
 // so a parallel desktop-suite run can never race this server's bind.
 const port = Number(process.env.TICKET_E2E_MOBILE_PORT ?? 7895);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("mobile e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("mobile e2e needs `npm run build` first");
@@ -41,7 +46,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -49,6 +54,13 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -98,7 +110,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     page,
   }) => {
     await page.goto(`${base}/MOB`);
-    const card = page.locator('[data-id="MOB-0002"]');
+    const card = page.locator(r('[data-id="MOB-0002"]'));
     await expect(card).toBeVisible();
 
     // The gesture contract: the card no longer claims touch pan gestures
@@ -146,7 +158,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await expect(page.locator(".drag-ghost")).toBeVisible(); // mouse DnD unchanged
     await page.keyboard.press("Escape"); // cancel — state-neutral cleanup
     await expect(page.locator(".drag-ghost")).toHaveCount(0);
-    await expect(page.locator('[data-status="idea"] [data-id="MOB-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="idea"] [data-id="MOB-0002"]'))).toBeVisible();
   });
 
   test("shell fits 360px: ONE header row; the menu reveals nav, search, help, theme; no horizontal scroll", async ({
@@ -234,7 +246,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
 
   test("kebab Move-to… completes a status change by tap (the touch move path)", async ({ page }) => {
     await page.goto(`${base}/MOB`);
-    const kebab = page.locator('[data-id="MOB-0002"] [data-testid="card-menu-button"]');
+    const kebab = page.locator(r('[data-id="MOB-0002"] [data-testid="card-menu-button"]'));
     // The kebab may sit in a horizontally-off-viewport lane: scroll it into
     // view and let the lane settle BEFORE opening — CardMenu closes on any
     // scroll while open (TCK-0045), so the automation's own auto-scroll
@@ -245,22 +257,22 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await page.getByTestId("card-menu-move").click();
     // MOB-0002 sits in idea; tap `todo` (the current status is disabled).
     await page.locator('[data-testid="card-menu-status"][data-status="todo"]').click();
-    await expect(page.locator('[data-status="todo"] [data-id="MOB-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="MOB-0002"]'))).toBeVisible();
     await page.reload();
-    await expect(page.locator('[data-status="todo"] [data-id="MOB-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="todo"] [data-id="MOB-0002"]'))).toBeVisible();
     // State-neutral tail: back to idea through the same path.
     await kebab.scrollIntoViewIfNeeded();
     await page.waitForTimeout(150);
     await kebab.click();
     await page.getByTestId("card-menu-move").click();
     await page.locator('[data-testid="card-menu-status"][data-status="idea"]').click();
-    await expect(page.locator('[data-status="idea"] [data-id="MOB-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-status="idea"] [data-id="MOB-0002"]'))).toBeVisible();
   });
 
   test("stacked detail: the document leads; the edit-mode Save bar stays in the viewport", async ({
     page,
   }) => {
-    await page.goto(`${base}/MOB/t/MOB-0001`);
+    await page.goto(r(`${base}/MOB/t/MOB-0001`));
     await expect(page.getByTestId("detail-title")).toHaveText("Mobile fixture one");
 
     // TCK-0090 (superseding TCK-0078 F8's metadata-first order): the

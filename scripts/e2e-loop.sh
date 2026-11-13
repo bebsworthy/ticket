@@ -80,10 +80,15 @@ assert_in "$out" "initialized project E2E"
 step "task new"
 out=$(t 0 "$BIN" task new "Loop test")
 ID=$(printf '%s\n' "$out" | head -1)
+# TCK-0128: a hash id — `E2E-` + 4+ lowercase Crockford chars, never all
+# digits (the all-digit shape is reserved for legacy ids).
 case "$ID" in
-    E2E-*) ;;
-    *) die "no id captured from task new: $ID" ;;
+    E2E-*[!0-9a-hjkmnp-tv-z]*) die "id suffix is not lowercase Crockford base32: $ID" ;;
+    E2E-[0-9]*[a-z]* | E2E-[a-z]*) ;;
+    *) die "no hash id captured from task new: $ID" ;;
 esac
+SUFFIX=${ID#E2E-}
+[ ${#SUFFIX} -ge 4 ] || die "id suffix shorter than 4 chars: $ID"
 
 # --- 3. spec set (stdin payload) ----------------------------------------------------
 step "spec set"
@@ -244,5 +249,11 @@ QMD=$(cat "$DIR/questions.md")
 assert_in "$QMD" "## Resolved"
 assert_in "$QMD" "q-000001"
 assert_in "$QMD" "q-000002"
+
+# --- TCK-0128: a hash-id project is already migrated -------------------------------
+step "migrate ids --dry-run reports the project as already migrated"
+out=$(t 0 "$BIN" migrate ids --dry-run)
+assert_in "$out" "| E2E |"
+assert_in "$out" "already"
 
 echo "E2E LOOP OK ($STEP steps)" | tee -a "$LOG"

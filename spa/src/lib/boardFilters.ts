@@ -110,20 +110,34 @@ export function matchesFilters(
 }
 
 /** The text filter's predicate — the server's `q` rule (api.rs
- * `row_matches_text`), mirrored: a case-insensitive title substring, OR
- * (TCK-0113) a partial ticket number — digits (an optional leading `#`)
- * found in the id's number (`91`, `#0091` → TCK-0091), or `PREFIX-digits`
- * as an id prefix (`tck-009` → TCK-0090..0099). A bare prefix (`tck`)
- * never matches by id: it would match every ticket. */
-export function textMatches(ticket: { id?: string; title: string }, q: string): boolean {
+ * `row_matches_text`), mirrored: a case-insensitive title substring, OR a
+ * partial ticket id (TCK-0113, widened by TCK-0128) — `[0-9a-z]` (an
+ * optional leading `#`) found inside the id's suffix (`k3v`, `#k3v9` →
+ * TCK-k3v9), digits also inside the legacy `was` number (`91`, `#0091` →
+ * the ticket migrated from TCK-0091), or `PREFIX-xxx` as a prefix of the
+ * id or of `was` (`tck-k3`, `tck-009`). A bare prefix (`tck`) never
+ * matches by id: it would match every ticket. */
+export function textMatches(
+  ticket: { id?: string; was?: string | null; title: string },
+  q: string,
+): boolean {
   const needle = q.trim().toLowerCase();
   if (needle.length === 0) return true;
   if (ticket.title.toLowerCase().includes(needle)) return true;
   const id = ticket.id?.toLowerCase();
   if (!id) return false;
-  const digits = /^#?(\d+)$/.exec(needle);
-  if (digits) return id.slice(id.lastIndexOf("-") + 1).includes(digits[1]!);
-  return /^[a-z][a-z0-9]*-\d*$/.test(needle) && id.startsWith(needle);
+  const was = ticket.was?.toLowerCase() ?? null;
+  const suffixOf = (value: string): string => value.slice(value.lastIndexOf("-") + 1);
+  const fragment = /^#?([0-9a-z]+)$/.exec(needle);
+  if (fragment) {
+    const part = fragment[1]!;
+    if (suffixOf(id).includes(part)) return true;
+    return /^\d+$/.test(part) && was !== null && suffixOf(was).includes(part);
+  }
+  return (
+    /^[a-z][a-z0-9-]*-[0-9a-z]*$/.test(needle) &&
+    (id.startsWith(needle) || (was !== null && was.startsWith(needle)))
+  );
 }
 
 /** Is the text filter long enough to ride the server's `q` param? */

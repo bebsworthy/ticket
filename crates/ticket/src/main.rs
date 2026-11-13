@@ -103,7 +103,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 all: *all,
                 limit: *limit,
                 recent_closed_first: false,
-                board_order: sort != "num",
+                board_order: sort == "board",
                 parent: parent.clone(),
             },
             ctx,
@@ -133,6 +133,11 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             *reindex,
             ctx,
         ),
+        Commands::Migrate { command } => match command {
+            ticket::cli::MigrateCommand::Ids { dry_run } => {
+                ticket::migrate::cmd_migrate_ids(*dry_run, ctx)
+            }
+        },
         Commands::Skill { command } => match command {
             SkillCommand::Install {
                 agent,

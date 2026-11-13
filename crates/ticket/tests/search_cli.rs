@@ -56,10 +56,10 @@ fn db(project: &TempDir) -> Connection {
 #[test]
 fn search_prints_the_header_and_table() {
     let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zorglub integration PRJ-0042");
+    let t1 = new_ticket(&registry, &project, "Zorglub integration PRJ-0042");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "desc", "set", "--allow-empty"])
+        .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The zorglub needs a smurf because reasons.\n")
         .assert()
         .code(0);
@@ -71,7 +71,7 @@ fn search_prints_the_header_and_table() {
         .code(0)
         .stdout(contains("search \"zorglub\" · 1 match (limit 10)"))
         .stdout(contains("| ID | Title | Best hit |"))
-        .stdout(contains("| TCK-0001 | Zorglub integration PRJ-0042 |"));
+        .stdout(contains(format!("| {t1} | Zorglub integration PRJ-0042 |")));
 
     // The bare hyphenated id matches (the command quotes it for FTS5).
     ticket(&registry)
@@ -94,10 +94,10 @@ fn search_prints_the_header_and_table() {
 #[test]
 fn search_json_carries_the_spec_array() {
     let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zorglub integration");
+    let t1 = new_ticket(&registry, &project, "Zorglub integration");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "desc", "set", "--allow-empty"])
+        .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The zorglub needs a smurf.\n")
         .assert()
         .code(0);
@@ -114,7 +114,7 @@ fn search_json_carries_the_spec_array() {
     assert_eq!(envelope["ok"], true);
     let data = envelope["data"].as_array().expect("data array");
     assert_eq!(data.len(), 1);
-    assert_eq!(data[0]["id"], "TCK-0001");
+    assert_eq!(data[0]["id"], t1.as_str());
     assert!(data[0]["score"].as_f64().expect("score").is_finite());
     let hits = data[0]["hits"].as_array().expect("hits");
     assert_eq!(hits.len(), 2, "title + desc: {hits:?}");
@@ -174,10 +174,10 @@ fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
 #[test]
 fn deleted_tickets_never_match_end_to_end() {
     let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zorglub to delete");
+    let t1 = new_ticket(&registry, &project, "Zorglub to delete");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "delete"])
+        .args(["task", t1.as_str(), "delete"])
         .assert()
         .code(0);
     ticket(&registry)
@@ -189,7 +189,7 @@ fn deleted_tickets_never_match_end_to_end() {
         .stdout(contains("_None._"));
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "restore"])
+        .args(["task", t1.as_str(), "restore"])
         .assert()
         .code(0);
     ticket(&registry)
@@ -206,10 +206,10 @@ fn deleted_tickets_never_match_end_to_end() {
 #[test]
 fn column_filters_work_without_any_scope() {
     let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zephyr probe");
+    let t1 = new_ticket(&registry, &project, "Zephyr probe");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "desc", "set", "--allow-empty"])
+        .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The gadgetron hums quietly.\n")
         .assert()
         .code(0);
@@ -221,7 +221,7 @@ fn column_filters_work_without_any_scope() {
         .assert()
         .code(0)
         .stdout(contains("1 match (limit 10)"))
-        .stdout(contains("| TCK-0001 | Zephyr probe | desc:"));
+        .stdout(contains(format!("| {t1} | Zephyr probe | desc:")));
 
     // Explicit --scope all: same result (all = no constraint).
     ticket(&registry)
@@ -230,7 +230,7 @@ fn column_filters_work_without_any_scope() {
         .assert()
         .code(0)
         .stdout(contains("1 match (limit 10)"))
-        .stdout(contains("| TCK-0001 |"));
+        .stdout(contains(format!("| {t1} |")));
 
     // The filter really filters: the term is absent from the title.
     ticket(&registry)
@@ -248,17 +248,17 @@ fn column_filters_work_without_any_scope() {
 #[test]
 fn bare_minus_term_is_not_end_to_end() {
     let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Both terms");
+    let t1 = new_ticket(&registry, &project, "Both terms");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "desc", "set", "--allow-empty"])
+        .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("flim sits next to other words\n")
         .assert()
         .code(0);
-    new_ticket(&registry, &project, "Flim only");
+    let t2 = new_ticket(&registry, &project, "Flim only");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0002", "desc", "set", "--allow-empty"])
+        .args(["task", t2.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("flim all by itself\n")
         .assert()
         .code(0);
@@ -285,9 +285,12 @@ fn bare_minus_term_is_not_end_to_end() {
         table.contains("1 match (limit 10)"),
         "`flim -other` matches exactly one: {table}"
     );
-    assert!(table.contains("| TCK-0002 |"), "flim-only matches: {table}");
     assert!(
-        !table.contains("| TCK-0001 |"),
+        table.contains(&format!("| {t2} |")),
+        "flim-only matches: {table}"
+    );
+    assert!(
+        !table.contains(&format!("| {t1} |")),
         "the both-terms ticket is excluded by -other: {table}"
     );
 }

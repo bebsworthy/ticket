@@ -132,3 +132,18 @@ impl Store {
         Ok(rows)
     }
 }
+
+/// [`Store::mirror_rename_prefix`] inside the caller's transaction (the
+/// TCK-0128 id migration moves every ticket's rows in its one
+/// transaction).
+pub(super) fn rename_prefix_tx(
+    conn: &rusqlite::Connection,
+    old_dir: &str,
+    new_dir: &str,
+) -> Result<usize, TicketError> {
+    Ok(conn.execute(
+        "UPDATE mirror_state SET path = ?2 || substr(path, length(?1) + 1) \
+         WHERE substr(path, 1, length(?1)) = ?1",
+        params![old_dir, new_dir],
+    )?)
+}

@@ -123,7 +123,7 @@ pub struct LinkEntries {
     /// TCK-0116: the stored parent (tombstoned parents included — soft
     /// delete keeps links), with its status.
     pub parent: Option<super::parents::ChildEntry>,
-    /// TCK-0116: the derived LIVE children, `num` order (tombstoned
+    /// TCK-0116: the derived LIVE children, `(created_at, id)` order (tombstoned
     /// children keep their edge but leave every view and count).
     pub children: Vec<super::parents::ChildEntry>,
 }
@@ -563,17 +563,12 @@ fn link_entries(conn: &Connection, sql: &str, id: &str) -> Result<Vec<LinkEntry>
 
 // --- validation ----------------------------------------------------------------
 
-/// The shortcode prefix of a ticket id (`TCK-0042` → `TCK`): strip the
-/// trailing digits, then the separating `-`. `None` when the id is not
-/// `<prefix>-<digits>`-shaped (only possible in hand-seeded test rows).
+/// The shortcode prefix of a ticket id (`TCK-k3v9` / `TCK-0042` → `TCK`):
+/// everything before the LAST `-` (TCK-0128: suffixes are hash or digits,
+/// never containing `-`). `None` without a `-` (only possible in
+/// hand-seeded test rows).
 pub(super) fn shortcode_prefix(id: &str) -> Option<&str> {
-    let stem = id.trim_end_matches(|c: char| c.is_ascii_digit());
-    let prefix = stem.strip_suffix('-')?;
-    if prefix.is_empty() {
-        None
-    } else {
-        Some(prefix)
-    }
+    crate::ids::split(id).map(|(prefix, _)| prefix)
 }
 
 /// "Cannot link to/from a soft-deleted ticket" — with the `--all`/restore

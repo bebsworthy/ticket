@@ -330,7 +330,7 @@ export function sortTimelines(timelines: Timeline[], sort: SortKey): Timeline[] 
     timeline.workStart ?? rowStart(timeline) ?? Number.POSITIVE_INFINITY;
   const sorted = [...timelines];
   sorted.sort((a, b) => {
-    if (sort === "id") return a.row.num - b.row.num;
+    if (sort === "id") return createdOrder(a, b);
     if (sort === "closed") {
       const ca = a.close?.at ?? null;
       const cb = b.close?.at ?? null;
@@ -338,9 +338,16 @@ export function sortTimelines(timelines: Timeline[], sort: SortKey): Timeline[] 
       if (ca === null && cb !== null) return 1;
       if (ca !== null && cb === null) return -1;
     }
-    return startOf(a) - startOf(b) || a.row.num - b.row.num;
+    return startOf(a) - startOf(b) || createdOrder(a, b);
   });
   return sorted;
+}
+
+/** Creation order (TCK-0128): `created_at`, then `id` — `num` is a
+ * per-clone sequence, never identity. */
+function createdOrder(a: Timeline, b: Timeline): number {
+  if (a.row.created_at !== b.row.created_at) return a.row.created_at < b.row.created_at ? -1 : 1;
+  return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
 }
 
 export interface TimelineGroup {

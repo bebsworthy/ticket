@@ -69,6 +69,12 @@ fn update_title(registry: &TempDir, project: &TempDir, id: &str, title: &str) {
         .code(0);
 }
 
+/// TCK-0128: substitute the (random) id for the `TCK-0001` the expectation
+/// was written with.
+fn r(id: &str, text: &str) -> String {
+    text.replace("TCK-0001", id)
+}
+
 fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
@@ -155,8 +161,8 @@ fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
         .stderr(contains("warning").not());
 
     let task_dir = project.path().join("docs/tasks");
-    assert!(!task_dir.join("TCK-0001-Old_Title_Here").exists());
-    let new_dir = task_dir.join("TCK-0001-New_Title_Here");
+    assert!(!task_dir.join(r(&id, "TCK-0001-Old_Title_Here")).exists());
+    let new_dir = task_dir.join(r(&id, "TCK-0001-New_Title_Here"));
     assert!(new_dir.is_dir(), "renamed directory exists");
     let text = std::fs::read_to_string(new_dir.join("ticket.md")).unwrap();
     assert!(text.contains("title: New title here"));
@@ -191,10 +197,10 @@ fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
     for name in ["ticket.md", "spec.md", "questions.md"] {
         let line = status
             .lines()
-            .find(|line| line.ends_with(&format!("TCK-0001-After_The_Move/{name}")))
+            .find(|line| line.ends_with(&format!("{id}-After_The_Move/{name}")))
             .unwrap_or_else(|| panic!("{name} in the commit:\n{status}"));
         assert!(
-            line.starts_with('R') && line.contains(&format!("TCK-0001-Before_The_Move/{name}")),
+            line.starts_with('R') && line.contains(&format!("{id}-Before_The_Move/{name}")),
             "{name} recorded as a rename:\n{status}"
         );
     }
@@ -250,8 +256,8 @@ fn concurrent_title_renames_all_succeed_without_touching_the_index() {
         "the index is untouched"
     );
     let task_dir = project.path().join("docs/tasks");
-    for n in 0..8 {
-        let dir = task_dir.join(format!("TCK-{:04}-Renamed_Concurrently_{n}", n + 1));
+    for (n, id) in ids.iter().enumerate() {
+        let dir = task_dir.join(format!("{id}-Renamed_Concurrently_{n}"));
         assert!(dir.join("ticket.md").is_file(), "{} renamed", dir.display());
     }
     ticket(&registry)
@@ -267,8 +273,8 @@ fn non_git_title_change_is_a_plain_rename_without_warnings() {
     let id = new_ticket(&registry, &project, "Before rename");
     update_title(&registry, &project, &id, "After rename");
     let task_dir = project.path().join("docs/tasks");
-    assert!(!task_dir.join("TCK-0001-Before_Rename").exists());
-    let dir = task_dir.join("TCK-0001-After_Rename");
+    assert!(!task_dir.join(r(&id, "TCK-0001-Before_Rename")).exists());
+    let dir = task_dir.join(r(&id, "TCK-0001-After_Rename"));
     assert!(dir.is_dir());
     for name in ["ticket.md", "spec.md", "questions.md"] {
         assert!(dir.join(name).is_file(), "{name} present");
@@ -279,14 +285,17 @@ fn non_git_title_change_is_a_plain_rename_without_warnings() {
 fn hand_deleted_directory_is_regenerated_with_a_warning() {
     let (registry, project) = sandbox(false);
     let id = new_ticket(&registry, &project, "Survivor");
-    let dir = project.path().join("docs/tasks/TCK-0001-Survivor");
+    let dir = project.path().join(r(&id, "docs/tasks/TCK-0001-Survivor"));
     std::fs::remove_dir_all(&dir).unwrap();
     ticket(&registry)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
         .code(0)
-        .stderr(contains("warning: mirror directory for TCK-0001 is gone"));
+        .stderr(contains(r(
+            &id,
+            "warning: mirror directory for TCK-0001 is gone",
+        )));
     assert!(dir.is_dir(), "directory regenerated");
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     assert!(text.contains("status: doing"));
@@ -302,8 +311,8 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
     let (registry, project) = sandbox(false);
     let id = new_ticket(&registry, &project, "Moved by hand");
     let task_dir = project.path().join("docs/tasks");
-    let registered = task_dir.join("TCK-0001-Moved_By_Hand");
-    let hand_renamed = task_dir.join("TCK-0001-Moved_By_Hand_Renamed");
+    let registered = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand"));
+    let hand_renamed = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand_Renamed"));
     // The rows still name `registered`, the directory on disk does not
     // exist under that name anymore — but the ticket's directory is found.
     std::fs::rename(&registered, &hand_renamed).unwrap();
@@ -312,10 +321,11 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
         .args(["task", &id, "move", "doing"])
         .assert()
         .code(0)
-        .stderr(contains(
+        .stderr(contains(r(
+            &id,
             "warning: stale mirror_state rows for TCK-0001 (registered under \
              docs/tasks/TCK-0001-Moved_By_Hand, which does not exist)",
-        ))
+        )))
         .stderr(contains("is gone").not());
     // Recovery: the found directory is renamed back onto the slug-correct
     // name and regenerated, with the rows tracking the fresh bytes.
@@ -334,7 +344,7 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
     assert_eq!(rows.len(), 4, "{rows:?}");
     assert_eq!(
         rows.iter()
-            .filter(|path| path.starts_with("docs/tasks/TCK-0001-Moved_By_Hand/"))
+            .filter(|path| path.starts_with(&r(&id, "docs/tasks/TCK-0001-Moved_By_Hand/")))
             .count(),
         3
     );
@@ -358,12 +368,17 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
 fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
     let (registry, project) = sandbox(false);
     let id = new_ticket(&registry, &project, "Crash window");
-    let dir = project.path().join("docs/tasks/TCK-0001-Crash_Window");
+    let dir = project
+        .path()
+        .join(r(&id, "docs/tasks/TCK-0001-Crash_Window"));
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
     let before_row: (String, String) = db(&project)
         .query_row(
-            "SELECT hash, ticket_revision FROM mirror_state \
-             WHERE path = 'docs/tasks/TCK-0001-Crash_Window/ticket.md'",
+            &r(
+                &id,
+                "SELECT hash, ticket_revision FROM mirror_state \
+                 WHERE path = 'docs/tasks/TCK-0001-Crash_Window/ticket.md'",
+            ),
             (),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -386,7 +401,7 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
     // …while the DB moved on: the status write committed before the crash.
     let status: String = db(&project)
         .query_row(
-            "SELECT status FROM tickets WHERE id = 'TCK-0001'",
+            &r(&id, "SELECT status FROM tickets WHERE id = 'TCK-0001'"),
             (),
             |row| row.get(0),
         )
@@ -397,7 +412,7 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
     // and the row set is incomplete (spec.md/questions.md never re-written).
     let revision: String = db(&project)
         .query_row(
-            "SELECT revision FROM tickets WHERE id = 'TCK-0001'",
+            &r(&id, "SELECT revision FROM tickets WHERE id = 'TCK-0001'"),
             (),
             |row| row.get(0),
         )

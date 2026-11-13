@@ -80,7 +80,9 @@
     // TCK-0054: the shared twin takes "3" or "R3"; junk stays undefined
     // and simply omits the field (the server default).
     const releaseNumber = parseRelease(release);
-    const parentId = parent.trim().toUpperCase();
+    // TCK-0128: hash ids are case-sensitive in canonical form (code upper,
+    // suffix lower) — send it as typed; the server canonicalizes.
+    const parentId = parent.trim();
     try {
       const created = await taskCreate({
         title: name,

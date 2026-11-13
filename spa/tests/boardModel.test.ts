@@ -83,6 +83,20 @@ describe("buildBoard", () => {
     expect(todo?.tickets.map((row) => row.id)).toEqual(["TCK-0007", "TCK-0008", "TCK-0009"]);
   });
 
+  it("TCK-0128: ties break by created_at, then id — never by the local num", () => {
+    const rows = [
+      { ...ticket("TCK-zz01", "todo", 1), card_rank: null, created_at: "2026-08-24T18:00:05Z" },
+      { ...ticket("TCK-m2x7", "todo", 9), card_rank: null, created_at: "2026-08-24T18:00:00Z" },
+      { ...ticket("TCK-a9b8", "todo", 5), card_rank: null, created_at: "2026-08-24T18:00:00Z" },
+    ];
+    const todo = buildBoard(rows, []).open.find((column) => column.status === "todo");
+    expect(todo?.tickets.map((row) => row.id)).toEqual(["TCK-a9b8", "TCK-m2x7", "TCK-zz01"]);
+    const closed = rows.map((row) => ({ ...row, status: "done", closed_at: "2026-08-25T00:00:00Z" }));
+    const done = buildBoard([], closed).closed.find((column) => column.status === "done");
+    // Same close moment: newest creation first.
+    expect(done?.tickets.map((row) => row.id)).toEqual(["TCK-zz01", "TCK-m2x7", "TCK-a9b8"]);
+  });
+
   it("closed columns carry no rank: closed_at desc, most recently closed first (q-000019)", () => {
     const rows = [
       { ...ticket("TCK-0004", "done"), closed_at: "2026-08-24T10:00:00Z" },

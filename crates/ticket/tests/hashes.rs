@@ -25,6 +25,7 @@ use ticket::store::{NewTicket, Store, TicketPatch};
 fn base_ticket() -> Ticket {
     Ticket {
         id: "TCK-0042".to_string(),
+        was: None,
         num: 42,
         title: "Implement the smurf in the zorglub".to_string(),
         status: "todo".to_string(),
@@ -298,6 +299,7 @@ fn ten_thousand_distinct_tickets_yield_distinct_revisions() {
         let status = if i % 3 == 0 { "doing" } else { "todo" };
         Ticket {
             id: format!("TCK-{:0>4}", i),
+            was: None,
             num: i,
             title: format!("Distinct ticket {i}"),
             status: status.to_string(),

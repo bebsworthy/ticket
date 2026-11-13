@@ -164,7 +164,7 @@ fn lost_and_found(project: &TempDir) -> Vec<String> {
 #[test]
 fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
     let (registry, project) = sandbox();
-    let (_id, rel) = conflicted(&registry, &project, "Both sides");
+    let (id, rel) = conflicted(&registry, &project, "Both sides");
 
     let output = ticket(&registry)
         .current_dir(project.path())
@@ -181,7 +181,7 @@ fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
              revision ffffffffffffffff)"
         ),
         format!("      resolve: ticket sync --keep-file {rel}"),
-        "            or ticket sync --keep-db  TCK-0001:ticket.md".to_string(),
+        format!("            or ticket sync --keep-db  {id}:ticket.md"),
         "  conflicts: 1 · missing: 0 · extra: 0 · clean: 0".to_string(),
     ]
     .join("\n")
@@ -204,10 +204,10 @@ fn keep_file_by_exact_path_resolves_and_exits_0() {
         .args(["sync", "--keep-file", &rel])
         .assert()
         .code(0)
-        .stdout(contains(
-            "  imported: 1  docs/tasks/TCK-0001-File_Keeper/ticket.md · release changed · desc \
-             0→1 lines",
-        ))
+        .stdout(contains(&*format!(
+            "  imported: 1  docs/tasks/{id}-File_Keeper/ticket.md · release changed · desc \
+             0→1 lines"
+        )))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
 
     let desc: String = db(&project)
@@ -248,7 +248,7 @@ fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
         .args([
             "sync",
             "--keep-file",
-            "docs/tasks/TCK-0001-Broken_Force/ticket.md",
+            &*format!("docs/tasks/{id}-Broken_Force/ticket.md"),
         ])
         .assert()
         .code(1)
@@ -284,13 +284,13 @@ fn keep_file_on_deleted_file_points_at_keep_db() {
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-file", "TCK-0001:spec.md"])
+        .args(["sync", "--keep-file", &*format!("{id}:spec.md")])
         .assert()
         .code(1)
-        .stderr(contains(
+        .stderr(contains(&*format!(
             "is deleted (its generated hash is recorded) — there is nothing to import; \
-             regenerate it with ticket sync --keep-db TCK-0001:spec.md",
-        ));
+             regenerate it with ticket sync --keep-db {id}:spec.md"
+        )));
 }
 
 // --- --keep-db -------------------------------------------------------------------------
@@ -305,19 +305,19 @@ fn keep_db_by_id_basename_archives_and_regenerates() {
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-db", "TCK-0001:ticket.md"])
+        .args(["sync", "--keep-db", &*format!("{id}:ticket.md")])
         .assert()
         .code(0)
-        .stdout(contains(
-            "  kept db:  1  docs/tasks/TCK-0001-Db_Keeper/ticket.md · hand edit archived to \
-             .ticket/lost+found/TCK-0001-ticket-",
-        ))
+        .stdout(contains(&*format!(
+            "  kept db:  1  docs/tasks/{id}-Db_Keeper/ticket.md · hand edit archived to \
+             .ticket/lost+found/{id}-ticket-"
+        )))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
 
     let archives = lost_and_found(&project);
     assert_eq!(archives.len(), 1);
     assert!(
-        archives[0].starts_with("TCK-0001-ticket-"),
+        archives[0].starts_with(&*format!("{id}-ticket-")),
         "{:?}",
         archives
     );
@@ -392,21 +392,25 @@ fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-db", "TCK-0001:*"])
+        .args(["sync", "--keep-db", &*format!("{id}:*")])
         .assert()
         .code(0)
-        .stdout(contains(
-            "  kept db:  1  docs/tasks/TCK-0001-Glob_Target/ticket.md",
-        ))
-        .stdout(contains(
-            "  kept db:  2  docs/tasks/TCK-0001-Glob_Target/spec.md",
-        ))
+        .stdout(contains(&*format!(
+            "  kept db:  1  docs/tasks/{id}-Glob_Target/ticket.md"
+        )))
+        .stdout(contains(&*format!(
+            "  kept db:  2  docs/tasks/{id}-Glob_Target/spec.md"
+        )))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
 
     let archives = lost_and_found(&project);
     assert_eq!(archives.len(), 2, "both hand edits archived");
-    assert!(archives.iter().any(|a| a.starts_with("TCK-0001-ticket-")));
-    assert!(archives.iter().any(|a| a.starts_with("TCK-0001-spec-")));
+    assert!(archives
+        .iter()
+        .any(|a| a.starts_with(&*format!("{id}-ticket-"))));
+    assert!(archives
+        .iter()
+        .any(|a| a.starts_with(&*format!("{id}-spec-"))));
     let spec = std::fs::read_to_string(owned_dir(&project, &id).join("spec.md")).unwrap();
     assert!(spec.is_empty(), "regenerated from the (empty) DB spec");
 }
@@ -422,7 +426,7 @@ fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-db", "TCK-0001:spec.md"])
+        .args(["sync", "--keep-db", &*format!("{id}:spec.md")])
         .assert()
         .code(0)
         .stdout(contains(
@@ -443,20 +447,26 @@ fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
 #[test]
 fn keep_file_and_keep_db_compose_in_one_run() {
     let (registry, project) = sandbox();
-    let (_a, rel_a) = conflicted(&registry, &project, "Compose file");
-    let (_b, _rel_b) = conflicted(&registry, &project, "Compose db");
+    let (a, rel_a) = conflicted(&registry, &project, "Compose file");
+    let (b, _rel_b) = conflicted(&registry, &project, "Compose db");
 
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-file", &rel_a, "--keep-db", "TCK-0002:*"])
+        .args([
+            "sync",
+            "--keep-file",
+            &rel_a,
+            "--keep-db",
+            &*format!("{b}:*"),
+        ])
         .assert()
         .code(0)
-        .stdout(contains(
-            "  imported: 1  docs/tasks/TCK-0001-Compose_File/ticket.md",
-        ))
-        .stdout(contains(
-            "  kept db:  1  docs/tasks/TCK-0002-Compose_Db/ticket.md",
-        ))
+        .stdout(contains(&*format!(
+            "  imported: 1  docs/tasks/{a}-Compose_File/ticket.md"
+        )))
+        .stdout(contains(&*format!(
+            "  kept db:  1  docs/tasks/{b}-Compose_Db/ticket.md"
+        )))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
     assert_eq!(lost_and_found(&project).len(), 1);
 }
@@ -505,15 +515,15 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
         .args(["sync"])
         .assert()
         .code(2)
-        .stdout(contains(
-            "  conflict: 1  docs/tasks/TCK-0001-E2e_Flow/ticket.md · both sides changed",
-        ))
+        .stdout(contains(&*format!(
+            "  conflict: 1  docs/tasks/{id}-E2e_Flow/ticket.md · both sides changed"
+        )))
         .stdout(contains("      resolve: ticket sync --keep-file"));
 
     // Resolve for the file side, then the world is consistent.
     ticket(&registry)
         .current_dir(project.path())
-        .args(["sync", "--keep-file", "TCK-0001:ticket.md"])
+        .args(["sync", "--keep-file", &*format!("{id}:ticket.md")])
         .assert()
         .code(0);
     assert_eq!(
@@ -545,7 +555,7 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
 #[test]
 fn json_conflicts_carry_the_machine_actionable_commands() {
     let (registry, project) = sandbox();
-    let (_id, rel) = conflicted(&registry, &project, "Json commands");
+    let (id, rel) = conflicted(&registry, &project, "Json commands");
 
     let output = ticket(&registry)
         .current_dir(project.path())
@@ -563,7 +573,7 @@ fn json_conflicts_carry_the_machine_actionable_commands() {
     );
     assert_eq!(
         commands["keep_db"],
-        serde_json::json!("ticket sync --keep-db  TCK-0001:ticket.md")
+        serde_json::json!(&*format!("ticket sync --keep-db  {id}:ticket.md"))
     );
     // Identical to the markdown listing's strings.
     let markdown = ticket(&registry)
@@ -712,7 +722,9 @@ fn tty_picker_f_keeps_the_file() {
     let (ok, transcript) = run_under_pty(&registry, project.path(), &["sync"], b"f\n");
     let text = String::from_utf8_lossy(&transcript);
     assert!(
-        text.contains("⚠ conflict: docs/tasks/TCK-0001-Picked_File/ticket.md"),
+        text.contains(&*format!(
+            "⚠ conflict: docs/tasks/{id}-Picked_File/ticket.md"
+        )),
         "{text}"
     );
     assert!(text.contains("--- file (hand edit)"), "{text}");

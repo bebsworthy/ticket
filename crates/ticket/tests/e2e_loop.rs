@@ -47,6 +47,8 @@ struct PtyWorld {
     _project: TempDir,
     registry_file: PathBuf,
     root: PathBuf,
+    /// TCK-0128: the probe ticket's hash id (captured at creation).
+    id: String,
 }
 
 fn pty_world() -> PtyWorld {
@@ -61,12 +63,18 @@ fn pty_world() -> PtyWorld {
         _project: project,
         registry_file,
         root,
+        id: String::new(),
     };
     let out = cli(&w, &["init", "PTY"]);
     assert_eq!(out.status.code(), Some(0), "{}", show(&out));
     let out = cli(&w, &["task", "new", "Pty picker probe"]);
     assert_eq!(out.status.code(), Some(0), "{}", show(&out));
-    w
+    let id = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .expect("the new id")
+        .to_string();
+    PtyWorld { id, ..w }
 }
 
 fn cli(w: &PtyWorld, args: &[&str]) -> Output {
@@ -201,16 +209,12 @@ fn the_conflict_picker_leg_answers_f_on_a_real_tty() {
     let w = pty_world();
     // A description first (the mirror renders the canonical bytes — an
     // empty description renders an empty body, not "(no description)").
-    let out = cli_stdin(
-        &w,
-        &["task", "PTY-0001", "desc", "set"],
-        "Original tty text.\n",
-    );
+    let out = cli_stdin(&w, &["task", &w.id, "desc", "set"], "Original tty text.\n");
     assert_eq!(out.status.code(), Some(0), "{}", show(&out));
     // A both-sides conflict (the foreign-tool shape): hand-edit the
     // description, then move the DB side without a regeneration.
-    let dir = "docs/tasks/PTY-0001-Pty_Picker_Probe";
-    let file = w.root.join(dir).join("ticket.md");
+    let dir = format!("docs/tasks/{}-Pty_Picker_Probe", w.id);
+    let file = w.root.join(&dir).join("ticket.md");
     let text = std::fs::read_to_string(&file).expect("ticket.md");
     std::fs::write(
         &file,
@@ -221,8 +225,8 @@ fn the_conflict_picker_leg_answers_f_on_a_real_tty() {
         let conn = rusqlite::Connection::open(w.root.join(".ticket/ticket.db")).unwrap();
         conn.execute(
             "UPDATE tickets SET revision = 'ffffffffffffffff', \
-             modified_at = '2026-08-24T10:00:00Z' WHERE id = 'PTY-0001'",
-            [],
+             modified_at = '2026-08-24T10:00:00Z' WHERE id = ?1",
+            [&w.id],
         )
         .unwrap();
     }
@@ -234,7 +238,7 @@ fn the_conflict_picker_leg_answers_f_on_a_real_tty() {
         "the picker prompt must appear on the tty:\n{transcript}"
     );
     // The answer took effect: the hand text is now the database's.
-    let out = cli(&w, &["task", "PTY-0001", "desc", "get"]);
+    let out = cli(&w, &["task", &w.id, "desc", "get"]);
     assert_eq!(out.status.code(), Some(0), "{}", show(&out));
     let desc = String::from_utf8_lossy(&out.stdout);
     assert!(

@@ -358,7 +358,7 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
     let sb = sandbox("EMB");
     let resolved = sb.resolved();
     let store = &resolved.store;
-    store
+    let e1 = store
         .create_ticket(
             "EMB",
             NewTicket {
@@ -368,8 +368,9 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
                 release: Some(1),
             },
         )
-        .expect("ticket 1");
-    store
+        .expect("ticket 1")
+        .id;
+    let e2 = store
         .create_ticket(
             "EMB",
             NewTicket {
@@ -379,10 +380,11 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
                 release: None,
             },
         )
-        .expect("ticket 2");
+        .expect("ticket 2")
+        .id;
     store
         .set_ticket_content(
-            "EMB-0001",
+            &e1,
             ticket::store::ContentTarget::Desc,
             "Login fails on Safari.\n\n## Steps\n\n1. open the page\n2. click login\n",
         )
@@ -431,30 +433,24 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
     // included — the fixture is deterministic).
     store
         .set_ticket_content(
-            "EMB-0001",
+            &e1,
             ticket::store::ContentTarget::Desc,
             "Login also fails on Firefox now.\n",
         )
         .expect("mutate desc");
     let status = index_status_with(&resolved, &spec, models.path()).expect("status stale");
     assert_eq!(status.data["tickets"]["stale"], serde_json::json!(1));
-    assert_eq!(
-        status.data["tickets"]["stale_ids"],
-        serde_json::json!(["EMB-0001"])
-    );
+    assert_eq!(status.data["tickets"]["stale_ids"], serde_json::json!([e1]));
     let rebuild = index_build_with(&resolved, &spec, models.path(), false, false).expect("build 3");
     assert_eq!(rebuild.data["build"]["tickets"], serde_json::json!(1));
     assert_eq!(rebuild.data["build"]["up_to_date"], serde_json::json!(1));
     let rows_after = rows_by_ticket(&resolved);
     assert_eq!(
-        rows_after.get("EMB-0002"),
-        rows_before.get("EMB-0002"),
+        rows_after.get(&e2),
+        rows_before.get(&e2),
         "the untouched ticket's chunks (vectors included) are byte-identical"
     );
-    let (old, new) = (
-        rows_before["EMB-0001"].clone(),
-        rows_after["EMB-0001"].clone(),
-    );
+    let (old, new) = (rows_before[&e1].clone(), rows_after[&e1].clone());
     assert_ne!(old, new, "the mutated ticket's chunks were replaced");
     assert!(
         new.iter()
@@ -500,8 +496,9 @@ fn soft_delete_removes_chunks_and_purge_cascades() {
     let sb = sandbox("DEL");
     let resolved = sb.resolved();
     let store = &resolved.store;
+    let mut ids = Vec::new();
     for title in ["Alpha ticket", "Beta ticket"] {
-        store
+        let ticket = store
             .create_ticket(
                 "DEL",
                 NewTicket {
@@ -512,20 +509,21 @@ fn soft_delete_removes_chunks_and_purge_cascades() {
                 },
             )
             .expect("ticket");
+        ids.push(ticket.id);
     }
     index_build_with(&resolved, &spec, models.path(), false, false).expect("build");
     assert_eq!(rows_by_ticket(&resolved).len(), 2);
 
     // Hard purge: the FK cascades the chunk rows away with the ticket —
     // no build needed.
-    store.purge_ticket("DEL-0002").expect("purge");
+    store.purge_ticket(&ids[1]).expect("purge");
     let rows = rows_by_ticket(&resolved);
     assert_eq!(rows.len(), 1, "purge cascaded the chunks");
-    assert!(rows.contains_key("DEL-0001"));
+    assert!(rows.contains_key(&ids[0]));
 
     // Soft delete: chunks stay until the next build's orphan pass
     // removes them (status reports the orphan meanwhile).
-    store.soft_delete_ticket("DEL-0001").expect("soft delete");
+    store.soft_delete_ticket(&ids[0]).expect("soft delete");
     let status = index_status_with(&resolved, &spec, models.path()).expect("status orphan");
     assert_eq!(status.data["tickets"]["orphaned"], serde_json::json!(1));
     let build = index_build_with(&resolved, &spec, models.path(), false, false).expect("build 2");
@@ -858,7 +856,7 @@ fn soft_deleted_tickets_are_never_embedded() {
     let sb = sandbox("SDX");
     let resolved = sb.resolved();
     let store = &resolved.store;
-    store
+    let alive = store
         .create_ticket(
             "SDX",
             NewTicket {
@@ -868,7 +866,8 @@ fn soft_deleted_tickets_are_never_embedded() {
                 release: None,
             },
         )
-        .expect("alive");
+        .expect("alive")
+        .id;
     let doomed = store
         .create_ticket(
             "SDX",
@@ -883,8 +882,8 @@ fn soft_deleted_tickets_are_never_embedded() {
     store.soft_delete_ticket(&doomed.id).expect("soft delete");
     let build = index_build_with(&resolved, &spec, models.path(), false, false).expect("build");
     assert_eq!(build.data["build"]["tickets"], serde_json::json!(1));
-    assert!(rows_by_ticket(&resolved).contains_key("SDX-0001"));
-    assert!(!rows_by_ticket(&resolved).contains_key("SDX-0002"));
+    assert!(rows_by_ticket(&resolved).contains_key(&alive));
+    assert!(!rows_by_ticket(&resolved).contains_key(&doomed.id));
     // The store's live filter agrees (deleted excluded by default).
     assert_eq!(
         store.list_tickets(&TicketFilter::default()).unwrap().len(),

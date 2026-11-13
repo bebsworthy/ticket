@@ -67,8 +67,9 @@ fn query() -> ListQuery {
 
 #[test]
 fn show_with_empty_relations_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     // Contract spot-checks the golden also pins: no relation lines at all
     // (omitted entirely — not `related: -`), no question ids at count 0.
     assert!(!out.markdown.contains("related:"));
@@ -81,8 +82,9 @@ fn show_with_empty_relations_is_pinned() {
 
 #[test]
 fn show_with_full_relations_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0006").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("show");
     assert!(out
         .markdown
         .contains("open questions: 2 (q-000001, q-000002) · open comments: 1"));
@@ -97,8 +99,9 @@ fn show_with_full_relations_is_pinned() {
 /// counts line naming three open comments).
 #[test]
 fn show_with_comment_mix_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0002").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0002")).expect("show");
     assert!(out.markdown.contains("open comments: 3 ·"));
     assert!(out.markdown.contains("## Comments on description"));
     assert!(out.markdown.contains("## Comments on spec"));
@@ -121,8 +124,9 @@ fn show_with_comment_mix_is_pinned() {
 /// rule — the pre-TCK-0013 bytes for every comment-free ticket).
 #[test]
 fn show_without_comments_has_no_comment_sections() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     assert!(!out.markdown.contains("## Comments on"));
     assert!(!out.markdown.contains("closed comments on"));
 }
@@ -132,14 +136,15 @@ fn show_with_assets_is_pinned_additively() {
     // TCK-0086: the `## Assets` section rides the frozen order (after
     // `## Spec summary`, before the comment sections). Deterministic: the
     // section renders id/filename/mime/size/sha8 — no clock reads.
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     let png: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
         b'R', 1, 2, 3, 4,
     ];
     ticket::assets::add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         std::io::Cursor::new(png),
         "overflow-shot.png",
         Some("Similar panel overflows the sidebar on Safari"),
@@ -149,11 +154,12 @@ fn show_with_assets_is_pinned_additively() {
     // populate() technique — modified_at is not hashed, so no recomputes).
     let conn = resolved.store.conn();
     conn.execute(
-        "UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'",
+        &fx.ids
+            .real("UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'"),
         (),
     )
     .expect("fixture modified_at fix");
-    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     check_or_bless("show-assets.md", &out.markdown);
 }
 
@@ -161,8 +167,9 @@ fn show_with_assets_is_pinned_additively() {
 /// read-time `drifted`; the removed comment absent).
 #[test]
 fn show_json_carries_the_full_comments_array() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0002").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0002")).expect("show");
     let comments = out
         .data
         .get("comments")
@@ -185,8 +192,9 @@ fn show_json_carries_the_full_comments_array() {
 
 #[test]
 fn show_of_a_deleted_ticket_carries_the_banner() {
-    let mut resolved = Fixture::new().resolved();
-    let out = show_with(&mut resolved, "TCK-0007").expect("show");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0007")).expect("show");
     assert!(out
         .markdown
         .starts_with("**[DELETED]** 2026-08-23 — soft-deleted;"));
@@ -197,7 +205,8 @@ fn show_of_a_deleted_ticket_carries_the_banner() {
 
 #[test]
 fn list_default_scope_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(&resolved, &query()).expect("list");
     assert!(out
         .markdown
@@ -209,7 +218,8 @@ fn list_default_scope_is_pinned() {
 
 #[test]
 fn list_truncation_hint_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(
         &resolved,
         &ListQuery {
@@ -226,7 +236,8 @@ fn list_truncation_hint_is_pinned() {
 
 #[test]
 fn list_status_filter_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = list_with(
         &resolved,
         &ListQuery {
@@ -242,17 +253,19 @@ fn list_status_filter_is_pinned() {
 
 #[test]
 fn links_view_is_pinned_from_the_fixture() {
-    let mut resolved = Fixture::new().resolved();
-    let out = ticket::task::links_with(&mut resolved, "TCK-0006").expect("links");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = ticket::task::links_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("links");
     check_or_bless("links-view.md", &out.markdown);
 }
 
 #[test]
 fn tombstone_is_pinned_from_the_fixture() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let ticket = resolved
         .store
-        .get_ticket("TCK-0007")
+        .get_ticket(&fx.ids.real("TCK-0007"))
         .expect("read")
         .expect("row");
     check_or_bless("tombstone.md", &render::tombstone(&ticket));
@@ -266,17 +279,21 @@ fn tombstone_is_pinned_from_the_fixture() {
 /// answer blockquote byte-exact (fixture dates are fixed strings).
 #[test]
 fn questions_md_status_mix_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let views = resolved
         .store
-        .list_questions("TCK-0006", &ticket::store::QuestionFilter::default())
+        .list_questions(
+            &fx.ids.real("TCK-0006"),
+            &ticket::store::QuestionFilter::default(),
+        )
         .expect("questions");
     assert_eq!(views.len(), 4, "open ×2, answered ×1, resolved ×1");
-    let rendered = ticket::mirror::render_questions_md("TCK-0006", &views);
+    let rendered = ticket::mirror::render_questions_md(&fx.ids.real("TCK-0006"), &views);
     assert!(
-        rendered.starts_with(
+        rendered.starts_with(&fx.ids.real(
             "<!-- generated by ticket; edits are not imported -->\n\n# Questions · TCK-0006\n"
-        ),
+        )),
         "header marker first: {rendered}"
     );
     check_or_bless("questions-md.md", &rendered);
@@ -286,11 +303,14 @@ fn questions_md_status_mix_is_pinned() {
 /// default surface; suggestion hints `2 (0 approved)` and bare `0`).
 #[test]
 fn question_list_open_checklist_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = ticket::questions::list_with(&mut resolved, "TCK-0006", None).expect("list");
-    assert!(out
-        .markdown
-        .starts_with("## Open questions · TCK-0006\n\n| ID | Question | Suggestions |"));
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out =
+        ticket::questions::list_with(&mut resolved, &fx.ids.real("TCK-0006"), None).expect("list");
+    assert!(out.markdown.starts_with(
+        &fx.ids
+            .real("## Open questions · TCK-0006\n\n| ID | Question | Suggestions |")
+    ));
     check_or_bless("question-list-open.md", &out.markdown);
 }
 
@@ -305,7 +325,7 @@ fn reopened_question_block_is_pinned() {
     let view = ticket::store::QuestionView {
         question: Question {
             id: "q-000066".into(),
-            ticket: "TCK-0006".into(),
+            ticket: "TCK-m2x7".into(),
             date: "2026-08-22T09:00:00Z".into(),
             status: "answered".into(),
             question: "Build the account check?".into(),
@@ -339,7 +359,8 @@ fn reopened_question_block_is_pinned() {
 /// path), which keeps this golden deterministic.
 #[test]
 fn search_output_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = ticket::search::search_with(&resolved, "registry", ticket::search::SearchScope::All)
         .expect("search");
     assert!(
@@ -354,7 +375,8 @@ fn search_output_is_pinned() {
 /// The empty-result convention: header + `_None._`.
 #[test]
 fn search_empty_output_is_pinned() {
-    let resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
     let out = ticket::search::search_with(&resolved, "quuxzz", ticket::search::SearchScope::All)
         .expect("search");
     assert_eq!(
@@ -371,17 +393,20 @@ fn search_empty_output_is_pinned() {
 /// collapsed to the id line, open c-000001 verbatim, the fixed footer).
 #[test]
 fn brief_full_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0006").expect("brief");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = ticket::brief::brief_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("brief");
     assert!(
-        out.markdown
-            .starts_with("# Brief · TCK-0006 — Markdown output contract and list\n"),
+        out.markdown.starts_with(
+            &fx.ids
+                .real("# Brief · TCK-0006 — Markdown output contract and list\n")
+        ),
         "{}",
         out.markdown
     );
     // The JSON payload is the `desc get` pattern: `brief` is the markdown
     // verbatim, the id rides beside the revision.
-    assert_eq!(out.data["id"], json!("TCK-0006"));
+    assert_eq!(out.data["id"], json!(&fx.ids.real("TCK-0006")));
     assert_eq!(out.data["brief"], out.markdown.as_str());
     check_or_bless("brief-full.md", &out.markdown);
 }
@@ -393,27 +418,35 @@ fn brief_full_is_pinned() {
 /// `## Parent` brief section (the parent's desc + spec, siblings).
 #[test]
 fn family_renders_are_pinned() {
-    let fixture = Fixture::new();
-    let mut resolved = fixture.resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     resolved
         .store
-        .parent_set("TCK-0006", "TCK-0005")
+        .parent_set(&fx.ids.real("TCK-0006"), &fx.ids.real("TCK-0005"))
         .expect("parent");
-    for child in ["TCK-0002", "TCK-0003", "TCK-0004"] {
-        resolved.store.parent_set(child, "TCK-0006").expect("child");
+    for child in [
+        &fx.ids.real("TCK-0002"),
+        &fx.ids.real("TCK-0003"),
+        &fx.ids.real("TCK-0004"),
+    ] {
+        resolved
+            .store
+            .parent_set(child, &fx.ids.real("TCK-0006"))
+            .expect("child");
     }
-    let show = show_with(&mut resolved, "TCK-0006").expect("show");
-    assert!(show.markdown.contains(
+    let show = show_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("show");
+    assert!(show.markdown.contains(&fx.ids.real(
         "\nparent: TCK-0005 (Links between tickets) · children: TCK-0002, TCK-0003, TCK-0004 \
          (1/3 done)\n"
-    ));
+    )));
     check_or_bless("show-family.md", &show.markdown);
-    let links = ticket::task::links_with(&mut resolved, "TCK-0006").expect("links");
+    let links = ticket::task::links_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("links");
     check_or_bless("links-family.md", &links.markdown);
-    let brief = ticket::brief::brief_with(&mut resolved, "TCK-0003").expect("brief");
-    assert!(brief
-        .markdown
-        .contains("## Parent\n\nTCK-0006 · Markdown output contract and list · status: todo"));
+    let brief = ticket::brief::brief_with(&mut resolved, &fx.ids.real("TCK-0003")).expect("brief");
+    assert!(brief.markdown.contains(
+        &fx.ids
+            .real("## Parent\n\nTCK-0006 · Markdown output contract and list · status: todo")
+    ));
     assert!(brief.markdown.contains("### Sibling children"));
     check_or_bless("brief-parent.md", &brief.markdown);
 }
@@ -423,8 +456,9 @@ fn family_renders_are_pinned() {
 /// placeholder, and the footer survive; every optional section is absent.
 #[test]
 fn brief_minimal_is_pinned() {
-    let mut resolved = Fixture::new().resolved();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0005").expect("brief");
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let out = ticket::brief::brief_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("brief");
     assert!(out.markdown.contains("## Description\n\n(no description)"));
     for absent in [
         "## Spec",
@@ -445,6 +479,7 @@ fn changed_lines_are_pinned() {
     fn base_ticket() -> Ticket {
         Ticket {
             id: "TCK-0042".to_string(),
+            was: None,
             num: 42,
             title: "Implement the smurf in the zorglub".to_string(),
             status: "doing".to_string(),
@@ -490,10 +525,11 @@ fn changed_lines_are_pinned() {
 #[test]
 fn rendering_twice_from_two_connections_is_byte_identical() {
     let fixture = Fixture::new();
+    let fx = &fixture;
     let mut first = fixture.resolved();
     let mut second = fixture.resolved();
-    let show_a = show_with(&mut first, "TCK-0006").expect("show a");
-    let show_b = show_with(&mut second, "TCK-0006").expect("show b");
+    let show_a = show_with(&mut first, &fx.ids.real("TCK-0006")).expect("show a");
+    let show_b = show_with(&mut second, &fx.ids.real("TCK-0006")).expect("show b");
     assert_eq!(show_a.markdown, show_b.markdown);
     assert_eq!(show_a.data.to_string(), show_b.data.to_string());
     let list_a = list_with(&first, &query()).expect("list a");
@@ -501,13 +537,17 @@ fn rendering_twice_from_two_connections_is_byte_identical() {
     assert_eq!(list_a.markdown, list_b.markdown);
     assert_eq!(list_a.data.to_string(), list_b.data.to_string());
     // TCK-0064: the brief rides the same determinism rule.
-    let brief_a = ticket::brief::brief_with(&mut first, "TCK-0006").expect("brief a");
-    let brief_b = ticket::brief::brief_with(&mut second, "TCK-0006").expect("brief b");
+    let brief_a = ticket::brief::brief_with(&mut first, &fx.ids.real("TCK-0006")).expect("brief a");
+    let brief_b =
+        ticket::brief::brief_with(&mut second, &fx.ids.real("TCK-0006")).expect("brief b");
     assert_eq!(brief_a.markdown, brief_b.markdown);
     assert_eq!(brief_a.data.to_string(), brief_b.data.to_string());
-    // And against a fresh fixture build in the same process.
-    let mut third = Fixture::new().resolved();
-    let show_c = show_with(&mut third, "TCK-0006").expect("show c");
+    // And against a fresh fixture build in the same process (the seeded
+    // ids are the same — TCK-0128).
+    let fresh = Fixture::new();
+    assert_eq!(fresh.id(6), fixture.id(6));
+    let mut third = fresh.resolved();
+    let show_c = show_with(&mut third, &fresh.id(6)).expect("show c");
     assert_eq!(show_a.markdown, show_c.markdown);
 }
 
@@ -518,7 +558,7 @@ fn show_relation_titles_truncate_at_40_chars() {
     let long_title = "x".repeat(61);
     let entries = ticket::store::LinkEntries {
         blocks: vec![ticket::store::LinkEntry {
-            id: "TCK-0001".to_string(),
+            id: "TCK-k3v9".to_string(),
             title: long_title.clone(),
         }],
         blocked_by: vec![],
@@ -526,7 +566,8 @@ fn show_relation_titles_truncate_at_40_chars() {
         ..Default::default()
     };
     let ticket = Ticket {
-        id: "TCK-0002".to_string(),
+        id: "TCK-m2x7".to_string(),
+        was: None,
         num: 2,
         title: "T".to_string(),
         status: "todo".to_string(),
@@ -548,7 +589,7 @@ fn show_relation_titles_truncate_at_40_chars() {
     let counts = Default::default();
     let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[]);
     assert!(
-        rendered.contains(&format!("blocks: TCK-0001 ({}…)", "x".repeat(40))),
+        rendered.contains(&format!("blocks: TCK-k3v9 ({}…)", "x".repeat(40))),
         "{rendered}"
     );
     // Spec summary of an empty spec: 0 lines + the empty-document hash.

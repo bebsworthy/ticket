@@ -205,3 +205,25 @@ here (through the journal + reviewer curation), never in someone's memory.**
   the smoke spec's header comment documents the contract. Same class as
   the perf leg's shared-fixture serial requirement: document the
   precondition where the test lives.
+- **Ticket ids are random in tests (TCK-0128).** Never hard-code the id a
+  create returns. Capture it, seed the store (`Store::with_id_seed` /
+  `set_id_seed` — there is deliberately no env hook, so the binary is
+  always random), or use `tests/common/ids.rs` placeholders (`TST-0001` =
+  the first ticket created in `TST`; `Ids::real` rewrites placeholders in
+  args/stdin/expectations, `Ids::fake` maps an output back; a 4-char hash
+  is exactly as wide as a 4-digit placeholder, so tables keep their
+  alignment). Anything the engine sorts BY ID — link lists, `related`
+  pairs, cycle rotation, same-second creations under `(created_at, id)` —
+  follows hash order now: compare as sets or use `Ids::sorted`. A
+  placeholder followed by a lowercase letter is the head of a REAL id
+  (`TST-1634k`): token-replace with a `[0-9a-z]` right boundary, never a
+  plain substring replace over many ids (it made the 2000-ticket chain
+  test flaky). The golden fixture is seeded (`FIXTURE_ID_SEED`), so the
+  goldens pin hash ids. Deliberately legacy ids (hand-written
+  `TST-0001-*` directories, aliases) are real data — spell them
+  literally. The SPA e2e specs have the same helper (`spa/e2e/ids.ts`).
+- **Playwright's webServer serves the repo root** (the live dogfood). A
+  build with a new schema step would migrate the real database on start —
+  run the e2e leg against a hermetic server you start yourself on 7879
+  (exported HOME/TICKET_REGISTRY/TICKET_EMBED_MODELS_DIR, cwd in a temp
+  world, `CI` unset so `reuseExistingServer` picks it up).

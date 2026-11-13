@@ -126,6 +126,7 @@ const TOKENS: &[&str] = &[
 fn seed_ticket(index: u64) -> Vec<u8> {
     let ticket = Ticket {
         id: "TCK-0001".to_string(),
+        was: None,
         num: 1,
         title: format!("Fuzz seed {index}"),
         status: "doing".to_string(),

@@ -17,10 +17,33 @@ use ticket::store::{
     QuestionFilter, Store, TicketFilter, TicketPatch,
 };
 
+/// TCK-0128: every store here allocates from one id seed, so the n-th
+/// ticket created in a test is always [`tid`]`(n)`.
+const SEED: u64 = 16;
+
 fn open() -> (TempDir, Store) {
     let tmp = tempdir().expect("tempdir");
-    let store = Store::open(tmp.path()).expect("open");
+    let store = Store::open(tmp.path()).expect("open").with_id_seed(SEED);
     (tmp, store)
+}
+
+/// The id of the n-th (1-based) ticket a seeded [`open`] store creates
+/// (learned once from a scratch store with the same seed).
+fn tid(n: usize) -> String {
+    static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let tmp = tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open").with_id_seed(SEED);
+        (0..8)
+            .map(|i| {
+                store
+                    .create_ticket("TCK", new_ticket(&format!("probe {i}")))
+                    .expect("probe")
+                    .id
+            })
+            .collect()
+    })[n - 1]
+        .clone()
 }
 
 fn new_ticket(title: &str) -> NewTicket {
@@ -99,7 +122,7 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 #[test]
 fn fresh_database_is_schema_v9_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 11);
+    assert_eq!(store.schema_version().expect("version"), 12);
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -120,14 +143,14 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         .expect("create");
     store
         .set_ticket_content(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             "The zorglub needs a smurf because reasons.\n",
         )
         .expect("desc");
     store
         .add_comment(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             Anchor::parse("L1-C1").expect("from"),
             Anchor::parse("L1-C5").expect("to"),
@@ -137,7 +160,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         .expect("comment");
     store
         .add_questions(
-            "TCK-0001",
+            &tid(1),
             &[NewQuestion {
                 question: "Is the zorglub searchable?".to_string(),
                 suggestions: Vec::new(),
@@ -147,7 +170,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
     store
         .create_ticket("TCK", new_ticket("Deleted zorglub ticket"))
         .expect("create 2");
-    store.soft_delete_ticket("TCK-0002").expect("delete");
+    store.soft_delete_ticket(&tid(2)).expect("delete");
     drop(store);
 
     // Regress to v1: no fts table, user_version 1.
@@ -166,16 +189,16 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
     // Reopen: migration step 2 recreates the table and backfills (and the
     // v5/v6/v7/v8/v9/v10/v11 steps re-apply their additive DDL over the regressed row).
     let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 11);
+    assert_eq!(store.schema_version().expect("version"), 12);
     for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
         assert_eq!(
             ids(&store, query),
-            vec!["TCK-0001".to_string()],
+            vec![tid(1)],
             "backfill must make pre-migration {query:?} content searchable"
         );
     }
     // The tombstone was not backfilled.
-    assert!(!ids(&store, "Deleted").contains(&"TCK-0002".to_string()));
+    assert!(!ids(&store, "Deleted").contains(&tid(2)));
 
     // Reopening does not re-run: clear the index by hand, reopen, and the
     // rows stay gone (a re-running backfill would have restored them).
@@ -185,14 +208,14 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
     let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 11);
+    assert_eq!(store.schema_version().expect("version"), 12);
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"
     );
     // ...and the repair hammer recovers it (equivalence with the backfill).
     store.rebuild_fts().expect("rebuild");
-    assert_eq!(ids(&store, "zorglub"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "zorglub"), vec![tid(1)]);
 }
 
 // --- tokenizer (acceptance set) ----------------------------------------------
@@ -205,7 +228,7 @@ fn tokenizer_matches_the_acceptance_set() {
         .expect("t1");
     store
         .set_ticket_content(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             "Uses snake_case naming and café checkpoints.\n\nCJK run: 中文测试文本 here.\n",
         )
@@ -213,23 +236,20 @@ fn tokenizer_matches_the_acceptance_set() {
 
     // Single tokens (quoted on the query side — the FTS5 query parser does
     // not honor tokenchars; the search command quotes hyphenated barewords).
-    assert_eq!(ids(&store, "\"PRJ-0042\""), vec!["TCK-0001".to_string()]);
-    assert_eq!(ids(&store, "\"kebab-case\""), vec!["TCK-0001".to_string()]);
-    assert_eq!(ids(&store, "snake_case"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "\"PRJ-0042\""), vec![tid(1)]);
+    assert_eq!(ids(&store, "\"kebab-case\""), vec![tid(1)]);
+    assert_eq!(ids(&store, "snake_case"), vec![tid(1)]);
     // Prefix of a hyphenated token.
-    assert_eq!(ids(&store, "\"PRJ-00\"*"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "\"PRJ-00\"*"), vec![tid(1)]);
     // A hyphenless prefix cannot match inside the token.
     assert!(ids(&store, "kebab").is_empty());
     // Diacritics fold both ways (remove_diacritics 1).
-    assert_eq!(ids(&store, "cafe"), vec!["TCK-0001".to_string()]);
-    assert_eq!(ids(&store, "café"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "cafe"), vec![tid(1)]);
+    assert_eq!(ids(&store, "café"), vec![tid(1)]);
     // CJK: the run is ONE token — the full quoted run and a prefix match;
     // a bare multi-character sub-run does not.
-    assert_eq!(
-        ids(&store, "\"中文测试文本\""),
-        vec!["TCK-0001".to_string()]
-    );
-    assert_eq!(ids(&store, "中*"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "\"中文测试文本\""), vec![tid(1)]);
+    assert_eq!(ids(&store, "中*"), vec![tid(1)]);
     assert!(ids(&store, "中文").is_empty());
 }
 
@@ -290,7 +310,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
 
     store
         .update_ticket(
-            "TCK-0001",
+            &tid(1),
             &TicketPatch {
                 position: None,
                 title: Some("Retitled with zorglub".to_string()),
@@ -303,7 +323,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     // A metadata-only patch (move) reindexes nothing wrong either.
     store
         .update_ticket(
-            "TCK-0001",
+            &tid(1),
             &TicketPatch {
                 status: Some(TicketStatus::Doing),
                 ..TicketPatch::default()
@@ -314,7 +334,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
 
     let write: ContentWrite = store
         .set_ticket_content(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             "The zorglub needs a smurf.\n\nSecond paragraph with blorp.\n",
         )
@@ -323,14 +343,14 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     check(&store);
 
     store
-        .set_ticket_content("TCK-0001", ContentTarget::Spec, "Spec line one only.\n")
+        .set_ticket_content(&tid(1), ContentTarget::Spec, "Spec line one only.\n")
         .expect("spec set");
     check(&store);
 
     // Comment lifecycle: add, edit, close (no text change), reopen, remove.
     let (comment, _) = store
         .add_comment(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             Anchor::parse("L1-C1").expect("from"),
             Anchor::parse("L1-C5").expect("to"),
@@ -341,26 +361,26 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     check(&store);
 
     store
-        .edit_comment("TCK-0001", &comment.id, "edited text about zorglub")
+        .edit_comment(&tid(1), &comment.id, "edited text about zorglub")
         .expect("comment edit");
     check(&store);
 
     store
-        .set_comment_status("TCK-0001", &comment.id, false)
+        .set_comment_status(&tid(1), &comment.id, false)
         .expect("comment close");
     check(&store); // closed comments stay searchable (text unchanged)
     assert!(
-        ids(&store, "zorglub").contains(&"TCK-0001".to_string()),
+        ids(&store, "zorglub").contains(&tid(1)),
         "closed comment text still matches"
     );
 
     store
-        .set_comment_status("TCK-0001", &comment.id, true)
+        .set_comment_status(&tid(1), &comment.id, true)
         .expect("comment reopen");
     check(&store);
 
     store
-        .remove_comment("TCK-0001", &comment.id)
+        .remove_comment(&tid(1), &comment.id)
         .expect("comment remove");
     check(&store);
     assert!(
@@ -373,7 +393,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     // Question lifecycle: add (with suggestions), answer, approve, resolve.
     store
         .add_questions(
-            "TCK-0001",
+            &tid(1),
             &[
                 NewQuestion {
                     question: "Where is the zorglub?".to_string(),
@@ -389,25 +409,25 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     check(&store);
 
     store
-        .answer_question("TCK-0001", "q-000001", "Yes, in the smurf cave.")
+        .answer_question(&tid(1), "q-000001", "Yes, in the smurf cave.")
         .expect("answer");
     check(&store);
     assert!(
-        ids(&store, "smurf").contains(&"TCK-0001".to_string()),
+        ids(&store, "smurf").contains(&tid(1)),
         "answer text must be searchable"
     );
 
     store
-        .approve_suggestion("TCK-0001", "q-000001", 2)
+        .approve_suggestion(&tid(1), "q-000001", 2)
         .expect("approve (multi-select on the answered question)");
     check(&store);
 
     store
-        .answer_question("TCK-0001", "q-000002", "Answered, so it can resolve.")
+        .answer_question(&tid(1), "q-000002", "Answered, so it can resolve.")
         .expect("answer 2");
     check(&store);
     store
-        .resolve_question("TCK-0001", "q-000002")
+        .resolve_question(&tid(1), "q-000002")
         .expect("resolve");
     check(&store);
 
@@ -417,23 +437,23 @@ fn index_rows_match_renderable_content_after_every_mutation() {
         .expect("create 2");
     check(&store);
     store
-        .link_add("TCK-0001", ticket::store::LinkKind::Related, "TCK-0002")
+        .link_add(&tid(1), ticket::store::LinkKind::Related, &tid(2))
         .expect("link");
     check(&store);
 
     // Soft delete removes the rows; restore reindexes them.
-    store.soft_delete_ticket("TCK-0001").expect("delete");
+    store.soft_delete_ticket(&tid(1)).expect("delete");
     assert!(
-        !dump(&store).iter().any(|(id, _, _)| id == "TCK-0001"),
+        !dump(&store).iter().any(|(id, _, _)| id == &tid(1)),
         "soft delete must remove every index row"
     );
-    store.restore_ticket("TCK-0001").expect("restore");
+    store.restore_ticket(&tid(1)).expect("restore");
     check(&store);
 
     // Purge drops the rows with the ticket.
-    store.purge_ticket("TCK-0002").expect("purge");
+    store.purge_ticket(&tid(2)).expect("purge");
     assert!(
-        !dump(&store).iter().any(|(id, _, _)| id == "TCK-0002"),
+        !dump(&store).iter().any(|(id, _, _)| id == &tid(2)),
         "purge must drop the index rows"
     );
     check(&store);
@@ -446,11 +466,11 @@ fn deleted_tickets_never_match_across_their_comments_and_questions() {
         .create_ticket("TCK", new_ticket("zorglub title"))
         .expect("t1");
     store
-        .set_ticket_content("TCK-0001", ContentTarget::Desc, "zorglub body\n")
+        .set_ticket_content(&tid(1), ContentTarget::Desc, "zorglub body\n")
         .expect("desc");
     store
         .add_comment(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             Anchor::parse("L1-C1").expect("from"),
             Anchor::parse("L1-C8").expect("to"),
@@ -460,19 +480,19 @@ fn deleted_tickets_never_match_across_their_comments_and_questions() {
         .expect("comment");
     store
         .add_questions(
-            "TCK-0001",
+            &tid(1),
             &[NewQuestion {
                 question: "zorglub question".to_string(),
                 suggestions: Vec::new(),
             }],
         )
         .expect("question");
-    store.soft_delete_ticket("TCK-0001").expect("delete");
+    store.soft_delete_ticket(&tid(1)).expect("delete");
     assert!(
         ids(&store, "zorglub").is_empty(),
         "deleted tickets and their comments/questions never match"
     );
-    store.restore_ticket("TCK-0001").expect("restore");
+    store.restore_ticket(&tid(1)).expect("restore");
     let hits = ids(&store, "zorglub");
     assert_eq!(hits.len(), 1, "restore reindexes: one ticket again");
 }
@@ -504,21 +524,17 @@ fn populate(store: &Store) {
         .expect("t1");
     store
         .set_ticket_content(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             "First paragraph about the zorglub.\n\nSecond paragraph, other words.\n",
         )
         .expect("d1");
     store
-        .set_ticket_content(
-            "TCK-0001",
-            ContentTarget::Spec,
-            "Spec with kebab-case ids.\n",
-        )
+        .set_ticket_content(&tid(1), ContentTarget::Spec, "Spec with kebab-case ids.\n")
         .expect("s1");
     store
         .add_comment(
-            "TCK-0001",
+            &tid(1),
             ContentTarget::Desc,
             Anchor::parse("L1-C1").expect("from"),
             Anchor::parse("L1-C6").expect("to"),
@@ -528,7 +544,7 @@ fn populate(store: &Store) {
         .expect("c1");
     store
         .add_questions(
-            "TCK-0001",
+            &tid(1),
             &[NewQuestion {
                 question: "question one".to_string(),
                 suggestions: Vec::new(),
@@ -539,12 +555,12 @@ fn populate(store: &Store) {
         .create_ticket("TCK", new_ticket("Second ticket, smurf content"))
         .expect("t2");
     store
-        .set_ticket_content("TCK-0002", ContentTarget::Desc, "The smurf paragraph.\n")
+        .set_ticket_content(&tid(2), ContentTarget::Desc, "The smurf paragraph.\n")
         .expect("d2");
     store
         .create_ticket("TCK", new_ticket("Deleted tombstone ticket"))
         .expect("t3");
-    store.soft_delete_ticket("TCK-0003").expect("del");
+    store.soft_delete_ticket(&tid(3)).expect("del");
 }
 
 // --- query surface ---------------------------------------------------------------
@@ -608,15 +624,9 @@ fn fts5_operators_pass_through() {
     // Implicit AND, explicit OR, NOT, phrase, prefix — all live syntax.
     assert_eq!(ids(&store, "zorglub smurf"), Vec::<String>::new());
     assert_eq!(ids(&store, "zorglub OR smurf").len(), 2);
-    assert_eq!(
-        ids(&store, "smurf NOT zorglub"),
-        vec!["TCK-0002".to_string()]
-    );
-    assert_eq!(
-        ids(&store, "\"smurf content\""),
-        vec!["TCK-0002".to_string()]
-    );
-    assert_eq!(ids(&store, "zorgl*"), vec!["TCK-0001".to_string()]);
+    assert_eq!(ids(&store, "smurf NOT zorglub"), vec![tid(2)]);
+    assert_eq!(ids(&store, "\"smurf content\""), vec![tid(2)]);
+    assert_eq!(ids(&store, "zorgl*"), vec![tid(1)]);
 }
 
 // --- query translation (unit level) ----------------------------------------------

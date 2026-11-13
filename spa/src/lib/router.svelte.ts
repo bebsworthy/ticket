@@ -31,9 +31,10 @@ export type Route =
 
 /** A shortcode-shaped first segment (letters + digits, letter first). */
 const SHORTCODE = /^[A-Za-z][A-Za-z0-9]*$/;
-/** `<CODE>-<digits>` — only the qualified form aliases (a bare number
- * stays a 404: `/TCK/12` is too easy to hit by accident). */
-const QUALIFIED_ID = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+/** `<CODE>-<suffix>` — a hash id (`TCK-k3v9`, TCK-0128) or a legacy number
+ * (`TCK-91`); only the qualified form aliases (a bare number stays a 404:
+ * `/TCK/12` is too easy to hit by accident). */
+const QUALIFIED_ID = /^[A-Za-z][A-Za-z0-9-]*-[0-9A-Za-z]+$/;
 
 function safeDecode(piece: string): string {
   try {
@@ -44,8 +45,9 @@ function safeDecode(piece: string): string {
 }
 
 /** TCK-0100: the canonical id `second` names in `code` when it is an
- * id-shaped alias segment (`/TCK/TCK-91` -> `TCK-0091`; case-insensitive,
- * any zero padding — the palette's TCK-0094 canonicalization), else null.
+ * id-shaped alias segment (`/TCK/tck-K3V9` -> `TCK-k3v9`, `/TCK/TCK-91` ->
+ * `TCK-0091` — a legacy number the server resolves through its alias;
+ * the palette's TCK-0094 canonicalization), else null.
  * Another project's code never aliases (ids are project-scoped). */
 function aliasId(code: string, second: string): string | null {
   if (!QUALIFIED_ID.test(second)) return null;

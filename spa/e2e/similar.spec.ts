@@ -13,6 +13,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type APIResponse } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 interface TaskRow {
   id: string;
@@ -115,13 +120,19 @@ test.describe("the + related affordance (spawned server, hermetic temp project)"
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[]): string {
+  function cliRaw(args: string[]): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
     });
+  }
+
+  function cli(args: string[]): string {
+    const out = cliRaw(ids.args(args));
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -168,17 +179,17 @@ test.describe("the + related affordance (spawned server, hermetic temp project)"
   });
 
   test("one click links the suggestion and flips the row to its marked state", async ({ page }) => {
-    await page.goto(`${linkBase}/REL/t/REL-0001`);
+    await page.goto(r(`${linkBase}/REL/t/REL-0001`));
     const row = page.getByTestId("similar-row");
     await expect(row).toHaveCount(1);
-    await expect(row).toHaveAttribute("data-id", "REL-0002");
+    await expect(row).toHaveAttribute("data-id", r("REL-0002"));
     // One click links the sibling as related through the REAL server…
     await page.getByTestId("similar-link").click();
     // …the chip lands in the relations panel…
     await expect(
       page
         .getByTestId("relations-related")
-        .locator('[data-testid="relations-chip"][data-id="REL-0002"]'),
+        .locator(r('[data-testid="relations-chip"][data-id="REL-0002"]')),
     ).toHaveCount(1);
     // …and the refetch flips the row into its marked state (offer gone).
     await expect(row).toHaveAttribute("data-linked", "related");

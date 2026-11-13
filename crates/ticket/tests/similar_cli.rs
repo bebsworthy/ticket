@@ -34,6 +34,7 @@ use serde_json::Value;
 use ticket::cli::{Cli, Commands};
 
 use common::api::{api_server, request, run_cli};
+use common::ids::Ids;
 
 /// Hermetic world for every invocation (TCK-0104): a temp CWD, `HOME`,
 /// registry and models dir. From the crate dir the walk-up would resolve
@@ -155,6 +156,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     // SAME registry with the CLI binary (tempdirs; the server reads the
     // committed SQLite bytes on its next query).
     let server = api_server("SIM");
+    let tids = Ids::new();
     for title in [
         "Import drops hand edits",
         "Import drops hand edits quietly",
@@ -171,9 +173,16 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
             "task new failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        tids.learn_output(&String::from_utf8_lossy(&out.stdout));
     }
 
-    let reply = request(server.port, "GET", "/api/tasks/SIM-0001/similar", &[], None);
+    let reply = request(
+        server.port,
+        "GET",
+        &tids.real("/api/tasks/SIM-0001/similar"),
+        &[],
+        None,
+    );
     assert_eq!(reply.status, 200, "body: {}", reply.body_str());
     assert_eq!(reply.header("content-type"), "application/json");
     let body = reply.json();
@@ -186,7 +195,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
         .collect();
     assert_eq!(
         ids,
-        vec!["SIM-0002"],
+        vec![tids.id("SIM-0002").as_str()],
         "the title-overlap sibling only — the target NEVER matches itself"
     );
     assert_eq!(
@@ -214,7 +223,13 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
 
     // A title nobody shares → 200 with ZERO rows (an empty result is a
     // payload, never an error, and never a fallback classified as one).
-    let reply = request(server.port, "GET", "/api/tasks/SIM-0003/similar", &[], None);
+    let reply = request(
+        server.port,
+        "GET",
+        &tids.real("/api/tasks/SIM-0003/similar"),
+        &[],
+        None,
+    );
     assert_eq!(reply.status, 200);
     let body = reply.json();
     assert_eq!(body["data"]["engine"], serde_json::json!("fts"));
@@ -222,7 +237,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     assert_eq!(body["data"]["shown"], serde_json::json!(0));
 
     // Unknown id → the shared 404 envelope; a 404 NEVER falls back.
-    let reply = request(server.port, "GET", "/api/tasks/SIM-9999/similar", &[], None);
+    let reply = request(server.port, "GET", "/api/tasks/SIM-zzzz/similar", &[], None);
     assert_eq!(reply.status, 404);
     assert_eq!(
         reply.json()["error"]["code"],
@@ -233,7 +248,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "GET",
-        "/api/tasks/SIM-0001/similar?bogus=1",
+        &tids.real("/api/tasks/SIM-0001/similar?bogus=1"),
         &[],
         None,
     );
@@ -245,7 +260,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "POST",
-        "/api/tasks/SIM-0001/similar",
+        &tids.real("/api/tasks/SIM-0001/similar"),
         &[],
         None,
     );
@@ -258,6 +273,7 @@ fn api_similar_fts_default_limit_is_five() {
     // candidates → the default window shows 5 of 6; `?limit=` cuts or
     // opens it (`0` = unlimited, the list convention).
     let server = api_server("LIM");
+    let tids = Ids::new();
     let titles: Vec<String> = std::iter::once("Echo probe".to_string())
         .chain(
             ["one", "two", "three", "four", "five", "six"].map(|word| format!("Echo probe {word}")),
@@ -275,13 +291,14 @@ fn api_similar_fts_default_limit_is_five() {
             "task new failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        tids.learn_output(&String::from_utf8_lossy(&out.stdout));
     }
 
     let fetch = |suffix: &str| {
         let reply = request(
             server.port,
             "GET",
-            &format!("/api/tasks/LIM-0001/similar{suffix}"),
+            &format!("/api/tasks/{}/similar{suffix}", tids.id("LIM-0001")),
             &[],
             None,
         );
@@ -309,7 +326,7 @@ fn api_similar_fts_default_limit_is_five() {
     let reply = request(
         server.port,
         "GET",
-        "/api/tasks/LIM-0001/similar?limit=x",
+        &tids.real("/api/tasks/LIM-0001/similar?limit=x"),
         &[],
         None,
     );

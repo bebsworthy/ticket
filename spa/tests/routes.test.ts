@@ -814,6 +814,16 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(canonicalPath("/TCK")).toBeNull();
   });
 
+  it("TCK-0128: a hash id aliases too, canonical-cased (code upper, suffix lower)", () => {
+    expect(parseRoute("/TCK/TCK-k3v9")).toEqual({ name: "detail", code: "TCK", id: "TCK-k3v9" });
+    expect(parseRoute("/TCK/tck-K3V9")).toEqual({ name: "detail", code: "TCK", id: "TCK-k3v9" });
+    expect(canonicalPath("/TCK/tck-K3V9")).toBe("/TCK/t/TCK-k3v9");
+    expect(parseRoute("/AB-CD/ab-cd-m2x7")).toEqual({ name: "detail", code: "AB-CD", id: "AB-CD-m2x7" });
+    // Not a hash suffix (too short, or an excluded Crockford letter).
+    expect(parseRoute("/TCK/TCK-k3v")).toMatchObject({ name: "notfound" });
+    expect(parseRoute("/TCK/TCK-k3vi")).toMatchObject({ name: "notfound" });
+  });
+
   it("only an id for THAT code aliases; a bare number, id 0, or extra segments 404", () => {
     expect(parseRoute("/TCK/KITE-0003")).toMatchObject({ name: "notfound", code: "TCK" });
     expect(canonicalPath("/TCK/KITE-0003")).toBeNull();

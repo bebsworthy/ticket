@@ -12,11 +12,12 @@
 // the switcher showing the served-but-unregistered project.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -25,6 +26,10 @@ const bin = join(repoRoot, "target", "debug", "ticket");
 // 7896: unique among the fixture ports (7887-7895 are the other specs').
 const port = Number(process.env.TICKET_E2E_SHELL_PORT ?? 7896);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("shell e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("shell e2e needs `npm run build` first");
@@ -35,8 +40,10 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
   let home = "";
   let project = "";
   let server: ChildProcess;
+  /** The hash id `ticket migrate ids` gave the legacy SHL-0042. */
+  let migrated = "";
 
-  function cli(args: string[]): string {
+  function cliRaw(args: string[]): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -45,11 +52,41 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     });
   }
 
+  function cli(args: string[]): string {
+    const out = cliRaw(ids.args(args));
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
+  }
+
   test.beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "ticket-shell-e2e-home-"));
     project = join(home, "proj");
     mkdirSync(project, { recursive: true });
     cli(["init", "SHL", "--path", project]);
+    // TCK-0128: one MIGRATED ticket — a legacy `SHL-0042` directory, adopted
+    // by `ticket sync`, then `ticket migrate ids` (git-backed, this spec's
+    // own HOME registry) — so the legacy alias URL has something to hit.
+    const git = (args: string[]): void => {
+      execFileSync("git", args, { cwd: project, env: { ...process.env, HOME: home }, stdio: "ignore" });
+    };
+    git(["init", "-q"]);
+    git(["config", "user.email", "e2e@example.invalid"]);
+    git(["config", "user.name", "e2e"]);
+    writeFileSync(join(project, ".gitignore"), "/.ticket/*.db*\n");
+    const legacyDir = join(project, "docs", "tasks", "SHL-0042-Legacy_ticket");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(
+      join(legacyDir, "ticket.md"),
+      "---\nid: SHL-0042\ntitle: Legacy ticket\nstatus: todo\ntheme:\nrelease:\n" +
+        "created: 2026-01-01T00:00:00Z\nmodified: 2026-01-01T00:00:00Z\nclosed:\nrevision: x\n" +
+        "blocks: []\nrelated: []\n---\n\n# Description\n\nMigrated from SHL-0042.\n",
+    );
+    cli(["sync"]);
+    git(["add", "-A"]);
+    git(["commit", "-qm", "legacy"]);
+    cli(["migrate", "ids"]);
+    migrated = (JSON.parse(cli(["--json", "task", "SHL-0042"])) as { data: { ticket: { id: string } } }).data
+      .ticket.id;
     cli(["task", "new", "Shell fixture one", "--status", "todo"]); // SHL-0001
     cli(["task", "new", "Shell fixture two", "--status", "doing"]); // SHL-0002
 
@@ -119,7 +156,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(current).toHaveAttribute("data-testid", "nav-questions");
     // Tabs are links: the URL is on the element (⌘-click = new tab).
     await expect(page.getByTestId("nav-board")).toHaveAttribute("href", "/SHL");
-    await page.goto(`${base}/SHL/t/SHL-0001`);
+    await page.goto(r(`${base}/SHL/t/SHL-0001`));
     await expect(page.getByTestId("detail")).toBeVisible();
     await expect(current).toHaveAttribute("data-testid", "nav-board");
     // + New stays the single primary button in the header.
@@ -181,12 +218,21 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
   });
 
   test("/:code/:id is an alias: the URL becomes /:code/t/:id; themes and q still win", async ({ page }) => {
-    await page.goto(`${base}/SHL/SHL-0002`);
+    await page.goto(r(`${base}/SHL/SHL-0002`));
     await expect(page.getByTestId("detail")).toBeVisible();
-    expect(new URL(page.url()).pathname).toBe("/SHL/t/SHL-0002");
-    await page.goto(`${base}/SHL/shl-1`);
+    expect(new URL(page.url()).pathname).toBe(r("/SHL/t/SHL-0002"));
+    // A hash id in any case canonicalizes (code upper, suffix lower).
+    await page.goto(`${base}/SHL/${ids.id("SHL-0001").toLowerCase()}`);
     await expect(page.getByTestId("detail")).toBeVisible();
-    expect(new URL(page.url()).pathname).toBe("/SHL/t/SHL-0001");
+    expect(new URL(page.url()).pathname).toBe(r("/SHL/t/SHL-0001"));
+    // TCK-0128: a legacy number (`shl-42` → SHL-0042, an alias) lands on the
+    // migrated ticket and the URL becomes its canonical hash id.
+    expect(migrated).toMatch(/^SHL-[0-9a-z]{4,}$/);
+    await page.goto(`${base}/SHL/shl-42`);
+    await expect(page.getByTestId("detail-title")).toHaveText("Legacy ticket");
+    await expect.poll(() => new URL(page.url()).pathname).toBe(`/SHL/t/${migrated}`);
+    await page.goto(`${base}/SHL/t/SHL-0042`);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(`/SHL/t/${migrated}`);
     await page.goto(`${base}/SHL/themes`);
     await expect(page.getByTestId("themes")).toBeVisible();
     await page.goto(`${base}/SHL/q`);

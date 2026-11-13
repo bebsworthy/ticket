@@ -22,6 +22,12 @@ export interface Envelope<T> {
 /** A `tickets` row, exactly as `Ticket` serializes (model/mod.rs). */
 export interface Ticket {
   id: string;
+  /** TCK-0128: the legacy id a migrated ticket carried (`TCK-0042`, the
+   * alias that still resolves), null for tickets born with a hash id.
+   * Optional — absent on an older server. */
+  was?: string | null;
+  /** Local insertion sequence (TCK-0128: per clone, never identity —
+   * order by `created_at`, then `id`). */
   num: number;
   title: string;
   status: string;

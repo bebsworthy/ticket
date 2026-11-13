@@ -62,7 +62,8 @@ impl Sandbox {
         resolve_with(None, &self.project_path, &registry).unwrap()
     }
 
-    /// Fresh resolved project with one live ticket `TCK-0001`.
+    /// Fresh resolved project with one live ticket ([`tid`] names it —
+    /// TCK-0128 hash ids are random).
     fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {
         let sb = Sandbox::new();
         let mut resolved = sb.resolved();
@@ -78,7 +79,21 @@ fn content(
     input: impl Into<Cursor<Vec<u8>>>,
     allow_empty: bool,
 ) -> Result<ticket::envelope::Output, ticket::error::TicketError> {
-    content_with(resolved, "TCK-0001", target, op, input.into(), allow_empty)
+    let id = tid(resolved);
+    content_with(resolved, &id, target, op, input.into(), allow_empty)
+}
+
+/// The sandbox's one ticket id (TCK-0128: captured, not hard-coded).
+fn tid(resolved: &ResolvedProject) -> String {
+    resolved
+        .store
+        .list_tickets(&ticket::store::TicketFilter {
+            deleted: ticket::store::DeletedFilter::Include,
+            ..Default::default()
+        })
+        .unwrap()[0]
+        .id
+        .clone()
 }
 
 fn bytes(raw: &str) -> Cursor<Vec<u8>> {
@@ -140,7 +155,7 @@ fn set_then_get_round_trips_tricky_content_byte_exactly() {
             assert_eq!(out.markdown, expected, "{name} via {target:?}");
             // Raw channel: no newline bookkeeping beyond the stored bytes.
             assert!(out.raw);
-            let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+            let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
             assert_eq!(target.document(&row), expected);
             let hash = match target {
                 ContentTarget::Desc => &row.desc_hash,
@@ -222,7 +237,7 @@ fn set_rejects_empty_stdin_with_an_allow_empty_hint() {
         assert_eq!(err.kind, ErrorKind::Invalid, "{raw:?}");
     }
     // Nothing was written.
-    let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(row.description, "");
 }
 
@@ -245,7 +260,7 @@ fn set_allow_empty_stores_the_empty_document() {
         true,
     )
     .unwrap();
-    let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(row.description, "", "cleared");
     assert_eq!(row.desc_hash, doc_hash(""), "hash of the empty string");
     assert_eq!(row.revision, revision(&row));
@@ -276,7 +291,12 @@ fn set_rejects_non_utf8_input_naming_the_byte_offset() {
     assert_eq!(err.details["target"], "spec");
     // Nothing written.
     assert_eq!(
-        resolved.store.get_ticket("TCK-0001").unwrap().unwrap().spec,
+        resolved
+            .store
+            .get_ticket(&tid(&resolved))
+            .unwrap()
+            .unwrap()
+            .spec,
         ""
     );
 }
@@ -294,7 +314,7 @@ fn append_on_an_empty_document_is_a_set() {
         false,
     )
     .unwrap();
-    let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(row.spec, "first block\nsecond line\n", "no leading blank");
     assert_eq!(out.data["op"], "append");
     assert_eq!(out.data["old_lines"], 0);
@@ -322,7 +342,7 @@ fn append_separates_blocks_with_exactly_one_blank_line() {
         false,
     )
     .unwrap();
-    let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(row.spec, "existing body\n\nappended body\n");
     // Canonicalization is idempotent on the joined result.
     assert_eq!(canonicalize_document(&row.spec), row.spec);
@@ -335,7 +355,7 @@ fn append_separates_blocks_with_exactly_one_blank_line() {
         false,
     )
     .unwrap();
-    let row = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(
         row.spec, "existing body\n\nappended body\n\nappended body\n",
         "never glues lines together"
@@ -387,7 +407,7 @@ fn append_with_allow_empty_input_is_a_noop() {
         false,
     )
     .unwrap();
-    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     let out = content(
         &mut resolved,
         ContentTarget::Desc,
@@ -396,7 +416,7 @@ fn append_with_allow_empty_input_is_a_noop() {
         true,
     )
     .unwrap();
-    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let after = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     assert_eq!(after, before, "no write, no modified_at bump");
     assert_eq!(out.data["old_lines"], out.data["new_lines"]);
     assert_eq!(out.data["old_hash"], out.data["new_hash"]);
@@ -421,6 +441,7 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
     fn synthetic_ticket(spec: String, spec_hash: &str, revision: &str) -> Ticket {
         Ticket {
             id: "TCK-0042".to_string(),
+            was: None,
             num: 42,
             title: "Synthetic".to_string(),
             status: "todo".to_string(),
@@ -468,6 +489,7 @@ fn content_summary_with_comments_extends_the_frozen_line() {
     fn synthetic_ticket(spec: String, spec_hash: &str, revision: &str) -> Ticket {
         Ticket {
             id: "TCK-0042".to_string(),
+            was: None,
             num: 42,
             title: "Synthetic".to_string(),
             status: "todo".to_string(),
@@ -516,7 +538,7 @@ fn content_summary_with_comments_extends_the_frozen_line() {
 #[test]
 fn write_output_is_the_summary_line_only_with_real_values() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Summary");
-    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     let out = content(
         &mut resolved,
         ContentTarget::Spec,
@@ -525,7 +547,7 @@ fn write_output_is_the_summary_line_only_with_real_values() {
         false,
     )
     .unwrap();
-    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let after = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
     let expected = format!(
         "spec: {} → {} lines · hash {}→{} · rev {}→{}",
         ticket::render::canonical_line_count(&before.spec),
@@ -537,7 +559,10 @@ fn write_output_is_the_summary_line_only_with_real_values() {
     );
     assert_eq!(out.markdown, expected, "spec-exact summary line");
     assert!(!out.markdown.contains("changed:"), "no changed lines");
-    assert!(!out.markdown.contains("# TCK-0001"), "no full render");
+    assert!(
+        !out.markdown.contains(&format!("# {}", tid(&resolved))),
+        "no full render"
+    );
     // JSON carries the full (untruncated) values in the agreed envelope.
     assert_eq!(out.data["target"], "spec");
     assert_eq!(out.data["op"], "set");
@@ -567,7 +592,7 @@ fn writes_refuse_soft_deleted_tickets_but_get_still_returns_content() {
         false,
     )
     .unwrap();
-    resolved.store.soft_delete_ticket("TCK-0001").unwrap();
+    resolved.store.soft_delete_ticket(&tid(&resolved)).unwrap();
 
     for op in [ContentOp::Set, ContentOp::Append] {
         let err = content(
@@ -606,7 +631,7 @@ fn content_on_unknown_ticket_is_not_found() {
     for op in [ContentOp::Get, ContentOp::Set, ContentOp::Append] {
         let err = content_with(
             &mut resolved,
-            "TCK-9999",
+            "TCK-zzzz",
             ContentTarget::Desc,
             op,
             bytes("x"),

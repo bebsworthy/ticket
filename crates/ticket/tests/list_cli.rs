@@ -9,6 +9,9 @@ use predicates::boolean::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
 use tempfile::{tempdir, TempDir};
 
+#[path = "common/ids.rs"]
+mod ids;
+
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
@@ -27,66 +30,136 @@ fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
     (registry, project)
 }
 
-fn create(registry: &TempDir, project: &TempDir, args: &[&str]) {
-    ticket(registry)
+/// Run a create; returns stdout (line 1 is the new id for `task new`).
+fn create(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
+    let out = ticket(registry)
         .current_dir(project.path())
         .args(args)
         .assert()
-        .code(0);
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out).unwrap()
+}
+
+fn stdout(assert: assert_cmd::assert::Assert) -> String {
+    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
 #[test]
 fn list_renders_the_table_in_board_order() {
     let (registry, project) = sandbox("TCK");
+    let ids = ids::Ids::new();
     for title in ["Third", "First", "Second"] {
-        create(
+        ids.learn_output(&create(
             &registry,
             &project,
             &["task", "new", title, "--theme", "core", "--release", "1"],
-        );
-    }
-    ticket(&registry)
-        .current_dir(project.path())
-        .arg("list")
-        .assert()
-        .code(0)
-        .stdout(contains("| # | ID | Status | Title | Theme | Rel |"))
-        .stdout(contains("|---|---|---|---|---|---|"))
-        .stdout(contains("| 1 | TCK-0001 | todo | Third | core | 0 |"))
-        .stdout(contains("| 2 | TCK-0002 | todo | First | core | 0 |"))
-        // No hint when everything fits the default limit.
-        .stdout(predicates::str::ends_with(
-            "| 3 | TCK-0003 | todo | Second | core | 0 |\n",
         ));
+    }
+    let out = ids.fake(&stdout(
+        ticket(&registry)
+            .current_dir(project.path())
+            .arg("list")
+            .assert()
+            .code(0),
+    ));
+    assert!(
+        out.contains("| # | ID | Status | Title | Theme | Rel |"),
+        "{out}"
+    );
+    assert!(out.contains("|---|---|---|---|---|---|"), "{out}");
+    assert!(
+        out.contains("| 1 | TCK-0001 | todo | Third | core | 0 |"),
+        "{out}"
+    );
+    assert!(
+        out.contains("| 2 | TCK-0002 | todo | First | core | 0 |"),
+        "{out}"
+    );
+    // No hint when everything fits the default limit.
+    assert!(
+        out.ends_with("| 3 | TCK-0003 | todo | Second | core | 0 |\n"),
+        "{out}"
+    );
     // TCK-0122: reorder the column; the default list follows the board,
-    // `--sort num` keeps creation order (positions still shown).
+    // `--sort created` keeps creation order (positions still shown).
     ticket(&registry)
         .current_dir(project.path())
         .args(["order", "todo", "set"])
-        .write_stdin("TCK-0003\n")
+        .write_stdin(ids.real("TCK-0003\n"))
         .assert()
         .code(0)
         .stdout(contains("order · todo · 3 moved"));
-    ticket(&registry)
-        .current_dir(project.path())
-        .arg("list")
-        .assert()
-        .code(0)
-        .stdout(predicates::str::ends_with(
+    let out = ids.fake(&stdout(
+        ticket(&registry)
+            .current_dir(project.path())
+            .arg("list")
+            .assert()
+            .code(0),
+    ));
+    assert!(
+        out.ends_with(
             "| 1 | TCK-0003 | todo | Second | core | 0 |\n\
              | 2 | TCK-0001 | todo | Third | core | 0 |\n\
-             | 3 | TCK-0002 | todo | First | core | 0 |\n",
-        ));
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["list", "--sort", "num"])
-        .assert()
-        .code(0)
-        .stdout(predicates::str::ends_with(
-            "| 2 | TCK-0001 | todo | Third | core | 0 |\n\
-             | 3 | TCK-0002 | todo | First | core | 0 |\n\
-             | 1 | TCK-0003 | todo | Second | core | 0 |\n",
-        ));
+             | 3 | TCK-0002 | todo | First | core | 0 |\n"
+        ),
+        "{out}"
+    );
+    // TCK-0128: creation order is `(created_at, id)` — tickets created in
+    // the same second follow the hash order, so the expectation is built
+    // from the rows' stamps. `num` stays a hidden alias of `created`.
+    let json: serde_json::Value = serde_json::from_str(&stdout(
+        ticket(&registry)
+            .current_dir(project.path())
+            .args(["list", "--json"])
+            .assert()
+            .code(0),
+    ))
+    .unwrap();
+    let mut by_created: Vec<(String, String)> = json["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["created_at"].as_str().unwrap().to_string(),
+                row["id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    by_created.sort();
+    let created = stdout(
+        ticket(&registry)
+            .current_dir(project.path())
+            .args(["list", "--sort", "created"])
+            .assert()
+            .code(0),
+    );
+    let order: Vec<String> = created
+        .lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| #"))
+        .map(|line| line.split(" | ").nth(1).unwrap().to_string())
+        .collect();
+    let expected: Vec<String> = by_created.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(order, expected, "{created}");
+    let fake = ids.fake(&created);
+    for row in [
+        "| 2 | TCK-0001 | todo | Third | core | 0 |",
+        "| 3 | TCK-0002 | todo | First | core | 0 |",
+        "| 1 | TCK-0003 | todo | Second | core | 0 |",
+    ] {
+        assert!(fake.contains(row), "{fake}");
+    }
+    let alias = stdout(
+        ticket(&registry)
+            .current_dir(project.path())
+            .args(["list", "--sort", "num"])
+            .assert()
+            .code(0),
+    );
+    assert_eq!(alias, created, "num is a hidden alias of created");
 }
 
 #[test]

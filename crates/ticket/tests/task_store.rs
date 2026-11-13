@@ -2,7 +2,9 @@
 //! rollback semantics), merge-patch application, closed-at lifecycle,
 //! strictly-monotonic `modified_at`, soft delete/restore (exact prior
 //! state), store-level list filters (the surface TCK-0009 consumes), counts
-//! and derived links, and purge cascades.
+//! and derived links, and purge cascades. TCK-0128: ids are random hash
+//! ids (`TCK-k3v9`, deterministic under `Store::with_id_seed`); `num` is a
+//! local insertion sequence; legacy ids resolve through `ticket_aliases`.
 //!
 //! Hermeticity: one tempdir project per test, raw SQL only where a failure
 //! must be forced (the RAISE trigger / dependents seeding) — the same
@@ -15,6 +17,7 @@ use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
 use ticket::hashes::{doc_hash, revision};
+use ticket::ids::{is_hash_id, suffix_len};
 use ticket::model::{Ticket, TicketStatus};
 use ticket::store::{format_ticket_id, DeletedFilter, NewTicket, Store, TicketFilter, TicketPatch};
 
@@ -36,29 +39,118 @@ fn create(store: &Store, title: &str) -> Ticket {
 // --- ID allocation -----------------------------------------------------------
 
 #[test]
-fn ids_are_sequential_from_0001_and_rows_start_clean() {
+fn ids_are_hash_ids_with_a_local_sequence_and_rows_start_clean() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let first = create(&store, "First");
-    assert_eq!(first.id, "TCK-0001");
-    assert_eq!(first.num, 1);
+    assert!(is_hash_id("TCK", &first.id), "{}", first.id);
+    assert_eq!(
+        first.id.len(),
+        "TCK-".len() + 4,
+        "4-char suffix while small"
+    );
+    assert_eq!(first.num, 1, "num is the local insertion sequence");
     let second = create(&store, "Second");
-    assert_eq!(second.id, "TCK-0002");
+    assert!(is_hash_id("TCK", &second.id));
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.num, 2);
     // Fresh rows: created == modified, no closed_at, empty content — and
     // real hashes (TCK-0005): empty documents hash to the empty-string
     // vector, revision from them + the initial metadata.
     assert_eq!(first.created_at, first.modified_at);
     assert_eq!(first.closed_at, None);
+    assert_eq!(first.was, None, "born with a hash id: no alias");
     assert_eq!(first.description, "");
     assert_eq!(first.spec, "");
     assert_eq!(first.desc_hash, doc_hash(""));
     assert_eq!(first.spec_hash, doc_hash(""));
     assert_eq!(first.revision, revision(&first));
     assert_eq!(first.deleted_at, None);
-    // Per-project: a second store on the same root continues the sequence
-    // (same database, fresh connection — the counter lives in the DB).
+    // Per-project: a second store on the same root continues the local
+    // sequence (same database, fresh connection — the counter lives there).
     let reopened = Store::open(tmp.path()).unwrap();
-    assert_eq!(create(&reopened, "Third").id, "TCK-0003");
+    assert_eq!(create(&reopened, "Third").num, 3);
+}
+
+/// TCK-0128 allocation: a seeded store draws the same ids every time, a
+/// draw never yields an all-digit suffix (that shape is reserved for
+/// legacy ids), and the suffix length follows the birthday rule.
+#[test]
+fn seeded_allocation_is_deterministic_and_never_all_digit() {
+    let draw = |seed: u64, n: usize| -> Vec<String> {
+        let tmp = tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap().with_id_seed(seed);
+        (0..n)
+            .map(|i| create(&store, &format!("t{i}")).id)
+            .collect()
+    };
+    let a = draw(42, 30);
+    assert_eq!(a, draw(42, 30), "same seed, same ids");
+    assert_ne!(a, draw(43, 30), "another seed, other ids");
+    let mut unique = a.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), a.len(), "no duplicates");
+    for id in &a {
+        assert!(is_hash_id("TCK", id), "{id}");
+        let suffix = id.rsplit_once('-').unwrap().1;
+        assert!(!suffix.bytes().all(|b| b.is_ascii_digit()), "{id}");
+    }
+    // The birthday rule widens the suffix as the project grows.
+    assert_eq!(suffix_len(1), 4);
+    assert_eq!(suffix_len(725), 5);
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap().with_id_seed(9);
+    store
+        .conn()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 724) \
+             INSERT INTO tickets (id, num, title, status, created_at, modified_at, desc_hash, \
+             spec_hash, revision) SELECT 'TCK-x' || i, i, 't', 'todo', \
+             '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'd', 's', 'r' FROM n",
+        )
+        .unwrap();
+    let wide = create(&store, "The 725th");
+    assert!(is_hash_id("TCK", &wide.id), "{}", wide.id);
+    assert_eq!(wide.id.len(), "TCK-".len() + 5, "{}", wide.id);
+}
+
+/// TCK-0128 alias resolution: canonical case, legacy aliases, and the
+/// canonical spelling for unknown ids (the caller's NotFound names it).
+#[test]
+fn resolve_ticket_id_folds_case_and_follows_aliases() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ticket = create(&store, "Migrated");
+    let upper = format!(
+        "tck-{}",
+        ticket.id.rsplit_once('-').unwrap().1.to_ascii_uppercase()
+    );
+    assert_eq!(store.resolve_ticket_id(&upper).unwrap(), ticket.id);
+    assert_eq!(store.resolve_ticket_id(&ticket.id).unwrap(), ticket.id);
+    store.record_alias("TCK-0042", &ticket.id).unwrap();
+    assert_eq!(store.resolve_ticket_id("TCK-0042").unwrap(), ticket.id);
+    assert_eq!(store.resolve_ticket_id("tck-0042").unwrap(), ticket.id);
+    assert_eq!(
+        store
+            .get_ticket(&ticket.id)
+            .unwrap()
+            .unwrap()
+            .was
+            .as_deref(),
+        Some("TCK-0042"),
+        "the row carries its alias"
+    );
+    // Idempotent for the same pair; a conflicting re-point is refused.
+    store.record_alias("TCK-0042", &ticket.id).unwrap();
+    let other = create(&store, "Other");
+    assert_eq!(
+        store.record_alias("TCK-0042", &other.id).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    // Unknown: the canonical spelling comes back.
+    assert_eq!(store.resolve_ticket_id(" tck-ZZZZ ").unwrap(), "TCK-zzzz");
+    assert_eq!(store.resolve_ticket_id("TCK-0099").unwrap(), "TCK-0099");
 }
 
 #[test]
@@ -109,7 +201,7 @@ fn concurrent_creates_produce_no_duplicate_ids() {
 fn insert_failure_rolls_the_allocation_back_and_purge_never_frees_numbers() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    create(&store, "Survivor"); // TCK-0001, counter = 1
+    create(&store, "Survivor"); // num 1
 
     // Force the INSERT (not the counter update) to fail.
     store
@@ -129,16 +221,15 @@ fn insert_failure_rolls_the_allocation_back_and_purge_never_frees_numbers() {
         .unwrap();
 
     // Counter was rolled back with the insert: the next create takes the
-    // number the failed one would have used (it was never assigned).
+    // local number the failed one would have used (never assigned).
     let next = create(&store, "After failure");
-    assert_eq!(next.id, "TCK-0002");
+    assert_eq!(next.num, 2);
 
-    // Purge removes the row but never frees the number: a gap by removal.
-    store.purge_ticket("TCK-0002").unwrap();
+    // Purge removes the row but never frees the local number.
+    store.purge_ticket(&next.id).unwrap();
     let after_purge = create(&store, "After purge");
-    assert_eq!(after_purge.id, "TCK-0003");
-    // …and the purged id is never reused.
-    assert!(store.get_ticket("TCK-0002").unwrap().is_none());
+    assert_eq!(after_purge.num, 3);
+    assert!(store.get_ticket(&next.id).unwrap().is_none());
 }
 
 #[test]
@@ -237,7 +328,7 @@ fn update_applies_each_field_and_reports_before_after() {
     assert_eq!(new.release, None);
 
     // Unknown ticket.
-    let err = store.update_ticket("TCK-9999", &clear).unwrap_err();
+    let err = store.update_ticket("TCK-zzzz", &clear).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
 
@@ -459,6 +550,18 @@ fn list_filters_cover_status_theme_release_open_closed_and_deleted() {
     let c = mk("C", TicketStatus::Done, Some("cli"), Some(2));
     let d = mk("D", TicketStatus::Idea, None, None);
     store.soft_delete_ticket(&d.id).unwrap();
+    // TCK-0128: the default order is (created_at, id) — distinct stamps
+    // keep creation order independent of the random ids.
+    for (index, ticket) in [&a, &b, &c, &d].iter().enumerate() {
+        store
+            .conn()
+            .execute(
+                "UPDATE tickets SET created_at = ?1 WHERE id = ?2",
+                params![format!("2026-01-0{}T00:00:00Z", index + 1), ticket.id],
+            )
+            .unwrap();
+    }
+    let (ia, ib, ic, id) = (a.id.as_str(), b.id.as_str(), c.id.as_str(), d.id.as_str());
 
     let ids = |filter: &TicketFilter| {
         store
@@ -474,61 +577,46 @@ fn list_filters_cover_status_theme_release_open_closed_and_deleted() {
         filter
     };
 
-    // Default: live tickets only, ordered by num.
-    assert_eq!(
-        ids(&filter(|_| {})),
-        vec!["TCK-0001", "TCK-0002", "TCK-0003"]
-    );
+    // Default: live tickets only, ordered by (created_at, id).
+    assert_eq!(ids(&filter(|_| {})), vec![ia, ib, ic]);
     // Deleted visibility: include / only.
     assert_eq!(
         ids(&filter(|f| f.deleted = DeletedFilter::Include)),
-        vec!["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"]
+        vec![ia, ib, ic, id]
     );
-    assert_eq!(
-        ids(&filter(|f| f.deleted = DeletedFilter::Only)),
-        vec!["TCK-0004"]
-    );
+    assert_eq!(ids(&filter(|f| f.deleted = DeletedFilter::Only)), vec![id]);
     // Status filter.
     assert_eq!(
         ids(&filter(|f| f.statuses = vec!["todo".into(), "doing".into()])),
-        vec!["TCK-0001", "TCK-0002"]
+        vec![ia, ib]
     );
     // Theme filter.
     assert_eq!(
         ids(&filter(|f| f.themes = vec!["cli".into()])),
-        vec!["TCK-0001", "TCK-0003"]
+        vec![ia, ic]
     );
     // Release filter.
-    assert_eq!(
-        ids(&filter(|f| f.release = Some(2))),
-        vec!["TCK-0002", "TCK-0003"]
-    );
+    assert_eq!(ids(&filter(|f| f.release = Some(2))), vec![ib, ic]);
     // Open / closed groups (SPEC §3), still hiding the deleted idea.
-    assert_eq!(
-        ids(&filter(|f| f.open_only = true)),
-        vec!["TCK-0001", "TCK-0002"]
-    );
-    assert_eq!(ids(&filter(|f| f.closed_only = true)), vec!["TCK-0003"]);
+    assert_eq!(ids(&filter(|f| f.open_only = true)), vec![ia, ib]);
+    assert_eq!(ids(&filter(|f| f.closed_only = true)), vec![ic]);
     // Combinations AND together.
     assert_eq!(
         ids(&filter(|f| {
             f.closed_only = true;
             f.themes = vec!["cli".into()];
         })),
-        vec!["TCK-0003"]
+        vec![ic]
     );
     // Limit applies after ordering.
-    assert_eq!(
-        ids(&filter(|f| f.limit = Some(2))),
-        vec!["TCK-0001", "TCK-0002"]
-    );
+    assert_eq!(ids(&filter(|f| f.limit = Some(2))), vec![ia, ib]);
     // Deleted tickets match status filters under Include.
     assert_eq!(
         ids(&filter(|f| {
             f.deleted = DeletedFilter::Include;
             f.statuses = vec!["idea".into()];
         })),
-        vec!["TCK-0004"]
+        vec![id]
     );
     // No accidental SQL-injection surface: values are bound parameters.
     assert_eq!(
@@ -581,9 +669,15 @@ fn show_counts_and_links_are_derived() {
         params![two.id, one.id],
     )
     .unwrap();
+    // `related` is stored normalized a < b.
+    let (lo, hi) = if one.id < two.id {
+        (&one.id, &two.id)
+    } else {
+        (&two.id, &one.id)
+    };
     conn.execute(
         "INSERT INTO related (a, b) VALUES (?1, ?2)",
-        params![one.id, two.id],
+        params![lo, hi],
     )
     .unwrap();
 
@@ -595,15 +689,11 @@ fn show_counts_and_links_are_derived() {
     assert_eq!(counts.open_questions, 0);
 
     let links = store.ticket_links(&one.id).unwrap();
-    assert_eq!(
-        links.blocked_by,
-        vec!["TCK-0002".to_string()],
-        "derived inverse"
-    );
-    assert_eq!(links.related, vec!["TCK-0002".to_string()]);
+    assert_eq!(links.blocked_by, vec![two.id.clone()], "derived inverse");
+    assert_eq!(links.related, vec![two.id.clone()]);
     assert!(links.blocks.is_empty());
     let links = store.ticket_links(&two.id).unwrap();
-    assert_eq!(links.blocks, vec!["TCK-0001".to_string()]);
+    assert_eq!(links.blocks, vec![one.id.clone()]);
     assert!(links.blocked_by.is_empty());
 }
 
@@ -673,8 +763,8 @@ fn purge_removes_the_row_and_cascades_dependents() {
         ErrorKind::NotFound
     );
 
-    // Counter never rewinds after a purge.
-    assert_eq!(create(&store, "Three").id, "TCK-0003");
+    // The local sequence never rewinds after a purge.
+    assert_eq!(create(&store, "Three").num, 3);
 }
 
 #[test]

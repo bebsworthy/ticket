@@ -47,6 +47,8 @@ struct World {
     _tmp: TempDir,
     base: PathBuf,
     home: PathBuf,
+    /// TCK-0128: the main checkout's committed seed ticket id (random).
+    seed: std::cell::RefCell<String>,
 }
 
 impl World {
@@ -59,7 +61,13 @@ impl World {
             _tmp: tmp,
             base,
             home,
+            seed: std::cell::RefCell::new(String::new()),
         }
+    }
+
+    /// The committed seed ticket's id (set by [`World::main_checkout`]).
+    fn seed(&self) -> String {
+        self.seed.borrow().clone()
     }
 
     fn ticket(&self, cwd: &Path) -> Command {
@@ -116,7 +124,8 @@ impl World {
     }
 
     /// A main checkout `<base>/main` with project KITE, one committed
-    /// ticket (KITE-0001) and the database gitignored — the dogfood shape.
+    /// ticket ([`World::seed`]) and the database gitignored — the dogfood
+    /// shape.
     fn main_checkout(&self) -> PathBuf {
         let main = self.base.join("main");
         std::fs::create_dir_all(&main).unwrap();
@@ -128,7 +137,8 @@ impl World {
         )
         .unwrap();
         let id = self.new_ticket(&main, "Seed ticket", &[]);
-        assert_eq!(id, "KITE-0001");
+        assert!(ticket::ids::is_hash_id("KITE", &id), "{id}");
+        *self.seed.borrow_mut() = id;
         self.git(&main, &["add", "-A"]);
         self.git(&main, &["commit", "-q", "-m", "seed"]);
         main
@@ -206,14 +216,14 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
     let sub = wt.join("docs");
 
     let id = w.new_ticket(&sub, "From the worktree", &[]);
-    assert_eq!(id, "KITE-0002", "M's counter, not a fresh per-worktree one");
-    assert_eq!(dirs_for(&main.join("docs/tasks"), "KITE-0002").len(), 1);
-    assert!(dirs_for(&wt.join("docs/tasks"), "KITE-0002").is_empty());
+    assert!(ticket::ids::is_hash_id("KITE", &id) && id != w.seed());
+    assert_eq!(dirs_for(&main.join("docs/tasks"), &id).len(), 1);
+    assert!(dirs_for(&wt.join("docs/tasks"), &id).is_empty());
     assert!(!wt.join(".ticket/ticket.db").exists(), "no per-worktree DB");
     assert_eq!(w.git(&wt, &["status", "--porcelain"]), "", "W untouched");
 
     // The main checkout sees it (same database).
-    w.run(&main, &["task", "KITE-0002"], &[], 0);
+    w.run(&main, &["task", &id], &[], 0);
 
     // project show --json names the redirect (additive field).
     let show = w.project_show(&sub, &[]);
@@ -232,9 +242,15 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
     // no `git mv` — nothing is staged into M's index; git pairs the
     // paths at `git add -A` time): a title change from W renames M's
     // committed directory.
+    // TCK-0128: commit the worktree's new ticket first — its byte-identical
+    // spec.md/questions.md would otherwise compete with the seed's for
+    // git's rename pairing (ids no longer sort in creation order).
+    w.git(&main, &["add", "-A"]);
+    w.git(&main, &["commit", "-q", "-m", "worktree ticket"]);
+    let seed = w.seed();
     let out = w
         .ticket(&wt)
-        .args(["task", "KITE-0001", "update"])
+        .args(["task", &seed, "update"])
         .write_stdin(r#"{"title":"Renamed from worktree"}"#)
         .assert()
         .code(0)
@@ -242,8 +258,8 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
         .clone();
     assert!(!stderr(&out).contains("warning"), "{}", stderr(&out));
     assert_eq!(
-        dirs_for(&main.join("docs/tasks"), "KITE-0001"),
-        vec!["KITE-0001-Renamed_From_Worktree".to_string()]
+        dirs_for(&main.join("docs/tasks"), &seed),
+        vec![format!("{seed}-Renamed_From_Worktree")]
     );
     assert_eq!(
         w.git(&main, &["diff", "--cached", "--name-status"]),
@@ -256,7 +272,7 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
     let staged = w.git(&main, &["diff", "--cached", "--name-status"]);
     assert!(
         staged.lines().any(|line| line.starts_with('R')
-            && line.ends_with("KITE-0001-Renamed_From_Worktree/spec.md")),
+            && line.ends_with(&format!("{seed}-Renamed_From_Worktree/spec.md"))),
         "git detects the rename once staged:\n{staged}"
     );
     assert_eq!(
@@ -355,8 +371,8 @@ fn nested_worktree_under_dot_claude_resolves_to_the_main_checkout() {
         Some(nested.to_str().unwrap())
     );
     let id = w.new_ticket(&nested.join("docs/tasks"), "Nested", &[]);
-    assert_eq!(id, "KITE-0002");
-    assert_eq!(dirs_for(&main.join("docs/tasks"), "KITE-0002").len(), 1);
+    assert!(ticket::ids::is_hash_id("KITE", &id) && id != w.seed());
+    assert_eq!(dirs_for(&main.join("docs/tasks"), &id).len(), 1);
     assert!(!nested.join(".ticket/ticket.db").exists());
 }
 
@@ -376,9 +392,9 @@ fn worktree_with_a_different_shortcode_is_its_own_project() {
     assert_eq!(show["path"].as_str(), Some(wt.to_str().unwrap()));
     assert!(show.get("resolved_from_worktree").is_none());
     let id = w.new_ticket(&wt, "Other project ticket", &[]);
-    assert_eq!(id, "OTHER-0001");
+    assert!(ticket::ids::is_hash_id("OTHER", &id), "{id}");
     assert!(wt.join(".ticket/ticket.db").is_file());
-    assert!(dirs_for(&main.join("docs/tasks"), "OTHER-0001").is_empty());
+    assert!(dirs_for(&main.join("docs/tasks"), &id).is_empty());
 }
 
 #[test]
@@ -390,12 +406,14 @@ fn ticket_worktree_local_restores_the_per_worktree_database() {
     let local = [("TICKET_WORKTREE", "local")];
 
     // TCK-0102 protections still apply to the fresh per-worktree DB: the
-    // id is floored past the committed KITE-0001 directory.
+    // new id never lands on the committed seed directory (TCK-0128: a
+    // random draw, redrawn if its directory exists).
     let id = w.new_ticket(&wt, "Local ticket", &local);
-    assert_eq!(id, "KITE-0002");
+    assert!(ticket::ids::is_hash_id("KITE", &id) && id != w.seed());
     assert!(wt.join(".ticket/ticket.db").is_file());
-    assert_eq!(dirs_for(&wt.join("docs/tasks"), "KITE-0002").len(), 1);
-    assert!(dirs_for(&main.join("docs/tasks"), "KITE-0002").is_empty());
+    assert_eq!(dirs_for(&wt.join("docs/tasks"), &id).len(), 1);
+    assert_eq!(dirs_for(&wt.join("docs/tasks"), &w.seed()).len(), 1);
+    assert!(dirs_for(&main.join("docs/tasks"), &id).is_empty());
 
     // An unrecognized value fails clearly instead of guessing.
     let out = w.run(&wt, &["list"], &[("TICKET_WORKTREE", "lcoal")], 1);

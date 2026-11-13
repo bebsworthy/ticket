@@ -10,9 +10,11 @@
 //!
 //! The resolution is manual and copy-pasteable: rename the directory to
 //! `<NEXT-ID>-<slug>`, set `id: <NEXT-ID>` in its `ticket.md` frontmatter,
-//! then re-run `ticket sync` (which adopts it). `<NEXT-ID>` is the next
-//! id nothing can collide with: `max(counter, highest <ID>-* directory
-//! number) + 1` — the same floor `task new` allocates from (TCK-0102).
+//! then re-run `ticket sync` (which adopts it). `<NEXT-ID>` is a freshly
+//! drawn hash id nothing can collide with (TCK-0128: drawn by `task new`'s
+//! own allocation rules — not a row, not an alias, no `<ID>-*`
+//! directory). Both id shapes are scanned: legacy-shaped duplicates still
+//! arrive from unmigrated branches.
 
 use std::collections::BTreeMap;
 
@@ -21,10 +23,9 @@ use serde_json::{json, Value};
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::project::resolution::ResolvedProject;
-use crate::store::format_ticket_id;
 
 use super::import::ConflictRecord;
-use super::{dir_ticket_number, highest_dir_number, relative_task_dir, scan_owned_dirs};
+use super::{dir_ticket_id, ensure_no_owned_dir, relative_task_dir, scan_owned_dirs};
 
 /// One id carried by two or more task-dir directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub struct DuplicateId {
     /// The directory this checkout's `mirror_state` records for the id
     /// (it is that DB row's mirror) — the one the hint says to keep.
     pub registered: Option<String>,
-    /// The next free id: `max(counter, highest directory number) + 1`.
+    /// A freshly drawn free id (TCK-0128).
     pub next_free_id: String,
 }
 
@@ -200,14 +201,11 @@ pub fn duplicate_ids(resolved: &ResolvedProject) -> Result<Vec<DuplicateId>, Tic
         Ok(entries) => {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(num) = dir_ticket_number(&name, &resolved.shortcode) else {
+                let Some(id) = dir_ticket_id(&name, &resolved.shortcode) else {
                     continue;
                 };
-                let id = format_ticket_id(&resolved.shortcode, num);
-                // The exact `<ID>-` prefix regeneration's scan matches.
-                if name.starts_with(&format!("{id}-")) {
-                    groups.entry(id).or_default().push(name);
-                }
+                let id = id.to_string();
+                groups.entry(id).or_default().push(name);
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -324,20 +322,12 @@ fn carriers(
     }))
 }
 
-/// `max(ticket counter, highest <ID>-* directory number) + 1`, formatted.
+/// A freshly drawn id by `task new`'s allocation rules (TCK-0128) — not
+/// reserved, but free right now: no row, no alias, no `<ID>-*` directory.
 fn next_free_id(resolved: &ResolvedProject) -> Result<String, TicketError> {
-    let counter = resolved
+    resolved
         .store
-        .list_counters()?
-        .into_iter()
-        .find(|counter| counter.name == "ticket")
-        .map(|counter| counter.value)
-        .unwrap_or(0);
-    let floor = highest_dir_number(resolved)?;
-    Ok(format_ticket_id(
-        &resolved.shortcode,
-        counter.max(floor) + 1,
-    ))
+        .fresh_ticket_id(&resolved.shortcode, &|id| ensure_no_owned_dir(resolved, id))
 }
 
 /// A path as one shell word: bare when it is plainly safe, single-quoted

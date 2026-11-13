@@ -51,10 +51,11 @@ fn first_asset_id(resolved: &ticket::project::resolution::ResolvedProject, id: &
 
 #[test]
 fn add_file_first_lands_file_state_row_and_metadata() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     let out = add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         Some("the bug"),
@@ -71,7 +72,10 @@ fn add_file_first_lands_file_state_row_and_metadata() {
         .contains("reference: ![the bug](assets/shot.png)"));
 
     // The row.
-    let assets = resolved.store.list_assets("TCK-0005", false).expect("list");
+    let assets = resolved
+        .store
+        .list_assets(&fx.ids.real("TCK-0005"), false)
+        .expect("list");
     assert_eq!(assets.len(), 1);
     let asset = &assets[0];
     assert_eq!(asset.filename, "shot.png");
@@ -80,7 +84,7 @@ fn add_file_first_lands_file_state_row_and_metadata() {
     assert_eq!(asset.caption.as_deref(), Some("the bug"));
 
     // The file, byte-exact.
-    let path = asset_path(&resolved, "TCK-0005", "shot.png").expect("dir");
+    let path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png").expect("dir");
     assert_eq!(std::fs::read(&path).expect("bytes"), PNG_BYTES);
 
     // The mirror_state row (recorded at add time — the file-first contract).
@@ -100,14 +104,14 @@ fn add_file_first_lands_file_state_row_and_metadata() {
     // Sibling invariance: modified_at moved, hashes/revision did not.
     let ticket = resolved
         .store
-        .get_ticket("TCK-0005")
+        .get_ticket(&fx.ids.real("TCK-0005"))
         .expect("ticket")
         .unwrap();
     assert_eq!(
         ticket.desc_hash,
         resolved
             .store
-            .get_ticket("TCK-0005")
+            .get_ticket(&fx.ids.real("TCK-0005"))
             .expect("ticket")
             .unwrap()
             .desc_hash
@@ -116,11 +120,12 @@ fn add_file_first_lands_file_state_row_and_metadata() {
 
 #[test]
 fn add_rejects_over_cap_and_empty_input() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     let oversized = vec![0x89u8; ticket::consts::ASSET_MAX_BYTES + 1];
     let err = add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(oversized),
         "big.png",
         None,
@@ -130,7 +135,7 @@ fn add_rejects_over_cap_and_empty_input() {
 
     let err = add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(b""),
         "empty.png",
         None,
@@ -174,10 +179,11 @@ fn add_sniffs_mime_and_sanitizes_names() {
 
 #[test]
 fn add_suffixes_colliding_names() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         None,
@@ -185,7 +191,7 @@ fn add_suffixes_colliding_names() {
     .expect("first add");
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         None,
@@ -193,7 +199,7 @@ fn add_suffixes_colliding_names() {
     .expect("second add");
     let names: Vec<String> = resolved
         .store
-        .list_assets("TCK-0005", false)
+        .list_assets(&fx.ids.real("TCK-0005"), false)
         .expect("list")
         .into_iter()
         .map(|asset| asset.filename)
@@ -208,17 +214,18 @@ fn add_suffixes_colliding_names() {
 
 #[test]
 fn list_get_and_remove_round_trip() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         Some("cap"),
     )
     .expect("add");
 
-    let listed = list_with(&resolved, "TCK-0005").expect("list");
+    let listed = list_with(&resolved, &fx.ids.real("TCK-0005")).expect("list");
     assert!(
         listed
             .markdown
@@ -231,23 +238,30 @@ fn list_get_and_remove_round_trip() {
     let dest =
         std::env::temp_dir().join(format!("ticket-asset-roundtrip-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&dest);
-    let err = ticket::assets::get_with(&resolved, "TCK-0005", "a-000001", None).expect_err("no -o");
+    let err = ticket::assets::get_with(&resolved, &fx.ids.real("TCK-0005"), "a-000001", None)
+        .expect_err("no -o");
     assert!(err.message.contains("-o"), "{}", err.message);
-    ticket::assets::get_with(&resolved, "TCK-0005", "a-000001", dest.to_str()).expect("get");
+    ticket::assets::get_with(
+        &resolved,
+        &fx.ids.real("TCK-0005"),
+        "a-000001",
+        dest.to_str(),
+    )
+    .expect("get");
     assert_eq!(std::fs::read(&dest).expect("bytes"), PNG_BYTES);
     let _ = std::fs::remove_file(&dest);
 
     // remove: tombstone + file gone + state row gone.
-    remove_with(&mut resolved, "TCK-0005", "a-000001").expect("remove");
+    remove_with(&mut resolved, &fx.ids.real("TCK-0005"), "a-000001").expect("remove");
     assert!(resolved
         .store
-        .list_assets("TCK-0005", false)
+        .list_assets(&fx.ids.real("TCK-0005"), false)
         .expect("list")
         .is_empty());
-    assert!(!asset_path(&resolved, "TCK-0005", "shot.png")
+    assert!(!asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png")
         .expect("dir")
         .exists());
-    let rel = asset_path(&resolved, "TCK-0005", "shot.png")
+    let rel = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png")
         .expect("dir")
         .strip_prefix(&resolved.root)
         .expect("relative")
@@ -263,23 +277,24 @@ fn list_get_and_remove_round_trip() {
     assert_eq!(
         resolved
             .store
-            .list_assets("TCK-0005", true)
+            .list_assets(&fx.ids.real("TCK-0005"), true)
             .expect("all")
             .len(),
         1
     );
     // A second remove is NotFound (idempotent-error house rule).
-    assert!(remove_with(&mut resolved, "TCK-0005", "a-000001").is_err());
+    assert!(remove_with(&mut resolved, &fx.ids.real("TCK-0005"), "a-000001").is_err());
 }
 
 // --- the reconcile ------------------------------------------------------------------
 
 #[test]
 fn reconcile_adopts_orphans_the_fresh_clone_story() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "known.png",
         None,
@@ -291,7 +306,7 @@ fn reconcile_adopts_orphans_the_fresh_clone_story() {
     // a hand-dropped file.
     let orphan = PNG_BYTES.to_vec();
     let orphan_rel = {
-        let mirror = mirror::locate_ticket(&resolved, "TCK-0005").expect("locate");
+        let mirror = mirror::locate_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("locate");
         format!("{}/assets/orphan.png", mirror.rel_dir.expect("dir"))
     };
     std::fs::create_dir_all(resolved.root.join(&orphan_rel).parent().expect("parent"))
@@ -307,21 +322,25 @@ fn reconcile_adopts_orphans_the_fresh_clone_story() {
         )
         .expect("record");
     let dropped_rel = {
-        let mirror = mirror::locate_ticket(&resolved, "TCK-0005").expect("locate");
+        let mirror = mirror::locate_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("locate");
         format!("{}/assets/dropped.png", mirror.rel_dir.expect("dir"))
     };
     std::fs::write(resolved.root.join(&dropped_rel), b"hand dropped bytes").expect("write");
 
     let revision_before = resolved
         .store
-        .get_ticket("TCK-0005")
+        .get_ticket(&fx.ids.real("TCK-0005"))
         .expect("ticket")
         .unwrap()
         .revision;
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert_eq!(report.imported.len(), 2, "{:?}", report.imported);
 
-    let assets = resolved.store.list_assets("TCK-0005", false).expect("list");
+    let assets = resolved
+        .store
+        .list_assets(&fx.ids.real("TCK-0005"), false)
+        .expect("list");
     assert_eq!(assets.len(), 3);
     let orphan_row = assets
         .iter()
@@ -337,7 +356,7 @@ fn reconcile_adopts_orphans_the_fresh_clone_story() {
     // Adoption is bookkeeping: the ticket row did not move.
     let ticket = resolved
         .store
-        .get_ticket("TCK-0005")
+        .get_ticket(&fx.ids.real("TCK-0005"))
         .expect("ticket")
         .unwrap();
     assert_eq!(
@@ -348,10 +367,11 @@ fn reconcile_adopts_orphans_the_fresh_clone_story() {
 
 #[test]
 fn reconcile_imports_byte_drift_and_raises_missing_conflicts() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         Some("cap"),
@@ -360,14 +380,15 @@ fn reconcile_imports_byte_drift_and_raises_missing_conflicts() {
 
     // Byte drift: the file wins; filename and caption survive.
     let replacement = b"\x89PNG-replacement-bytes";
-    let path = asset_path(&resolved, "TCK-0005", "shot.png").expect("dir");
+    let path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png").expect("dir");
     std::fs::write(&path, replacement).expect("replace");
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert_eq!(report.imported.len(), 1);
     assert_eq!(report.imported[0].fields, vec!["bytes".to_string()]);
     let asset = resolved
         .store
-        .list_assets("TCK-0005", false)
+        .list_assets(&fx.ids.real("TCK-0005"), false)
         .expect("list")
         .pop()
         .expect("asset");
@@ -377,7 +398,8 @@ fn reconcile_imports_byte_drift_and_raises_missing_conflicts() {
 
     // Missing file: a conflict naming the two ways out, never a fabrication.
     std::fs::remove_file(&path).expect("delete");
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert_eq!(report.conflicts.len(), 1);
     assert!(
         report.conflicts[0].reason.contains("git checkout"),
@@ -390,17 +412,18 @@ fn reconcile_imports_byte_drift_and_raises_missing_conflicts() {
 
 #[test]
 fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "crash.png",
         None,
     )
     .expect("add");
-    let asset_id = first_asset_id(&resolved, "TCK-0005");
-    let path = asset_path(&resolved, "TCK-0005", "crash.png").expect("dir");
+    let asset_id = first_asset_id(&resolved, &fx.ids.real("TCK-0005"));
+    let path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "crash.png").expect("dir");
     let rel_path = path
         .strip_prefix(&resolved.root)
         .expect("relative")
@@ -410,9 +433,10 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
     // The remove crash window: row tombstoned, file + state row remain.
     resolved
         .store
-        .remove_asset("TCK-0005", &asset_id)
+        .remove_asset(&fx.ids.real("TCK-0005"), &asset_id)
         .expect("tombstone");
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert!(report.is_clean(), "{:?}", report.conflicts);
     assert!(!path.exists(), "the removal completes");
     assert!(!resolved
@@ -425,23 +449,27 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
     // The existential conflict: tombstoned row + REPLACED file on disk.
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "second.png",
         None,
     )
     .expect("add");
     let second_id = {
-        let assets = resolved.store.list_assets("TCK-0005", false).expect("list");
+        let assets = resolved
+            .store
+            .list_assets(&fx.ids.real("TCK-0005"), false)
+            .expect("list");
         assets.last().expect("second").id.clone()
     };
-    let second_path = asset_path(&resolved, "TCK-0005", "second.png").expect("dir");
+    let second_path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "second.png").expect("dir");
     resolved
         .store
-        .remove_asset("TCK-0005", &second_id)
+        .remove_asset(&fx.ids.real("TCK-0005"), &second_id)
         .expect("tombstone");
     std::fs::write(&second_path, b"hand-replaced after removal").expect("replace");
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert_eq!(report.conflicts.len(), 1, "{:?}", report.conflicts);
     assert!(
         report.conflicts[0].reason.contains("--keep-file"),
@@ -455,17 +483,18 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
     assert_eq!(note.fields, vec!["restored".to_string()]);
     let restored = resolved
         .store
-        .list_assets("TCK-0005", false)
+        .list_assets(&fx.ids.real("TCK-0005"), false)
         .expect("live list");
     assert!(restored.iter().any(|a| a.filename == "second.png"));
 
     // --keep-db on a fresh existential conflict: archive + stay removed.
     resolved
         .store
-        .remove_asset("TCK-0005", &second_id)
+        .remove_asset(&fx.ids.real("TCK-0005"), &second_id)
         .expect("tombstone");
     std::fs::write(&second_path, b"replaced again").expect("replace");
-    let report = mirror::assets::reconcile_ticket(&resolved, "TCK-0005").expect("reconcile");
+    let report =
+        mirror::assets::reconcile_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("reconcile");
     assert_eq!(report.conflicts.len(), 1);
     let kept = ticket::sync::resolve::apply_keep_db(&resolved, &report.conflicts[0].path)
         .expect("keep db");
@@ -484,17 +513,18 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
 
 #[test]
 fn directory_rename_moves_assets_and_remaps_state() {
-    let mut resolved = Fixture::new().resolved();
-    regenerate_all(&resolved);
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    regenerate_all(&fx, &resolved);
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         None,
     )
     .expect("add");
-    let old_path = asset_path(&resolved, "TCK-0005", "shot.png").expect("dir");
+    let old_path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png").expect("dir");
 
     // Retitle → the directory renames (the command layer owns the mirror
     // regeneration; a store-level call would not rename); the asset file
@@ -502,11 +532,11 @@ fn directory_rename_moves_assets_and_remaps_state() {
     // file as drifted).
     ticket::task::update_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(br#"{"title": "A wholly different title"}"#.to_vec()),
     )
     .expect("retitle");
-    let new_path = asset_path(&resolved, "TCK-0005", "shot.png").expect("dir");
+    let new_path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png").expect("dir");
     assert!(!old_path.exists(), "the file moved with the directory");
     assert!(new_path.exists());
     assert_eq!(std::fs::read(&new_path).expect("bytes"), PNG_BYTES);
@@ -522,27 +552,32 @@ fn directory_rename_moves_assets_and_remaps_state() {
 
 #[test]
 fn purge_counts_assets_and_removes_their_files() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         None,
     )
     .expect("add");
-    let path = asset_path(&resolved, "TCK-0005", "shot.png").expect("dir");
-    let report = resolved.store.purge_ticket("TCK-0005").expect("purge");
+    let path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "shot.png").expect("dir");
+    let report = resolved
+        .store
+        .purge_ticket(&fx.ids.real("TCK-0005"))
+        .expect("purge");
     assert_eq!(report.assets, 1);
-    mirror::purge_ticket(&resolved, "TCK-0005").expect("mirror purge");
+    mirror::purge_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("mirror purge");
     assert!(!path.exists());
 }
 
 #[test]
 fn show_renders_assets_section_and_list_and_fts_find_them() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
     // Asset-free shows stay byte-stable: no `## Assets` segment at all.
-    let before = show_with(&mut resolved, "TCK-0005").expect("show");
+    let before = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     assert!(
         !before.markdown.contains("## Assets"),
         "{}",
@@ -551,13 +586,13 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
 
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "shot.png",
         Some("Safari overflow"),
     )
     .expect("add");
-    let out = show_with(&mut resolved, "TCK-0005").expect("show");
+    let out = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     assert!(out.markdown.contains("## Assets"), "{}", out.markdown);
     assert!(out
         .markdown
@@ -571,10 +606,10 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
         .search_fts("safari", &[ticket::store::SOURCE_ASSET])
         .expect("search");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].ticket_id, "TCK-0005");
+    assert_eq!(hits[0].ticket_id, fx.id(5));
     // A remove leaves the index (the reindex drops the row).
-    let asset_id = first_asset_id(&resolved, "TCK-0005");
-    remove_with(&mut resolved, "TCK-0005", &asset_id).expect("remove");
+    let asset_id = first_asset_id(&resolved, &fx.ids.real("TCK-0005"));
+    remove_with(&mut resolved, &fx.ids.real("TCK-0005"), &asset_id).expect("remove");
     let hits = resolved
         .store
         .search_fts("safari", &[ticket::store::SOURCE_ASSET])
@@ -587,27 +622,26 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
 /// Give every fixture ticket its mirror directory (the fixture starts
 /// dirs-free — mirror-less tickets audit as "missing", which would swamp
 /// whole-sync assertions with unrelated noise).
-fn regenerate_all(resolved: &ticket::project::resolution::ResolvedProject) {
-    for id in [
-        "TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005", "TCK-0006", "TCK-0007",
-    ] {
-        mirror::regenerate_ticket(resolved, id).expect("regen");
+fn regenerate_all(fx: &Fixture, resolved: &ticket::project::resolution::ResolvedProject) {
+    for id in fx.ids.all() {
+        mirror::regenerate_ticket(resolved, &id).expect("regen");
     }
 }
 
 #[test]
 fn sync_reports_and_resolves_asset_conflicts_exit_2_to_0() {
-    let mut resolved = Fixture::new().resolved();
-    regenerate_all(&resolved);
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    regenerate_all(&fx, &resolved);
     add_with(
         &mut resolved,
-        "TCK-0005",
+        &fx.ids.real("TCK-0005"),
         Cursor::new(PNG_BYTES),
         "gone.png",
         None,
     )
     .expect("add");
-    let path = asset_path(&resolved, "TCK-0005", "gone.png").expect("dir");
+    let path = asset_path(&resolved, &fx.ids.real("TCK-0005"), "gone.png").expect("dir");
     std::fs::remove_file(&path).expect("hand delete the asset");
 
     // Missing asset → exit 2 with the resolution commands listed.
@@ -658,12 +692,17 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
         .output()
         .expect("new");
     assert_eq!(out.status.code(), Some(0));
+    let id = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .expect("id line")
+        .to_string();
 
     let png = root.join("shot.png");
     std::fs::write(&png, PNG_BYTES).expect("write source");
     let out = base(root)
         .env("TICKET_TEST_POISON_ASSET_ROW", "shot.png")
-        .args(["task", "TCK-0001", "asset", "add", "shot.png"])
+        .args(["task", id.as_str(), "asset", "add", "shot.png"])
         .output()
         .expect("poisoned add");
     use std::os::unix::process::ExitStatusExt;
@@ -686,7 +725,7 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
         "sync adopts the orphan:\n{transcript}"
     );
     let out = base(root)
-        .args(["task", "TCK-0001", "asset", "list"])
+        .args(["task", id.as_str(), "asset", "list"])
         .output()
         .expect("list");
     let stdout = String::from_utf8_lossy(&out.stdout);

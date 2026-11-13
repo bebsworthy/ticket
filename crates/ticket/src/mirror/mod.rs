@@ -437,6 +437,11 @@ pub fn render_ticket_md_with_parent(
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str(&format!("id: {}\n", yaml_scalar(&ticket.id)));
+    // TCK-0128: the legacy id a migrated ticket carried (`ticket_aliases`)
+    // — only when an alias exists; DB-owned and not revision-covered.
+    if let Some(was) = &ticket.was {
+        out.push_str(&format!("was: {}\n", yaml_scalar(was)));
+    }
     out.push_str(&format!("title: {}\n", yaml_scalar(&ticket.title)));
     out.push_str(&format!("status: {}\n", yaml_scalar(&ticket.status)));
     out.push_str(&optional_text("theme", &ticket.theme));
@@ -1481,50 +1486,11 @@ fn scan_owned_dirs(
 
 // --- fresh-DB safety (TCK-0102) ----------------------------------------------------
 
-/// `KITE-0004-Some_Slug` → `Some(4)` for shortcode `KITE`: the ticket
-/// number a task-dir entry name claims — `<SHORTCODE>-<digits>-…`, the
-/// exact shape [`scan_owned_dirs`] matches as `<ID>-` (any digit width,
-/// so ids at/above 10000 count too). Anything else is `None`.
-pub fn dir_ticket_number(name: &str, shortcode: &str) -> Option<i64> {
-    let rest = name.strip_prefix(shortcode)?.strip_prefix('-')?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 || rest.as_bytes().get(digits) != Some(&b'-') {
-        return None;
-    }
-    rest[..digits].parse().ok()
-}
-
-/// The highest ticket number any `<SHORTCODE>-<NNNN>-*` directory in the
-/// task dir carries (0 when none, or when the task dir does not exist
-/// yet) — the allocation floor of `task new` (TCK-0102). One readdir; the
-/// `is_dir` stat runs only for names that would raise the maximum.
-pub fn highest_dir_number(resolved: &ResolvedProject) -> Result<i64, TicketError> {
-    let mut highest = 0;
-    match std::fs::read_dir(&resolved.task_dir) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(num) = dir_ticket_number(&name.to_string_lossy(), &resolved.shortcode)
-                else {
-                    continue;
-                };
-                if num > highest && entry.path().is_dir() {
-                    highest = num;
-                }
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(TicketError::new(
-                ErrorKind::Io,
-                format!(
-                    "cannot list the task directory {}: {err}",
-                    resolved.task_dir.display()
-                ),
-            ));
-        }
-    }
-    Ok(highest)
+/// The ticket id a task-dir entry name claims for this project —
+/// `<SHORTCODE>-<hash|digits>-…` ([`crate::ids::dir_id`]), the exact
+/// shape [`scan_owned_dirs`] matches as `<ID>-`. Anything else is `None`.
+pub fn dir_ticket_id<'a>(name: &'a str, shortcode: &str) -> Option<&'a str> {
+    crate::ids::dir_id(name, shortcode)
 }
 
 /// The creation-time guard (TCK-0102): a brand-new ticket must never
@@ -1553,7 +1519,7 @@ pub fn ensure_no_owned_dir(resolved: &ResolvedProject, id: &str) -> Result<(), T
 /// renames into a human's index was a surprise. Only the title line of
 /// `ticket.md` changes, so git's similarity-based rename detection still
 /// records the move as a rename at `git add -A`/commit time.
-fn rename_dir(
+pub(crate) fn rename_dir(
     resolved: &ResolvedProject,
     old_rel: &Path,
     new_rel: &Path,
@@ -1638,11 +1604,9 @@ pub(crate) fn write_mirror_file(
     // a DB-side parent change the file has not caught up with.
     if name == "ticket.md" {
         let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
-        if let Some(id) = crate::sync::ticket_dir_id(dir) {
+        if let Some(id) = dir_ticket_id(dir, &resolved.shortcode) {
             let parent = import::generated_parent_line(bytes);
-            resolved
-                .store
-                .mirror_parent_record(&id, parent.as_deref())?;
+            resolved.store.mirror_parent_record(id, parent.as_deref())?;
         }
     }
     Ok(())

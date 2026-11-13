@@ -105,6 +105,10 @@ pub fn add_with(
     id: &str,
     stdin: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let batch = parse_batch(stdin)?;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
@@ -145,6 +149,10 @@ pub fn list_with(
     id: &str,
     status: Option<&str>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let status = parse_status(status)?;
     let ticket = require_ticket(resolved, id)?;
     let questions = resolved.store.list_questions(
@@ -221,6 +229,10 @@ pub fn answer_with(
     qid: &str,
     text: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     if text.trim().is_empty() {
         return Err(empty_answer_error(id, qid));
     }
@@ -244,6 +256,10 @@ pub fn approve_with(
     qid: &str,
     suggestion: usize,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
@@ -260,6 +276,10 @@ pub fn resolve_with(
     id: &str,
     qid: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.resolve_question(id, qid)?;
@@ -278,6 +298,10 @@ pub fn reopen_with(
     id: &str,
     qid: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     let updated = resolved.store.reopen_question(id, qid)?;

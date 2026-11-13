@@ -1,13 +1,14 @@
 //! Ticket CRUD, ID allocation and lifecycle ops (TCK-0004, SPEC §4.1/§10).
 //!
-//! **ID allocation** follows the TCK-0002 forward note (journal, MANDATORY):
-//! the counter read/increment and the ticket INSERT run inside **one
-//! `BEGIN IMMEDIATE` transaction** — never the committing `next_id` helper
-//! followed by a separate insert. Consequence, documented by test: if the
-//! INSERT fails the whole transaction rolls back, so a rolled-back number
-//! was never *assigned* and the next create may take it (no gap, no reuse of
-//! a live id); gaps arise only from `--purge`, which removes the row but
-//! never frees the number.
+//! **ID allocation** (TCK-0128, SPEC §4.1): a random hash id
+//! (`TCK-k3v9`, [`crate::ids`]) drawn inside the same `BEGIN IMMEDIATE`
+//! transaction as the INSERT (`SELECT randomblob(8)`, or the seeded
+//! generator of [`Store::with_id_seed`] in tests): a draw that is all
+//! digits, already a row or alias, or whose `<ID>-*` directory exists is
+//! rejected and redrawn. `num` survives as a **local, non-identity**
+//! insertion sequence from `counters.ticket` (its only reader is the
+//! board-rank seed); a rolled-back transaction rolls it back too. Ordering
+//! is `(created_at, id)` everywhere `num` used to break ties.
 //!
 //! **Lifecycle:** entering a Closed status sets `closed_at` (refreshed on a
 //! closed→closed transition, e.g. canceled→done), any transition out clears
@@ -68,7 +69,8 @@ pub struct NewTicket {
 
 /// Input for [`Store::adopt_ticket`] (TCK-0017 mirror adoption): a ticket
 /// created FROM a hand-authored mirror directory, preserving the file's
-/// identity — the id (and its number) come from the directory/frontmatter,
+/// identity — the id comes from the directory/frontmatter (TCK-0128: the
+/// local `num` is allocated, never parsed out of the id),
 /// and the timestamps come from the frontmatter instead of `now`. The
 /// caller (mirror::import) has already validated the shapes; the store
 /// re-runs the same validations as [`Store::create_ticket`] so no path
@@ -76,7 +78,11 @@ pub struct NewTicket {
 #[derive(Debug, Clone)]
 pub struct AdoptTicket {
     pub id: String,
-    pub num: i64,
+    /// TCK-0128: the file's `was:` line — the legacy id this ticket was
+    /// migrated from in another clone. Recorded as an alias in the same
+    /// transaction (the caller checked the legacy shape; an alias already
+    /// pointing elsewhere is a Conflict here).
+    pub was: Option<String>,
     pub title: String,
     pub status: TicketStatus,
     pub theme: Option<String>,
@@ -147,7 +153,7 @@ pub struct TicketLinks {
     /// TCK-0116: the stored parent (mirrored as `parent:` on the child).
     pub parent: Option<String>,
     /// TCK-0116: the derived children (tombstoned ones included — purge
-    /// regenerates every one of them), `num` order. Never mirrored.
+    /// regenerates every one of them), `(created_at, id)` order. Never mirrored.
     pub children: Vec<String>,
 }
 
@@ -205,20 +211,22 @@ pub struct TicketFilter {
 /// Row order for [`Store::list_tickets`] / [`Store::list_tickets_with_counts`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TicketOrder {
-    /// Creation order, `num` ascending — `ticket list`'s order.
+    /// Creation order: `created_at` ascending, `id` breaking ties
+    /// (TCK-0128 — `num` is a per-clone sequence, so it no longer orders
+    /// anything two clones must agree on). `list --sort created`.
     #[default]
-    Num,
+    Created,
     /// Most recently closed first: `closed_at` descending (SQLite sorts a
-    /// NULL last under DESC), `num` descending breaking ties — the board's
+    /// NULL last under DESC), `(created_at, id)` descending breaking ties — the board's
     /// closed-column order (SPEC §7, q-000019). TCK-0092: the API's
     /// closed-scoped lists use it so the window keeps the NEWEST closes.
     ClosedRecent,
     /// Board order (TCK-0122) — `ticket list`'s default: the open lanes
     /// most active first (doing, todo, backlog, idea — the SPA list
-    /// view's section order, TCK-0112), each by `card_rank` (`num`
-    /// breaking ties, like [`Store::board_sections`]); then done and
-    /// canceled, each most recently closed first (q-000019), `num`
-    /// descending on ties exactly like [`TicketOrder::ClosedRecent`] — a
+    /// view's section order, TCK-0112), each by `card_rank` (`(created_at,
+    /// id)` breaking ties, like [`Store::board_sections`]); then done and
+    /// canceled, each most recently closed first (q-000019), `(created_at,
+    /// id)` descending on ties exactly like [`TicketOrder::ClosedRecent`] — a
     /// closed row's leftover rank, if any, is ignored.
     Board,
 }
@@ -226,15 +234,18 @@ pub enum TicketOrder {
 impl TicketOrder {
     fn sql(self) -> &'static str {
         match self {
-            TicketOrder::Num => " ORDER BY num",
-            TicketOrder::ClosedRecent => " ORDER BY closed_at DESC, num DESC",
+            TicketOrder::Created => " ORDER BY created_at, id",
+            TicketOrder::ClosedRecent => " ORDER BY closed_at DESC, created_at DESC, id DESC",
             TicketOrder::Board => {
                 " ORDER BY CASE tickets.status WHEN 'doing' THEN 0 WHEN 'todo' THEN 1 \
                  WHEN 'backlog' THEN 2 WHEN 'idea' THEN 3 WHEN 'done' THEN 4 ELSE 5 END, \
                  CASE WHEN tickets.status IN ('idea','backlog','todo','doing') \
                  THEN tickets.card_rank END, \
                  CASE WHEN tickets.status IN ('idea','backlog','todo','doing') \
-                 THEN tickets.num END, tickets.closed_at DESC, tickets.num DESC"
+                 THEN tickets.created_at END, \
+                 CASE WHEN tickets.status IN ('idea','backlog','todo','doing') \
+                 THEN tickets.id END, tickets.closed_at DESC, tickets.created_at DESC, \
+                 tickets.id DESC"
             }
         }
     }
@@ -280,7 +291,7 @@ pub struct ListedTicket {
     /// (`None` without any) — SPEC §4.4's rule.
     pub suggested_status: Option<String>,
     /// TCK-0122: the 1-based position in the ticket's board column (the
-    /// [`Store::board_sections`] order — rank, `num` breaking ties),
+    /// [`Store::board_sections`] order — rank, `(created_at, id)` breaking ties),
     /// computed over the WHOLE column whatever the list filters; `None`
     /// for closed and soft-deleted tickets (no column order).
     pub board_position: Option<i64>,
@@ -322,46 +333,49 @@ impl ContentTarget {
     }
 }
 
-/// `<SHORTCODE>-<number>` with the number zero-padded to 4 below 10000 and
-/// plain digits at/above (SPEC §4.1: `{:0>4}` is a *minimum* width, so one
-/// format call covers both).
+/// The LEGACY id shape (pre-TCK-0128): `<SHORTCODE>-<number>` with the
+/// number zero-padded to 4 below 10000 and plain digits at/above. No new
+/// id is ever formatted this way since TCK-0128 (hash ids, [`crate::ids`]);
+/// it stays for the legacy-shape parsers and tests that build pre-migration
+/// mirrors.
 pub fn format_ticket_id(shortcode: &str, num: i64) -> String {
     format!("{shortcode}-{:0>4}", num)
 }
 
+/// How many draws [`create_ticket_tx`] makes before it gives up (a
+/// Conflict), and after how many rejected draws it adds one character to
+/// the suffix (TCK-0128).
+const ID_DRAW_ATTEMPTS: usize = 32;
+const ID_DRAW_WIDEN_EVERY: usize = 8;
+
 impl Store {
-    /// Create a ticket, allocating its id inside the same `BEGIN IMMEDIATE`
-    /// transaction as the INSERT (TCK-0002 forward note; see module docs for
-    /// the rollback semantics). `created_at = modified_at = now`;
+    /// Create a ticket, allocating its hash id inside the same
+    /// `BEGIN IMMEDIATE` transaction as the INSERT (TCK-0128; see
+    /// [`create_ticket_tx`]). `created_at = modified_at = now`;
     /// `closed_at = now` when the initial status is Closed.
     pub fn create_ticket(&self, shortcode: &str, input: NewTicket) -> Result<Ticket, TicketError> {
-        self.create_ticket_floored(shortcode, input, 0, &|_| Ok(()))
+        self.create_ticket_vacant(shortcode, input, &|_| Ok(()))
     }
 
-    /// [`Store::create_ticket`] with the two TCK-0102 mirror-safety inputs
-    /// the caller derives from the task dir (the store stays SQL-only):
-    ///
-    /// - `floor` — the highest ticket number any `<ID>-*` directory on disk
-    ///   already carries. The allocation is `max(counter, floor) + 1`, so a
-    ///   fresh/empty database over a populated task dir (git worktree,
-    ///   fresh clone: the DB is gitignored) never re-issues a committed id.
-    ///   The gap below the floor is permanent, exactly like purge gaps.
-    /// - `vacant` — called with the allocated id INSIDE the transaction,
-    ///   before the INSERT; an `Err` (the caller's "a `<ID>-*` directory
-    ///   already exists" Conflict) rolls the whole allocation back, so a
-    ///   new ticket can never adopt — and rename — someone else's
-    ///   directory through the mirror's filesystem-scan fallback.
-    pub fn create_ticket_floored(
+    /// [`Store::create_ticket`] with the TCK-0102 mirror-safety guard the
+    /// caller derives from the task dir (the store stays SQL-only):
+    /// `vacant` is called with each drawn id INSIDE the transaction, before
+    /// the INSERT; a Conflict (the caller's "a `<ID>-*` directory already
+    /// exists") rejects that draw and the allocation draws again, so a new
+    /// ticket can never adopt — and rename — someone else's directory
+    /// through the mirror's filesystem-scan fallback. Any other error rolls
+    /// the whole allocation back. (TCK-0128 retired the TCK-0102 number
+    /// floor: random ids need none.)
+    pub fn create_ticket_vacant(
         &self,
         shortcode: &str,
         input: NewTicket,
-        floor: i64,
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
     ) -> Result<Ticket, TicketError> {
-        self.create_ticket_with_parent(shortcode, input, floor, vacant, None)
+        self.create_ticket_with_parent(shortcode, input, vacant, None)
     }
 
-    /// [`Store::create_ticket_floored`] plus TCK-0116's `--parent`: the
+    /// [`Store::create_ticket_vacant`] plus TCK-0116's `--parent`: the
     /// parent edge is inserted (and validated — exists, live, this
     /// project) in the SAME transaction as the ticket, so a refused parent
     /// creates nothing.
@@ -369,7 +383,6 @@ impl Store {
         &self,
         shortcode: &str,
         input: NewTicket,
-        floor: i64,
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
         parent: Option<&str>,
     ) -> Result<Ticket, TicketError> {
@@ -377,14 +390,28 @@ impl Store {
         let now = now_utc();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result =
-            create_ticket_tx(conn, shortcode, input, &now, floor, vacant).and_then(|ticket| {
-                if let Some(parent) = parent {
-                    super::parents::parent_set_tx(conn, &ticket.id, parent)?;
-                }
-                Ok(ticket)
-            });
+        let result = create_ticket_tx(conn, shortcode, input, &now, vacant, &|| {
+            self.draw_id_bits()
+        })
+        .and_then(|ticket| {
+            if let Some(parent) = parent {
+                super::parents::parent_set_tx(conn, &ticket.id, parent)?;
+            }
+            Ok(ticket)
+        });
         finish_tx(conn, result)
+    }
+
+    /// A fresh id nothing can collide with (TCK-0103's `<NEXT-ID>` hint,
+    /// TCK-0128): a draw by the allocation rules — not a row's id, not an
+    /// alias target, and `vacant` (no `<ID>-*` directory). Read-only: the
+    /// id is not reserved.
+    pub fn fresh_ticket_id(
+        &self,
+        shortcode: &str,
+        vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+    ) -> Result<String, TicketError> {
+        draw_ticket_id(&self.conn, shortcode, vacant, &|| self.draw_id_bits())
     }
 
     /// Whether the database holds any ticket row at all (tombstones
@@ -691,7 +718,7 @@ impl Store {
         let parent = super::parents::parent_of(conn, id)?;
         let mut stmt = conn.prepare(
             "SELECT p.child FROM parents p JOIN tickets t ON t.id = p.child \
-             WHERE p.parent = ?1 ORDER BY t.num",
+             WHERE p.parent = ?1 ORDER BY t.created_at, t.id",
         )?;
         let children = stmt
             .query_map([id], |row| row.get::<_, String>(0))?
@@ -741,7 +768,7 @@ impl Store {
     }
 
     /// List tickets matching `filter`, in `filter.order` — creation order
-    /// (`num`) by default, the only order `ticket list` uses since TCK-0080
+    /// (`created_at, id`) by default, the only order `ticket list` uses since TCK-0080
     /// removed the priority sort (the board's per-column order is
     /// `card_rank`, consumed by the SPA and the mirror's board file; the
     /// API's closed-scoped lists ask for [`TicketOrder::ClosedRecent`],
@@ -751,7 +778,8 @@ impl Store {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
              modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
-             description, spec, deleted_at";
+             description, spec, deleted_at, \
+             (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
         if !clauses.is_empty() {
@@ -788,7 +816,8 @@ impl Store {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
              modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
-             description, spec, deleted_at";
+             description, spec, deleted_at, \
+             (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
         // TCK-0122 two-phase shape: the `page` CTE picks the window's ids
         // in `filter.order` (cheap — ticket columns only), and the counts
@@ -830,7 +859,8 @@ impl Store {
               AND tickets.status IN ('idea','backlog','todo','doing') THEN \
               (SELECT COUNT(*) FROM tickets t2 WHERE t2.deleted_at IS NULL \
                AND t2.status = tickets.status AND (t2.card_rank < tickets.card_rank \
-               OR (t2.card_rank IS tickets.card_rank AND t2.num <= tickets.num))) \
+               OR (t2.card_rank IS tickets.card_rank \
+               AND (t2.created_at, t2.id) <= (tickets.created_at, tickets.id)))) \
              END AS board_position \
              FROM page JOIN tickets ON tickets.id = page.page_id \
              LEFT JOIN parents pa ON pa.child = tickets.id \
@@ -897,7 +927,7 @@ impl Store {
     }
 
     /// The open columns in canonical board order (TCK-0080): SPEC §4.1
-    /// status order, each column rank-ordered (`num` breaking ties and
+    /// status order, each column rank-ordered (`(created_at, id)` breaking ties and
     /// ordering any rank-free rows) — the render input of the mirror's
     /// board file and the fingerprint of the board's current order.
     pub fn board_sections(&self) -> Result<Vec<(String, Vec<String>)>, TicketError> {
@@ -905,7 +935,7 @@ impl Store {
             "SELECT status, id FROM tickets WHERE deleted_at IS NULL \
              AND status IN ('idea','backlog','todo','doing') \
              ORDER BY CASE status WHEN 'idea' THEN 0 WHEN 'backlog' THEN 1 WHEN 'todo' THEN 2 \
-             ELSE 3 END, card_rank, num",
+             ELSE 3 END, card_rank, created_at, id",
         )?;
         let rows = stmt
             .query_map((), |row| {
@@ -957,7 +987,7 @@ impl Store {
                     }
                 }
                 // Final order: the file's listing first, then the omitted
-                // cards in their current (rank, num) order.
+                // cards in their current (rank, created_at, id) order.
                 let mut order: Vec<String> = listed.clone();
                 for (id, _) in &current {
                     if !listed_set.contains(id.as_str()) {
@@ -996,47 +1026,88 @@ impl Store {
 
 // --- transaction bodies ------------------------------------------------------
 
-/// The allocation+insert pair, inside the caller's `BEGIN IMMEDIATE`.
+/// Draw one hash id for `shortcode` by the TCK-0128 allocation rules,
+/// inside the caller's transaction: `suffix_len(rows + 1)` characters of a
+/// 64-bit draw; a draw is rejected (and redrawn) when its suffix is all
+/// digits (that shape is reserved for legacy ids), when the id is already
+/// a row or an alias target, or when `vacant` answers Conflict (a
+/// `<ID>-*` directory exists). Every [`ID_DRAW_WIDEN_EVERY`] rejects add one
+/// character; after [`ID_DRAW_ATTEMPTS`] draws the allocation fails with a
+/// Conflict.
+fn draw_ticket_id(
+    conn: &Connection,
+    shortcode: &str,
+    vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+    draw: &dyn Fn() -> Result<u64, TicketError>,
+) -> Result<String, TicketError> {
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))?;
+    let mut len = crate::ids::suffix_len(rows.max(0) as u64 + 1);
+    let mut rejects = 0usize;
+    for _ in 0..ID_DRAW_ATTEMPTS {
+        let suffix = crate::ids::draw_suffix(draw()?, len);
+        let id = format!("{shortcode}-{suffix}");
+        let free = crate::ids::is_hash_suffix(&suffix) && {
+            let taken: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1) \
+                 OR EXISTS(SELECT 1 FROM ticket_aliases WHERE new_id = ?1 OR old_id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )?;
+            !taken
+                && match vacant(&id) {
+                    Ok(()) => true,
+                    Err(err) if err.kind == ErrorKind::Conflict => false,
+                    Err(err) => return Err(err),
+                }
+        };
+        if free {
+            return Ok(id);
+        }
+        rejects += 1;
+        if rejects.is_multiple_of(ID_DRAW_WIDEN_EVERY) {
+            len += 1;
+        }
+    }
+    Err(TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "could not allocate a free {shortcode} ticket id after {ID_DRAW_ATTEMPTS} draws — \
+             every draw collided with an existing ticket or directory; retry"
+        ),
+    ))
+}
+
+/// Seed + increment the local `ticket` sequence (TCK-0128: `num` is a
+/// per-clone insertion sequence, no longer the id's number), inside the
+/// caller's transaction.
+fn next_local_num(conn: &Connection) -> Result<i64, TicketError> {
+    conn.execute(
+        "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
+        (),
+    )?;
+    Ok(conn.query_row(
+        "UPDATE counters SET value = value + 1 WHERE name = 'ticket' RETURNING value",
+        (),
+        |row| row.get(0),
+    )?)
+}
+
+/// The allocation+insert pair, inside the caller's `BEGIN IMMEDIATE`:
+/// draw the hash id ([`draw_ticket_id`]), take the next local `num`, then
+/// INSERT — one transaction, so a failed INSERT rolls the sequence back.
 fn create_ticket_tx(
     conn: &Connection,
     shortcode: &str,
     input: NewTicket,
     now: &str,
-    floor: i64,
     vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+    draw: &dyn Fn() -> Result<u64, TicketError>,
 ) -> Result<Ticket, TicketError> {
     if let Some(theme) = &input.theme {
         validate_theme(conn, theme)?;
     }
-    // TCK-0002 forward note, verbatim shape: ensure-seed, then read-increment
-    // via RETURNING, then INSERT — all inside this one transaction. The
-    // increment starts from the task-dir floor when that is higher
-    // (TCK-0102: never hand out an id whose directory already exists).
-    conn.execute(
-        "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
-        (),
-    )?;
-    let num: i64 = conn.query_row(
-        "UPDATE counters SET value = MAX(value, ?1) + 1 WHERE name = 'ticket' RETURNING value",
-        params![floor],
-        |row| row.get(0),
-    )?;
-    let id = format_ticket_id(shortcode, num);
-    vacant(&id)?;
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1)",
-        params![id],
-        |row| row.get(0),
-    )?;
-    if exists {
-        return Err(TicketError::new(
-            ErrorKind::Conflict,
-            format!(
-                "ticket id {id} already exists (the ticket counter is behind the data — never \
-                 reuse ids; fix the counters table manually)"
-            ),
-        ));
-    }
+    let id = draw_ticket_id(conn, shortcode, vacant, draw)?;
+    let num = next_local_num(conn)?;
     let closed_at = input.status.is_closed().then(|| now.to_string());
     // The board seed (TCK-0080): an open-status creation appends to its
     // column with the `num`-derived key — monotonic in `num`, so creation
@@ -1048,6 +1119,7 @@ fn create_ticket_tx(
     // them plus the initial metadata.
     let mut draft = Ticket {
         id: id.clone(),
+        was: None,
         num,
         title: input.title,
         status: input.status.as_str().to_string(),
@@ -1108,17 +1180,6 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     if let Some(theme) = &input.theme {
         validate_theme(conn, theme)?;
     }
-    // The counter floor: the adopted number becomes the high-water mark
-    // (MAX keeps a larger existing counter untouched — adopting TCK-0005
-    // into a project already at 42 must not go backwards).
-    conn.execute(
-        "INSERT INTO counters(name, value) VALUES ('ticket', 0) ON CONFLICT DO NOTHING",
-        (),
-    )?;
-    conn.execute(
-        "UPDATE counters SET value = MAX(value, ?1) WHERE name = 'ticket'",
-        params![input.num],
-    )?;
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1)",
         params![input.id],
@@ -1133,6 +1194,11 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             ),
         ));
     }
+    if let Some(old) = &input.was {
+        super::aliases::record_alias_tx(conn, old, &input.id)?;
+    }
+    // TCK-0128: `num` is the local insertion sequence, never the id's.
+    let num = next_local_num(conn)?;
     // Hashes via the single write-path helper (TCK-0005); documents arrive
     // already canonicalized from the parser, and recompute_hashes is
     // idempotent over canonical input. The board seed mirrors
@@ -1140,12 +1206,13 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     // `num`-derived key.
     let mut draft = Ticket {
         id: input.id.clone(),
-        num: input.num,
+        was: None,
+        num,
         title: input.title,
         status: input.status.as_str().to_string(),
         theme: input.theme,
         release: input.release,
-        card_rank: (!input.status.is_closed()).then(|| rank::initial(input.num)),
+        card_rank: (!input.status.is_closed()).then(|| rank::initial(num)),
         created_at: input.created_at,
         modified_at: input.modified_at,
         closed_at: input.closed_at,
@@ -1431,7 +1498,8 @@ pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, Tick
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
          closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
-         deleted_at FROM tickets WHERE id = ?1",
+         deleted_at, (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) \
+         AS was FROM tickets WHERE id = ?1",
         params![id],
         map_ticket,
     )
@@ -1612,7 +1680,7 @@ fn position_target_id(position: &BoardPosition) -> Option<&str> {
 }
 
 /// One column's card order: `(id, card_rank)` for every non-deleted ticket
-/// in `status`, rank-ordered (`num` breaking ties and ordering the
+/// in `status`, rank-ordered (`(created_at, id)` breaking ties and ordering the
 /// rank-free rows). The shared read for position math, re-spacing, and the
 /// mirror's board file.
 pub(crate) fn column_order(
@@ -1621,7 +1689,7 @@ pub(crate) fn column_order(
 ) -> Result<Vec<(String, Option<String>)>, TicketError> {
     let mut stmt = conn.prepare(
         "SELECT id, card_rank FROM tickets WHERE status = ?1 AND deleted_at IS NULL \
-         ORDER BY card_rank, num",
+         ORDER BY card_rank, created_at, id",
     )?;
     let rows = stmt
         .query_map(params![status], |row| {

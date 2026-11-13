@@ -23,6 +23,19 @@ describe("jumpIdFor (TCK-0094)", () => {
     expect(jumpIdFor("42", "TCK")).toBe("TCK-0042");
   });
 
+  it("TCK-0128: a hash id resolves canonical-cased; legacy numbers keep the padding", () => {
+    expect(jumpIdFor("KITE-k3v9", "KITE")).toBe("KITE-k3v9");
+    expect(jumpIdFor("kite-K3V9", "KITE")).toBe("KITE-k3v9");
+    expect(jumpIdFor("KITE-k3v9x", "KITE")).toBe("KITE-k3v9x");
+    expect(jumpIdFor("ab-cd-M2X7", "AB-CD")).toBe("AB-CD-m2x7");
+    // The server resolves a legacy number through its alias.
+    expect(jumpIdFor("kite-42", "KITE")).toBe("KITE-0042");
+    // Too short, or a letter Crockford excludes: not an id.
+    expect(jumpIdFor("KITE-k3v", "KITE")).toBeNull();
+    expect(jumpIdFor("KITE-k3vi", "KITE")).toBeNull();
+    expect(jumpIdFor("KITE-k3vu", "KITE")).toBeNull();
+  });
+
   it("another project's code never resolves here", () => {
     expect(jumpIdFor("BRL-0003", "KITE")).toBeNull();
   });

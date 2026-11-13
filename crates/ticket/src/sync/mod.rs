@@ -197,6 +197,54 @@ impl Audit {
     }
 }
 
+/// Whether the project's mirror is fully converged (TCK-0128: the
+/// `migrate ids` preflight and its post-file re-audit): `None` when every
+/// ticket's files (tombstones included), assets and the board file are
+/// clean and there is no extra directory and no duplicate id; otherwise a
+/// one-line reason. Read-only.
+pub fn audit_attention(resolved: &ResolvedProject) -> Result<Option<String>, TicketError> {
+    let audit = run_audit(resolved, true)?;
+    let mut reasons: Vec<String> = Vec::new();
+    let unclean: Vec<&str> = audit
+        .tickets
+        .iter()
+        .filter(|entry| {
+            entry.duplicate
+                || entry.state != "clean"
+                || entry
+                    .files
+                    .iter()
+                    .chain(entry.assets.iter())
+                    .any(|(_, verdict)| *verdict != FileAudit::Clean)
+        })
+        .map(|entry| entry.ticket.id.as_str())
+        .collect();
+    if !unclean.is_empty() {
+        let shown: Vec<&str> = unclean.iter().take(5).copied().collect();
+        reasons.push(format!(
+            "{} ticket(s) with drift, conflicts or missing files ({}{})",
+            unclean.len(),
+            shown.join(", "),
+            if unclean.len() > 5 { ", …" } else { "" }
+        ));
+    }
+    if audit
+        .board
+        .as_ref()
+        .is_some_and(|(_, verdict)| *verdict != FileAudit::Clean)
+    {
+        reasons.push("the board file is drifted or missing".to_string());
+    }
+    if !audit.extra.is_empty() {
+        reasons.push(format!("extra directories: {}", audit.extra.join(", ")));
+    }
+    if !audit.duplicates.is_empty() {
+        let ids: Vec<&str> = audit.duplicates.iter().map(|dup| dup.id.as_str()).collect();
+        reasons.push(format!("duplicate ids: {}", ids.join(", ")));
+    }
+    Ok((!reasons.is_empty()).then(|| format!("{} — run `ticket sync`", reasons.join("; "))))
+}
+
 /// The lib-level entry the TCK-0011/0017 tests drive: audit-only in the
 /// original sense (no resolution flags, no picker). See [`sync_full`].
 pub fn sync_with(
@@ -380,6 +428,16 @@ pub fn sync_full(
     let mut keep_db_paths: Vec<String> = Vec::new();
     // TCK-0103: a duplicate-id directory is not a file-vs-DB conflict —
     // neither side can "win"; refuse with the manual fix up front.
+    // TCK-0128: the `<ID>:` form accepts a legacy id (resolved through its
+    // alias) in any case.
+    let keep_file = keep_file
+        .map(|spec| resolve_keep_spec(resolved, spec))
+        .transpose()?;
+    let keep_db = keep_db
+        .map(|spec| resolve_keep_spec(resolved, spec))
+        .transpose()?;
+    let keep_file = keep_file.as_deref();
+    let keep_db = keep_db.as_deref();
     for (flag, spec) in [("--keep-file", keep_file), ("--keep-db", keep_db)] {
         if let Some(spec) = spec {
             resolve::refuse_duplicate_spec(flag, spec, &audit.duplicates)?;
@@ -1228,43 +1286,35 @@ pub fn expected_dir_name(ticket: &Ticket) -> String {
 }
 
 /// Extract the ticket id of a `<ID>-slug` directory name, or `None` when
-/// the name does not match the extra-detection shape
-/// `^[A-Z][A-Z0-9-]*-\d{4}-` (greedy: the longest id prefix wins, exactly
-/// like the pattern's `[A-Z0-9-]*` backtracking — which may match empty,
-/// so `A-0001-x` is in-shape). Anything else — user files like
-/// `README.md`, random directories — returns `None` and is ignored,
-/// never touched. Public for the shape-matrix test.
+/// the name does not match the extra-detection shape (TCK-0128): a
+/// shortcode-shaped prefix `[A-Z][A-Z0-9-]*`, then a hash suffix
+/// (`-k3v9`, lowercase Crockford with a letter — the first such segment
+/// ends the id) or a legacy suffix (`-0042`, 4+ digits — the longest
+/// matching prefix wins, the historical greedy rule), then `-` and the
+/// slug ([`crate::ids::dir_id_any`]). Anything else — user files like
+/// `README.md`, random directories — returns `None` and is ignored, never
+/// touched. Shortcode-agnostic on purpose (other projects' ids are
+/// reported as extra too). Public for the shape-matrix test.
 pub fn ticket_dir_id(name: &str) -> Option<String> {
-    let bytes = name.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_uppercase) {
-        return None;
+    crate::ids::dir_id_any(name).map(str::to_string)
+}
+
+/// A `--keep-file`/`--keep-db` spec with its `<ID>:` part resolved
+/// (TCK-0128: a legacy id names its migrated ticket). Path specs pass
+/// through unchanged.
+fn resolve_keep_spec(resolved: &ResolvedProject, spec: &str) -> Result<String, TicketError> {
+    match spec.split_once(':') {
+        Some((id, rest)) if !id.contains('/') => {
+            Ok(format!("{}:{rest}", resolved.store.resolve_ticket_id(id)?))
+        }
+        _ => Ok(spec.to_string()),
     }
-    // Find the LAST `-` followed by exactly four digits and another `-`
-    // (digit runs bounded on both sides, so `TCK-001234-X` never matches).
-    for i in (0..bytes.len()).rev() {
-        if bytes[i] != b'-' || i + 6 > bytes.len() {
-            continue;
-        }
-        let digits = &bytes[i + 1..i + 5];
-        if !digits.iter().all(u8::is_ascii_digit) || bytes[i + 5] != b'-' {
-            continue;
-        }
-        // The id must be `[A-Z][A-Z0-9-]*` up to and including `-NNNN`.
-        let id = &name[..i + 5];
-        if id.as_bytes()[1..]
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-')
-        {
-            return Some(id.to_string());
-        }
-    }
-    None
 }
 
 /// The bootstrap hint (TCK-0102): a fresh or empty `.ticket/ticket.db`
 /// (gitignored — every git worktree and fresh clone starts without one)
 /// over a task dir that already holds adoption-shaped directories
-/// (`<SHORTCODE>-<NNNN>-<slug>` with a `ticket.md` — what this module's
+/// (`<SHORTCODE>-<id>-<slug>` with a `ticket.md`, either id shape — what this module's
 /// adoption scan would take). Those tickets are invisible until
 /// `ticket sync` adopts them; nothing adopts automatically. Cheap: one
 /// `EXISTS` query, and the readdir only runs when the database has no
@@ -1282,8 +1332,7 @@ pub fn adoption_hint(resolved: &ResolvedProject) -> Result<Option<String>, Ticke
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            ticket_dir_id(&name).is_some()
-                && mirror::dir_ticket_number(&name, &resolved.shortcode).is_some()
+            mirror::dir_ticket_id(&name, &resolved.shortcode).is_some()
                 && entry.path().join("ticket.md").is_file()
         })
         .count();

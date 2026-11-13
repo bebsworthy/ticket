@@ -272,6 +272,25 @@ pub(crate) fn migrations() -> &'static [Migration] {
             sql: "ALTER TABLE tickets ADD COLUMN status_history TEXT;",
             post_fn: None,
         },
+        Migration {
+            // TCK-0128: hash ids. `ticket_aliases` is the permanent,
+            // append-only old→new map `ticket migrate ids` writes (one
+            // alias per migrated ticket; mirrored as `was:`). No FK on
+            // `new_id`: an alias outlives a purge of its target and then
+            // answers NotFound with the canonical id. `num` is demoted to a
+            // local sequence, so ordering moves to `(created_at, id)` —
+            // `idx_tickets_num` is orphaned, not dropped (append-only).
+            version: 12,
+            sql: "CREATE TABLE IF NOT EXISTS ticket_aliases (\n\
+                  \x20 old_id TEXT PRIMARY KEY,\n\
+                  \x20 new_id TEXT NOT NULL,\n\
+                  \x20 migrated_at TEXT NOT NULL\n\
+                  );\n\
+                  CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_aliases_new \
+                  ON ticket_aliases(new_id);\n\
+                  CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets(created_at, id);",
+            post_fn: None,
+        },
     ]
 }
 

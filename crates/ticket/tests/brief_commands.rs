@@ -60,11 +60,11 @@ impl Sandbox {
     }
 }
 
-/// The one-ticket world: TCK-0001 (empty desc, empty spec, no relations,
+/// The one-ticket world: one ticket (its id returned; empty desc, empty spec, no relations,
 /// no questions, no comments) — the minimal brief's subject.
-fn minimal_ticket(sb: &Sandbox) {
+fn minimal_ticket(sb: &Sandbox) -> String {
     let mut resolved = sb.resolved();
-    new_with(
+    let out = new_with(
         &mut resolved,
         "Bare minimal ticket",
         TicketStatus::Todo,
@@ -72,6 +72,7 @@ fn minimal_ticket(sb: &Sandbox) {
         None,
     )
     .unwrap();
+    out.data["id"].as_str().unwrap().to_string()
 }
 
 // --- content policy -------------------------------------------------------------
@@ -79,9 +80,9 @@ fn minimal_ticket(sb: &Sandbox) {
 #[test]
 fn empty_description_renders_the_inline_placeholder() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     assert!(
         out.markdown.contains("## Description\n\n(no description)"),
         "{}",
@@ -92,18 +93,18 @@ fn empty_description_renders_the_inline_placeholder() {
 #[test]
 fn empty_spec_omits_the_section() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     assert!(!out.markdown.contains("## Spec"), "{}", out.markdown);
 }
 
 #[test]
 fn zero_questions_links_comments_omit_the_sections() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     for absent in [
         "## Open questions",
         "## Answered questions",
@@ -120,12 +121,12 @@ fn zero_questions_links_comments_omit_the_sections() {
 #[test]
 fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
     resolved
         .store
         .add_questions(
-            "TCK-0001",
+            &t,
             &[
                 NewQuestion {
                     question: "Which way?".to_string(),
@@ -140,17 +141,14 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
         .unwrap();
     resolved
         .store
-        .answer_question("TCK-0001", "q-000001", "Left, always left.")
+        .answer_question(&t, "q-000001", "Left, always left.")
         .unwrap();
     resolved
         .store
-        .answer_question("TCK-0001", "q-000002", "Settled: yes.")
+        .answer_question(&t, "q-000002", "Settled: yes.")
         .unwrap();
-    resolved
-        .store
-        .resolve_question("TCK-0001", "q-000002")
-        .unwrap();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    resolved.store.resolve_question(&t, "q-000002").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     // The answered block keeps the question_block bytes, quote included.
     assert!(
         out.markdown.contains("## Answered questions"),
@@ -168,9 +166,9 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
 #[test]
 fn links_render_inline_and_empty_kinds_are_omitted() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    new_with(
+    let other = new_with(
         &mut resolved,
         "The other end",
         TicketStatus::Todo,
@@ -178,13 +176,16 @@ fn links_render_inline_and_empty_kinds_are_omitted() {
         None,
     )
     .unwrap();
+    let other = other.data["id"].as_str().unwrap().to_string();
     resolved
         .store
-        .link_add("TCK-0001", LinkKind::Blocks, "TCK-0002")
+        .link_add(&t, LinkKind::Blocks, &other)
         .unwrap();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     assert!(out.markdown.contains("## Links"), "{}", out.markdown);
-    assert!(out.markdown.contains("blocks: TCK-0002 (The other end)"));
+    assert!(out
+        .markdown
+        .contains(&format!("blocks: {other} (The other end)")));
     assert!(!out.markdown.contains("blocked-by:"));
     assert!(!out.markdown.contains("related:"));
 }
@@ -192,20 +193,16 @@ fn links_render_inline_and_empty_kinds_are_omitted() {
 #[test]
 fn open_comments_render_and_closed_do_not() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
     resolved
         .store
-        .set_ticket_content(
-            "TCK-0001",
-            ContentTarget::Desc,
-            "One two three four five.\n",
-        )
+        .set_ticket_content(&t, ContentTarget::Desc, "One two three four five.\n")
         .unwrap();
     resolved
         .store
         .add_comment(
-            "TCK-0001",
+            &t,
             ContentTarget::Desc,
             Anchor { line: 1, char: 1 },
             Anchor { line: 1, char: 4 },
@@ -216,7 +213,7 @@ fn open_comments_render_and_closed_do_not() {
     resolved
         .store
         .add_comment(
-            "TCK-0001",
+            &t,
             ContentTarget::Desc,
             Anchor { line: 1, char: 5 },
             Anchor { line: 1, char: 9 },
@@ -226,9 +223,9 @@ fn open_comments_render_and_closed_do_not() {
         .unwrap();
     resolved
         .store
-        .set_comment_status("TCK-0001", "c-000002", false)
+        .set_comment_status(&t, "c-000002", false)
         .unwrap();
-    let out = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap();
+    let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     assert!(
         out.markdown.contains("## Open comments"),
         "{}",
@@ -243,10 +240,10 @@ fn open_comments_render_and_closed_do_not() {
 #[test]
 fn deleted_ticket_refuses_with_the_not_found_envelope() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    resolved.store.soft_delete_ticket("TCK-0001").unwrap();
-    let err = ticket::brief::brief_with(&mut resolved, "TCK-0001").unwrap_err();
+    resolved.store.soft_delete_ticket(&t).unwrap();
+    let err = ticket::brief::brief_with(&mut resolved, &t).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
 
@@ -255,7 +252,7 @@ fn unknown_id_refuses_with_the_not_found_envelope() {
     let sb = Sandbox::new();
     minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    let err = ticket::brief::brief_with(&mut resolved, "TCK-9999").unwrap_err();
+    let err = ticket::brief::brief_with(&mut resolved, "TCK-zzzz").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
 
@@ -264,11 +261,11 @@ fn unknown_id_refuses_with_the_not_found_envelope() {
 #[test]
 fn two_runs_are_byte_identical() {
     let sb = Sandbox::new();
-    minimal_ticket(&sb);
+    let t = minimal_ticket(&sb);
     let mut first = sb.resolved();
     let mut second = sb.resolved();
-    let a = ticket::brief::brief_with(&mut first, "TCK-0001").unwrap();
-    let b = ticket::brief::brief_with(&mut second, "TCK-0001").unwrap();
+    let a = ticket::brief::brief_with(&mut first, &t).unwrap();
+    let b = ticket::brief::brief_with(&mut second, &t).unwrap();
     assert_eq!(a.markdown, b.markdown);
     assert_eq!(a.data.to_string(), b.data.to_string());
 }

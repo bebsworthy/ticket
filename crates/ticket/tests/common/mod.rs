@@ -20,7 +20,10 @@
 //! byte-compares (CONVENTIONS: goldens under tests/golden/ co-change with
 //! `render::MD_FMT_VERSION`).
 //!
-//! Layout (shortcode `TCK`, themes from the seeded registry):
+//! Layout (shortcode `TCK`, themes from the seeded registry). TCK-0128:
+//! the ids in the table are PLACEHOLDERS ([`ids::Ids`]) for the seeded hash
+//! ids — `Fixture::id(6)` / `fixture.ids.real("TCK-0006")` give the real
+//! one:
 //!
 //! | id | title | status | theme | release | notes |
 //! |----|-------|--------|-------|---------|-------|
@@ -29,7 +32,7 @@
 //! | TCK-0003 | Ticket CRUD and lifecycle | doing | storage | 1 | |
 //! | TCK-0004 | Content commands for desc and spec | done | cli | 1 | closed; related TCK-0006 |
 //! | TCK-0005 | Links between tickets | backlog | — | — | no relations at all |
-//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003, resolved q-000004), open c-000001 (+closed c-000002) |
+//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003, resolved q-000004), open c-000001 (+closed c-000002); migrated from TCK-0042 (alias, `was`) |
 //! | TCK-0007 | Search across tickets | todo | search | 2 | soft-deleted (tombstone) |
 //!
 //! Comment seeding (TCK-0013) still uses raw SQL (the established
@@ -47,6 +50,9 @@
 /// surfaces, equal world" machinery lives.
 pub mod api;
 
+/// TCK-0128: placeholder ↔ real id map (hash ids are random).
+pub mod ids;
+
 use std::path::PathBuf;
 
 use rusqlite::params;
@@ -59,9 +65,16 @@ use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{ContentTarget, LinkKind, NewTicket};
 
+/// The fixture's id seed (TCK-0128): the seeded allocation makes the hash
+/// ids — and so every golden byte — stable across runs and machines.
+pub const FIXTURE_ID_SEED: u64 = 0x5eed_0128;
+
 /// A tempdir-backed fixture project (registry + project + home). Keep the
 /// [`TempDir`]s alive for as long as the [`ResolvedProject`] handles.
 pub struct Fixture {
+    /// TCK-0128: the fixture's tickets under their table placeholders
+    /// (`TCK-0001`..`TCK-0007` → the seeded hash ids).
+    pub ids: ids::Ids,
     _home: TempDir,
     _registry_dir: TempDir,
     _project: TempDir,
@@ -90,6 +103,7 @@ impl Fixture {
         .expect("fixture init");
 
         let mut fixture = Fixture {
+            ids: ids::Ids::new(),
             _home: home,
             _registry_dir: registry_dir,
             _project: project,
@@ -100,6 +114,12 @@ impl Fixture {
         fixture
     }
 
+    /// The real id of fixture ticket `n` (1-based table row: `id(6)` is the
+    /// `TCK-0006` row — the seeded hash id).
+    pub fn id(&self, n: usize) -> String {
+        self.ids.id(&format!("TCK-{n:04}"))
+    }
+
     /// A fresh resolved handle (a new SQLite connection) onto the fixture.
     pub fn resolved(&self) -> ResolvedProject {
         let registry = Registry::at(&self.registry_path).expect("registry load");
@@ -108,7 +128,10 @@ impl Fixture {
 
     fn populate(&mut self) {
         let resolved = self.resolved();
+        // TCK-0128: deterministic hash ids — the goldens pin them.
+        resolved.store.set_id_seed(FIXTURE_ID_SEED);
         let store = &resolved.store;
+        let ids = &self.ids;
 
         // 1. Tickets (ids TCK-0001..0007 in table order).
         let cases = [
@@ -151,7 +174,7 @@ impl Fixture {
             ),
         ];
         for (title, status, theme, release) in cases {
-            store
+            let ticket = store
                 .create_ticket(
                     "TCK",
                     NewTicket {
@@ -162,12 +185,13 @@ impl Fixture {
                     },
                 )
                 .expect("fixture ticket");
+            ids.learn(&ticket.id);
         }
 
         // 2. Content bodies for the show-full golden (12 spec lines).
         store
             .set_ticket_content(
-                "TCK-0006",
+                &ids.real("TCK-0006"),
                 ContentTarget::Desc,
                 "The agent-facing markdown contract: `task show`, `ticket list`, \
                  and the shared rendering rules.\n\nStable section order, \
@@ -178,13 +202,13 @@ impl Fixture {
             .map(|line| format!("Plan line {line:02}\n"))
             .collect();
         store
-            .set_ticket_content("TCK-0006", ContentTarget::Spec, &spec)
+            .set_ticket_content(&ids.real("TCK-0006"), ContentTarget::Spec, &spec)
             .expect("fixture spec");
         // TCK-0002 carries the TCK-0013 comment-mix golden (its show is not
         // otherwise pinned; content never reaches the list goldens).
         store
             .set_ticket_content(
-                "TCK-0002",
+                &ids.real("TCK-0002"),
                 ContentTarget::Desc,
                 "The registry maps shortcodes to project paths.\n\nRegistered at \
                  init; portable across machines.\n",
@@ -192,7 +216,7 @@ impl Fixture {
             .expect("fixture desc 0002");
         store
             .set_ticket_content(
-                "TCK-0002",
+                &ids.real("TCK-0002"),
                 ContentTarget::Spec,
                 "Registry entry: {shortcode, path, task_dir, registered_at}.\n\nStored as \
                  TOML at ~/.config/ticket/projects.toml.\n",
@@ -202,21 +226,43 @@ impl Fixture {
         // 3. Links: TCK-0006 blocks 0002/0003, is blocked by 0001, related
         //    to 0004 (stored once, normalized 0004 < 0006).
         store
-            .link_add("TCK-0006", LinkKind::Blocks, "TCK-0002")
+            .link_add(
+                &ids.real("TCK-0006"),
+                LinkKind::Blocks,
+                &ids.real("TCK-0002"),
+            )
             .expect("fixture link");
         store
-            .link_add("TCK-0006", LinkKind::Blocks, "TCK-0003")
+            .link_add(
+                &ids.real("TCK-0006"),
+                LinkKind::Blocks,
+                &ids.real("TCK-0003"),
+            )
             .expect("fixture link");
         store
-            .link_add("TCK-0001", LinkKind::Blocks, "TCK-0006")
+            .link_add(
+                &ids.real("TCK-0001"),
+                LinkKind::Blocks,
+                &ids.real("TCK-0006"),
+            )
             .expect("fixture link");
         store
-            .link_add("TCK-0004", LinkKind::Related, "TCK-0006")
+            .link_add(
+                &ids.real("TCK-0004"),
+                LinkKind::Related,
+                &ids.real("TCK-0006"),
+            )
             .expect("fixture link");
+
+        // TCK-0128: TCK-0006 is a migrated ticket — its legacy id is an
+        // alias, so show renders ` · was TCK-0042` (pinned by show-full).
+        store
+            .record_alias("TCK-0042", &ids.id("TCK-0006"))
+            .expect("fixture alias");
 
         // 4. Tombstone.
         store
-            .soft_delete_ticket("TCK-0007")
+            .soft_delete_ticket(&ids.real("TCK-0007"))
             .expect("fixture delete");
 
         // 5. Open items on TCK-0006 (the question CLI is live since
@@ -226,33 +272,33 @@ impl Fixture {
         let conn = store.conn();
         conn.execute(
             "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             ('q-000001', 'TCK-0006', '2026-08-22T09:00:00Z', 'open', \
+             ('q-000001', ?1, '2026-08-22T09:00:00Z', 'open', \
               'Group words or plain values for --status?')",
-            (),
+            params![ids.id("TCK-0006")],
         )
         .expect("fixture question");
         conn.execute(
             "INSERT INTO questions (id, ticket, date, status, question) VALUES \
-             ('q-000002', 'TCK-0006', '2026-08-22T09:05:00Z', 'open', \
+             ('q-000002', ?1, '2026-08-22T09:05:00Z', 'open', \
               'Truncate link titles at 40 chars?')",
-            (),
+            params![ids.id("TCK-0006")],
         )
         .expect("fixture question");
         // Answered: exists, but must not count as open.
         conn.execute(
             "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
-             answer_text) VALUES ('q-000003', 'TCK-0006', '2026-08-22T09:10:00Z', 'answered', \
+             answer_text) VALUES ('q-000003', ?1, '2026-08-22T09:10:00Z', 'answered', \
               'Show the spec hash?', '2026-08-22T11:00:00Z', \
               'Yes — 8 hex chars, same as the revision prefix.')",
-            (),
+            params![ids.id("TCK-0006")],
         )
         .expect("fixture question");
         // Resolved: collapsed to an id list in the questions.md view.
         conn.execute(
             "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
-             answer_text) VALUES ('q-000004', 'TCK-0006', '2026-08-21T09:00:00Z', 'resolved', \
+             answer_text) VALUES ('q-000004', ?1, '2026-08-21T09:00:00Z', 'resolved', \
               'Pin the counts line order?', '2026-08-21T10:00:00Z', 'Settled in review.')",
-            (),
+            params![ids.id("TCK-0006")],
         )
         .expect("fixture question");
         let seed_suggestion = |question: &str, idx: i64, text: &str, approved: i64| {
@@ -294,9 +340,12 @@ impl Fixture {
             )
             .expect("fixture comment");
         };
-        let t6 = store.get_ticket("TCK-0006").expect("t6").expect("row");
+        let t6 = store
+            .get_ticket(&ids.real("TCK-0006"))
+            .expect("t6")
+            .expect("row");
         seed_comment(
-            "TCK-0006",
+            &ids.real("TCK-0006"),
             "c-000001",
             "2026-08-22T10:00:00Z",
             "desc",
@@ -310,9 +359,12 @@ impl Fixture {
         );
         // Closed: exists, but must not count as open (stale revision —
         // invisible in the collapsed summary, but keeps drift realistic).
-        let t2 = store.get_ticket("TCK-0002").expect("t2").expect("row");
+        let t2 = store
+            .get_ticket(&ids.real("TCK-0002"))
+            .expect("t2")
+            .expect("row");
         seed_comment(
-            "TCK-0006",
+            &ids.real("TCK-0006"),
             "c-000002",
             "2026-08-22T10:05:00Z",
             "spec",
@@ -328,7 +380,7 @@ impl Fixture {
         // open drifted, closed (per target), one removed (hidden).
         const STALE: &str = "a1b2c3d4e5f60718";
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000003",
             "2026-08-22T10:00:00Z",
             "desc",
@@ -341,7 +393,7 @@ impl Fixture {
             None,
         );
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000004",
             "2026-08-22T10:05:00Z",
             "desc",
@@ -354,7 +406,7 @@ impl Fixture {
             None,
         );
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000005",
             "2026-08-22T10:10:00Z",
             "desc",
@@ -367,7 +419,7 @@ impl Fixture {
             None,
         );
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000006",
             "2026-08-22T10:15:00Z",
             "spec",
@@ -380,7 +432,7 @@ impl Fixture {
             None,
         );
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000007",
             "2026-08-22T10:20:00Z",
             "spec",
@@ -395,7 +447,7 @@ impl Fixture {
         // Removed: soft-deleted, hidden from every surface (list --all sees
         // it; show's counts and sections never do).
         seed_comment(
-            "TCK-0002",
+            &ids.real("TCK-0002"),
             "c-000008",
             "2026-08-22T10:25:00Z",
             "desc",
@@ -416,43 +468,43 @@ impl Fixture {
         //    implementation.
         let fixes: [(&str, &str, &str, Option<&str>); 7] = [
             (
-                "TCK-0001",
+                &ids.real("TCK-0001"),
                 "2026-08-20T09:00:00Z",
                 "2026-08-21T10:30:00Z",
                 None,
             ),
             (
-                "TCK-0002",
+                &ids.real("TCK-0002"),
                 "2026-08-20T09:05:00Z",
                 "2026-08-22T08:00:00Z",
                 None,
             ),
             (
-                "TCK-0003",
+                &ids.real("TCK-0003"),
                 "2026-08-20T09:10:00Z",
                 "2026-08-22T09:00:00Z",
                 None,
             ),
             (
-                "TCK-0004",
+                &ids.real("TCK-0004"),
                 "2026-08-20T09:15:00Z",
                 "2026-08-23T16:00:00Z",
                 Some("2026-08-23T16:00:00Z"),
             ),
             (
-                "TCK-0005",
+                &ids.real("TCK-0005"),
                 "2026-08-20T09:20:00Z",
                 "2026-08-20T09:20:00Z",
                 None,
             ),
             (
-                "TCK-0006",
+                &ids.real("TCK-0006"),
                 "2026-08-21T09:00:00Z",
                 "2026-08-22T09:15:00Z",
                 None,
             ),
             (
-                "TCK-0007",
+                &ids.real("TCK-0007"),
                 "2026-08-21T09:30:00Z",
                 "2026-08-21T09:30:00Z",
                 None,
@@ -495,7 +547,9 @@ impl Fixture {
         }
         // deleted_at is not hashed; `soft_delete_ticket` stamped a real now.
         conn.execute(
-            "UPDATE tickets SET deleted_at = '2026-08-23T18:00:00Z' WHERE id = 'TCK-0007'",
+            &ids.real(
+                "UPDATE tickets SET deleted_at = '2026-08-23T18:00:00Z' WHERE id = 'TCK-0007'",
+            ),
             (),
         )
         .expect("fixture deleted_at fix");

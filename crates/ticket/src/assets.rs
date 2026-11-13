@@ -83,6 +83,10 @@ pub fn add_with(
     raw_name: &str,
     caption: Option<&str>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // The cap rides the read: oversized input fails after ASSET_MAX_BYTES+1
     // bytes instead of buffering without bound (the API inherits its cap
     // from MAX_BODY — parity by construction).
@@ -255,6 +259,10 @@ pub fn cmd_asset_list(id: &str, ctx: &CliContext) -> Result<Output, TicketError>
 
 /// The list core: the `asset list` table (id, file, type, size, caption).
 pub fn list_with(resolved: &ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     crate::task::require(resolved, id)?;
     let assets = resolved.store.list_assets(id, false)?;
     Ok(Output::new(
@@ -290,6 +298,10 @@ pub fn get_with(
     asset_id: &str,
     out: Option<&str>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let Some(out) = out else {
         return Err(TicketError::new(
             ErrorKind::Invalid,
@@ -368,6 +380,10 @@ pub fn remove_with(
     id: &str,
     asset_id: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0103: refuse before the tombstone — the file to delete lives in
@@ -535,6 +551,10 @@ pub fn set_caption_with(
     asset_id: &str,
     caption: Option<String>,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     let pre_report = mirror::import_pass(resolved, id)?;

@@ -124,6 +124,10 @@ pub fn similar_with(
     id: &str,
     limit: usize,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     // NotFound (shared envelope) before anything index-shaped: an
     // unknown id is unknown regardless of the index state.
     let target = task::require_live(resolved, id)?;
@@ -429,6 +433,7 @@ mod tests {
     fn shares_cell_combinations() {
         let target = Ticket {
             id: "T-0001".to_string(),
+            was: None,
             num: 1,
             title: "Target".to_string(),
             status: "todo".to_string(),

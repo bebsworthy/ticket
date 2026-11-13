@@ -258,10 +258,10 @@ fn invalid_theme_import_fails_as_conflict_file_preserved() {
         .args(["sync"])
         .assert()
         .code(2)
-        .stdout(contains(
-            "  conflict: 1  docs/tasks/TCK-0001-Theme_Invalid/ticket.md · unknown theme \
-             \"no-such-theme\"",
-        ));
+        .stdout(contains(&*format!(
+            "  conflict: 1  docs/tasks/{id}-Theme_Invalid/ticket.md · unknown theme \
+             \"no-such-theme\""
+        )));
     assert_eq!(
         std::fs::read(dir.join("ticket.md")).unwrap(),
         before,
@@ -337,10 +337,10 @@ fn unparsable_file_conflicts_naming_the_line() {
         .args(["sync"])
         .assert()
         .code(2)
-        .stdout(contains(
-            "conflict: 1  docs/tasks/TCK-0001-Broken_Yaml/ticket.md · ticket.md frontmatter \
-             is not valid YAML: unknown field `urgency`",
-        ))
+        .stdout(contains(&*format!(
+            "conflict: 1  docs/tasks/{id}-Broken_Yaml/ticket.md · ticket.md frontmatter \
+             is not valid YAML: unknown field `urgency`"
+        )))
         .stdout(contains("at line 5"))
         .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 0"));
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
@@ -389,18 +389,20 @@ fn sync_batch_imports_and_reports_then_exits_0() {
     edit_field(&project, &b, "status", "doing");
 
     // Phase A: both edits live at once — the markdown report numbers the
-    // imports and exits 0.
+    // imports and exits 0. TCK-0128: the audit walks `(created_at, id)`
+    // order, and same-second creations tie on the random id.
+    let (n_a, n_b) = if a < b { (1, 2) } else { (2, 1) };
     ticket(&registry)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(0)
-        .stdout(contains(
-            "  imported: 1  docs/tasks/TCK-0001-Batch_One/ticket.md · desc 0→1 lines",
-        ))
-        .stdout(contains(
-            "  imported: 2  docs/tasks/TCK-0002-Batch_Two/ticket.md · status changed",
-        ))
+        .stdout(contains(format!(
+            "  imported: {n_a}  docs/tasks/{a}-Batch_One/ticket.md · desc 0→1 lines"
+        )))
+        .stdout(contains(format!(
+            "  imported: {n_b}  docs/tasks/{b}-Batch_Two/ticket.md · status changed"
+        )))
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
     // Phase B: a fresh edit composes with --json — the arrays ride the
     // envelope with the line counts.
@@ -495,7 +497,6 @@ fn sync_adopts_a_hand_authored_backlog() {
         .join("TCK-0007-Seventh_Hand_Ticket")
         .is_dir());
     assert!(!task_dir(&project).join("TCK-0007-seventh").exists());
-    // Counter coherence: the next new ticket is 32, not 1.
     let out = ticket(&registry)
         .current_dir(project.path())
         .args(["task", "new", "After adoption"])
@@ -504,10 +505,13 @@ fn sync_adopts_a_hand_authored_backlog() {
         .get_output()
         .stdout
         .clone();
-    assert!(
-        String::from_utf8(out).unwrap().starts_with("TCK-0032"),
-        "counter floored to the highest adopted id"
-    );
+    // TCK-0128: no counter floor any more — the next id is a fresh hash id
+    // that collides with nothing adopted.
+    let next = String::from_utf8(out).unwrap();
+    let next = next.lines().next().unwrap();
+    assert!(ticket::ids::is_hash_id("TCK", next), "{next}");
+    assert_ne!(next, "TCK-0007");
+    assert_ne!(next, "TCK-0031");
     // Adopted content is searchable immediately (FTS through the normal
     // create pipeline).
     ticket(&registry)
@@ -534,12 +538,12 @@ fn repair_composes_with_imports_and_conflicts() {
         .args(["sync", "--repair"])
         .assert()
         .code(2) // the conflict keeps attention
-        .stdout(contains(
-            "  imported: 1  docs/tasks/TCK-0001-Import_Me/ticket.md",
-        ))
-        .stdout(contains(
-            "  conflict: 1  docs/tasks/TCK-0002-Conflict_Me/ticket.md",
-        ))
+        .stdout(contains(&*format!(
+            "  imported: 1  docs/tasks/{importee}-Import_Me/ticket.md"
+        )))
+        .stdout(contains(&*format!(
+            "  conflict: 1  docs/tasks/{conflicted}-Conflict_Me/ticket.md"
+        )))
         .stdout(contains(
             "  repaired: 3 (missing files/directories created)",
         ))

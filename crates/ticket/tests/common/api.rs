@@ -476,6 +476,9 @@ fn collect(root: &Path, dir: &Path, entries: &mut Vec<(String, String)>) {
 }
 
 /// Compare the twins' databases and mirror trees (the parity assertion).
+/// TCK-0128: compares raw bytes, so it only holds for two worlds with
+/// IDENTICAL ids — the CLI/API twins allocate different random ids and
+/// use the id-normalizing twins in `parity.rs` / `parents.rs` instead.
 pub fn assert_worlds_equal(cli_root: &Path, api_root: &Path, api_task_dir: &Path) {
     let cli_dump = dump_db(cli_root);
     let api_dump = dump_db(api_root);

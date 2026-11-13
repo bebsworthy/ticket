@@ -151,8 +151,8 @@ pub enum Commands {
         #[arg(long, value_name = "ID")]
         parent: Option<String>,
         /// Row order: board (status lanes, then position in the column) or
-        /// num (creation order)
-        #[arg(long, value_name = "ORDER", default_value = "board", value_parser = ["board", "num"])]
+        /// created (creation order)
+        #[arg(long, value_name = "ORDER", default_value = "board", value_parser = sort_values())]
         sort: String,
     },
 
@@ -195,7 +195,7 @@ pub enum Commands {
     /// bare words (implicit AND), "exact phrase", OR / AND / NOT operators
     /// (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`,
     /// `title:bar` — several filters union their sources, and the union
-    /// ANDs with --scope). Hyphenated tokens (PRJ-0042, kebab-case) and
+    /// ANDs with --scope). Hyphenated tokens (PRJ-k3v9, kebab-case) and
     /// snake_case match as single tokens; diacritics fold (cafe finds
     /// café). CJK runs are single tokens — match a prefix with 中文* (no
     /// bare-word split). Queries are capped at 32 FTS5 terms — over the
@@ -219,7 +219,7 @@ pub enum Commands {
     /// on); visible and working under `--features embeddings`.
     #[cfg_attr(not(feature = "embeddings"), command(hide = true))]
     Similar {
-        /// Ticket ID (e.g. PRJ-0042)
+        /// Ticket ID (e.g. PRJ-k3v9)
         #[arg(value_name = "ID")]
         id: String,
         /// Maximum rows to print (default: 10; 0 = unlimited)
@@ -282,6 +282,12 @@ pub enum Commands {
         keep_db: Option<String>,
     },
 
+    /// One-shot migrations of every registered project (TCK-0128)
+    Migrate {
+        #[command(subcommand)]
+        command: MigrateCommand,
+    },
+
     /// Install the Ticket skill for coding agents (SPEC §9)
     Skill {
         #[command(subcommand)]
@@ -290,6 +296,30 @@ pub enum Commands {
 
     /// Print version information (CLI semver, storage schema, markdown format)
     Version,
+}
+
+/// `ticket migrate …` subcommands (TCK-0128). Removable in a later
+/// release, once every project has migrated.
+#[derive(Debug, Subcommand)]
+pub enum MigrateCommand {
+    /// Convert every registered project from sequential ids (PRJ-0042) to
+    /// hash ids (PRJ-k3v9)
+    ///
+    /// Runs over EVERY project in the registry at once (`--project` is
+    /// refused): mentions of old ids in titles, descriptions, specs,
+    /// comments and questions are rewritten across projects, directories
+    /// are renamed, `was: <old id>` is recorded (old ids keep resolving
+    /// everywhere). Per project: refuses a dirty git tree or an unclean
+    /// `ticket sync` audit, backs up the database to
+    /// .ticket/ticket.db.pre-ids-<utc>, and makes one git commit per
+    /// repository. Stop `ticket serve` first. Re-running is a no-op for
+    /// migrated projects and resumes an interrupted one.
+    Ids {
+        /// Print the verdicts, id lengths, mapping heads and mention
+        /// counts; write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// `ticket index …` subcommands (TCK-0029, SPEC §2.1). Both honor
@@ -471,7 +501,7 @@ pub enum TaskCommand {
     disable_help_subcommand = true
 )]
 pub struct TaskTarget {
-    /// Ticket ID (e.g. PRJ-0042); bare `task <ID>` shows the ticket
+    /// Ticket ID (e.g. PRJ-k3v9); bare `task <ID>` shows the ticket
     pub id: String,
 
     #[command(subcommand)]
@@ -730,7 +760,7 @@ pub enum LinkCommand {
         /// Link kind (parent: OTHER-ID becomes this ticket's parent, replacing any current one)
         #[arg(value_name = "blocks|blocked-by|related|parent")]
         kind: String,
-        /// The other ticket's ID (e.g. PRJ-0031)
+        /// The other ticket's ID (e.g. PRJ-k3v9)
         #[arg(value_name = "OTHER-ID")]
         other_id: String,
     },
@@ -834,6 +864,17 @@ fn walk_subcommands(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
         out.push(path.clone());
         walk_subcommands(&TaskTarget::command(), &path, out);
     }
+}
+
+/// `list --sort` values (TCK-0128): `board` | `created`, plus the hidden
+/// pre-TCK-0128 spelling `num` (an alias of `created`).
+fn sort_values() -> clap::builder::PossibleValuesParser {
+    use clap::builder::PossibleValue;
+    clap::builder::PossibleValuesParser::new([
+        PossibleValue::new("board"),
+        PossibleValue::new("created"),
+        PossibleValue::new("num").hide(true),
+    ])
 }
 
 /// Install the tracing subscriber: logs to stderr, silent unless `RUST_LOG`

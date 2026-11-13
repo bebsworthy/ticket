@@ -15,6 +15,20 @@ use std::path::PathBuf;
 
 use tempfile::{tempdir, TempDir};
 
+#[path = "common/ids.rs"]
+mod ids;
+
+thread_local! {
+    /// TCK-0128: this test's placeholder map (each test runs on its own
+    /// thread): `new_ticket` learns every id it creates, in order.
+    static IDS: ids::Ids = ids::Ids::new();
+}
+
+/// Rewrite the placeholders in an expectation to this test's real ids.
+fn r(text: &str) -> String {
+    IDS.with(|ids| ids.real(text))
+}
+
 use ticket::mirror::{
     classify_mirror_file, conflict_warning, locate_ticket, regenerate_ticket, ConflictRecord,
     FileAudit,
@@ -74,7 +88,9 @@ impl Sandbox {
 
 fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
     let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
+    let id = out.data["id"].as_str().expect("id").to_string();
+    IDS.with(|ids| ids.learn(&id));
+    id
 }
 
 /// The single `<id>-*` directory under the task dir.
@@ -132,11 +148,13 @@ fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
     let id = new_ticket(&mut resolved, "Guarded ticket");
     let dir = owned_dir(&resolved, &id);
 
-    let hand_edit = b"---\nid: TCK-0001\ntitle: HAND EDITED BY A HUMAN\n---\n\ntouched\n";
+    let hand_edit = r("---\nid: TCK-0001\ntitle: HAND EDITED BY A HUMAN\n---\n\ntouched\n");
+    let hand_edit = hand_edit.as_bytes();
     std::fs::write(dir.join("ticket.md"), hand_edit).expect("hand edit");
 
     let report = regenerate_ticket(&resolved, &id).expect("regen under drift");
-    let rel = "docs/tasks/TCK-0001-Guarded_Ticket/ticket.md";
+    let rel = r("docs/tasks/TCK-0001-Guarded_Ticket/ticket.md");
+    let rel = rel.as_str();
     assert_eq!(report.conflicts.len(), 1, "one conflict: {report:?}");
     assert_eq!(report.conflicts[0].path, rel);
     assert!(
@@ -192,7 +210,7 @@ fn externally_deleted_file_conflicts_and_is_not_recreated() {
     assert_eq!(report.conflicts.len(), 1, "{report:?}");
     assert_eq!(
         report.conflicts[0].path,
-        "docs/tasks/TCK-0001-Half_Deleted/spec.md"
+        r("docs/tasks/TCK-0001-Half_Deleted/spec.md")
     );
     assert!(
         report.conflicts[0]
@@ -250,7 +268,7 @@ fn rename_under_conflict_proceeds_and_keeps_the_hand_edit() {
     .expect("update");
     let new_dir = owned_dir(&resolved, &id);
     assert!(
-        new_dir.ends_with("TCK-0001-New_Title_Here"),
+        new_dir.ends_with(r("TCK-0001-New_Title_Here")),
         "rename happened"
     );
     assert!(!old_dir.exists(), "old directory consumed by the rename");
@@ -288,14 +306,14 @@ fn link_add_reports_conflicts_from_both_endpoints() {
         .expect("link add commits");
     assert_eq!(out.warnings.len(), 2, "one warning per conflicted file");
     assert!(out.warnings.contains(&conflict_warning(&ConflictRecord {
-        path: "docs/tasks/TCK-0001-Endpoint_A/ticket.md".to_string(),
+        path: r("docs/tasks/TCK-0001-Endpoint_A/ticket.md"),
         file_hash: String::new(),
         db_rev: String::new(),
         reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
         duplicate: None,
     })));
     assert!(out.warnings.contains(&conflict_warning(&ConflictRecord {
-        path: "docs/tasks/TCK-0002-Endpoint_B/ticket.md".to_string(),
+        path: r("docs/tasks/TCK-0002-Endpoint_B/ticket.md"),
         file_hash: String::new(),
         db_rev: String::new(),
         reason: "ticket.md frontmatter must start with a '---' line (strict scan)".to_string(),
@@ -344,19 +362,25 @@ fn audit_classifies_all_four_states_and_ignores_user_files() {
     // commands (the non-TTY listing) — the missing dir and the orphan
     // keep their TCK-0011 lines, and the counts line restates drift as
     // conflicts.
-    let expected = "\
-sync audit · TCK
-  conflict: 1  docs/tasks/TCK-0003-Drifted_One/ticket.md · ticket.md frontmatter must start \
-with a '---' line (strict scan)
+    // TCK-0128: conflicts list in path order — the two ids' hash order.
+    let drifted_block = "docs/tasks/TCK-0003-Drifted_One/ticket.md · ticket.md frontmatter must \
+start with a '---' line (strict scan)
       resolve: ticket sync --keep-file docs/tasks/TCK-0003-Drifted_One/ticket.md
-            or ticket sync --keep-db  TCK-0003:ticket.md
-  conflict: 2  docs/tasks/TCK-0004-Deleted_File/spec.md · deleted while its generated hash is \
-recorded — never resurrected; --keep-db regenerates it
+            or ticket sync --keep-db  TCK-0003:ticket.md";
+    let deleted_block = "docs/tasks/TCK-0004-Deleted_File/spec.md · deleted while its generated \
+hash is recorded — never resurrected; --keep-db regenerates it
       resolve: ticket sync --keep-file docs/tasks/TCK-0004-Deleted_File/spec.md
-            or ticket sync --keep-db  TCK-0004:spec.md
-  missing:  1  docs/tasks/TCK-0005-Missing_Dir
+            or ticket sync --keep-db  TCK-0004:spec.md";
+    let mut blocks = [r(drifted_block), r(deleted_block)];
+    blocks.sort();
+    let expected = format!(
+        "sync audit · TCK\n  conflict: 1  {}\n  conflict: 2  {}\n{}",
+        blocks[0],
+        blocks[1],
+        r("  missing:  1  docs/tasks/TCK-0005-Missing_Dir
   extra:    1  docs/tasks/TCK-9999-Fake_Orphan
-  conflicts: 2 · missing: 1 · extra: 1 · clean: 2";
+  conflicts: 2 · missing: 1 · extra: 1 · clean: 2")
+    );
     assert_eq!(out.markdown, expected, "audit markdown is exact");
     assert!(
         out.needs_attention_code(),
@@ -381,10 +405,8 @@ recorded — never resurrected; --keep-db regenerates it
     assert_eq!(data["imports"], serde_json::json!([]));
     assert_eq!(data["adoptions"], serde_json::json!([]));
     assert_eq!(data["conflicts"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        data["conflicts"][0]["path"],
-        "docs/tasks/TCK-0003-Drifted_One/ticket.md"
-    );
+    let first_path = blocks[0].split(' ').next().unwrap();
+    assert_eq!(data["conflicts"][0]["path"], first_path);
     assert_eq!(data["conflicts"][1]["db_rev"].as_str().unwrap().len(), 16);
     let by_id = |id: &str| {
         data["tickets"]
@@ -403,7 +425,7 @@ recorded — never resurrected; --keep-db regenerates it
     assert_eq!(files.len(), 3);
     assert_eq!(
         files[0]["path"],
-        "docs/tasks/TCK-0003-Drifted_One/ticket.md"
+        r("docs/tasks/TCK-0003-Drifted_One/ticket.md").as_str()
     );
     assert_eq!(files[0]["state"], "drifted"); // ticket.md
     assert_eq!(files[1]["state"], "clean"); // spec.md
@@ -469,7 +491,7 @@ fn all_includes_tombstoned_tickets() {
     assert_eq!(out.data["counts"]["missing"], 1);
     assert!(out
         .markdown
-        .contains("  missing:  1  docs/tasks/TCK-0002-Dead_Ticket"));
+        .contains(&r("  missing:  1  docs/tasks/TCK-0002-Dead_Ticket")));
 }
 
 /// Stray `.tmp*` crash artifacts are reported informationally — one line
@@ -479,13 +501,13 @@ fn stray_temp_files_are_informational_only() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     new_ticket(&mut resolved, "Crashed once");
-    let dir = owned_dir(&resolved, "TCK-0001");
+    let dir = owned_dir(&resolved, &r("TCK-0001"));
     std::fs::write(dir.join(".tmpAbC123"), b"half").expect("stray temp");
 
     let out = audit_markdown(&resolved, false);
-    assert!(out
-        .markdown
-        .contains("  stray:    docs/tasks/TCK-0001-Crashed_Once/.tmpAbC123"));
+    assert!(out.markdown.contains(&r(
+        "  stray:    docs/tasks/TCK-0001-Crashed_Once/.tmpAbC123"
+    )));
     assert!(out
         .markdown
         .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 1"));
@@ -606,7 +628,12 @@ fn extra_dir_shape_matches_the_id_pattern_greedily() {
         None,
         "shortcodes are upper"
     );
-    assert_eq!(ticket_dir_id("TCK-001234-X"), None, "exactly 4 digits");
+    assert_eq!(
+        ticket_dir_id("TCK-001234-X"),
+        Some("TCK-001234".into()),
+        "legacy suffixes are 4+ digits (TCK-0128: ids past 9999 too)"
+    );
+    assert_eq!(ticket_dir_id("TCK-012-X"), None, "fewer than 4 digits");
     assert_eq!(ticket_dir_id("TCK-0012"), None, "slug separator required");
     assert_eq!(ticket_dir_id("TCK-0012-"), Some("TCK-0012".into()));
     assert_eq!(ticket_dir_id("TCK-0012-3-X"), Some("TCK-0012".into()));
@@ -615,6 +642,28 @@ fn extra_dir_shape_matches_the_id_pattern_greedily() {
         Some("A-0001".into()),
         "the pattern's star may match empty — literal reading"
     );
+    // TCK-0128: hash ids (lowercase Crockford, ≥4 chars, at least one
+    // letter) — the first hash-shaped segment ends the id.
+    assert_eq!(ticket_dir_id("TCK-k3v9-Slug"), Some("TCK-k3v9".into()));
+    assert_eq!(
+        ticket_dir_id("AB-CD-k3v9-X"),
+        Some("AB-CD-k3v9".into()),
+        "multi-dash shortcodes"
+    );
+    assert_eq!(
+        ticket_dir_id("TCK-k3v9-2fa"),
+        Some("TCK-k3v9".into()),
+        "a digit-leading slug never extends the id"
+    );
+    assert_eq!(
+        ticket_dir_id("TCK-k3v9x-Long"),
+        Some("TCK-k3v9x".into()),
+        "suffixes grow past 4"
+    );
+    assert_eq!(ticket_dir_id("TCK-K3V9-X"), None, "suffixes are lower case");
+    assert_eq!(ticket_dir_id("TCK-k3v-X"), None, "at least 4 chars");
+    assert_eq!(ticket_dir_id("TCK-k3vi-X"), None, "i is not Crockford");
+    assert_eq!(ticket_dir_id("TCK-k3v9"), None, "slug separator required");
 }
 
 /// A purged ticket's directory coming back (the purge-without-dir-removal
@@ -649,7 +698,7 @@ fn purged_tickets_directory_renamed_back_is_adopted() {
     );
     assert!(out
         .markdown
-        .contains("  adopted:  1  docs/tasks/TCK-0001-Purge_Me/ticket.md"));
+        .contains(&r("  adopted:  1  docs/tasks/TCK-0001-Purge_Me/ticket.md")));
     assert!(out
         .markdown
         .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));

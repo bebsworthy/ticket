@@ -31,7 +31,7 @@ use super::Store;
 
 /// One child row of a parent's derived `children` list (the detail/links
 /// views and the status rule): id, title, status, tombstone flag. Ordered
-/// by `num` wherever it is returned.
+/// by `(created_at, id)` wherever it is returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildEntry {
     pub id: String,
@@ -50,7 +50,7 @@ pub struct ParentFamily {
     pub parent_status: String,
     /// Tombstoned parents never produce messages.
     pub parent_live: bool,
-    /// `(id, status)` of every live child, `num` order.
+    /// `(id, status)` of every live child, `(created_at, id)` order.
     pub children: Vec<(String, String)>,
 }
 
@@ -64,7 +64,7 @@ impl ParentFamily {
         suggested_status(self.children.iter().map(|(_, status)| status.as_str()))
     }
 
-    /// Ids of the open live children, `num` order.
+    /// Ids of the open live children, `(created_at, id)` order.
     pub fn open_children(&self) -> Vec<String> {
         self.children
             .iter()
@@ -209,13 +209,13 @@ impl Store {
         Ok(())
     }
 
-    /// Every child of `parent` (tombstoned ones included, flagged), `num`
+    /// Every child of `parent` (tombstoned ones included, flagged), `(created_at, id)`
     /// order — the derived `children` view.
     pub fn children_of(&self, parent: &str) -> Result<Vec<ChildEntry>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT t.id, t.title, t.status, t.deleted_at IS NOT NULL \
              FROM parents p JOIN tickets t ON t.id = p.child \
-             WHERE p.parent = ?1 ORDER BY t.num",
+             WHERE p.parent = ?1 ORDER BY t.created_at, t.id",
         )?;
         let rows = stmt
             .query_map([parent], |row| {

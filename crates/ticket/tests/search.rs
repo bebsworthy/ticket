@@ -22,8 +22,10 @@ use ticket::store::{ContentTarget, NewTicket};
 /// Create a fixture ticket through the LIVE store path (indexed). The
 /// fixture's raw-SQL seed rows deliberately bypass the index hooks; these
 /// tests only search live-path content.
-fn add_ticket(resolved: &ResolvedProject, title: &str) {
-    resolved
+/// TCK-0128: the new id is learned into the fixture's placeholder map —
+/// the fixture holds TCK-0001..0007, so adds continue at TCK-0008.
+fn add_ticket(fixture: &Fixture, resolved: &ResolvedProject, title: &str) {
+    let ticket = resolved
         .store
         .create_ticket(
             "TCK",
@@ -35,6 +37,7 @@ fn add_ticket(resolved: &ResolvedProject, title: &str) {
             },
         )
         .expect("create");
+    fixture.ids.learn(&ticket.id);
 }
 
 fn set_desc(resolved: &ticket::project::resolution::ResolvedProject, id: &str, desc: &str) {
@@ -48,16 +51,16 @@ fn set_desc(resolved: &ticket::project::resolution::ResolvedProject, id: &str, d
 fn column_filters_work_without_scope_and_compose_with_it() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Zephyr title with unobtainium");
+    add_ticket(&fixture, &resolved, "Zephyr title with unobtainium");
     set_desc(
         &resolved,
-        "TCK-0008",
+        &fixture.ids.real("TCK-0008"),
         "Body mentions unobtainium and zephyr.\n",
     );
     resolved
         .store
         .set_ticket_content(
-            "TCK-0008",
+            &fixture.ids.real("TCK-0008"),
             ContentTarget::Spec,
             "Spec mentions unobtainium.\n",
         )
@@ -67,17 +70,21 @@ fn column_filters_work_without_scope_and_compose_with_it() {
     let title_only = search_with(&resolved, "unobtainium", SearchScope::Title).expect("t");
     assert_eq!(title_only.data.as_array().expect("array").len(), 1);
     assert!(
-        title_only
-            .markdown
-            .contains("| TCK-0008 | Zephyr title with unobtainium | title:"),
+        title_only.markdown.contains(
+            &fixture
+                .ids
+                .real("| TCK-0008 | Zephyr title with unobtainium | title:")
+        ),
         "{}",
         title_only.markdown
     );
     let spec_only = search_with(&resolved, "unobtainium", SearchScope::Spec).expect("s");
     assert!(
-        spec_only
-            .markdown
-            .contains("| TCK-0008 | Zephyr title with unobtainium | spec:"),
+        spec_only.markdown.contains(
+            &fixture
+                .ids
+                .real("| TCK-0008 | Zephyr title with unobtainium | spec:")
+        ),
         "spec scope must hit the spec row: {}",
         spec_only.markdown
     );
@@ -95,7 +102,9 @@ fn column_filters_work_without_scope_and_compose_with_it() {
         no_scope.markdown
     );
     assert!(
-        no_scope.markdown.contains("| TCK-0008 |"),
+        no_scope
+            .markdown
+            .contains(&fixture.ids.real("| TCK-0008 |")),
         "the matching ticket must be listed: {}",
         no_scope.markdown
     );
@@ -114,7 +123,7 @@ fn column_filters_work_without_scope_and_compose_with_it() {
         union.markdown
     );
     assert!(
-        union.markdown.contains("| TCK-0008 |"),
+        union.markdown.contains(&fixture.ids.real("| TCK-0008 |")),
         "{}",
         union.markdown
     );
@@ -133,7 +142,7 @@ fn column_filters_work_without_scope_and_compose_with_it() {
 fn hyphenated_bare_queries_match_single_tokens() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Wire the PRJ-0042 kebab-case handler");
+    add_ticket(&fixture, &resolved, "Wire the PRJ-0042 kebab-case handler");
     let out = search_with(&resolved, "PRJ-0042", SearchScope::All).expect("search");
     assert!(
         out.markdown.contains("1 match (limit"),
@@ -141,10 +150,10 @@ fn hyphenated_bare_queries_match_single_tokens() {
         out.markdown
     );
     let kebab = search_with(&resolved, "kebab-case", SearchScope::All).expect("kebab");
-    assert!(kebab.markdown.contains("| TCK-0008 |"));
+    assert!(kebab.markdown.contains(&fixture.ids.real("| TCK-0008 |")));
     // Prefix over the quoted token.
     let prefix = search_with(&resolved, "PRJ-00*", SearchScope::All).expect("prefix");
-    assert!(prefix.markdown.contains("| TCK-0008 |"));
+    assert!(prefix.markdown.contains(&fixture.ids.real("| TCK-0008 |")));
 }
 
 /// Bare `-term` is the spec's NOT shorthand (Run 2 finding 2): the
@@ -155,10 +164,18 @@ fn hyphenated_bare_queries_match_single_tokens() {
 fn bare_minus_prefix_is_not() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Both terms ticket");
-    set_desc(&resolved, "TCK-0008", "flim kebab-case other things\n");
-    add_ticket(&resolved, "Flim only ticket");
-    set_desc(&resolved, "TCK-0009", "flim all by itself\n");
+    add_ticket(&fixture, &resolved, "Both terms ticket");
+    set_desc(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        "flim kebab-case other things\n",
+    );
+    add_ticket(&fixture, &resolved, "Flim only ticket");
+    set_desc(
+        &resolved,
+        &fixture.ids.real("TCK-0009"),
+        "flim all by itself\n",
+    );
 
     // The exclusion works: the both-terms doc is filtered out.
     let not_other = search_with(&resolved, "flim -other", SearchScope::All).expect("not other");
@@ -168,12 +185,16 @@ fn bare_minus_prefix_is_not() {
         not_other.markdown
     );
     assert!(
-        not_other.markdown.contains("| TCK-0009 |"),
+        not_other
+            .markdown
+            .contains(&fixture.ids.real("| TCK-0009 |")),
         "the flim-only ticket matches: {}",
         not_other.markdown
     );
     assert!(
-        !not_other.markdown.contains("| TCK-0008 |"),
+        !not_other
+            .markdown
+            .contains(&fixture.ids.real("| TCK-0008 |")),
         "the both-terms ticket must NOT match: {}",
         not_other.markdown
     );
@@ -185,7 +206,9 @@ fn bare_minus_prefix_is_not() {
         "`-kebab-case` must negate the whole quoted token: {}",
         not_kebab.markdown
     );
-    assert!(not_kebab.markdown.contains("| TCK-0009 |"));
+    assert!(not_kebab
+        .markdown
+        .contains(&fixture.ids.real("| TCK-0009 |")));
 
     // Without the exclusion both docs match (the NOT is what removed one).
     let plain = search_with(&resolved, "flim", SearchScope::All).expect("plain");
@@ -200,7 +223,7 @@ fn bare_minus_prefix_is_not() {
 fn or_queries_at_the_term_cap_work_and_one_over_fail() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Cap probe ticket");
+    add_ticket(&fixture, &resolved, "Cap probe ticket");
     let or_chain = |terms: usize| {
         (1..=terms)
             .map(|n| format!("zt{n:02}"))
@@ -241,10 +264,10 @@ fn or_queries_at_the_term_cap_work_and_one_over_fail() {
 fn one_row_per_ticket_with_the_best_hit() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Zorglub master plan");
+    add_ticket(&fixture, &resolved, "Zorglub master plan");
     set_desc(
         &resolved,
-        "TCK-0008",
+        &fixture.ids.real("TCK-0008"),
         "The zorglub needs a smurf because reasons.\n",
     );
     let out = search_with(&resolved, "zorglub", SearchScope::All).expect("search");
@@ -266,8 +289,11 @@ fn one_row_per_ticket_with_the_best_hit() {
     );
     // The title boost puts the title row's snippet in the Best hit column.
     assert!(
-        out.markdown
-            .contains("| TCK-0008 | Zorglub master plan | title: «Zorglub» master plan |"),
+        out.markdown.contains(
+            &fixture
+                .ids
+                .real("| TCK-0008 | Zorglub master plan | title: «Zorglub» master plan |")
+        ),
         "{}",
         out.markdown
     );
@@ -281,7 +307,11 @@ fn header_counts_total_matches_and_the_limit_truncates() {
     // limit shows 10 (the frozen tree has no --limit flag). The fixture
     // already holds 7 tickets, so these land at TCK-0008..0018.
     for n in 0..11 {
-        add_ticket(&resolved, &format!("Unobtainium ticket number {n}"));
+        add_ticket(
+            &fixture,
+            &resolved,
+            &format!("Unobtainium ticket number {n}"),
+        );
     }
     let out = search_with(&resolved, "unobtainium", SearchScope::All).expect("search");
     assert!(
@@ -319,17 +349,17 @@ fn empty_result_renders_the_header_and_none() {
 fn json_carries_id_score_and_all_hits() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Zorglub master plan");
+    add_ticket(&fixture, &resolved, "Zorglub master plan");
     set_desc(
         &resolved,
-        "TCK-0008",
+        &fixture.ids.real("TCK-0008"),
         "The zorglub needs a smurf because reasons.\n",
     );
     let out = search_with(&resolved, "zorglub", SearchScope::All).expect("search");
     let array = out.data.as_array().expect("array data");
     assert_eq!(array.len(), 1);
     let entry = &array[0];
-    assert_eq!(entry["id"], "TCK-0008");
+    assert_eq!(entry["id"], fixture.ids.id("TCK-0008").as_str());
     assert!(
         entry["score"].as_f64().expect("score").is_finite(),
         "score is a JSON number"
@@ -388,8 +418,12 @@ fn fts5_syntax_errors_are_invalid_with_the_sqlite_message() {
 fn search_reflects_mutations_and_the_deleted_exclusion() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Mutable title");
-    set_desc(&resolved, "TCK-0008", "Original body text.\n");
+    add_ticket(&fixture, &resolved, "Mutable title");
+    set_desc(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        "Original body text.\n",
+    );
 
     let out = search_with(&resolved, "original", SearchScope::All).expect("before");
     assert!(out.markdown.contains("1 match"));
@@ -398,7 +432,7 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
     resolved
         .store
         .update_ticket(
-            "TCK-0008",
+            &fixture.ids.real("TCK-0008"),
             &ticket::store::TicketPatch {
                 position: None,
                 title: Some("Retitled completely".to_string()),
@@ -406,7 +440,11 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
             },
         )
         .expect("retitle");
-    set_desc(&resolved, "TCK-0008", "Replacement body text.\n");
+    set_desc(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        "Replacement body text.\n",
+    );
     let stale = search_with(&resolved, "original", SearchScope::All).expect("stale");
     assert!(stale.markdown.contains("0 matches"), "no stale hits");
     let fresh = search_with(&resolved, "replacement", SearchScope::All).expect("fresh");
@@ -415,11 +453,14 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
     // Soft delete removes the ticket from search; restore brings it back.
     resolved
         .store
-        .soft_delete_ticket("TCK-0008")
+        .soft_delete_ticket(&fixture.ids.real("TCK-0008"))
         .expect("delete");
     let deleted = search_with(&resolved, "replacement", SearchScope::All).expect("deleted");
     assert!(deleted.markdown.contains("0 matches"));
-    resolved.store.restore_ticket("TCK-0008").expect("restore");
+    resolved
+        .store
+        .restore_ticket(&fixture.ids.real("TCK-0008"))
+        .expect("restore");
     let restored = search_with(&resolved, "replacement", SearchScope::All).expect("restored");
     assert!(restored.markdown.contains("1 match"));
 }
@@ -430,10 +471,18 @@ fn search_reflects_mutations_and_the_deleted_exclusion() {
 fn similar_fts_ranks_title_shares_and_excludes_self() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Rust workspace and CLI scaffold extended");
+    add_ticket(
+        &fixture,
+        &resolved,
+        "Rust workspace and CLI scaffold extended",
+    );
 
-    let out = similar_fts_with(&resolved, "TCK-0001", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect("similar fts query");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0001"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("similar fts query");
     assert_eq!(out.data["engine"], "fts", "the engine tag drives the panel");
     let rows = out.data["rows"].as_array().expect("rows");
     let ids: Vec<&str> = rows
@@ -442,7 +491,7 @@ fn similar_fts_ranks_title_shares_and_excludes_self() {
         .collect();
     assert_eq!(
         ids,
-        vec!["TCK-0008"],
+        vec![fixture.ids.id("TCK-0008").as_str()],
         "only the title-overlap sibling; the target never matches itself, and no \
          other fixture title carries TCK-0001's full vocabulary"
     );
@@ -463,15 +512,18 @@ fn similar_fts_ranks_title_shares_and_excludes_self() {
 
     // The markdown twin (no CLI surface — the API's Output pair).
     assert!(
-        out.markdown.starts_with(
+        out.markdown.starts_with(&fixture.ids.real(
             "similar to TCK-0001 (Rust workspace and CLI scaffold) · top 1 of 1 · title match"
-        ),
+        )),
         "header: {}",
         out.markdown
     );
     assert!(
-        out.markdown
-            .contains("| 1 | TCK-0008 | Rust workspace and CLI scaffold extended |"),
+        out.markdown.contains(
+            &fixture
+                .ids
+                .real("| 1 | TCK-0008 | Rust workspace and CLI scaffold extended |")
+        ),
         "table row: {}",
         out.markdown
     );
@@ -483,15 +535,21 @@ fn similar_fts_empty_overlap_is_a_payload_not_an_error() {
     let resolved = fixture.resolved();
     // TCK-0005's vocabulary (links/between/tickets) appears in no other
     // fixture title (TCK-0007 is a tombstone with no index rows at all).
-    let out = similar_fts_with(&resolved, "TCK-0005", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect("empty result is Ok");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0005"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("empty result is Ok");
     assert_eq!(out.data["engine"], "fts");
     assert_eq!(out.data["rows"].as_array().expect("rows").len(), 0);
     assert_eq!(out.data["shown"], 0);
     assert_eq!(out.data["total"], 0);
     assert_eq!(
         out.markdown,
-        "similar to TCK-0005 (Links between tickets) · top 0 of 0 · title match\n\n_None._"
+        fixture.ids.real(
+            "similar to TCK-0005 (Links between tickets) · top 0 of 0 · title match\n\n_None._"
+        )
     );
 }
 
@@ -503,12 +561,16 @@ fn similar_fts_never_lets_a_title_break_the_match() {
     // error bubbling out as Invalid.
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "«Zorglub: (v2) — PRJ-0042!»");
-    add_ticket(&resolved, "Fix the Zorglub (v2) — PRJ-0042!");
-    add_ticket(&resolved, "— «» ！");
+    add_ticket(&fixture, &resolved, "«Zorglub: (v2) — PRJ-0042!»");
+    add_ticket(&fixture, &resolved, "Fix the Zorglub (v2) — PRJ-0042!");
+    add_ticket(&fixture, &resolved, "— «» ！");
 
-    let out = similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect("punctuation-rich query stays valid");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("punctuation-rich query stays valid");
     let ids: Vec<&str> = out.data["rows"]
         .as_array()
         .expect("rows")
@@ -517,11 +579,15 @@ fn similar_fts_never_lets_a_title_break_the_match() {
         .collect();
     assert_eq!(
         ids,
-        vec!["TCK-0009"],
+        vec![fixture.ids.id("TCK-0009").as_str()],
         "the token-sharing sibling matches across the punctuation noise"
     );
-    let out = similar_fts_with(&resolved, "TCK-0010", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect("punctuation-only title is Ok");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0010"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("punctuation-only title is Ok");
     assert_eq!(out.data["rows"].as_array().expect("rows").len(), 0);
     assert_eq!(out.data["total"], 0);
 }
@@ -533,21 +599,25 @@ fn similar_fts_limit_windows_like_the_list_convention() {
     // TCK-0008 is the target ("Scaffold probe"); seven siblings share BOTH
     // of its tokens (the numbered tails differ, the shared head is what
     // the AND of the target's title terms requires).
-    add_ticket(&resolved, "Scaffold probe");
+    add_ticket(&fixture, &resolved, "Scaffold probe");
     for name in ["one", "two", "three", "four", "five", "six", "seven"] {
-        add_ticket(&resolved, &format!("Scaffold probe {name}"));
+        add_ticket(&fixture, &resolved, &format!("Scaffold probe {name}"));
     }
-    let out =
-        similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT).expect("default window");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("default window");
     assert_eq!(out.data["total"], 7, "every sibling shares the vocabulary");
     assert_eq!(
         out.data["shown"], SIMILAR_FTS_DEFAULT_LIMIT,
         "the default window caps the panel"
     );
-    let out = similar_fts_with(&resolved, "TCK-0008", 2).expect("cut window");
+    let out = similar_fts_with(&resolved, &fixture.ids.real("TCK-0008"), 2).expect("cut window");
     assert_eq!(out.data["shown"], 2);
     assert_eq!(out.data["total"], 7, "total stays the candidate count");
-    let out = similar_fts_with(&resolved, "TCK-0008", 0).expect("0 = unlimited");
+    let out = similar_fts_with(&resolved, &fixture.ids.real("TCK-0008"), 0).expect("0 = unlimited");
     assert_eq!(out.data["shown"], 7);
 }
 
@@ -555,15 +625,15 @@ fn similar_fts_limit_windows_like_the_list_convention() {
 fn similar_fts_unknown_and_deleted_targets_are_not_found() {
     let fixture = Fixture::new();
     let resolved = fixture.resolved();
-    add_ticket(&resolved, "Scaffold probe sibling");
-    add_ticket(&resolved, "Scaffold probe second sibling");
+    add_ticket(&fixture, &resolved, "Scaffold probe sibling");
+    add_ticket(&fixture, &resolved, "Scaffold probe second sibling");
 
     let err =
-        similar_fts_with(&resolved, "TCK-9999", SIMILAR_FTS_DEFAULT_LIMIT).expect_err("unknown id");
+        similar_fts_with(&resolved, "TCK-zzzz", SIMILAR_FTS_DEFAULT_LIMIT).expect_err("unknown id");
     assert_eq!(err.kind, ErrorKind::NotFound);
     assert_eq!(
         err.message,
-        "ticket TCK-9999 not found in project TCK — check the id, or run `ticket list`",
+        "ticket TCK-zzzz not found in project TCK — check the id, or run `ticket list`",
         "the shared task::require_live envelope, byte-identical with the CLI twin"
     );
 
@@ -571,18 +641,29 @@ fn similar_fts_unknown_and_deleted_targets_are_not_found() {
     // (soft-deleted tickets have no index rows, structurally).
     resolved
         .store
-        .soft_delete_ticket("TCK-0009")
+        .soft_delete_ticket(&fixture.ids.real("TCK-0009"))
         .expect("delete candidate");
-    let err = similar_fts_with(&resolved, "TCK-0009", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect_err("deleted target");
+    let err = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0009"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect_err("deleted target");
     assert_eq!(err.kind, ErrorKind::NotFound);
-    let out = similar_fts_with(&resolved, "TCK-0008", SIMILAR_FTS_DEFAULT_LIMIT)
-        .expect("query against a world with a deleted candidate");
+    let out = similar_fts_with(
+        &resolved,
+        &fixture.ids.real("TCK-0008"),
+        SIMILAR_FTS_DEFAULT_LIMIT,
+    )
+    .expect("query against a world with a deleted candidate");
     let ids: Vec<&str> = out.data["rows"]
         .as_array()
         .expect("rows")
         .iter()
         .map(|row| row["id"].as_str().expect("id"))
         .collect();
-    assert!(!ids.contains(&"TCK-0009"), "deleted absent: {ids:?}");
+    assert!(
+        !ids.contains(&fixture.ids.id("TCK-0009").as_str()),
+        "deleted absent: {ids:?}"
+    );
 }

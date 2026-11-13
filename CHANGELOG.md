@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0128 — ticket ids are short hashes; old ids keep working.**
+  New tickets get ids like `TCK-k3v9` (random, longer as a project
+  grows) instead of `TCK-0042`, so two clones or branches no longer hand
+  out the same id. `ticket migrate ids` converts every registered project
+  once: it backs up each database, refuses a dirty tree, renames the
+  ticket directories, rewrites id mentions in tickets, comments and
+  questions (across projects), records `was: TCK-0042`, and makes one
+  commit per repo (`--dry-run` previews). Old ids still resolve on every
+  command and API route, and `task <ID>` shows `· was TCK-0042`.
+  `list --sort num` is now `--sort created`; creation order is by
+  creation time. Stop `ticket serve` before migrating.
 - **TCK-0136 — concurrent agents no longer trip over each other.**
   Ticket commands that change the markdown files now take turns through
   a lock file (`.ticket/ticket.db-mirror.lock`): a second agent waits —

@@ -117,8 +117,13 @@ fn assert_mirror_clean(sb: &Sandbox, id: &str) {
 fn empty_description_ends_at_the_heading() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "No body", TicketStatus::Todo, None, None).expect("new");
-    let id = "TCK-0001";
+    let id = new_with(&mut resolved, "No body", TicketStatus::Todo, None, None)
+        .expect("new")
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = id.as_str();
 
     // The fix's exact byte shape: the file ends at the heading plus the
     // single terminating newline (previously `# Description\n\n`, which
@@ -143,8 +148,13 @@ fn empty_description_ends_at_the_heading() {
 fn populated_documents_terminate_once() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "With body", TicketStatus::Todo, None, None).expect("new");
-    let id = "TCK-0001";
+    let id = new_with(&mut resolved, "With body", TicketStatus::Todo, None, None)
+        .expect("new")
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = id.as_str();
     resolved
         .store
         .set_ticket_content(id, ContentTarget::Desc, "One line.\n\nAnother line.\n")
@@ -169,11 +179,17 @@ fn questions_view_terminates_once() {
     // Ticket A: an open and an answered question and nothing after — the
     // last content is an answered block, the exact spot where a doubled
     // terminator would surface.
-    new_with(&mut resolved, "Questions A", TicketStatus::Todo, None, None).expect("new A");
+    let a = new_with(&mut resolved, "Questions A", TicketStatus::Todo, None, None)
+        .expect("new A")
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = a.as_str();
     resolved
         .store
         .add_questions(
-            "TCK-0001",
+            a,
             &[
                 NewQuestion {
                     question: "Open question?".to_string(),
@@ -188,19 +204,25 @@ fn questions_view_terminates_once() {
         .expect("questions A");
     resolved
         .store
-        .answer_question("TCK-0001", "q-000002", "Yes.")
+        .answer_question(a, "q-000002", "Yes.")
         .expect("answer");
-    regenerate_ticket(&resolved, "TCK-0001").expect("regenerate A");
-    let questions_a = sb.read("TCK-0001", "questions.md");
+    regenerate_ticket(&resolved, a).expect("regenerate A");
+    let questions_a = sb.read(a, "questions.md");
     assert!(questions_a.ends_with(b"Yes.\n"));
-    assert_mirror_clean(&sb, "TCK-0001");
+    assert_mirror_clean(&sb, a);
 
     // Ticket B: all three states — the resolved list is the last section.
-    new_with(&mut resolved, "Questions B", TicketStatus::Todo, None, None).expect("new B");
+    let b = new_with(&mut resolved, "Questions B", TicketStatus::Todo, None, None)
+        .expect("new B")
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let b = b.as_str();
     resolved
         .store
         .add_questions(
-            "TCK-0002",
+            b,
             &[NewQuestion {
                 question: "Done question?".to_string(),
                 suggestions: Vec::new(),
@@ -209,25 +231,28 @@ fn questions_view_terminates_once() {
         .expect("questions B");
     resolved
         .store
-        .answer_question("TCK-0002", "q-000003", "Also yes.")
+        .answer_question(b, "q-000003", "Also yes.")
         .expect("answer B");
     resolved
         .store
-        .resolve_question("TCK-0002", "q-000003")
+        .resolve_question(b, "q-000003")
         .expect("resolve");
-    regenerate_ticket(&resolved, "TCK-0002").expect("regenerate B");
-    assert!(sb
-        .read("TCK-0002", "questions.md")
-        .ends_with(b"- q-000003\n"));
-    assert_mirror_clean(&sb, "TCK-0002");
+    regenerate_ticket(&resolved, b).expect("regenerate B");
+    assert!(sb.read(b, "questions.md").ends_with(b"- q-000003\n"));
+    assert_mirror_clean(&sb, b);
 }
 
 #[test]
 fn legacy_trailing_blank_imports_and_converges() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Legacy form", TicketStatus::Todo, None, None).expect("new");
-    let id = "TCK-0001";
+    let id = new_with(&mut resolved, "Legacy form", TicketStatus::Todo, None, None)
+        .expect("new")
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = id.as_str();
 
     // Rewrite ticket.md in the pre-fix shape (the trailing blank line at
     // EOF the old renderer emitted for an empty description).

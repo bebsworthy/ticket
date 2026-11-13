@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -25,6 +26,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_HISTORY_PORT ?? 7898);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("history e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("history e2e needs `npm run build` first");
@@ -40,13 +45,19 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[]): string {
+  function cliRaw(args: string[]): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
     });
+  }
+
+  function cli(args: string[]): string {
+    const out = cliRaw(ids.args(args));
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   /** Rewrite one ticket.md's status lines + history block (a pulled
@@ -77,9 +88,9 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Reopened bug"]); // HST-0002
     cli(["task", "new", "Fresh idea", "--status", "idea"]); // HST-0003
     cli(["task", "new", "Abandoned spike"]); // HST-0004
-    setHistory("HST-0001", [["idea", 20], ["todo", 12], ["doing", 8], ["done", 3]]);
-    setHistory("HST-0002", [["todo", 15], ["doing", 12], ["done", 9], ["todo", 6], ["doing", 2]]);
-    setHistory("HST-0004", [["todo", 10], ["canceled", 5]]);
+    setHistory(r("HST-0001"), [["idea", 20], ["todo", 12], ["doing", 8], ["done", 3]]);
+    setHistory(r("HST-0002"), [["todo", 15], ["doing", 12], ["done", 9], ["todo", 6], ["doing", 2]]);
+    setHistory(r("HST-0004"), [["todo", 10], ["canceled", 5]]);
     cli(["sync"]);
 
     server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
@@ -127,14 +138,14 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("nav-history")).toHaveAttribute("aria-current", "page");
 
     // Default status pick (todo and later): the idea ticket stays out.
-    await expect(row(page, "HST-0001")).toBeVisible();
-    await expect(row(page, "HST-0002")).toBeVisible();
-    await expect(row(page, "HST-0004")).toBeVisible();
-    await expect(row(page, "HST-0003")).toHaveCount(0);
+    await expect(row(page, r("HST-0001"))).toBeVisible();
+    await expect(row(page, r("HST-0002"))).toBeVisible();
+    await expect(row(page, r("HST-0004"))).toBeVisible();
+    await expect(row(page, r("HST-0003"))).toHaveCount(0);
 
     // Shipped: idea (faded, pre-todo) + todo + doing bars, no done bar, a
     // done marker.
-    const shipped = track(page, "HST-0001");
+    const shipped = track(page, r("HST-0001"));
     await expect(shipped.locator('[data-testid="history-bar"]')).toHaveCount(3);
     await expect(shipped.locator('[data-testid="history-bar"][data-status="idea"]')).toHaveClass(/pre/);
     await expect(shipped.locator('[data-status="todo"]')).toHaveCount(1);
@@ -142,12 +153,12 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     await expect(shipped.locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1);
 
     // Reopened: the intermediate done IS a bar; still open, so no marker.
-    const reopened = track(page, "HST-0002");
+    const reopened = track(page, r("HST-0002"));
     await expect(reopened.locator('[data-testid="history-bar"][data-status="done"]')).toHaveCount(1);
     await expect(reopened.locator('[data-testid="history-close"]')).toHaveCount(0);
 
     // Canceled: a marker in the canceled color, the todo bar before it.
-    await expect(track(page, "HST-0004").locator('[data-testid="history-close"][data-status="canceled"]')).toHaveCount(1);
+    await expect(track(page, r("HST-0004")).locator('[data-testid="history-close"][data-status="canceled"]')).toHaveCount(1);
 
     // The summary: 3 tickets, 2 closed, a cycle time.
     await expect(page.getByTestId("history-summary")).toContainText("3 tickets · 2 closed");
@@ -156,20 +167,20 @@ test.describe("history (spawned server, hermetic temp project)", () => {
 
   test("the status menu filters by current status and rides the URL", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
-    await expect(row(page, "HST-0003")).toHaveCount(0); // idea: out by default
+    await expect(row(page, r("HST-0003"))).toHaveCount(0); // idea: out by default
     // Pre-todo time is drawn faded whenever the ticket shows.
-    await expect(track(page, "HST-0001").locator('[data-testid="history-bar"][data-status="idea"]')).toHaveCount(1);
+    await expect(track(page, r("HST-0001")).locator('[data-testid="history-bar"][data-status="idea"]')).toHaveCount(1);
     await page.getByTestId("history-filter-status").click();
     await page.getByTestId("history-status-idea").click();
     await page.getByTestId("history-status-done").click(); // menu stays open
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(/status=idea/);
-    await expect(row(page, "HST-0003")).toBeVisible();
-    await expect(row(page, "HST-0001")).toHaveCount(0); // done: unpicked
+    await expect(row(page, r("HST-0003"))).toBeVisible();
+    await expect(row(page, r("HST-0001"))).toHaveCount(0); // done: unpicked
     await expect(page.getByTestId("history-filter-status")).toContainText("Idea, Todo, Doing, Canceled");
     await page.reload();
-    await expect(row(page, "HST-0003")).toBeVisible();
-    await expect(row(page, "HST-0001")).toHaveCount(0);
+    await expect(row(page, r("HST-0003"))).toBeVisible();
+    await expect(row(page, r("HST-0001"))).toHaveCount(0);
   });
 
   test("rows sort by most recent close by default, open tickets last", async ({ page }) => {
@@ -177,43 +188,43 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     const ids = await page.locator('[data-testid="history-row"]').evaluateAll((els) =>
       els.map((el) => el.getAttribute("data-id")),
     );
-    expect(ids).toEqual(["HST-0001", "HST-0004", "HST-0002"]);
+    expect(ids).toEqual([r("HST-0001"), r("HST-0004"), r("HST-0002")]);
   });
 
   test("filters narrow, count, survive a reload and clear", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
     await page.getByTestId("history-filter-mode").selectOption("closed");
-    await expect(row(page, "HST-0002")).toHaveCount(0);
-    await expect(row(page, "HST-0001")).toBeVisible();
+    await expect(row(page, r("HST-0002"))).toHaveCount(0);
+    await expect(row(page, r("HST-0001"))).toBeVisible();
     await page.getByTestId("history-filter-theme").selectOption("web-ui");
-    await expect(row(page, "HST-0004")).toHaveCount(0);
+    await expect(row(page, r("HST-0004"))).toHaveCount(0);
     await expect(page.getByTestId("history-filter-count")).toHaveText("2 filters");
     await page.reload();
     await expect(page.getByTestId("history-filter-theme")).toHaveValue("web-ui");
-    await expect(row(page, "HST-0004")).toHaveCount(0);
+    await expect(row(page, r("HST-0004"))).toHaveCount(0);
     await page.getByTestId("history-filter-clear").click();
-    await expect(row(page, "HST-0004")).toBeVisible();
+    await expect(row(page, r("HST-0004"))).toBeVisible();
     await expect(page).toHaveURL(`${base}/HST/history`);
   });
 
   test("a row opens its ticket in the peek; Esc closes, Open full page navigates", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
-    await row(page, "HST-0002").click();
-    await expect(page).toHaveURL(`${base}/HST/history?peek=HST-0002`);
+    await row(page, r("HST-0002")).click();
+    await expect(page).toHaveURL(r(`${base}/HST/history?peek=HST-0002`));
     const peek = page.getByTestId("history-peek");
     await expect(peek).toBeVisible();
     await expect(peek.getByTestId("detail")).toContainText("Reopened bug");
-    await expect(row(page, "HST-0002")).toHaveAttribute("aria-current", "true");
+    await expect(row(page, r("HST-0002"))).toHaveAttribute("aria-current", "true");
     // Another row swaps the peek in place.
-    await row(page, "HST-0001").click();
-    await expect(page).toHaveURL(`${base}/HST/history?peek=HST-0001`);
+    await row(page, r("HST-0001")).click();
+    await expect(page).toHaveURL(r(`${base}/HST/history?peek=HST-0001`));
     await page.keyboard.press("Escape");
     await expect(peek).toHaveCount(0);
     await expect(page).toHaveURL(`${base}/HST/history`);
     // Back in: the full page is one click away.
-    await row(page, "HST-0002").click();
+    await row(page, r("HST-0002")).click();
     await page.getByTestId("history-peek-full").click();
-    await expect(page).toHaveURL(`${base}/HST/t/HST-0002`);
+    await expect(page).toHaveURL(r(`${base}/HST/t/HST-0002`));
   });
 
   test("the timeline runs a screen past now and opens with now in view", async ({ page }) => {
@@ -257,9 +268,9 @@ test.describe("history (spawned server, hermetic temp project)", () => {
 
   test("a CLI move lands on the open page (SSE)", async ({ page }) => {
     await page.goto(`${base}/HST/history`);
-    await expect(track(page, "HST-0002").locator('[data-testid="history-close"]')).toHaveCount(0);
-    cli(["task", "HST-0002", "move", "done"]);
-    await expect(track(page, "HST-0002").locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1, {
+    await expect(track(page, r("HST-0002")).locator('[data-testid="history-close"]')).toHaveCount(0);
+    cli(["task", r("HST-0002"), "move", "done"]);
+    await expect(track(page, r("HST-0002")).locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1, {
       timeout: 10_000,
     });
   });

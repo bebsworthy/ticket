@@ -66,9 +66,16 @@ impl TicketStatus {
 /// A ticket row (SPEC §4.1 / schema v1 `tickets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
-    /// `<SHORTCODE>-<number>`, e.g. `TCK-0042`.
+    /// `<SHORTCODE>-<suffix>`, e.g. `TCK-k3v9` (TCK-0128 hash id; legacy
+    /// databases may still hold `TCK-0042` until `ticket migrate ids`).
     pub id: String,
-    /// Per-project number, e.g. `42`; monotonic from 1, never reused.
+    /// The legacy id this ticket was migrated from (TCK-0128
+    /// `ticket_aliases`), e.g. `TCK-0042`; `None` for tickets born with a
+    /// hash id. Mirrored as `was:`, never revision-covered.
+    pub was: Option<String>,
+    /// Local insertion sequence (TCK-0128: demoted from the id's number —
+    /// per clone, never parsed from or into an id; only the board-rank
+    /// seed still reads it).
     pub num: i64,
     pub title: String,
     /// `idea` | `backlog` | `todo` | `doing` | `done` | `canceled`.

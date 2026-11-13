@@ -35,11 +35,39 @@ fn run(
     args: &[&str],
     stdin: &str,
 ) -> assert_cmd::assert::Assert {
+    // TCK-0128: every test drives ONE ticket; `TCK-0001` is a placeholder
+    // for its (random hash) id, read back from the mirror directory.
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            if *arg == "TCK-0001" {
+                only_id(project)
+            } else {
+                arg.to_string()
+            }
+        })
+        .collect();
     let mut cmd = ticket(registry);
     cmd.current_dir(project.path())
-        .args(args)
+        .args(&args)
         .write_stdin(stdin);
     cmd.assert()
+}
+
+/// The id of the project's only ticket (its `<ID>-<slug>` directory).
+fn only_id(project: &TempDir) -> String {
+    let mut ids: Vec<String> = std::fs::read_dir(project.path().join("docs/tasks"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            ticket::mirror::dir_ticket_id(&entry.file_name().to_string_lossy(), "TCK")
+                .map(str::to_string)
+        })
+        .collect();
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "one ticket per test: {ids:?}");
+    ids.remove(0)
 }
 
 fn stdout_of(result: &assert_cmd::assert::Assert) -> String {

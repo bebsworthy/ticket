@@ -652,6 +652,10 @@ pub fn add_with(
     src_hint: Option<&str>,
     text: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let target = parse_target(target)?;
     let from = Anchor::parse(from)?;
     let to = Anchor::parse(to)?;
@@ -698,6 +702,10 @@ pub fn list_with(
     status: Option<&str>,
     all: bool,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let ticket = require_ticket(resolved, id)?;
     let target = target.map(parse_target).transpose()?;
     let status = match status {
@@ -746,6 +754,10 @@ pub fn set_status_with(
     cid: &str,
     reopen: bool,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let comment = resolved.store.set_comment_status(id, cid, reopen)?;
     events::emit(
         resolved,
@@ -777,6 +789,10 @@ pub fn edit_with(
     cid: &str,
     text: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     if text.trim().is_empty() {
         return Err(empty_text_error());
     }
@@ -800,6 +816,10 @@ pub fn remove_with(
     id: &str,
     cid: &str,
 ) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let comment = resolved.store.remove_comment(id, cid)?;
     events::emit(
         resolved,

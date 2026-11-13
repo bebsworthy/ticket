@@ -3,6 +3,9 @@
 //! DB is gitignored, `Store::open` silently creates an empty one) — must
 //! never re-issue a committed id nor rename a committed ticket's
 //! directory, and must tell the user to `ticket sync` (stderr only).
+//! TCK-0128: ids are random hash ids now, so the number floor is gone —
+//! only the in-transaction `vacant` guard remains (a drawn id whose
+//! directory exists is redrawn).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +16,7 @@ use predicates::str::contains;
 use tempfile::{tempdir, TempDir};
 
 use ticket::error::ErrorKind;
-use ticket::mirror::{dir_ticket_number, ensure_no_owned_dir, highest_dir_number};
+use ticket::mirror::{dir_ticket_id, ensure_no_owned_dir};
 use ticket::model::TicketStatus;
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
@@ -110,19 +113,18 @@ fn ticket_dir_snapshot(task_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// `init KITE` + Alpha/Beta/Gamma in a source project, then a fresh root
 /// holding only `.ticket/config.toml` and a copy of the task dir — no DB.
-fn fresh_root_over_populated_task_dir(world: &World) -> (TempDir, TempDir) {
+fn fresh_root_over_populated_task_dir(world: &World) -> (TempDir, TempDir, Vec<String>) {
     let source = tempdir().unwrap();
     world
         .ticket(source.path())
         .args(["init", "KITE"])
         .assert()
         .code(0);
-    for (title, expected) in [
-        ("Alpha", "KITE-0001"),
-        ("Beta", "KITE-0002"),
-        ("Gamma", "KITE-0003"),
-    ] {
-        assert_eq!(world.new_ticket(source.path(), title), expected);
+    let mut ids = Vec::new();
+    for title in ["Alpha", "Beta", "Gamma"] {
+        let id = world.new_ticket(source.path(), title);
+        assert!(ticket::ids::is_hash_id("KITE", &id), "{id}");
+        ids.push(id);
     }
     let fresh = tempdir().unwrap();
     std::fs::create_dir_all(fresh.path().join(".ticket")).unwrap();
@@ -136,20 +138,26 @@ fn fresh_root_over_populated_task_dir(world: &World) -> (TempDir, TempDir) {
         &fresh.path().join("docs/tasks"),
     );
     assert!(!fresh.path().join(".ticket/ticket.db").exists());
-    (source, fresh)
+    (source, fresh, ids)
 }
 
 /// The confirmed bug: the first `task new` in a DB-less root used to get
 /// KITE-0001 and `git mv`/rename `KITE-0001-Alpha/` to `KITE-0001-Delta/`.
-/// Now the counter floors at the highest directory on disk: KITE-0004, and
-/// every committed ticket directory keeps its name and bytes.
+/// TCK-0128: a random id cannot land on a committed one (and the vacant
+/// guard redraws if it ever did) — every committed ticket directory keeps
+/// its name and bytes.
 #[test]
 fn task_new_on_a_fresh_db_skips_committed_ids_and_renames_nothing() {
     let world = World::new();
-    let (_source, fresh) = fresh_root_over_populated_task_dir(&world);
+    let (_source, fresh, ids) = fresh_root_over_populated_task_dir(&world);
     let task_dir = fresh.path().join("docs/tasks");
     let before = ticket_dir_snapshot(&task_dir);
     assert_eq!(before.len(), 9, "3 dirs x 3 mirror files: {before:?}");
+    let names: Vec<String> = ids
+        .iter()
+        .zip(["Alpha", "Beta", "Gamma"])
+        .map(|(id, title)| format!("{id}-{title}"))
+        .collect();
 
     let out = world
         .ticket(fresh.path())
@@ -161,7 +169,9 @@ fn task_new_on_a_fresh_db_skips_committed_ids_and_renames_nothing() {
         .stdout
         .clone();
     let stdout = String::from_utf8(out).unwrap();
-    assert_eq!(stdout.lines().next(), Some("KITE-0004"), "{stdout}");
+    let delta = stdout.lines().next().unwrap().to_string();
+    assert!(ticket::ids::is_hash_id("KITE", &delta), "{stdout}");
+    assert!(!ids.contains(&delta), "{stdout}");
     assert!(
         !stdout.contains("warning"),
         "the hint is stderr only: {stdout}"
@@ -172,29 +182,30 @@ fn task_new_on_a_fresh_db_skips_committed_ids_and_renames_nothing() {
     for (path, bytes) in &before {
         assert_eq!(after.get(path), Some(bytes), "{} changed", path.display());
     }
-    for name in ["KITE-0001-Alpha", "KITE-0002-Beta", "KITE-0003-Gamma"] {
+    for name in &names {
         assert!(task_dir.join(name).is_dir(), "{name} survives");
     }
-    assert!(task_dir.join("KITE-0004-Delta/ticket.md").is_file());
+    let delta_dir = format!("{delta}-Delta");
+    assert!(task_dir.join(&delta_dir).join("ticket.md").is_file());
     let extra: Vec<_> = after
         .keys()
         .filter(|path| !before.contains_key(*path))
         .collect();
     assert!(
-        extra.iter().all(|path| path.starts_with("KITE-0004-Delta")),
+        extra.iter().all(|path| path.starts_with(&delta_dir)),
         "only the new ticket's directory appears: {extra:?}"
     );
 
-    // `sync` adopts the committed tickets around the new one; the next
-    // allocation continues above everything.
+    // `sync` adopts the committed tickets around the new one.
     world
         .ticket(fresh.path())
         .arg("sync")
         .assert()
         .code(0)
         .stderr(contains("not in the database").not());
-    assert_eq!(world.new_ticket(fresh.path(), "Epsilon"), "KITE-0005");
-    for name in ["KITE-0001-Alpha", "KITE-0002-Beta", "KITE-0003-Gamma"] {
+    let epsilon = world.new_ticket(fresh.path(), "Epsilon");
+    assert!(!ids.contains(&epsilon) && epsilon != delta);
+    for name in &names {
         assert!(task_dir.join(name).is_dir(), "{name} survives the sync");
     }
 }
@@ -206,7 +217,7 @@ fn task_new_on_a_fresh_db_skips_committed_ids_and_renames_nothing() {
 #[test]
 fn empty_db_over_ticket_dirs_hints_at_sync_on_stderr_only() {
     let world = World::new();
-    let (source, fresh) = fresh_root_over_populated_task_dir(&world);
+    let (source, fresh, ids) = fresh_root_over_populated_task_dir(&world);
 
     let assert = world.ticket(fresh.path()).arg("list").assert().code(0);
     let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
@@ -239,7 +250,7 @@ fn empty_db_over_ticket_dirs_hints_at_sync_on_stderr_only() {
         .assert()
         .code(0)
         .stderr(contains("not in the database").not())
-        .stdout(contains("KITE-0003"));
+        .stdout(contains(ids[2].as_str()));
 
     // The source project (DB present and populated) never hints.
     world
@@ -250,10 +261,10 @@ fn empty_db_over_ticket_dirs_hints_at_sync_on_stderr_only() {
         .stderr(contains("not in the database").not());
 }
 
-/// Creation-time guard (fix part 2): even if the allocation lands on an
-/// id whose `<ID>-*` directory exists (the floor makes that a race-only
-/// case through `task new`, so the store seam is driven directly), the
-/// create fails with Conflict, rolls back, and the directory is untouched.
+/// Creation-time guard (fix part 2, TCK-0128 form): a drawn id whose
+/// `<ID>-*` directory exists is rejected in-transaction and redrawn — the
+/// squatter directory is never adopted or renamed. A guard that rejects
+/// every draw ends in a Conflict after the bounded attempts.
 #[test]
 fn creating_over_an_existing_directory_is_a_conflict_not_a_rename() {
     let home = tempdir().unwrap();
@@ -271,54 +282,69 @@ fn creating_over_an_existing_directory_is_a_conflict_not_a_rename() {
         &mut registry,
     )
     .unwrap();
-    let mut resolved = resolve_with(None, project.path(), &registry).unwrap();
-    let squatter = resolved.task_dir.join("KITE-0002-Squatter");
-    std::fs::create_dir_all(&squatter).unwrap();
-    std::fs::write(squatter.join("ticket.md"), "hand bytes\n").unwrap();
-    assert_eq!(highest_dir_number(&resolved).unwrap(), 2);
-
     let input = |title: &str| NewTicket {
         title: title.to_string(),
         status: TicketStatus::Todo,
         theme: None,
         release: None,
     };
+
+    // Learn the seed's first draw on a scratch project.
+    let scratch = tempdir().unwrap();
+    let probe = ticket::store::Store::open(scratch.path())
+        .unwrap()
+        .with_id_seed(7);
+    let first_draw = probe.create_ticket("KITE", input("Probe")).unwrap().id;
+
+    let resolved = resolve_with(None, project.path(), &registry).unwrap();
+    resolved.store.set_id_seed(7);
+    let squatter = resolved.task_dir.join(format!("{first_draw}-Squatter"));
+    std::fs::create_dir_all(&squatter).unwrap();
+    std::fs::write(squatter.join("ticket.md"), "hand bytes\n").unwrap();
+
     let guard = |id: &str| ensure_no_owned_dir(&resolved, id);
-    let first = resolved
+    let created = resolved
         .store
-        .create_ticket_floored("KITE", input("First"), 0, &guard)
+        .create_ticket_vacant("KITE", input("First"), &guard)
         .unwrap();
-    assert_eq!(first.id, "KITE-0001");
-    let err = resolved
-        .store
-        .create_ticket_floored("KITE", input("Hijacker"), 0, &guard)
-        .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Conflict, "{err:?}");
-    assert!(
-        err.message.contains("KITE-0002-Squatter"),
-        "{}",
-        err.message
-    );
-    assert!(resolved.store.get_ticket("KITE-0002").unwrap().is_none());
+    assert_ne!(created.id, first_draw, "the squatted draw was rejected");
+    assert!(resolved.store.get_ticket(&first_draw).unwrap().is_none());
     assert_eq!(
         std::fs::read_to_string(squatter.join("ticket.md")).unwrap(),
         "hand bytes\n"
     );
 
-    // The real `task new` path floors past the squatter instead.
+    // Every draw squatted: bounded retries, then a Conflict, nothing written.
+    let refuse = |id: &str| -> Result<(), ticket::error::TicketError> {
+        Err(ticket::error::TicketError::new(
+            ErrorKind::Conflict,
+            format!("{id} taken"),
+        ))
+    };
+    let err = resolved
+        .store
+        .create_ticket_vacant("KITE", input("Hijacker"), &refuse)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict, "{err:?}");
+    assert_eq!(resolved.store.ticket_count().unwrap(), 1);
+
+    // The real `task new` path never lands on the squatter either.
+    let mut resolved = resolved;
     let out = new_with(&mut resolved, "Next", TicketStatus::Todo, None, None).unwrap();
-    assert_eq!(out.data["id"], "KITE-0003");
+    assert_ne!(out.data["id"], first_draw.as_str());
     assert!(squatter.is_dir());
-    assert!(!resolved.task_dir.join("KITE-0002-Next").exists());
 }
 
 #[test]
-fn dir_ticket_number_matches_the_owned_dir_prefix_shape() {
-    assert_eq!(dir_ticket_number("KITE-0004-Delta", "KITE"), Some(4));
-    assert_eq!(dir_ticket_number("KITE-12345-Big", "KITE"), Some(12345));
-    assert_eq!(dir_ticket_number("KITE-0004", "KITE"), None);
-    assert_eq!(dir_ticket_number("KITE-x-Delta", "KITE"), None);
-    assert_eq!(dir_ticket_number("KITEX-0004-Delta", "KITE"), None);
-    assert_eq!(dir_ticket_number("TCK-0004-Delta", "KITE"), None);
-    assert_eq!(dir_ticket_number("_board.md", "KITE"), None);
+fn dir_ticket_id_matches_the_owned_dir_prefix_shape() {
+    assert_eq!(dir_ticket_id("KITE-0004-Delta", "KITE"), Some("KITE-0004"));
+    assert_eq!(dir_ticket_id("KITE-12345-Big", "KITE"), Some("KITE-12345"));
+    assert_eq!(dir_ticket_id("KITE-k3v9-Delta", "KITE"), Some("KITE-k3v9"));
+    assert_eq!(dir_ticket_id("KITE-k3v9-2fa-2", "KITE"), Some("KITE-k3v9"));
+    assert_eq!(dir_ticket_id("KITE-0004", "KITE"), None);
+    assert_eq!(dir_ticket_id("KITE-x-Delta", "KITE"), None);
+    assert_eq!(dir_ticket_id("KITE-K3V9-Delta", "KITE"), None);
+    assert_eq!(dir_ticket_id("KITEX-0004-Delta", "KITE"), None);
+    assert_eq!(dir_ticket_id("TCK-0004-Delta", "KITE"), None);
+    assert_eq!(dir_ticket_id("_board.md", "KITE"), None);
 }

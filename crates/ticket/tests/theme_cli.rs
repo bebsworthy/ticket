@@ -43,6 +43,21 @@ fn run(registry: &TempDir, project: &TempDir, args: &[&str]) -> assert_cmd::asse
         .assert()
 }
 
+/// `task new …` and return the new id (TCK-0128: ids are random).
+fn new_id(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
+    let out = run(registry, project, args)
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 /// Full 15-column snapshot of every ticket row, as one comparable string.
 fn ticket_rows(project: &TempDir) -> Vec<String> {
     let conn = Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap();
@@ -393,14 +408,13 @@ fn theme_rename_flow_help_sentence_and_errors() {
 #[test]
 fn rename_of_referenced_theme_leaves_the_ticket_row_untouched() {
     let (registry, project) = sandbox();
-    run(
+    let id = new_id(
         &registry,
         &project,
         &["task", "new", "Uses cli", "--theme", "cli"],
-    )
-    .code(0);
+    );
     let rows_before = ticket_rows(&project);
-    let show_before = run(&registry, &project, &["task", "TCK-0001"])
+    let show_before = run(&registry, &project, &["task", &id])
         .code(0)
         .get_output()
         .stdout
@@ -416,7 +430,7 @@ fn rename_of_referenced_theme_leaves_the_ticket_row_untouched() {
 
     // Byte-identical row snapshot (all 15 columns) and identical `task show`.
     assert_eq!(ticket_rows(&project), rows_before);
-    let show_after = run(&registry, &project, &["task", "TCK-0001"])
+    let show_after = run(&registry, &project, &["task", &id])
         .code(0)
         .get_output()
         .stdout
@@ -430,18 +444,16 @@ fn rename_of_referenced_theme_leaves_the_ticket_row_untouched() {
 #[test]
 fn theme_delete_guard_bullets_recovery_and_errors() {
     let (registry, project) = sandbox();
-    run(
+    let one = new_id(
         &registry,
         &project,
         &["task", "new", "One", "--theme", "search"],
-    )
-    .code(0);
-    run(
+    );
+    let two = new_id(
         &registry,
         &project,
         &["task", "new", "Two", "--theme", "search"],
-    )
-    .code(0);
+    );
 
     // Live referrers block; ids + titles as markdown bullets.
     run(&registry, &project, &["theme", "delete", "search"])
@@ -450,27 +462,27 @@ fn theme_delete_guard_bullets_recovery_and_errors() {
         .stderr(contains(
             "error: theme \"search\" is referenced by 2 ticket(s) — reassign or delete them first:",
         ))
-        .stderr(contains("- TCK-0001 · One"))
-        .stderr(contains("- TCK-0002 · Two"));
+        .stderr(contains(format!("- {one} · One")))
+        .stderr(contains(format!("- {two} · Two")));
 
     // A tombstoned referrer still blocks (data comes back on restore).
-    run(&registry, &project, &["task", "TCK-0001", "delete"]).code(0);
+    run(&registry, &project, &["task", &one, "delete"]).code(0);
     run(&registry, &project, &["theme", "delete", "search"])
         .code(1)
         .stderr(contains("referenced by 2 ticket(s)"))
-        .stderr(contains("- TCK-0001 · One"));
+        .stderr(contains(format!("- {one} · One")));
 
     // Purge both referrers → delete succeeds.
     run(
         &registry,
         &project,
-        &["task", "TCK-0001", "delete", "--purge", "--yes-purge"],
+        &["task", &one, "delete", "--purge", "--yes-purge"],
     )
     .code(0);
     run(
         &registry,
         &project,
-        &["task", "TCK-0002", "delete", "--purge", "--yes-purge"],
+        &["task", &two, "delete", "--purge", "--yes-purge"],
     )
     .code(0);
     run(&registry, &project, &["theme", "delete", "search"])
@@ -533,15 +545,14 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
              (`ticket theme list` shows the registry)",
     ));
     // `update {"theme": X}`: same validation, same error.
-    run(
+    let ok = new_id(
         &registry,
         &project,
         &["task", "new", "Ok", "--theme", "cli"],
-    )
-    .code(0);
+    );
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", "TCK-0001", "update"])
+        .args(["task", &ok, "update"])
         .write_stdin(r#"{"theme": "also-nope"}"#)
         .assert()
         .code(1)
@@ -554,5 +565,5 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
     run(&registry, &project, &["theme", "delete", "cli"])
         .code(1)
         .stderr(contains("referenced by 1 ticket(s)"))
-        .stderr(contains("- TCK-0001 · Ok"));
+        .stderr(contains(format!("- {ok} · Ok")));
 }

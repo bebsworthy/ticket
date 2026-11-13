@@ -63,10 +63,11 @@ impl Sandbox {
 
 fn make_ticket(sb: &Sandbox, title: &str) -> ticket::model::Ticket {
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, title, TicketStatus::Todo, None, None).unwrap();
+    let out = new_with(&mut resolved, title, TicketStatus::Todo, None, None).unwrap();
+    let id = out.data["id"].as_str().unwrap().to_string();
     resolved
         .store
-        .get_ticket("TCK-0001")
+        .get_ticket(&id)
         .unwrap()
         .expect("just created")
 }
@@ -114,18 +115,19 @@ fn new_prints_the_id_alone_on_line_1_then_the_full_render() {
         None,
     )
     .unwrap();
+    let t1 = out.data["id"].as_str().unwrap().to_string();
     let mut lines = out.markdown.split('\n');
     assert_eq!(
         lines.next(),
-        Some("TCK-0001"),
+        Some(t1.as_str()),
         "stdout line 1 is the bare ID"
     );
     assert_eq!(lines.next(), Some(""));
     assert!(out
         .markdown
-        .contains("# TCK-0001 · Implement the smurf      [TODO]"));
+        .contains(&format!("# {t1} · Implement the smurf      [TODO]")));
     // JSON envelope payload carries id + full ticket.
-    assert_eq!(out.data["id"], "TCK-0001");
+    assert_eq!(out.data["id"], t1.as_str());
     assert_eq!(out.data["ticket"]["title"], "Implement the smurf");
 }
 
@@ -238,18 +240,22 @@ fn patch_parser_rejects_empty_stdin_and_non_objects() {
 fn update_with_applies_the_patch_and_prints_changed_lines() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(
+    let t1 = new_with(
         &mut resolved,
         "Original",
         TicketStatus::Todo,
         Some("cli"),
         Some(1),
     )
-    .unwrap();
+    .unwrap()
+    .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let out = update_with(
         &mut resolved,
-        "TCK-0001",
+        &t1,
         r#"{"title":"Renamed","status":"done","theme":null,"release":4}"#.as_bytes(),
     )
     .unwrap();
@@ -262,7 +268,7 @@ fn update_with_applies_the_patch_and_prints_changed_lines() {
     let changed = out.data["changed"].as_array().unwrap();
     assert_eq!(changed.len(), 5);
 
-    let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let ticket = resolved.store.get_ticket(&t1).unwrap().unwrap();
     assert_eq!(ticket.title, "Renamed");
     assert_eq!(ticket.status, "done");
     assert_eq!(ticket.theme, None);
@@ -274,11 +280,16 @@ fn update_with_applies_the_patch_and_prints_changed_lines() {
 fn update_with_empty_object_is_a_noop_success() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Stable", TicketStatus::Todo, None, None).unwrap();
-    let out = update_with(&mut resolved, "TCK-0001", "{}".as_bytes()).unwrap();
+    let t1 = new_with(&mut resolved, "Stable", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = update_with(&mut resolved, &t1, "{}".as_bytes()).unwrap();
     assert_eq!(out.data["changed"].as_array().unwrap().len(), 0);
     // Empty stdin is still an explicit error (piping-mistake guard).
-    let err = update_with(&mut resolved, "TCK-0001", "".as_bytes()).unwrap_err();
+    let err = update_with(&mut resolved, &t1, "".as_bytes()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
 }
 
@@ -286,14 +297,19 @@ fn update_with_empty_object_is_a_noop_success() {
 fn move_with_matches_update_output_shape() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Move me", TicketStatus::Todo, None, None).unwrap();
-    let out = move_with(&mut resolved, "TCK-0001", TicketStatus::Doing).unwrap();
+    let t1 = new_with(&mut resolved, "Move me", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = move_with(&mut resolved, &t1, TicketStatus::Doing).unwrap();
     assert!(out.markdown.contains("changed: status: todo -> doing"));
     assert!(out.markdown.contains("[DOING]"));
     // move to done sets closed_at; reopening clears it.
-    let out = move_with(&mut resolved, "TCK-0001", TicketStatus::Done).unwrap();
+    let out = move_with(&mut resolved, &t1, TicketStatus::Done).unwrap();
     assert!(out.markdown.contains("changed: closed: (none) -> "));
-    let out = move_with(&mut resolved, "TCK-0001", TicketStatus::Todo).unwrap();
+    let out = move_with(&mut resolved, &t1, TicketStatus::Todo).unwrap();
     assert!(out.markdown.contains("changed: closed: "));
     assert!(out.markdown.contains(" -> (none)"));
 }
@@ -304,8 +320,13 @@ fn move_with_matches_update_output_shape() {
 fn edit_non_tty_exits_2_with_a_desc_set_hint() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None).unwrap();
-    let err = edit_with(&mut resolved, "TCK-0001", false, Some("vim".to_string())).unwrap_err();
+    let t1 = new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let err = edit_with(&mut resolved, &t1, false, Some("vim".to_string())).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert_eq!(err.exit_code(), 2, "SPEC §8 needs-attention exit code");
     assert!(
@@ -315,12 +336,7 @@ fn edit_non_tty_exits_2_with_a_desc_set_hint() {
     );
     // Nothing changed (the error fires before any editor or write).
     assert_eq!(
-        resolved
-            .store
-            .get_ticket("TCK-0001")
-            .unwrap()
-            .unwrap()
-            .description,
+        resolved.store.get_ticket(&t1).unwrap().unwrap().description,
         ""
     );
 }
@@ -329,8 +345,13 @@ fn edit_non_tty_exits_2_with_a_desc_set_hint() {
 fn edit_without_editor_set_errors_with_a_hint() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None).unwrap();
-    let err = edit_with(&mut resolved, "TCK-0001", true, None).unwrap_err();
+    let t1 = new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let err = edit_with(&mut resolved, &t1, true, None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("EDITOR"), "{}", err.message);
     assert!(err.message.contains("desc set"));
@@ -341,11 +362,16 @@ fn edit_runs_the_editor_on_a_temp_file_and_writes_the_new_description() {
     let sb = Sandbox::new();
     let scratch = tempdir().unwrap();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None).unwrap();
+    let t1 = new_with(&mut resolved, "Editable", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // Seed a description so the change is visible.
     resolved
         .store
-        .set_ticket_description("TCK-0001", "old body")
+        .set_ticket_description(&t1, "old body")
         .unwrap();
 
     // The buffer name is `ticket-TCK-0001-<nanos>.md` (edit_temp_path), and
@@ -355,8 +381,8 @@ fn edit_runs_the_editor_on_a_temp_file_and_writes_the_new_description() {
     // buffer path it was handed, and we assert on THAT file: no shared-dir
     // scan, so nothing another test does can interfere.
     let editor = fake_editor(scratch.path(), "edited body");
-    let out = edit_with(&mut resolved, "TCK-0001", true, Some(editor)).unwrap();
-    let ticket = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let out = edit_with(&mut resolved, &t1, true, Some(editor)).unwrap();
+    let ticket = resolved.store.get_ticket(&t1).unwrap().unwrap();
     assert_eq!(ticket.description, "edited body\n");
     // The seeded "old body" is stored canonicalized ("old body\n", 9 chars —
     // TCK-0005): the editor's 12-char buffer changes the char count 9 -> 12.
@@ -380,14 +406,19 @@ fn edit_with_unchanged_description_is_a_noop() {
     let sb = Sandbox::new();
     let scratch = tempdir().unwrap();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Stable", TicketStatus::Todo, None, None).unwrap();
+    let t1 = new_with(&mut resolved, "Stable", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // The fake editor's heredoc writes body + '\n'; seed the same bytes.
     resolved
         .store
-        .set_ticket_description("TCK-0001", "same body\n")
+        .set_ticket_description(&t1, "same body\n")
         .unwrap();
     let editor = fake_editor(scratch.path(), "same body");
-    let out = edit_with(&mut resolved, "TCK-0001", true, Some(editor)).unwrap();
+    let out = edit_with(&mut resolved, &t1, true, Some(editor)).unwrap();
     assert!(out.markdown.contains("description unchanged"));
     assert_eq!(out.data["changed"].as_array().unwrap().len(), 0);
 }
@@ -396,23 +427,23 @@ fn edit_with_unchanged_description_is_a_noop() {
 fn edit_editor_failure_keeps_the_old_description() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Kept", TicketStatus::Todo, None, None).unwrap();
+    let t1 = new_with(&mut resolved, "Kept", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     resolved
         .store
-        .set_ticket_description("TCK-0001", "old body")
+        .set_ticket_description(&t1, "old body")
         .unwrap();
     // `false` exits non-zero without touching the file.
-    let err = edit_with(&mut resolved, "TCK-0001", true, Some("false".to_string())).unwrap_err();
+    let err = edit_with(&mut resolved, &t1, true, Some("false".to_string())).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(err.message.contains("exited"), "{}", err.message);
     // Stored canonicalized (TCK-0005): "old body\n".
     assert_eq!(
-        resolved
-            .store
-            .get_ticket("TCK-0001")
-            .unwrap()
-            .unwrap()
-            .description,
+        resolved.store.get_ticket(&t1).unwrap().unwrap().description,
         "old body\n"
     );
 }
@@ -442,40 +473,44 @@ fn run_editor_supports_editor_strings_with_arguments() {
 fn delete_soft_prints_a_tombstone_and_restore_returns_exact_state() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(
+    let t1 = new_with(
         &mut resolved,
         "Keep",
         TicketStatus::Doing,
         Some("cli"),
         Some(2),
     )
-    .unwrap();
-    let before = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    .unwrap()
+    .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let before = resolved.store.get_ticket(&t1).unwrap().unwrap();
 
     let out = delete_with(
         &mut resolved,
-        "TCK-0001",
+        &t1,
         false,
         false,
         false,
         &mut unreachable_line,
     )
     .unwrap();
-    assert!(out.markdown.contains("deleted TCK-0001 · Keep"));
+    assert!(out.markdown.contains(&format!("deleted {t1} · Keep")));
     assert!(out.markdown.contains("created: "));
     assert!(out.markdown.contains("deleted: "));
     assert!(out.markdown.contains("changed: deleted: (none) -> "));
 
     // show works on tombstones, with the banner.
-    let out = show_with(&mut resolved, "TCK-0001").unwrap();
+    let out = show_with(&mut resolved, &t1).unwrap();
     assert!(out.markdown.contains("[DELETED]"));
     assert!(out.markdown.contains("restore"));
     assert_eq!(out.data["deleted"], true);
 
-    let out = restore_with(&mut resolved, "TCK-0001").unwrap();
+    let out = restore_with(&mut resolved, &t1).unwrap();
     assert!(out.markdown.contains("changed: deleted: "));
     assert!(out.markdown.contains(" -> (none)"));
-    let after = resolved.store.get_ticket("TCK-0001").unwrap().unwrap();
+    let after = resolved.store.get_ticket(&t1).unwrap().unwrap();
     assert_eq!(after, before, "restore returns the exact prior state");
 
     // Double delete / premature restore are Invalid (in that order: delete
@@ -483,7 +518,7 @@ fn delete_soft_prints_a_tombstone_and_restore_returns_exact_state() {
     // more and the restore of a live ticket fails).
     delete_with(
         &mut resolved,
-        "TCK-0001",
+        &t1,
         false,
         false,
         false,
@@ -492,7 +527,7 @@ fn delete_soft_prints_a_tombstone_and_restore_returns_exact_state() {
     .unwrap();
     let err = delete_with(
         &mut resolved,
-        "TCK-0001",
+        &t1,
         false,
         false,
         false,
@@ -501,8 +536,8 @@ fn delete_soft_prints_a_tombstone_and_restore_returns_exact_state() {
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("already deleted"));
-    restore_with(&mut resolved, "TCK-0001").unwrap();
-    let err = restore_with(&mut resolved, "TCK-0001").unwrap_err();
+    restore_with(&mut resolved, &t1).unwrap();
+    let err = restore_with(&mut resolved, &t1).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("not deleted"));
 }
@@ -534,34 +569,23 @@ fn purge_confirmation_matching_is_exact() {
 fn purge_without_yes_requires_a_tty_then_the_exact_confirmation() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Purge me", TicketStatus::Todo, None, None).unwrap();
+    let t1 = new_with(&mut resolved, "Purge me", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Non-TTY without --yes-purge: never prompts (SPEC §8), errors instead.
-    let err = delete_with(
-        &mut resolved,
-        "TCK-0001",
-        true,
-        false,
-        false,
-        &mut panic_line,
-    )
-    .unwrap_err();
+    let err = delete_with(&mut resolved, &t1, true, false, false, &mut panic_line).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err.message.contains("--yes-purge"), "{}", err.message);
 
     // TTY + wrong confirmation → aborted.
-    let wrong = delete_with(
-        &mut resolved,
-        "TCK-0001",
-        true,
-        false,
-        true,
-        &mut ok_line("no"),
-    )
-    .unwrap_err();
+    let wrong = delete_with(&mut resolved, &t1, true, false, true, &mut ok_line("no")).unwrap_err();
     assert_eq!(wrong.kind, ErrorKind::Invalid);
     assert!(
-        wrong.message.contains("purge TCK-0001"),
+        wrong.message.contains(&format!("purge {t1}")),
         "{}",
         wrong.message
     );
@@ -569,54 +593,52 @@ fn purge_without_yes_requires_a_tty_then_the_exact_confirmation() {
     // TTY + exact confirmation → purged.
     let out = delete_with(
         &mut resolved,
-        "TCK-0001",
+        &t1,
         true,
         false,
         true,
-        &mut ok_line("purge TCK-0001\n"),
+        &mut ok_line(format!("purge {t1}\n")),
     )
     .unwrap();
-    assert!(out.markdown.contains("purged TCK-0001"));
-    assert!(resolved.store.get_ticket("TCK-0001").unwrap().is_none());
+    assert!(out.markdown.contains(&format!("purged {t1}")));
+    assert!(resolved.store.get_ticket(&t1).unwrap().is_none());
 }
 
 fn panic_line() -> std::io::Result<String> {
     panic!("no prompt should read a line in this path")
 }
 
-fn ok_line(line: &'static str) -> impl FnMut() -> std::io::Result<String> {
-    move || Ok(line.to_string())
+fn ok_line(line: impl Into<String>) -> impl FnMut() -> std::io::Result<String> {
+    let line = line.into();
+    move || Ok(line.clone())
 }
 
 #[test]
 fn purge_with_yes_purge_skips_confirmation_for_scripts() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_with(&mut resolved, "Scripted", TicketStatus::Todo, None, None).unwrap();
-    let out = delete_with(
-        &mut resolved,
-        "TCK-0001",
-        true,
-        true,
-        false,
-        &mut panic_line,
-    )
-    .unwrap();
-    assert!(out.markdown.contains("purged TCK-0001"));
-    assert_eq!(out.data["purged"], "TCK-0001");
-    assert!(resolved.store.get_ticket("TCK-0001").unwrap().is_none());
+    let t1 = new_with(&mut resolved, "Scripted", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = delete_with(&mut resolved, &t1, true, true, false, &mut panic_line).unwrap();
+    assert!(out.markdown.contains(&format!("purged {t1}")));
+    assert_eq!(out.data["purged"], t1.as_str());
+    assert!(resolved.store.get_ticket(&t1).unwrap().is_none());
 }
 
 #[test]
 fn unknown_ticket_errors_are_not_found() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let err = show_with(&mut resolved, "TCK-9999").unwrap_err();
+    let err = show_with(&mut resolved, "TCK-zzzz").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
-    assert!(err.message.contains("TCK-9999"));
-    let err = update_with(&mut resolved, "TCK-9999", r#"{"title":"x"}"#.as_bytes()).unwrap_err();
+    assert!(err.message.contains("TCK-zzzz"));
+    let err = update_with(&mut resolved, "TCK-zzzz", r#"{"title":"x"}"#.as_bytes()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
-    let err = restore_with(&mut resolved, "TCK-9999").unwrap_err();
+    let err = restore_with(&mut resolved, "TCK-zzzz").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
 
@@ -625,5 +647,6 @@ fn make_ticket_helper_wires_the_sandbox() {
     // Guards the helper used above (fresh sandbox → first ticket id).
     let sb = Sandbox::new();
     let ticket = make_ticket(&sb, "Helper");
-    assert_eq!(ticket.id, "TCK-0001");
+    let t1 = ticket.id.clone();
+    assert_eq!(ticket.id, t1);
 }

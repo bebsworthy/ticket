@@ -1484,7 +1484,7 @@ fn scan_theme_print(conn: &Connection) -> ThemePrint {
 /// The whole-board order fingerprint (TCK-0080): one order-SENSITIVE i64
 /// mass over the open columns' `(position, id, card_rank)` triples. The
 /// scan walks the canonical column order (SPEC §4.1 status order, then
-/// `card_rank, num`), so each triple's hash mixes its 0-based position —
+/// `card_rank, created_at, id`), so each triple's hash mixes its 0-based position —
 /// the same set of cards in a different order produces a different mass,
 /// which a plain order-independent sum could never see.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1515,7 +1515,7 @@ fn scan_board_print(conn: &Connection) -> BoardPrint {
         "SELECT id, card_rank FROM tickets WHERE deleted_at IS NULL \
          AND status IN ('idea','backlog','todo','doing') \
          ORDER BY CASE status WHEN 'idea' THEN 0 WHEN 'backlog' THEN 1 WHEN 'todo' THEN 2 \
-         ELSE 3 END, card_rank, num",
+         ELSE 3 END, card_rank, created_at, id",
     ) else {
         return print;
     };
@@ -2269,7 +2269,7 @@ mod tests {
         let task = Change::task("created", &ticket);
         let payload: Value = serde_json::from_str(&task.payload()).expect("payload json");
         assert_eq!(payload["type"], "task");
-        assert_eq!(payload["id"], "TCK-0001");
+        assert_eq!(payload["id"], ticket.id.as_str());
         assert_eq!(payload["kind"], "created");
         assert_eq!(payload["rev"], ticket.revision.as_str());
 

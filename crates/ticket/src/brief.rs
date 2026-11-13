@@ -37,6 +37,10 @@ pub fn cmd_brief(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
 /// `data = {id, revision, brief}` with the same string (the `desc get`
 /// `{target, hash, content}` pattern: the payload is the bytes).
 pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let ticket = require_live(resolved, id)?;
     let links = resolved.store.ticket_link_entries(id)?;
     let open = resolved.store.list_questions(

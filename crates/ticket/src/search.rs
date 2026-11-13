@@ -320,6 +320,9 @@ pub fn similar_fts_with(
     // The shared NotFound envelope BEFORE anything else (parity with the
     // embeddings twin: an unknown or deleted id is unknown regardless of
     // any index) — and the reason a 404 can never fall back or mask.
+    // TCK-0128: a legacy id resolves through its alias.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
     let target = crate::task::require_live(resolved, id)?;
     let query = title_query(&target.title);
     // Hits arrive best-first (score, ticket tiebreakers); a ticket owns

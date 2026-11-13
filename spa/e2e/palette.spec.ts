@@ -11,8 +11,12 @@
 // jump fallback: a word seeded ONLY in a ticket body (CLI `desc set`)
 // jumps to the ticket, labelled "body match". TCK-0095: the server's
 // real `«…»`-marked snippet renders its hit as <mark>, no raw markers.
-// TCK-0094: id-shaped queries (`pal-4`, a bare `4`) resolve the CLOSED
-// PAL-0004 as the first row and Enter jumps; an unknown id shows no row;
+// TCK-0094: id-shaped queries resolve the CLOSED PAL-0004 as the first
+// row and Enter jumps; an unknown id shows no row; TCK-0128: the ids are
+// hash ids, so the queries are the real id in either case (`PAL-K3V9`,
+// `pal-k3v9` → canonical `PAL-k3v9`) — the legacy number forms (`pal-4`,
+// a bare `4`) need a migrated ticket and are covered by the shell spec's
+// alias test instead;
 // and Enter pressed right after typing acts on the NEW query, never the
 // previous query's still-listed rows.
 
@@ -22,6 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -29,6 +34,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_PALETTE_PORT ?? 7889);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 // Lives only in PAL-0003's DESCRIPTION — no title contains it, so the
 // title-scope search misses and the body fallback must carry the jump.
 const BODY_WORD = "xyloframe";
@@ -43,7 +52,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -51,6 +60,13 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -63,7 +79,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     cli(["task", "new", "Smurf herder", "--status", "idea"]); // PAL-0002
     cli(["task", "new", "Body word carrier", "--status", "todo"]); // PAL-0003
     cli(["task", "new", "Closed carrier", "--status", "done"]); // PAL-0004 (TCK-0094)
-    cli(["task", "PAL-0003", "desc", "set"], {
+    cli(["task", r("PAL-0003"), "desc", "set"], {
       input: `A seeded description.\n\nThe word ${BODY_WORD} appears nowhere in any title.\n`,
     });
 
@@ -108,7 +124,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
 
   test("⌘K opens the palette; ctrl+k does too", async ({ page }) => {
     await page.goto(`${base}/PAL`);
-    await expect(page.locator('[data-id="PAL-0001"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="PAL-0001"]'))).toBeVisible();
     await openPalette(page, "Meta+k");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("command-palette")).toHaveCount(0);
@@ -119,14 +135,14 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
 
   test("clear filters: a seeded ?theme= URL loses the param and the select resets", async ({ page }) => {
     await page.goto(`${base}/PAL?theme=web-ui`);
-    await expect(page.locator('[data-id="PAL-0001"]')).toBeVisible(); // the themed card
-    await expect(page.locator('[data-id="PAL-0002"]')).toHaveCount(0); // filtered away
+    await expect(page.locator(r('[data-id="PAL-0001"]'))).toBeVisible(); // the themed card
+    await expect(page.locator(r('[data-id="PAL-0002"]'))).toHaveCount(0); // filtered away
     await openPalette(page);
     await page.getByTestId("palette-input").fill("clear");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/PAL$/);
     await expect(page.getByTestId("filter-theme")).toHaveValue("");
-    await expect(page.locator('[data-id="PAL-0002"]')).toBeVisible();
+    await expect(page.locator(r('[data-id="PAL-0002"]'))).toBeVisible();
   });
 
   test("Keyboard shortcuts: the palette opens the help sheet", async ({ page }) => {
@@ -143,7 +159,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await page.goto(`${base}/PAL`);
     await openPalette(page);
     await page.getByTestId("palette-input").fill("foundation");
-    const row = page.locator('[data-testid="palette-result"][data-id="PAL-0001"]');
+    const row = page.locator(r('[data-testid="palette-result"][data-id="PAL-0001"]'));
     await expect(row).toBeVisible();
     await expect(row.locator("mark")).toHaveText("foundation");
     await expect(row).toContainText("Palette foundation");
@@ -151,13 +167,15 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await expect(row).not.toContainText("»");
   });
 
-  for (const query of ["pal-4", "4"]) {
-    test(`id jump: "${query}" resolves the closed PAL-0004 first; Enter jumps (TCK-0094)`, async ({ page }) => {
+  for (const variant of ["upper-case", "lower-case"]) {
+    test(`id jump: the ${variant} id resolves the closed PAL-0004 first; Enter jumps (TCK-0094)`, async ({ page }) => {
+      const id = ids.id("PAL-0004");
+      const query = variant === "upper-case" ? id.toUpperCase() : id.toLowerCase();
       await page.goto(`${base}/PAL`);
       await openPalette(page);
       await page.getByTestId("palette-input").fill(query);
       const row = page.locator('[data-testid="palette-result"][data-match="id"]');
-      await expect(row).toHaveAttribute("data-id", "PAL-0004");
+      await expect(row).toHaveAttribute("data-id", r("PAL-0004"));
       await expect(row).toContainText("Closed carrier");
       await expect(row.getByTestId("status-badge")).toHaveText("done");
       await expect(page.locator('[data-testid="palette-list"] [role="option"]').first()).toHaveAttribute(
@@ -165,7 +183,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
         "true",
       );
       await page.keyboard.press("Enter");
-      await expect(page).toHaveURL(/\/PAL\/t\/PAL-0004$/);
+      await expect(page).toHaveURL(new RegExp(`\\/PAL\\/t\\/${ids.id("PAL-0004")}$`));
       await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
     });
   }
@@ -175,18 +193,18 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await openPalette(page);
     const input = page.getByTestId("palette-input");
     await input.fill("foundation");
-    await expect(page.locator('[data-testid="palette-result"][data-id="PAL-0001"]')).toBeVisible();
-    await input.fill("4");
+    await expect(page.locator(r('[data-testid="palette-result"][data-id="PAL-0001"]'))).toBeVisible();
+    await input.fill(ids.id("PAL-0004").toLowerCase());
     await page.keyboard.press("Enter"); // inside the debounce — PAL-0001 is still listed
-    await expect(page).toHaveURL(/\/PAL\/t\/PAL-0004$/);
+    await expect(page).toHaveURL(new RegExp(`\\/PAL\\/t\\/${ids.id("PAL-0004")}$`));
     await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
   });
 
   test("id jump: an unknown id yields no row and no error (TCK-0094)", async ({ page }) => {
     await page.goto(`${base}/PAL`);
     await openPalette(page);
-    const probe = page.waitForResponse((response) => response.url().endsWith("/api/tasks/PAL-0099"));
-    await page.getByTestId("palette-input").fill("PAL-0099");
+    const probe = page.waitForResponse((response) => response.url().endsWith(r("/api/tasks/PAL-0099")));
+    await page.getByTestId("palette-input").fill(r("PAL-0099"));
     expect((await probe).status()).toBe(404); // the exact-id probe ran and missed
     await expect(page.getByTestId("palette-empty")).toHaveText("No tickets match");
     await expect(page.locator('[data-match="id"]')).toHaveCount(0);
@@ -196,11 +214,11 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await page.goto(`${base}/PAL`);
     await openPalette(page);
     await page.getByTestId("palette-input").fill(BODY_WORD);
-    const row = page.locator('[data-testid="palette-result"][data-id="PAL-0003"]');
+    const row = page.locator(r('[data-testid="palette-result"][data-id="PAL-0003"]'));
     await expect(row).toBeVisible();
     await expect(row).toContainText("body match");
     await page.keyboard.press("Enter"); // the row holds the active cursor
-    await expect(page).toHaveURL(/\/PAL\/t\/PAL-0003$/);
+    await expect(page).toHaveURL(new RegExp(`\\/PAL\\/t\\/${ids.id("PAL-0003")}$`));
     await expect(page.getByTestId("detail-title")).toHaveText("Body word carrier");
   });
 });

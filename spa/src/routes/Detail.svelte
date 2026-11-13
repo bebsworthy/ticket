@@ -113,6 +113,18 @@
   const key = (path: string): string => projectKey(projectCode, path);
 
   const show = useQuery<TaskShowData>(key(`/api/tasks/${ticketId}`), () => taskShow(ticketId));
+  // TCK-0128: reached by a legacy alias (`/TCK/t/TCK-0042`) or a
+  // non-canonical spelling — swap the URL for the canonical id the server
+  // answered with (the route remounts on the canonical id, so every key,
+  // event match and link below uses it). The peek drawer keeps its URL.
+  $effect(() => {
+    const canonical = show.data?.ticket.id;
+    if (!embedded && canonical !== undefined && canonical !== ticketId) {
+      router.replace(
+        `/${encodeURIComponent(projectCode)}/t/${encodeURIComponent(canonical)}${location.search}${location.hash}`,
+      );
+    }
+  });
   const desc = useQuery<ContentData>(key(`/api/tasks/${ticketId}/desc`), () =>
     contentGet(ticketId, "desc"),
   );

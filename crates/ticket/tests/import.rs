@@ -350,8 +350,9 @@ fn matrix_hand_edited_desc_imports_on_single_op_and_sync() {
     assert!(!out.needs_attention_code(), "imports exit 0");
     assert_eq!(out.notes.len(), 1, "one import note: {:?}", out.notes);
     assert!(
-        out.notes[0]
-            .contains("imported: docs/tasks/TCK-0001-Matrix_Import/ticket.md · desc 0→2 lines"),
+        out.notes[0].contains(&format!(
+            "imported: docs/tasks/{id}-Matrix_Import/ticket.md · desc 0→2 lines"
+        )),
         "{}",
         out.notes[0]
     );
@@ -954,6 +955,10 @@ fn adoption_adopts_a_whole_hand_authored_backlog() {
     assert_eq!(out.data["adoptions"].as_array().unwrap().len(), 0);
 }
 
+/// TCK-0128: adopting legacy-shaped directories (an unmigrated project, a
+/// fresh clone of one) still works, and a new ticket afterwards takes a
+/// fresh hash id — no number floor, and nothing adopted is ever reused.
+/// The local `num` sequence keeps counting across the adoptions.
 #[test]
 fn adoption_keeps_the_counter_coherent_across_gaps() {
     let sb = sandbox();
@@ -973,11 +978,8 @@ fn adoption_keeps_the_counter_coherent_across_gaps() {
         "desc forty two\n",
     );
     sync_with(&resolved, false, false, false).expect("sync adopts");
-    // Counter = max(0, 42) = 42; the next task new takes 43, never
-    // reusing 5..=42.
     let id = new_ticket(&mut resolved, "Post adoption");
-    assert_eq!(id, "TCK-0043");
-    // And adopting into a project already PAST the number never rewinds.
+    assert!(ticket::ids::is_hash_id("TCK", &id), "{id}");
     hand_author_dir(
         &resolved,
         "TCK-0007-seven",
@@ -986,8 +988,214 @@ fn adoption_keeps_the_counter_coherent_across_gaps() {
         "desc seven\n",
     );
     sync_with(&resolved, false, false, false).expect("sync adopts 7");
-    let id = new_ticket(&mut resolved, "Past the floor");
-    assert_eq!(id, "TCK-0044", "the counter stays above every adopted id");
+    let next = new_ticket(&mut resolved, "Past the floor");
+    assert!(ticket::ids::is_hash_id("TCK", &next), "{next}");
+    assert_ne!(next, id);
+    let nums: Vec<i64> = [
+        "TCK-0005",
+        "TCK-0042",
+        id.as_str(),
+        "TCK-0007",
+        next.as_str(),
+    ]
+    .iter()
+    .map(|id| resolved.store.get_ticket(id).unwrap().unwrap().num)
+    .collect();
+    let mut sorted = nums.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 5, "local nums never repeat: {nums:?}");
+    assert_eq!(
+        nums[2..],
+        [3, 4, 5],
+        "the local sequence keeps counting in insertion order: {nums:?}"
+    );
+}
+
+// --- TCK-0128: hash-id directories and the `was:` line ------------------------------
+
+/// A hand-authored hash-id directory adopts (the fresh-clone shape after
+/// the migration).
+#[test]
+fn adoption_takes_a_hash_id_directory() {
+    let sb = sandbox();
+    let resolved = sb.resolved();
+    hand_author_dir(&resolved, "TCK-k3v9-hashed", "TCK-k3v9", "Hashed", "desc\n");
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(
+        out.data["adoptions"].as_array().unwrap().len(),
+        1,
+        "{}",
+        out.markdown
+    );
+    let ticket = resolved
+        .store
+        .get_ticket("TCK-k3v9")
+        .unwrap()
+        .expect("adopted");
+    assert_eq!(ticket.title, "Hashed");
+    assert_eq!(ticket.was, None);
+    assert!(resolved.task_dir.join("TCK-k3v9-Hashed").is_dir());
+    assert!(!out.needs_attention_code());
+}
+
+/// Write a `was:` line right after `id:` of a hand-authored ticket.md.
+fn add_was(dir: &std::path::Path, was: &str) {
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    let (first, rest) = text.split_once("\ntitle:").unwrap();
+    std::fs::write(
+        dir.join("ticket.md"),
+        format!("{first}\nwas: {was}\ntitle:{rest}"),
+    )
+    .unwrap();
+}
+
+/// Adopting a migrated ticket (a fresh clone): the `was:` line becomes an
+/// alias row — the legacy id then resolves to the ticket on every surface
+/// — and the regeneration keeps the line.
+#[test]
+fn adoption_records_the_was_line_as_an_alias() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let dir = hand_author_dir(
+        &resolved,
+        "TCK-k3v9-migrated",
+        "TCK-k3v9",
+        "Migrated",
+        "d\n",
+    );
+    add_was(&dir, "TCK-0004");
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(
+        out.data["adoptions"].as_array().unwrap().len(),
+        1,
+        "{}",
+        out.markdown
+    );
+    assert_eq!(
+        resolved.store.alias_target("TCK-0004").unwrap().as_deref(),
+        Some("TCK-k3v9")
+    );
+    assert_eq!(
+        resolved.store.resolve_ticket_id("tck-0004").unwrap(),
+        "TCK-k3v9"
+    );
+    let ticket = resolved.store.get_ticket("TCK-k3v9").unwrap().unwrap();
+    assert_eq!(ticket.was.as_deref(), Some("TCK-0004"));
+    let text =
+        std::fs::read_to_string(resolved.task_dir.join("TCK-k3v9-Migrated/ticket.md")).unwrap();
+    assert!(
+        text.starts_with("---\nid: TCK-k3v9\nwas: TCK-0004\ntitle: Migrated\n"),
+        "{text}"
+    );
+    // The legacy id works through a core.
+    let shown = ticket::task::show_with(&mut resolved, "TCK-0004").expect("show by alias");
+    assert_eq!(shown.data["ticket"]["id"], "TCK-k3v9");
+    assert!(!out.needs_attention_code());
+}
+
+/// `was:` must name a legacy id of THIS project.
+#[test]
+fn adoption_refuses_a_was_line_that_is_not_legacy_shaped() {
+    let sb = sandbox();
+    let resolved = sb.resolved();
+    for (name, id, was) in [
+        ("TCK-k3v9-a", "TCK-k3v9", "TCK-m2x7"),
+        ("TCK-q8r4-b", "TCK-q8r4", "KITE-0004"),
+    ] {
+        let dir = hand_author_dir(&resolved, name, id, "Bad was", "d\n");
+        add_was(&dir, was);
+    }
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    let conflicts = out.data["conflicts"].as_array().unwrap().clone();
+    assert_eq!(conflicts.len(), 2, "{}", out.markdown);
+    for conflict in &conflicts {
+        assert!(
+            conflict["reason"]
+                .as_str()
+                .unwrap()
+                .contains("is not a legacy TCK id"),
+            "{conflict}"
+        );
+    }
+    assert!(resolved.store.get_ticket("TCK-k3v9").unwrap().is_none());
+    assert!(resolved.store.list_aliases().unwrap().is_empty());
+}
+
+/// `was:` already aliased to another ticket → conflict, nothing adopted.
+#[test]
+fn adoption_refuses_a_was_line_aliased_elsewhere() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let live = new_ticket(&mut resolved, "Already migrated");
+    resolved.store.record_alias("TCK-0004", &live).unwrap();
+    let dir = hand_author_dir(&resolved, "TCK-k3v9-dup", "TCK-k3v9", "Dup", "d\n");
+    add_was(&dir, "TCK-0004");
+    let before = std::fs::read(dir.join("ticket.md")).unwrap();
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    let conflicts = out.data["conflicts"].as_array().unwrap().clone();
+    assert_eq!(conflicts.len(), 1, "{}", out.markdown);
+    let reason = conflicts[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("already the alias of"), "{reason}");
+    assert!(reason.contains(&live), "{reason}");
+    assert!(resolved.store.get_ticket("TCK-k3v9").unwrap().is_none());
+    assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
+}
+
+/// A legacy-shaped directory whose id is already an alias predates the
+/// migration (an unmigrated branch merged later): conflict naming
+/// `ticket migrate ids`, files preserved, never adopted.
+#[test]
+fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let live = new_ticket(&mut resolved, "Migrated one");
+    resolved.store.record_alias("TCK-0042", &live).unwrap();
+    let dir = hand_author_dir(&resolved, "TCK-0042-old", "TCK-0042", "Old", "d\n");
+    let before = std::fs::read(dir.join("ticket.md")).unwrap();
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    let conflicts = out.data["conflicts"].as_array().unwrap().clone();
+    assert_eq!(conflicts.len(), 1, "{}", out.markdown);
+    let reason = conflicts[0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(&format!("TCK-0042 was migrated to {live}")),
+        "{reason}"
+    );
+    assert!(reason.contains("ticket migrate ids"), "{reason}");
+    assert!(resolved.store.get_ticket("TCK-0042").unwrap().is_none());
+    assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
+    assert!(out.needs_attention_code());
+}
+
+/// The `was:` line is DB-owned: a hand edit (or removal) of it imports
+/// nothing — the alias stays — and the regeneration restores the line.
+#[test]
+fn hand_edits_of_the_was_line_are_ignored_and_restored() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Was owner");
+    resolved.store.record_alias("TCK-0007", &id).unwrap();
+    // Any write regenerates the file with the line.
+    move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
+    let dir = owned_dir(&resolved, &id);
+    let canonical = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    assert!(canonical.contains("\nwas: TCK-0007\n"), "{canonical}");
+
+    for edited in [
+        canonical.replace("was: TCK-0007\n", "was: TCK-0008\n"),
+        canonical.replace("was: TCK-0007\n", ""),
+    ] {
+        std::fs::write(dir.join("ticket.md"), &edited).unwrap();
+        let out = sync_with(&resolved, false, false, false).expect("sync");
+        assert!(!out.needs_attention_code(), "{}", out.markdown);
+        assert_eq!(
+            resolved.store.alias_target("TCK-0007").unwrap().as_deref(),
+            Some(id.as_str())
+        );
+        assert!(resolved.store.alias_target("TCK-0008").unwrap().is_none());
+        let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+        assert!(text.contains("\nwas: TCK-0007\n"), "restored: {text}");
+    }
 }
 
 #[test]

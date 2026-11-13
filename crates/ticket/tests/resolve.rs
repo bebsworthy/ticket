@@ -290,7 +290,7 @@ fn keep_db_archives_then_regenerates() {
     let note = apply_keep_db(&resolved, &rel).expect("keep db");
     let archive = note.archived_to.expect("archived");
     assert!(
-        archive.starts_with(".ticket/lost+found/TCK-0001-ticket-"),
+        archive.starts_with(&format!(".ticket/lost+found/{id}-ticket-")),
         "{archive}"
     );
     assert!(archive.ends_with(".md"));
@@ -360,7 +360,7 @@ fn deleted_with_recorded_hash_resolves_both_ways() {
         err.message
     );
     assert!(
-        err.message.contains("--keep-db TCK-0001:spec.md"),
+        err.message.contains(&format!("--keep-db {id}:spec.md")),
         "{}",
         err.message
     );
@@ -402,7 +402,7 @@ fn questions_md_keep_file_refuses_and_keep_db_regenerates() {
     let note = apply_keep_db(&resolved, &rel).expect("keep db");
     let archive = note.archived_to.expect("archived");
     assert!(
-        archive.starts_with(".ticket/lost+found/TCK-0001-questions-"),
+        archive.starts_with(&format!(".ticket/lost+found/{id}-questions-")),
         "{archive}"
     );
     assert_eq!(
@@ -460,8 +460,8 @@ fn flags_compose_in_one_run() {
 
     let out = sync_full(
         &resolved,
-        Some("TCK-0001:ticket.md"),
-        Some("TCK-0002:*"),
+        Some(format!("{a}:ticket.md").as_str()),
+        Some(format!("{b}:*").as_str()),
         false,
         false,
         false,
@@ -475,31 +475,34 @@ fn flags_compose_in_one_run() {
     );
     // The keep-file side reverted the DB-side release edit too (the file's
     // bare `release:` is the winning field), so the note names release.
-    assert!(out.markdown.contains(
-        "  imported: 1  docs/tasks/TCK-0001-File_Wins/ticket.md · release changed · \
+    assert!(out.markdown.contains(&format!(
+        "  imported: 1  docs/tasks/{a}-File_Wins/ticket.md · release changed · \
                    desc 0→1 lines"
-    ));
-    assert!(out.markdown.contains(
-        "  kept db:  1  docs/tasks/TCK-0002-Db_Wins/ticket.md · hand edit archived to \
-         .ticket/lost+found/TCK-0002-ticket-"
-    ));
+    )));
+    assert!(out.markdown.contains(&format!(
+        "  kept db:  1  docs/tasks/{b}-Db_Wins/ticket.md · hand edit archived to \
+         .ticket/lost+found/{b}-ticket-"
+    )));
     assert!(out
         .markdown
         .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
     assert_eq!(
         out.data["resolutions"]["kept_file"],
-        serde_json::json!(["docs/tasks/TCK-0001-File_Wins/ticket.md"])
+        serde_json::json!([format!("docs/tasks/{a}-File_Wins/ticket.md")])
     );
     let kept_db = out.data["resolutions"]["kept_db"]
         .as_array()
         .unwrap()
         .clone();
     assert_eq!(kept_db.len(), 1);
-    assert_eq!(kept_db[0]["path"], "docs/tasks/TCK-0002-Db_Wins/ticket.md");
+    assert_eq!(
+        kept_db[0]["path"],
+        format!("docs/tasks/{b}-Db_Wins/ticket.md").as_str()
+    );
     assert!(kept_db[0]["archived_to"]
         .as_str()
         .unwrap()
-        .starts_with(".ticket/lost+found/TCK-0002-ticket-"));
+        .starts_with(&format!(".ticket/lost+found/{b}-ticket-")));
 }
 
 // --- both flags on one path -----------------------------------------------------------
@@ -515,8 +518,8 @@ fn both_flags_on_one_path_is_an_error() {
     db_side_moves(&resolved, &id);
     let err = sync_full(
         &resolved,
-        Some("TCK-0001:*"),
-        Some("TCK-0001:ticket.md"),
+        Some(format!("{id}:*").as_str()),
+        Some(format!("{id}:ticket.md").as_str()),
         false,
         false,
         false,
@@ -527,4 +530,31 @@ fn both_flags_on_one_path_is_an_error() {
     // Nothing was applied.
     let out = sync_with(&resolved, false, false, false).expect("audit");
     assert_eq!(out.data["counts"]["conflicts"], 1);
+}
+
+/// TCK-0128: the `<ID>:` form takes a legacy id (any case) — it resolves
+/// through the alias table onto the migrated ticket's conflict.
+#[test]
+fn keep_spec_resolves_a_legacy_alias() {
+    let sb = sandbox();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Aliased conflict");
+    resolved.store.record_alias("TCK-0042", &id).expect("alias");
+    edit_description(&resolved, &id, "Discarded via the old id.\n");
+    db_side_moves(&resolved, &id);
+    let out = sync_full(
+        &resolved,
+        None,
+        Some("tck-0042:ticket.md"),
+        false,
+        false,
+        false,
+        false,
+    )
+    .expect("keep-db by legacy id");
+    assert!(!out.needs_attention_code(), "{}", out.markdown);
+    assert_eq!(
+        out.data["resolutions"]["kept_db"][0]["path"],
+        format!("docs/tasks/{id}-Aliased_Conflict/ticket.md").as_str()
+    );
 }

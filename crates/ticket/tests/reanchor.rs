@@ -68,8 +68,8 @@ fn new_ticket(store: &Store) -> String {
                 release: None,
             },
         )
-        .unwrap();
-    "TCK-0001".to_string()
+        .unwrap()
+        .id
 }
 
 /// After every write: the persisted `drifted` column and the read-time hash
@@ -830,11 +830,12 @@ use ticket::task::{content_with, ContentOp};
 
 fn set_desc(
     resolved: &mut ticket::project::resolution::ResolvedProject,
+    id: &str,
     body: &str,
 ) -> ticket::envelope::Output {
     content_with(
         resolved,
-        "TCK-0005",
+        id,
         ContentTarget::Desc,
         ContentOp::Set,
         Cursor::new(body.as_bytes().to_vec()),
@@ -848,12 +849,14 @@ fn set_desc(
 /// comments — with values matching the persisted outcome.
 #[test]
 fn summary_line_and_json_carry_reanchor_only_when_comments_exist() {
-    let mut resolved = Fixture::new().resolved();
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let t5 = fx.id(5);
 
     // TCK-0005 is the comment-free ticket: a plain write, byte-exact.
-    let before = resolved.store.get_ticket("TCK-0005").unwrap().unwrap();
-    let out = set_desc(&mut resolved, "alpha beta\n");
-    let after = resolved.store.get_ticket("TCK-0005").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&t5).unwrap().unwrap();
+    let out = set_desc(&mut resolved, &t5, "alpha beta\n");
+    let after = resolved.store.get_ticket(&t5).unwrap().unwrap();
     let expected = format!(
         "desc: 0 → 1 lines · hash {}→{} · rev {}→{}",
         &before.desc_hash[..4],
@@ -882,7 +885,7 @@ fn summary_line_and_json_carry_reanchor_only_when_comments_exist() {
     resolved
         .store
         .add_comment(
-            "TCK-0005",
+            &t5,
             ContentTarget::Desc,
             Anchor { line: 1, char: 1 },
             Anchor { line: 1, char: 6 },
@@ -890,9 +893,9 @@ fn summary_line_and_json_carry_reanchor_only_when_comments_exist() {
             "watch the shift",
         )
         .unwrap();
-    let before = resolved.store.get_ticket("TCK-0005").unwrap().unwrap();
-    let out = set_desc(&mut resolved, "NEW TOP\nalpha beta\n");
-    let after = resolved.store.get_ticket("TCK-0005").unwrap().unwrap();
+    let before = resolved.store.get_ticket(&t5).unwrap().unwrap();
+    let out = set_desc(&mut resolved, &t5, "NEW TOP\nalpha beta\n");
+    let after = resolved.store.get_ticket(&t5).unwrap().unwrap();
     let expected = format!(
         "desc: 1 → 2 lines · hash {}→{} · rev {}→{} · comments: 1 re-anchored (0 fuzzy), 0 drifted",
         &before.desc_hash[..4],
@@ -907,16 +910,16 @@ fn summary_line_and_json_carry_reanchor_only_when_comments_exist() {
     assert_eq!(out.data["reanchor"]["drifted"], 0);
 
     // The persisted row backs the report (the TCK-0013 read path agrees).
-    let ticket = store_ticket(&resolved);
+    let ticket = store_ticket(&resolved, &t5);
     let comments = resolved
         .store
-        .list_comments("TCK-0005", &CommentFilter::default())
+        .list_comments(&t5, &CommentFilter::default())
         .unwrap();
     assert_eq!(comments[0].from_lc, "L2-C1");
     assert_eq!(comments[0].target_revision, ticket.desc_hash);
-    assert_column_matches_read_time(&resolved.store, "TCK-0005");
+    assert_column_matches_read_time(&resolved.store, &t5);
 }
 
-fn store_ticket(resolved: &ticket::project::resolution::ResolvedProject) -> Ticket {
-    resolved.store.get_ticket("TCK-0005").unwrap().unwrap()
+fn store_ticket(resolved: &ticket::project::resolution::ResolvedProject, id: &str) -> Ticket {
+    resolved.store.get_ticket(id).unwrap().unwrap()
 }

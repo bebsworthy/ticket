@@ -374,7 +374,7 @@
         tasksList({ status: ["open"], q: raw || undefined, limit: 20 }).then((data) => data.rows),
         tasksList({ status: ["closed"], q: raw || undefined, limit: 20 }).then((data) => data.rows),
       ];
-      if (/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(raw)) {
+      if (/^[A-Za-z][A-Za-z0-9-]*-[0-9A-Za-z]+$/.test(raw)) {
         // An id-shaped needle: look the exact id up (404 just adds nothing).
         fetches.push(
           taskShow(raw)

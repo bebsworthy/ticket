@@ -82,8 +82,13 @@ Invariants that constrain every change:
 
 ## 1. Concepts and data model
 
-- **Ticket** — `PRJ-NNNN`, allocated from a per-project counter (gaps after
-  rolled-back transactions are accepted: numbers are never reused).
+- **Ticket** — `PRJ-k3v9`: a random hash id (TCK-0128, `ids.rs`:
+  lowercase Crockford base32, ≥ 4 chars growing by the birthday bound,
+  never all digits) drawn inside the insert transaction. Legacy
+  sequential ids (`PRJ-0042`) live on as permanent aliases
+  (`ticket_aliases`, mirrored as `was:`) that every core resolves first
+  (`Store::resolve_ticket_id`); `num` is a local, non-identity sequence
+  and creation order is `(created_at, id)`.
   Fields: title, status (`backlog|idea|todo|doing|done`…), theme, release,
   timestamps, `closed`, and a 16-hex **revision** — a composite content
   hash over everything that matters (defined once in `hashes.rs`; the
@@ -131,6 +136,8 @@ purpose and ticket provenance:
 | `envelope.rs` | markdown/JSON dual rendering of results |
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
+| `ids.rs` | the ticket-id rules (TCK-0128, permanent and pure): suffix length, hash/legacy shapes, canonical case, dir-name parsing, the migration derivation |
+| `migrate/` | `ticket migrate ids` (TCK-0128 — the removable one-shot): preflight, deterministic maps, backup + marker, the DB step (`store/aliases.rs`), the resumable file step, one commit per repo |
 | `model/mod.rs` | typed entities — one struct per table row |
 | `task/mod.rs` | `ticket task …` commands (CRUD, desc/spec, lifecycle, links, board position) and `ticket list`; `task/order.rs` is `ticket order` / `ticket next` (board order on the CLI, TCK-0122); `task/history.rs` is the `GET /api/history` read core (TCK-0119, no CLI twin) |
 | `theme/mod.rs` | `ticket theme …` commands |
@@ -141,7 +148,7 @@ purpose and ticket provenance:
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
-| `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
+| `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
 | `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
 | `server/api.rs` | the `/api` subtree — REST twin of the CLI + `/api/events` SSE |
 | `server/events.rs` | per-project EventHub + reconcile fingerprints + `synthetic_seq` |
@@ -232,7 +239,9 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 `parents` (child PK → parent, + parent index), parent tickets
 (TCK-0116) · v10 `mirror_parents` (the `parent:` value last generated
 per ticket.md, TCK-0116) · v11 `tickets.status_history`, every status
-entered (TCK-0118; mirrored as `history:`, no backfill). Mirror
+entered (TCK-0118; mirrored as `history:`, no backfill) · v12
+`ticket_aliases` (old → new, no FK; mirrored as `was:`) + the
+`(created_at, id)` index (TCK-0128; `idx_tickets_num` orphaned). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.
@@ -281,7 +290,7 @@ All hermetic; the full battery is what CI runs (`.github/workflows/ci.yml`).
 
 | Suite | Guards | Command |
 |---|---|---|
-| Rust tests (~690 at v1) | everything: CRUD, mirror, sync, kill-points, e2e loop, deterministic 10⁶-iteration parser fuzz | `cargo test` |
+| Rust tests (~690 at v1) | everything: CRUD, mirror, sync, kill-points, e2e loop, deterministic 10⁶-iteration parser fuzz; ids are random, so tests capture them or use `tests/common/ids.rs` placeholders (TCK-0128) | `cargo test` |
 | Feature-on leg (~720) | the embeddings surface | `cargo test --features embeddings` |
 | Lint / format | zero warnings | `cargo clippy --all-targets -- -D warnings` · `cargo fmt --check` |
 | Golden governance | markdown contract co-change | `scripts/check-goldens.sh` |

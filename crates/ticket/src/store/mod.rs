@@ -8,6 +8,7 @@
 //! across threads and processes. One connection per process; the server may
 //! add a pool later, serializing writes through a mutex.
 
+mod aliases;
 mod assets;
 mod fts;
 mod links;
@@ -130,6 +131,9 @@ pub fn peek_ticket_rows(project_root: &Path) -> Option<i64> {
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// TCK-0128 test determinism: `Some(state)` swaps the `randomblob`
+    /// id draw for a seeded splitmix64 stream ([`Store::with_id_seed`]).
+    id_seed: std::cell::Cell<Option<u64>>,
 }
 
 impl Store {
@@ -178,7 +182,45 @@ impl Store {
         }
 
         schema::migrate(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            id_seed: std::cell::Cell::new(None),
+        })
+    }
+
+    /// Deterministic ticket ids for tests (TCK-0128): every later
+    /// allocation on THIS handle draws from a splitmix64 stream seeded with
+    /// `seed` instead of SQLite's `randomblob(8)`. There is deliberately no
+    /// environment hook — production ids are always random.
+    #[doc(hidden)]
+    pub fn with_id_seed(self, seed: u64) -> Store {
+        self.id_seed.set(Some(seed));
+        self
+    }
+
+    /// [`Store::with_id_seed`] on a borrowed handle.
+    #[doc(hidden)]
+    pub fn set_id_seed(&self, seed: u64) {
+        self.id_seed.set(Some(seed));
+    }
+
+    /// 64 random bits for one id draw: `SELECT randomblob(8)` (no new
+    /// dependency, SQL stays in the store), or the next value of the
+    /// seeded stream.
+    pub(crate) fn draw_id_bits(&self) -> Result<u64, TicketError> {
+        if let Some(state) = self.id_seed.get() {
+            let next = crate::ids::splitmix64(state);
+            self.id_seed.set(Some(next));
+            return Ok(next);
+        }
+        let blob: Vec<u8> = self
+            .conn
+            .query_row("SELECT randomblob(8)", (), |row| row.get(0))?;
+        let mut bytes = [0u8; 8];
+        for (slot, byte) in bytes.iter_mut().zip(blob) {
+            *slot = byte;
+        }
+        Ok(u64::from_be_bytes(bytes))
     }
 
     /// The current database schema level (`PRAGMA user_version`); equals
@@ -266,7 +308,9 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
              closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
-             deleted_at, card_rank FROM tickets WHERE id = ?1",
+             deleted_at, card_rank, \
+             (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was \
+             FROM tickets WHERE id = ?1",
         )?;
         let mut rows = stmt.query([id])?;
         match rows.next()? {
@@ -382,6 +426,7 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         .unwrap_or_else(|| modified_at.clone());
     Ok(Ticket {
         id: row.get("id")?,
+        was: row.get("was")?,
         num: row.get("num")?,
         title: row.get("title")?,
         status: row.get("status")?,

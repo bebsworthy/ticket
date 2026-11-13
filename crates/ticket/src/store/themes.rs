@@ -13,7 +13,7 @@
 //! (`… AND deleted_at IS NULL`) covers only the live half; the spec prose
 //! ("Tombstoned tickets still block delete") and the ticket acceptance
 //! decide the implemented form: `SELECT id, title FROM tickets WHERE theme
-//! = ?` over all rows, ordered by `num` for deterministic id listing.
+//! = ?` over all rows, ordered by `(created_at, id)` for deterministic id listing.
 //! Logged in the journal as a spec-internal contradiction resolved in favor
 //! of the prose.
 //!
@@ -254,8 +254,9 @@ impl Store {
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
             let theme = fetch_theme(conn, slug)?.ok_or_else(|| theme_not_found_error(slug))?;
-            let mut stmt =
-                conn.prepare("SELECT id, title FROM tickets WHERE theme = ?1 ORDER BY num")?;
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM tickets WHERE theme = ?1 ORDER BY created_at, id",
+            )?;
             let referrers: Vec<(String, String)> = stmt
                 .query_map(params![slug], |row| Ok((row.get("id")?, row.get("title")?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

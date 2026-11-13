@@ -1,8 +1,8 @@
-# TCK-0002 · Init and project registry      [DOING]
+# TCK-z3zt · Init and project registry      [DOING]
 
 theme: cli · release: 1 · created 2026-08-20 · modified 2026-08-22 08:00
-blocked-by: TCK-0006 (Markdown output contract and list)
-open questions: 0 · open comments: 3 · revision: 1431e8ccdad6a493
+blocked-by: TCK-pca9 (Markdown output contract and list)
+open questions: 0 · open comments: 3 · revision: 3bc4a199d2d34946
 
 ## Description
 

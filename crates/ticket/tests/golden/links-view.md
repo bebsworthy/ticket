@@ -1,7 +1,7 @@
-# TCK-0006 · links
+# TCK-pca9 · links
 
-blocks:      TCK-0002 (Init and project registry), TCK-0003 (Ticket CRUD and lifecycle)
-blocked-by:  TCK-0001 (Rust workspace and CLI scaffold)
-related:     TCK-0004 (Content commands for desc and spec)
+blocks:      TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry)
+blocked-by:  TCK-y35y (Rust workspace and CLI scaffold)
+related:     TCK-pds6 (Content commands for desc and spec)
 parent:      -
 children:    -

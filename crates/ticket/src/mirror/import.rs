@@ -77,10 +77,13 @@
 //! shape ([`Store::adopt_ticket`]) but preserving the file's identity —
 //! id from the frontmatter (which must match the directory and the
 //! project's shortcode), `created`/`modified`/`closed` from the frontmatter
-//! (NOT now), counter floored to the adopted number — then a forced full
-//! regeneration (the one-time canonicalization diff, possibly a directory
-//! rename onto the canonical slug, is expected). Invalid anything →
-//! conflict, file preserved.
+//! (NOT now), a fresh local `num` — then a forced full regeneration (the
+//! one-time canonicalization diff, possibly a directory rename onto the
+//! canonical slug, is expected). Invalid anything → conflict, file
+//! preserved. TCK-0128: the id is a hash id, or a legacy id that is not
+//! already an alias (a pre-migration directory next to its migrated
+//! ticket is a conflict pointing at `ticket migrate ids`); a `was:` line
+//! records its alias in the adoption transaction.
 
 use serde::Deserialize;
 
@@ -239,6 +242,10 @@ pub struct AdoptionNote {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTicketMd {
     pub id: String,
+    /// TCK-0128: the `was:` line (the legacy id this ticket was migrated
+    /// from). DB-owned: a hand edit or removal is ignored on import (the
+    /// regeneration restores it); adoption records it as an alias.
+    pub was: Option<String>,
     pub title: String,
     pub status: String,
     pub theme: Option<String>,
@@ -282,6 +289,7 @@ pub struct ParsedTicketMd {
 #[serde(deny_unknown_fields)]
 struct RawFrontmatter {
     id: String,
+    was: Option<String>,
     title: String,
     status: String,
     theme: Option<String>,
@@ -331,6 +339,10 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
     }
     Ok(ParsedTicketMd {
         id: raw.id,
+        was: raw
+            .was
+            .map(|was| was.trim().to_string())
+            .filter(|was| !was.is_empty()),
         title: raw.title,
         status: raw.status,
         theme: raw.theme,
@@ -876,14 +888,19 @@ fn apply_ticket_md(
     // must not read as the human re-asserting the old value. Without a
     // record (pre-v10 generation, keep-file on an adopted file) the DB's
     // current parent is the baseline.
+    // TCK-0128: a hand-written legacy parent id resolves through its alias.
+    let parsed_parent = match &parsed.parent {
+        Some(parent) => Some(resolved.store.resolve_ticket_id(parent)?),
+        None => None,
+    };
     let current_parent = resolved.store.parent_of(&ticket.id)?;
     let baseline = match resolved.store.mirror_parent_generated(&ticket.id)? {
         Some(generated) => generated,
         None => current_parent.clone(),
     };
-    let parent_change = parsed.parent != baseline && parsed.parent != current_parent;
+    let parent_change = parsed_parent != baseline && parsed_parent != current_parent;
     if parent_change {
-        if let Some(parent) = &parsed.parent {
+        if let Some(parent) = &parsed_parent {
             if let Err(err) = resolved.store.parent_check(&ticket.id, parent) {
                 let err = TicketError::new(
                     err.kind,
@@ -944,7 +961,7 @@ fn apply_ticket_md(
         }
     }
     if parent_change {
-        let applied = match (&parsed.parent, &current_parent) {
+        let applied = match (&parsed_parent, &current_parent) {
             (Some(parent), _) => resolved.store.parent_set(&ticket.id, parent).map(|_| ()),
             (None, Some(old)) => resolved.store.parent_clear(&ticket.id, old).map(|_| ()),
             (None, None) => Ok(()),
@@ -1145,15 +1162,43 @@ pub(crate) fn adopt_dir(
         Err(err) => return Ok(conflict(err.message)),
     };
 
-    // Identity: the id must belong to THIS project (shortcode prefix and
-    // the counter's zero-padded shape), so adoption can never plant a
-    // foreign or malformed id.
-    let Some(num) = id_number(&resolved.shortcode, dir_id) else {
+    // Identity (TCK-0128): the id must belong to THIS project — a hash id
+    // (`<SC>-k3v9`), or a legacy id (`<SC>-0042`) that is not already an
+    // alias — so adoption can never plant a foreign or malformed id, nor
+    // resurrect a pre-migration directory next to its migrated ticket.
+    let sc = &resolved.shortcode;
+    if crate::ids::is_legacy_id(sc, dir_id) {
+        if let Some(new) = resolved.store.alias_target(dir_id)? {
+            return Ok(conflict(format!(
+                "{dir_id} was migrated to {new}; this directory predates the migration — run \
+                 `ticket migrate ids`"
+            )));
+        }
+        if parsed.was.is_some() {
+            return Ok(conflict(format!(
+                "was: is only valid on a hash id, not on the legacy id {dir_id}"
+            )));
+        }
+    } else if !crate::ids::is_hash_id(sc, dir_id) {
         return Ok(conflict(format!(
-            "id {dir_id} does not belong to project {} — expected the {}-<number> shape",
-            resolved.shortcode, resolved.shortcode
+            "id {dir_id} does not belong to project {sc} — expected the {sc}-<id> shape \
+             (e.g. {sc}-k3v9)"
         )));
-    };
+    }
+    if let Some(was) = &parsed.was {
+        if !crate::ids::is_legacy_id(sc, was) {
+            return Ok(conflict(format!(
+                "was: {was} is not a legacy {sc} id (expected the {sc}-NNNN shape)"
+            )));
+        }
+        if let Some(target) = resolved.store.alias_target(was)? {
+            if target != dir_id {
+                return Ok(conflict(format!(
+                    "was: {was} is already the alias of {target}, not {dir_id}"
+                )));
+            }
+        }
+    }
     let status = match TicketStatus::parse(&parsed.status) {
         Some(status) => status,
         None => {
@@ -1236,7 +1281,7 @@ pub(crate) fn adopt_dir(
     // one transaction) preserving the file's identity.
     let input = AdoptTicket {
         id: dir_id.to_string(),
-        num,
+        was: parsed.was.clone(),
         title: parsed.title,
         status,
         theme: parsed.theme,
@@ -1294,6 +1339,9 @@ pub(crate) fn finish_adoption(
     parent: &str,
 ) -> Result<Option<ConflictRecord>, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
+    // TCK-0128: a legacy parent id resolves through its alias.
+    let parent = &resolved.store.resolve_ticket_id(parent)?;
+    let parent: &str = parent;
     if let Err(err) = resolved.store.parent_set(&note.id, parent) {
         return match err.kind {
             ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => {
@@ -1324,18 +1372,6 @@ pub(crate) fn finish_adoption(
     super::regenerate_ticket_forced(resolved, &note.id)?;
     super::assets::reconcile_ticket(resolved, &note.id)?;
     Ok(None)
-}
-
-/// The ticket number an id carries for `shortcode`, when it has exactly the
-/// `format_ticket_id` shape (`<shortcode>-` + the zero-padded number):
-/// `TCK-0042` → 42; `TCK-42`, `OTHER-0042`, `TCK-0042x` → `None`.
-fn id_number(shortcode: &str, id: &str) -> Option<i64> {
-    let digits = id.strip_prefix(shortcode)?.strip_prefix('-')?;
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let num: i64 = digits.parse().ok()?;
-    (crate::store::format_ticket_id(shortcode, num) == id).then_some(num)
 }
 
 /// The canonical second-precision UTC timestamp shape

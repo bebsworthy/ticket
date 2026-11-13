@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -42,6 +43,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_COMMENTS_PORT ?? 7891);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("comments e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("comments e2e needs `npm run build` first");
@@ -131,7 +136,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -139,6 +144,13 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   // The anchor-equivalence fixture: the tricky sections in one doc.
@@ -194,36 +206,36 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     cli(["task", "new", "Two tab host", "--status", "todo"]); // CMT-0004
     cli(["task", "new", "Below fold host", "--status", "todo"]); // CMT-0005
     cli(["task", "new", "Dirty lock host", "--status", "todo"]); // CMT-0006
-    cli(["task", "CMT-0001", "desc", "set"], { input: EQ_DOC });
-    cli(["task", "CMT-0002", "desc", "set"], { input: LIFE_DOC });
-    cli(["task", "CMT-0003", "desc", "set"], { input: MOVE_DOC });
-    cli(["task", "CMT-0004", "desc", "set"], { input: TWO_DOC });
-    cli(["task", "CMT-0005", "desc", "set"], { input: FOLD_DOC });
+    cli(["task", r("CMT-0001"), "desc", "set"], { input: EQ_DOC });
+    cli(["task", r("CMT-0002"), "desc", "set"], { input: LIFE_DOC });
+    cli(["task", r("CMT-0003"), "desc", "set"], { input: MOVE_DOC });
+    cli(["task", r("CMT-0004"), "desc", "set"], { input: TWO_DOC });
+    cli(["task", r("CMT-0005"), "desc", "set"], { input: FOLD_DOC });
     cli(["task", "new", "Snap host", "--status", "todo"]); // CMT-0007
-    cli(["task", "CMT-0006", "desc", "set"], { input: LOCK_DOC });
-    cli(["task", "CMT-0007", "desc", "set"], { input: SNAP_DOC });
+    cli(["task", r("CMT-0006"), "desc", "set"], { input: LOCK_DOC });
+    cli(["task", r("CMT-0007"), "desc", "set"], { input: SNAP_DOC });
 
     // GROUND TRUTH (built binary, once): the stored rows carry the Rust
     // extraction — the deliberately wrong --src-text only warns.
-    cli(["task", "CMT-0001", "comment", "add", "--target", "desc", "--from", ASCII_SPAN.from, "--to", ASCII_SPAN.to, "--src-text", "WRONG"], {
+    cli(["task", r("CMT-0001"), "comment", "add", "--target", "desc", "--from", ASCII_SPAN.from, "--to", ASCII_SPAN.to, "--src-text", "WRONG"], {
       input: "ground truth ascii",
     });
-    cli(["task", "CMT-0001", "comment", "add", "--target", "desc", "--from", CJK_SPAN.from, "--to", CJK_SPAN.to, "--src-text", "WRONG"], {
+    cli(["task", r("CMT-0001"), "comment", "add", "--target", "desc", "--from", CJK_SPAN.from, "--to", CJK_SPAN.to, "--src-text", "WRONG"], {
       input: "ground truth cjk",
     });
-    cli(["task", "CMT-0001", "comment", "add", "--target", "desc", "--from", ASTRAL_SPAN.from, "--to", ASTRAL_SPAN.to, "--src-text", "WRONG"], {
+    cli(["task", r("CMT-0001"), "comment", "add", "--target", "desc", "--from", ASTRAL_SPAN.from, "--to", ASTRAL_SPAN.to, "--src-text", "WRONG"], {
       input: "ground truth astral",
     });
-    cli(["task", "CMT-0001", "comment", "add", "--target", "desc", "--from", ENTITY_SPAN.from, "--to", ENTITY_SPAN.to, "--src-text", "WRONG"], {
+    cli(["task", r("CMT-0001"), "comment", "add", "--target", "desc", "--from", ENTITY_SPAN.from, "--to", ENTITY_SPAN.to, "--src-text", "WRONG"], {
       input: "ground truth entity",
     });
-    cli(["task", "CMT-0001", "comment", "add", "--target", "desc", "--from", ENTITY_NUM_SPAN.from, "--to", ENTITY_NUM_SPAN.to, "--src-text", "WRONG"], {
+    cli(["task", r("CMT-0001"), "comment", "add", "--target", "desc", "--from", ENTITY_NUM_SPAN.from, "--to", ENTITY_NUM_SPAN.to, "--src-text", "WRONG"], {
       input: "ground truth numeric",
     });
 
     // The lifecycle fixture's seeded comment covers the whole sentence
     // (33 chars → the end-of-line cursor is C34).
-    cli(["task", "CMT-0002", "comment", "add", "--target", "desc", "--from", "L3-C1", "--to", "L3-C34"], {
+    cli(["task", r("CMT-0002"), "comment", "add", "--target", "desc", "--from", "L3-C1", "--to", "L3-C34"], {
       input: "seeded lifecycle comment",
     });
 
@@ -262,7 +274,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   test("(a) anchor equivalence: the browser POST body equals the CLI extraction (ascii + multibyte + astral + entities)", async ({
     page,
   }) => {
-    const truth = await apiComments("CMT-0001");
+    const truth = await apiComments(r("CMT-0001"));
     const byText = (needle: string): CommentRow => {
       const row = truth.find((c) => c.text === needle);
       expect(row, `ground-truth row for ${needle}`).toBeDefined();
@@ -297,7 +309,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await route.continue();
     });
 
-    await page.goto(`${base}/CMT/t/CMT-0001`);
+    await page.goto(r(`${base}/CMT/t/CMT-0001`));
     // D4 (TCK-0035): the split preview lives inside an explicit edit
     // session now — the anchored-selection battery runs there.
     await page.getByTestId("editor-edit").click();
@@ -345,9 +357,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   test("(b) lifecycle: resolve/reopen styling + count, edit, remove hidden until the filter's removed level", async ({
     page,
   }) => {
-    const [seeded] = await apiComments("CMT-0002");
+    const [seeded] = await apiComments(r("CMT-0002"));
     if (!seeded) throw new Error("the seeded lifecycle comment is missing");
-    await page.goto(`${base}/CMT/t/CMT-0002`);
+    await page.goto(r(`${base}/CMT/t/CMT-0002`));
     const mark = page.locator(`[data-testid="comment-mark"][data-comment-id="${seeded.id}"]`);
     await expect(mark).toBeVisible();
     await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment");
@@ -398,14 +410,14 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   test("(c) re-anchor round trip: UI comment → CLI edit → highlight moved; deleted text → drifted notice", async ({
     page,
   }) => {
-    await page.goto(`${base}/CMT/t/CMT-0003`);
+    await page.goto(r(`${base}/CMT/t/CMT-0003`));
     await selectInPreview(page, "The movable sentence lives here.");
     await expect(page.getByTestId("comment-action")).toBeVisible();
     await page.getByTestId("comment-action").click();
     await page.getByTestId("comment-composer-text").fill("watch this sentence");
     await page.getByTestId("comment-composer-save").click();
 
-    const created = (await apiComments("CMT-0003")).find((c) => c.text === "watch this sentence");
+    const created = (await apiComments(r("CMT-0003"))).find((c) => c.text === "watch this sentence");
     expect(created).toBeDefined();
     const mark = page.locator(`[data-testid="comment-mark"][data-comment-id="${created?.id}"]`);
     await expect(mark.first()).toBeVisible({ timeout: 5000 });
@@ -413,18 +425,18 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     const before = { from: created?.from, to: created?.to };
 
     // CLI edit inserting a paragraph ABOVE the anchor: the server re-anchors.
-    cli(["task", "CMT-0003", "desc", "set"], {
+    cli(["task", r("CMT-0003"), "desc", "set"], {
       input: MOVE_DOC.replace("Line A above.\n", "Line A above.\n\nInserted by CLI subprocess.\n"),
     });
     await page.reload();
     await expect(mark.first()).toBeVisible();
     await expect(mark.first()).toHaveText(/movable sentence/); // the highlight moved WITH the text
-    const moved = (await apiComments("CMT-0003")).find((c) => c.text === "watch this sentence");
+    const moved = (await apiComments(r("CMT-0003"))).find((c) => c.text === "watch this sentence");
     expect(moved?.from).not.toBe(before.from);
     expect(moved?.drifted).toBe(false);
 
     // CLI edit REPLACING the anchored text: drifted — marker, never hidden.
-    cli(["task", "CMT-0003", "desc", "set"], {
+    cli(["task", r("CMT-0003"), "desc", "set"], {
       input: MOVE_DOC.replace(
         "The movable sentence lives here.",
         "Completely different content now.",
@@ -440,7 +452,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(marker).toHaveAttribute("data-drifted", "true");
     await marker.click();
     await expect(page.getByTestId("thread-drifted")).toBeVisible();
-    const driftedRow = (await apiComments("CMT-0003")).find((c) => c.text === "watch this sentence");
+    const driftedRow = (await apiComments(r("CMT-0003"))).find((c) => c.text === "watch this sentence");
     expect(driftedRow?.drifted).toBe(true);
   });
 
@@ -451,8 +463,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     const context2 = await browser.newContext();
     const page2 = await context2.newPage();
     try {
-      await page.goto(`${base}/CMT/t/CMT-0004`);
-      await page2.goto(`${base}/CMT/t/CMT-0004`);
+      await page.goto(r(`${base}/CMT/t/CMT-0004`));
+      await page2.goto(r(`${base}/CMT/t/CMT-0004`));
       // D4 (TCK-0035): both tabs READ by default; the helper selects
       // inside the read doc (or the split preview when one is open).
       await expect(page2.locator(".md-render").first()).toBeVisible();
@@ -464,7 +476,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await page.getByTestId("comment-composer-text").fill("seen from the other tab");
       await page.getByTestId("comment-composer-save").click();
 
-      const created = (await apiComments("CMT-0004")).find((c) => c.text === "seen from the other tab");
+      const created = (await apiComments(r("CMT-0004"))).find((c) => c.text === "seen from the other tab");
       expect(created).toBeDefined();
       // Tab 1 shows its own highlight…
       await expect(
@@ -485,7 +497,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   test("(e) below-fold composer: a near-bottom selection keeps Save inside the viewport (F3)", async ({
     page,
   }) => {
-    await page.goto(`${base}/CMT/t/CMT-0005`);
+    await page.goto(r(`${base}/CMT/t/CMT-0005`));
     // D4 (TCK-0035): this F3 regression guards the SPLIT preview's panel
     // clamping — open the explicit edit session first.
     await page.getByTestId("editor-edit").click();
@@ -544,7 +556,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await route.continue();
     });
 
-    await page.goto(`${base}/CMT/t/CMT-0006`);
+    await page.goto(r(`${base}/CMT/t/CMT-0006`));
     // D4 (TCK-0035): the dirty-lock lives in the split editor — open it.
     await page.getByTestId("editor-edit").click();
     await expect(page.getByTestId("editor-preview").locator(".md-render")).toBeVisible();
@@ -579,18 +591,18 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     // threads" and band the block once.
     const fullSpan = lineSpan(LIFE_DOC, 3, "The anchored sentence lives here.");
     const innerSpan = lineSpan(LIFE_DOC, 3, "anchored sentence");
-    cli(["task", "CMT-0002", "comment", "add", "--target", "desc", "--from", fullSpan.from, "--to", fullSpan.to], {
+    cli(["task", r("CMT-0002"), "comment", "add", "--target", "desc", "--from", fullSpan.from, "--to", fullSpan.to], {
       input: "band pair — full sentence",
     });
-    cli(["task", "CMT-0002", "comment", "add", "--target", "desc", "--from", innerSpan.from, "--to", innerSpan.to], {
+    cli(["task", r("CMT-0002"), "comment", "add", "--target", "desc", "--from", innerSpan.from, "--to", innerSpan.to], {
       input: "band pair — inner span",
     });
-    const rows = await apiComments("CMT-0002");
+    const rows = await apiComments(r("CMT-0002"));
     const full = rows.find((c) => c.text === "band pair — full sentence");
     const inner = rows.find((c) => c.text === "band pair — inner span");
     expect(full && inner).toBeTruthy();
 
-    await page.goto(`${base}/CMT/t/CMT-0002`);
+    await page.goto(r(`${base}/CMT/t/CMT-0002`));
     const band = page.locator('[data-testid="editor-read"] p.cmt-band');
     await expect(band).toHaveCount(1); // two comments, one paragraph, ONE band
     const bandText = await band.evaluate((el) => el.textContent?.replace(/💬/g, ""));
@@ -636,7 +648,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     // The drifted host (test (c) left CMT-0003's row drifted): NO band —
     // ADR 0001 §4 renders the marker only — but its open thread still
     // counts in the chip.
-    await page.goto(`${base}/CMT/t/CMT-0003`);
+    await page.goto(r(`${base}/CMT/t/CMT-0003`));
     await expect(page.locator('[data-testid="editor-read"] .cmt-band')).toHaveCount(0);
     await expect(page.getByTestId("threads-count")).toHaveText("1 thread");
   });
@@ -645,7 +657,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     page,
   }) => {
     await page.addInitScript(() => localStorage.setItem("ticket.spa.theme", "dark"));
-    await page.goto(`${base}/CMT/t/CMT-0007`);
+    await page.goto(r(`${base}/CMT/t/CMT-0007`));
     await expect(page.getByTestId("editor-read").locator(".md-render")).toBeVisible();
     // "ote" — a drag that starts and ends INSIDE "notes".
     await selectInPreview(page, "ote");
@@ -664,8 +676,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(page.getByTestId("comment-composer")).toHaveCount(0);
 
     // The stored row IS the snapped span (the server's extraction agrees).
-    await expect.poll(async () => (await apiComments("CMT-0007")).length, { timeout: 5000 }).toBe(1);
-    const [stored] = await apiComments("CMT-0007");
+    await expect.poll(async () => (await apiComments(r("CMT-0007"))).length, { timeout: 5000 }).toBe(1);
+    const [stored] = await apiComments(r("CMT-0007"));
     expect(stored).toMatchObject({ from: snapped.from, to: snapped.to, src_text: "notes" });
 
     // The marker's tooltip is the comment's first line, not coordinates.

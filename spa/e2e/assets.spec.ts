@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -19,6 +20,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_ASSET_PORT ?? 7895);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("assets e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("assets e2e needs `npm run build` first");
@@ -30,7 +35,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   let project = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -38,6 +43,13 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -89,7 +101,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   test("upload, thumbnail, copy-markdown, renderer rewrite, remove", async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await page.goto(`${base}/AST/t/AST-0001`);
+    await page.goto(r(`${base}/AST/t/AST-0001`));
     await expect(page.getByTestId("detail-sidebar")).toBeVisible();
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
 
@@ -98,7 +110,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("asset-a-000001")).toBeVisible();
     await expect(page.locator('[data-testid="asset-grid"] img')).toHaveAttribute(
       "src",
-      /\/api\/tasks\/AST-0001\/assets\/a-000001$/,
+      new RegExp(`/api/tasks/${ids.id("AST-0001")}/assets/a-000001$`),
     );
 
     // The thumbnail's bytes actually load (the route serves the image).
@@ -117,7 +129,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   });
 
   test("paste-to-attach attaches the clipboard image", async ({ page }) => {
-    await page.goto(`${base}/AST/t/AST-0001`);
+    await page.goto(r(`${base}/AST/t/AST-0001`));
     await expect(page.getByTestId("detail-sidebar")).toBeVisible();
     // 1x1 PNG on the clipboard, dispatched as a paste event with files.
     await page.evaluate(() => {
@@ -141,13 +153,13 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   });
 
   test("removal is a two-step confirm and the asset disappears", async ({ page }) => {
-    await page.goto(`${base}/AST/t/AST-0001`);
+    await page.goto(r(`${base}/AST/t/AST-0001`));
     await expect(page.getByTestId("asset-a-000001")).toBeVisible();
     await page.getByTestId("asset-remove-a-000001").click();
     await page.getByTestId("asset-remove-confirm-a-000001").click();
     await expect(page.getByTestId("asset-a-000001")).toBeHidden();
     // The mirror file is really gone (the CLI's truth is the file system).
-    const assets = await (await fetch(`${base}/api/tasks/AST-0001/assets`)).json();
+    const assets = await (await fetch(r(`${base}/api/tasks/AST-0001/assets`))).json();
     expect(assets.data.assets).toHaveLength(1); // the pasted one remains
   });
 });

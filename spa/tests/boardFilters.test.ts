@@ -61,6 +61,19 @@ describe("text filter threshold", () => {
     expect(clientTextMatch({ id: "TCK-0012", title: "x" }, "9")).toBe(false);
     expect(matchesFilters({ ...row, theme: null, release: null }, { ...noFilters(), q: "#0091" })).toBe(true);
   });
+
+  it("TCK-0128: a fragment matches inside the hash suffix; digits also hit the legacy `was`", () => {
+    const row = { id: "TCK-k3v9", was: "TCK-0091", title: "Question editing" };
+    for (const q of ["k3v", "#k3v9", "3v9", "91", "0091", "#0091", "009", "tck-k3", "tck-009", "TCK-0091", "tck-"]) {
+      expect(textMatches(row, q), q).toBe(true);
+    }
+    for (const q of ["tck", "92", "tck-1", "abc-0091", "#", "zz"]) {
+      expect(textMatches(row, q), q).toBe(false);
+    }
+    // No alias: digits only hit a digit inside the suffix.
+    expect(textMatches({ id: "TCK-m2x7", title: "x" }, "0091")).toBe(false);
+    expect(textMatches({ id: "TCK-m2x7", was: null, title: "x" }, "2")).toBe(true);
+  });
 });
 
 describe("URL sync round-trip", () => {

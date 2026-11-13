@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { Ids, isTaskNew } from "./ids.ts";
 
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
@@ -27,6 +28,10 @@ const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 const port = Number(process.env.TICKET_E2E_QUESTIONS_PORT ?? 7893);
 const base = `http://127.0.0.1:${port}`;
+
+// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
+const ids = new Ids();
+const r = (text: string): string => ids.real(text);
 
 if (!existsSync(bin)) throw new Error("questions e2e needs `cargo build` first");
 if (!existsSync(join(dist, "index.html"))) throw new Error("questions e2e needs `npm run build` first");
@@ -39,7 +44,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   let second = "";
   let server: ChildProcess;
 
-  function cli(args: string[], options: { input?: string } = {}): string {
+  function cliRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: project,
       env: { ...process.env, HOME: home },
@@ -49,9 +54,16 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     });
   }
 
+  function cli(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
+  }
+
   /** The same CLI in the SECOND registered project's directory (its cwd
    * resolves that project through the shared home registry). */
-  function cliSecond(args: string[], options: { input?: string } = {}): string {
+  function cliSecondRaw(args: string[], options: { input?: string } = {}): string {
     return execFileSync(bin, args, {
       cwd: second,
       env: { ...process.env, HOME: home },
@@ -59,6 +71,13 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       stdio: ["pipe", "pipe", "pipe"],
       ...(options.input !== undefined ? { input: options.input } : {}),
     });
+  }
+
+  function cliSecond(args: string[], options: { input?: string } = {}): string {
+    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
+    const out = cliSecondRaw(ids.args(args), { ...options, ...input });
+    if (isTaskNew(args)) ids.learnOutput(out);
+    return out;
   }
 
   test.beforeAll(async () => {
@@ -75,7 +94,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     cli(["init", "SCD", "--path", second]);
     cliSecond(["task", "new", "Second project host"]);
     cliSecond(
-      ["task", "SCD-0001", "question", "add"],
+      ["task", r("SCD-0001"), "question", "add"],
       { input: '{"question":"Second project only?","suggestions":[{"text":"ours"}]}' },
     );
 
@@ -86,7 +105,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // QST-0001: open q-000001 (2 suggestions), answered q-000002 (1 of 2
     // approved via CLI), resolved q-000003 (answered then resolved).
     cli(
-      ["task", "QST-0001", "question", "add"],
+      ["task", r("QST-0001"), "question", "add"],
       {
         input: [
           '{"question":"Should the mirror regenerate on every write or debounce?","suggestions":[{"text":"Every write — simpler, always consistent"},{"text":"Debounced 500ms"}]}',
@@ -95,12 +114,12 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
         ].join("\n"),
       },
     );
-    cli(["task", "QST-0001", "question", "approve", "q-000002", "--suggestion", "1"]);
-    cli(["task", "QST-0001", "question", "answer", "q-000003", "--text", "went with a paragraph"]);
-    cli(["task", "QST-0001", "question", "resolve", "q-000003"]);
+    cli(["task", r("QST-0001"), "question", "approve", "q-000002", "--suggestion", "1"]);
+    cli(["task", r("QST-0001"), "question", "answer", "q-000003", "--text", "went with a paragraph"]);
+    cli(["task", r("QST-0001"), "question", "resolve", "q-000003"]);
 
     // QST-0002: open q-000004 (2 suggestions).
-    cli(["task", "QST-0002", "question", "add"], {
+    cli(["task", r("QST-0002"), "question", "add"], {
       input: '{"question":"Stem or prefix matching?","suggestions":[{"text":"stem"},{"text":"prefix"}]}',
     });
 
@@ -147,7 +166,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toHaveAttribute("data-qid", "q-000001");
     await expect(rows.nth(0)).toHaveAttribute("data-status", "open");
-    await expect(rows.nth(0)).toContainText("QST-0001");
+    await expect(rows.nth(0)).toContainText(r("QST-0001"));
     await expect(rows.nth(0)).toContainText("Mirror regeneration");
     await expect(rows.nth(1)).toHaveAttribute("data-qid", "q-000004");
     await expect(rows.nth(1)).toContainText("Search tuning");
@@ -177,7 +196,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("2");
 
     // 1. The agent asks — a CLI subprocess against the same project.
-    cli(["task", "QST-0003", "question", "add"], {
+    cli(["task", r("QST-0003"), "question", "add"], {
       input: '{"question":"Ship the docs pass on Friday?","suggestions":[{"text":"yes, ship it"},{"text":"no, wait"}]}',
     });
 
@@ -202,11 +221,11 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("2", { timeout: 15_000 });
 
     // 5. The agent reads the answer channel — the SAME database.
-    const answeredList = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
+    const answeredList = cli(["task", r("QST-0003"), "question", "list", "--status", "answered"]);
     expect(answeredList).toContain("q-000005");
 
     // 6. The agent resolves — the web tab collapses it live (SSE).
-    cli(["task", "QST-0003", "question", "resolve", "q-000005"]);
+    cli(["task", r("QST-0003"), "question", "resolve", "q-000005"]);
     await expect(card).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId("resolved-chip").filter({ hasText: "q-000005" })).toBeVisible({
       timeout: 15_000,
@@ -231,7 +250,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   test("the tab groups by status: open expanded, answered collapsed + expandable, resolved chips", async ({
     page,
   }) => {
-    await page.goto(`${base}/QST/t/QST-0001`);
+    await page.goto(r(`${base}/QST/t/QST-0001`));
     await page.getByTestId("tab-questions").click();
     const tab = page.getByTestId("questions-tab");
     await expect(tab).toBeVisible();
@@ -270,7 +289,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // Approve suggestion 1 server-side first (CLI), then hand the tab a
     // STALE open-list — the race the Invalid guard exists for. The Approve
     // click hits the REAL route and the guard's message surfaces inline.
-    cli(["task", "QST-0002", "question", "approve", "q-000004", "--suggestion", "1"]);
+    cli(["task", r("QST-0002"), "question", "approve", "q-000004", "--suggestion", "1"]);
 
     const staleRow = {
       id: "q-000004",
@@ -287,7 +306,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       ok: true,
       data: { rows, total: rows.length, shown: rows.length },
     });
-    await page.route("**/api/tasks/QST-0002/questions*", async (route) => {
+    await page.route(r("**/api/tasks/QST-0002/questions*"), async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       if (request.method() === "GET" && url.searchParams.get("status") !== null) {
@@ -302,7 +321,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       await route.continue(); // the approve POSTs hit the REAL server
     });
 
-    await page.goto(`${base}/QST/t/QST-0002?tab=questions`);
+    await page.goto(r(`${base}/QST/t/QST-0002?tab=questions`));
     const card = page.locator('[data-testid="question-card"][data-qid="q-000004"]');
     expect(await card.getByTestId("question-suggestion-approve").count()).toBe(2);
 
@@ -317,14 +336,14 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // A DIFFERENT suggestion is legal — it goes through the real route.
     await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
     await expect(card.getByTestId("question-error")).toHaveCount(0, { timeout: 8000 });
-    const answered = cli(["task", "QST-0002", "question", "list", "--status", "answered"]);
+    const answered = cli(["task", r("QST-0002"), "question", "list", "--status", "answered"]);
     expect(answered).toContain("q-000004");
     expect(answered).toContain("2 (2 approved)");
-    await page.unroute("**/api/tasks/QST-0002/questions*");
+    await page.unroute(r("**/api/tasks/QST-0002/questions*"));
   });
 
   test("answer composer: fresh answer needs no confirm; overwrite asks and obeys", async ({ page }) => {
-    await page.goto(`${base}/QST/t/QST-0001?tab=questions`);
+    await page.goto(r(`${base}/QST/t/QST-0001?tab=questions`));
     const card = page.locator('[data-testid="question-card"][data-qid="q-000001"]');
     await expect(card).toBeVisible();
 
@@ -361,7 +380,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
 
   test("force-resolve is confirm-guarded; accepting collapses to a chip", async ({ page }) => {
     // q-000001 is answered (previous test); resolve it from the web.
-    await page.goto(`${base}/QST/t/QST-0001?tab=questions`);
+    await page.goto(r(`${base}/QST/t/QST-0001?tab=questions`));
     const card = page.locator('[data-testid="question-card"][data-qid="q-000001"]');
     await card.getByTestId("question-expand").click();
     await expect(card.getByTestId("question-resolve")).toBeVisible();
@@ -380,7 +399,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("resolved-chip").filter({ hasText: "q-000001" })).toBeVisible();
 
     // The CLI agrees it is resolved (and terminal).
-    const resolvedList = cli(["task", "QST-0001", "question", "list", "--status", "resolved"]);
+    const resolvedList = cli(["task", r("QST-0001"), "question", "list", "--status", "resolved"]);
     expect(resolvedList).toContain("q-000001");
   });
 
@@ -388,8 +407,8 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const context2 = await browser.newContext();
     const page2 = await context2.newPage();
     try {
-      await page.goto(`${base}/QST/t/QST-0001?tab=questions`);
-      await page2.goto(`${base}/QST/t/QST-0001?tab=questions`);
+      await page.goto(r(`${base}/QST/t/QST-0001?tab=questions`));
+      await page2.goto(r(`${base}/QST/t/QST-0001?tab=questions`));
       const card2 = page2.locator('[data-testid="question-card"][data-qid="q-000002"]');
       await card2.getByTestId("question-expand").click();
       await expect(card2.getByTestId("question-text")).toBeVisible();
@@ -410,7 +429,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   });
 
   test("deep link focus pulse lands on the question, expanded", async ({ page }) => {
-    await page.goto(`${base}/QST/t/QST-0001?tab=questions&focus=q-000002`);
+    await page.goto(r(`${base}/QST/t/QST-0001?tab=questions&focus=q-000002`));
     const card = page.locator('[data-testid="question-card"][data-qid="q-000002"]');
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     await expect(card).toHaveAttribute("data-focused", "true");
@@ -441,7 +460,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(list).toBeVisible();
     const rows = list.getByTestId("inbox-row");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText("SCD-0001");
+    await expect(rows.first()).toContainText(r("SCD-0001"));
     await expect(rows.first()).toContainText("Second project host");
     await expect(list).not.toContainText("QST-");
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("1");
@@ -460,10 +479,10 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // Run 2 F3: soft-deleted tickets' questions stay listed (parity
     // with the ticket-scoped list) and their rows are now marked.
     cli(["task", "new", "Doomed host"]); // QST-0004
-    cli(["task", "QST-0004", "question", "add"], {
+    cli(["task", r("QST-0004"), "question", "add"], {
       input: '{"question":"delete the host?","suggestions":[]}',
     });
-    cli(["task", "QST-0004", "delete"]);
+    cli(["task", r("QST-0004"), "delete"]);
     await page.goto(`${base}/QST/q`);
     const row = page.locator('[data-testid="inbox-row"][data-qid="q-000006"]');
     await expect(row).toBeVisible();
@@ -476,7 +495,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   });
 
   test("TCK-0100: inbox one-click approve per suggestion; a click on the TEXT never commits", async ({ page }) => {
-    cli(["task", "QST-0003", "question", "add"], {
+    cli(["task", r("QST-0003"), "question", "add"], {
       input: '{"question":"Inbox mis-click safety with `code`?","suggestions":[{"text":"safe `a`"},{"text":"safe b"}]}',
     });
     await page.goto(`${base}/QST/q`);
@@ -490,7 +509,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // A click on the suggestion text alone must NOT commit.
     await row.locator('[data-testid="inbox-suggestion"][data-idx="1"] .stext').click();
     await page.waitForTimeout(400);
-    const stillOpen = cli(["task", "QST-0003", "question", "list", "--status", "open"]);
+    const stillOpen = cli(["task", r("QST-0003"), "question", "list", "--status", "open"]);
     expect(stillOpen).toContain("Inbox mis-click safety");
 
     // The row's own Approve commits exactly that suggestion (the second).
@@ -501,13 +520,13 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       .locator('[data-testid="inbox-row"]')
       .filter({ hasText: "Inbox mis-click safety" });
     await expect(answeredRow).toHaveAttribute("data-status", "answered");
-    const answered = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
+    const answered = cli(["task", r("QST-0003"), "question", "list", "--status", "answered"]);
     expect(answered).toContain("Inbox mis-click safety");
     expect(answered).toContain("2 (1 approved)");
   });
 
   test("TCK-0100: inbox keyboard — j/k move, a digit picks (no commit), Enter approves, o opens", async ({ page }) => {
-    cli(["task", "QST-0002", "question", "add"], {
+    cli(["task", r("QST-0002"), "question", "add"], {
       input: [
         '{"question":"Keyboard first?","suggestions":[{"text":"kb one"},{"text":"kb two"}]}',
         '{"question":"Keyboard second?","suggestions":[{"text":"kb three"}]}',
@@ -529,18 +548,18 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("2");
     await expect(first.locator('[data-testid="inbox-suggestion"][data-idx="1"]')).toHaveAttribute("data-picked", "true");
     await page.waitForTimeout(400);
-    expect(cli(["task", "QST-0002", "question", "list", "--status", "open"])).toContain("Keyboard first?");
+    expect(cli(["task", r("QST-0002"), "question", "list", "--status", "open"])).toContain("Keyboard first?");
 
     // Enter approves the pick; the focus hands over to the next question.
     await page.keyboard.press("Enter");
     await expect(first).toHaveCount(0, { timeout: 15_000 });
-    expect(cli(["task", "QST-0002", "question", "list", "--status", "answered"])).toContain("Keyboard first?");
+    expect(cli(["task", r("QST-0002"), "question", "list", "--status", "answered"])).toContain("Keyboard first?");
     await expect(second).toHaveAttribute("data-focused", "true");
 
     // o opens the focused question's ticket (the deep-link focus pulse).
     await page.keyboard.press("o");
     await expect(page.getByTestId("questions-tab")).toBeVisible();
-    expect(page.url()).toContain("/QST/t/QST-0002?tab=questions&focus=");
+    expect(page.url()).toContain(r("/QST/t/QST-0002?tab=questions&focus="));
 
     // The shortcut sheet documents the inbox keys.
     await page.keyboard.press("?");
@@ -550,11 +569,11 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
   test("TCK-0099: the detail panel renders inline markdown in questions; one-click approve per row", async ({
     page,
   }) => {
-    cli(["task", "QST-0003", "question", "add"], {
+    cli(["task", r("QST-0003"), "question", "add"], {
       input:
         '{"question":"Should the `open` status count as **active** work?","suggestions":[{"text":"Yes — `open` covers todo and doing"},{"text":"No, only `doing`"}]}',
     });
-    await page.goto(`${base}/QST/t/QST-0003?tab=questions`);
+    await page.goto(r(`${base}/QST/t/QST-0003?tab=questions`));
     const card = page.locator('[data-testid="question-card"]').filter({ hasText: "count as" });
     await expect(card).toHaveAttribute("data-status", "open");
     const text = card.getByTestId("question-text");
@@ -569,7 +588,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(card.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]')).toBeVisible();
-    const answered = cli(["task", "QST-0003", "question", "list", "--status", "answered"]);
+    const answered = cli(["task", r("QST-0003"), "question", "list", "--status", "answered"]);
     expect(answered).toContain("count as");
   });
 
@@ -577,7 +596,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     page,
   }) => {
     // q-000003 on QST-0001 was answered then resolved in setup.
-    await page.goto(`${base}/QST/t/QST-0001?tab=questions`);
+    await page.goto(r(`${base}/QST/t/QST-0001?tab=questions`));
     const card = page.locator('[data-testid="question-card"][data-qid="q-000003"]');
     const reopen = page.locator('[data-testid="question-reopen"][data-qid="q-000003"]');
     await expect(reopen).toBeVisible();
@@ -595,18 +614,18 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(card.getByTestId("question-revised")).toBeVisible();
     await expect(card.getByTestId("question-answer")).toContainText("went with a paragraph");
-    const json = JSON.parse(cli(["task", "QST-0001", "question", "list", "--status", "answered", "--json"]));
+    const json = JSON.parse(cli(["task", r("QST-0001"), "question", "list", "--status", "answered", "--json"]));
     const row = json.data.rows.find((r: { id: string }) => r.id === "q-000003");
     expect(row.revised).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 
     // The agent records the new decision and resolves again; the web follows (SSE).
-    cli(["task", "QST-0001", "question", "answer", "q-000003", "--text", "skip it after all"]);
-    cli(["task", "QST-0001", "question", "resolve", "q-000003"]);
+    cli(["task", r("QST-0001"), "question", "answer", "q-000003", "--text", "skip it after all"]);
+    cli(["task", r("QST-0001"), "question", "resolve", "q-000003"]);
     await expect(card).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId("resolved-chip").filter({ hasText: "q-000003" })).toBeVisible();
 
     // A CLI reopen surfaces live too (the watcher's `reopened` synthetic).
-    const reopened = cli(["task", "QST-0001", "question", "reopen", "q-000003"]);
+    const reopened = cli(["task", r("QST-0001"), "question", "reopen", "q-000003"]);
     expect(reopened).toMatch(/^## q-000003 · answered · revised /);
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(card.getByTestId("question-answer")).toContainText("skip it after all");
