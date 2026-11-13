@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0129 — ticket.md no longer changes on every write.** The
+  `modified:` and `revision:` lines are gone from the file (they stay in
+  the database; `task <ID>` still shows both), so comments, questions,
+  attachments and board drags leave `ticket.md` untouched, and the
+  frontmatter fields sit in blank-line separated groups so two clones
+  editing different fields (say title and status) merge with plain git.
+  Old files still import; run `ticket sync` once per project to rewrite
+  them in the new layout (`reformatted: N`) and commit the result.
 - **TCK-0128 — ticket ids are short hashes; old ids keep working.**
   New tickets get ids like `TCK-k3v9` (random, longer as a project
   grows) instead of `TCK-0042`, so two clones or branches no longer hand

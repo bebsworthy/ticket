@@ -336,21 +336,27 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
     let expected = format!(
         "---\n\
          id: {id}\n\
+         \n\
          title: Implement the smurf in the zorglub\n\
+         \n\
          status: done\n\
-         theme: mirror-sync\n\
-         release: 2\n\
-         created: 2026-08-24T10:00:00Z\n\
-         modified: 2026-08-24T12:30:00Z\n\
          closed: 2026-08-24T12:30:00Z\n\
          status_changed: 2026-08-24T12:30:00Z\n\
          history:\n\
          - todo@2026-08-24T10:00:00Z\n\
          - doing@2026-08-24T12:30:00Z\n\
          - done@2026-08-24T12:30:00Z\n\
-         revision: {revision}\n\
+         \n\
+         theme: mirror-sync\n\
+         \n\
+         release: 2\n\
+         \n\
+         created: 2026-08-24T10:00:00Z\n\
+         \n\
          blocks: [{other}]\n\
+         \n\
          related: [{other2}]\n\
+         \n\
          parent:\n\
          ---\n\
          \n\
@@ -358,7 +364,6 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
          \n\
          The zorglub needs a smurf because …\n",
         id = ticket.id,
-        revision = ticket.revision,
         other = other,
         other2 = other2,
     );
@@ -392,25 +397,30 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
     let expected = format!(
         "---\n\
          id: {id}\n\
+         \n\
          title: Empty optional ticket\n\
+         \n\
          status: todo\n\
-         theme:\n\
-         release:\n\
-         created: 2026-08-24T10:00:00Z\n\
-         modified: 2026-08-24T10:00:00Z\n\
          closed:\n\
          status_changed: 2026-08-24T10:00:00Z\n\
          history:\n\
          - todo@2026-08-24T10:00:00Z\n\
-         revision: {revision}\n\
+         \n\
+         theme:\n\
+         \n\
+         release:\n\
+         \n\
+         created: 2026-08-24T10:00:00Z\n\
+         \n\
          blocks: []\n\
+         \n\
          related: []\n\
+         \n\
          parent:\n\
          ---\n\
          \n\
          # Description\n",
         id = ticket.id,
-        revision = ticket.revision,
     );
     let dir = owned_dir(&resolved, &id);
     assert_eq!(

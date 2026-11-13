@@ -16,6 +16,12 @@
 //!    no ticket row and no `mirror_state` rows becomes a ticket
 //!    (the plan §8 cutover path — works when the whole backlog is
 //!    hand-authored; see [`mirror::import`]);
+//!    then **catches up the layout** (TCK-0129): a fully clean ticket
+//!    whose `ticket.md` predates the current mirror layout (retired
+//!    `modified:`/`revision:`/`priority:` lines, or the dense pre-group
+//!    frontmatter) is regenerated once — guard on, so clean bytes can
+//!    never lose a hand edit — and counted as `reformatted`; the
+//!    read-only audit reports the pending count as `outdated`;
 //! 5. **resolves** (TCK-0018, [`resolve`]): conflicts are recomputed on
 //!    demand (never a stored queue) and settled in the journal's cascade —
 //!    `--keep-file <path>` force-imports the file side, `--keep-db <path>`
@@ -133,6 +139,11 @@ struct TicketAudit {
     /// classified, imported, repaired or reconciled while it stands), and
     /// the records come from [`Audit::duplicates`].
     duplicate: bool,
+    /// TCK-0129: the ticket's `ticket.md` is CLEAN but predates the current
+    /// mirror layout (retired keys or the dense frontmatter —
+    /// [`mirror::import::frontmatter_outdated`]); the mutating sync
+    /// regenerates it once, the read-only audit counts it.
+    outdated: bool,
 }
 
 /// The full audit result over one project.
@@ -157,6 +168,14 @@ struct Audit {
     /// conflict each (whether or not the id has a ticket row); their
     /// directories are never extra, adopted, imported or repaired.
     duplicates: Vec<mirror::DuplicateId>,
+}
+
+impl Audit {
+    /// TCK-0129: clean tickets whose `ticket.md` predates the current
+    /// mirror layout (informational, never attention).
+    fn outdated(&self) -> usize {
+        self.tickets.iter().filter(|t| t.outdated).count()
+    }
 }
 
 impl Audit {
@@ -354,6 +373,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         false,
         None,
         false,
+        0,
     )
 }
 
@@ -404,6 +424,19 @@ pub fn sync_full(
     }
     let (mut conflicts, mut imports_changed) =
         run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
+    // TCK-0129: the catch-up regeneration — clean files in an older mirror
+    // layout are rewritten once (guard on: clean bytes cannot lose a hand
+    // edit), so one sync per project yields one reviewable format commit.
+    let mut reformatted = 0usize;
+    for entry in audit.tickets.iter().filter(|entry| entry.outdated) {
+        let report = mirror::regenerate_ticket(resolved, &entry.ticket.id)?;
+        if !report.written.is_empty() || !report.imported.is_empty() {
+            reformatted += 1;
+            imports_changed = true;
+        }
+        imported.extend(report.imported);
+        conflicts.extend(report.conflicts);
+    }
     // TCK-0080: the project-level board-order file imports/resolves even
     // when no per-ticket file drifted (its imports regenerate the touched
     // tickets' mirrors inside the pass).
@@ -537,6 +570,7 @@ pub fn sync_full(
         repair,
         reindexed,
         resolved_any,
+        reformatted,
     )
 }
 
@@ -557,6 +591,7 @@ fn build_report(
     repair: bool,
     reindexed: Option<usize>,
     resolved_any: bool,
+    reformatted: usize,
 ) -> Result<Output, TicketError> {
     let (conflict_count, missing, extra, clean) = audit.counts();
 
@@ -675,6 +710,20 @@ fn build_report(
             audit.stale
         ));
     }
+    // TCK-0129: the layout catch-up — what the read-only audit sees
+    // pending, and what a mutating sync just rewrote.
+    let outdated = audit.outdated();
+    if outdated > 0 {
+        lines.push(format!(
+            "  outdated: {outdated} ticket.md files in an older mirror layout (informational; \
+             ticket sync rewrites them)"
+        ));
+    }
+    if reformatted > 0 {
+        lines.push(format!(
+            "  reformatted: {reformatted} ticket.md files rewritten to the current mirror layout"
+        ));
+    }
     if !repaired.is_empty() {
         lines.push(format!(
             "  repaired: {} (missing files/directories created)",
@@ -744,6 +793,12 @@ fn build_report(
     }
     if audit.stale > 0 {
         data["stale"] = json!(audit.stale);
+    }
+    if outdated > 0 {
+        data["outdated"] = json!(outdated);
+    }
+    if reformatted > 0 {
+        data["reformatted"] = json!(reformatted);
     }
     if repair {
         data["repaired"] = json!(repaired);
@@ -1061,6 +1116,7 @@ fn duplicate_ticket_audit(mirror: &crate::mirror::TicketMirror, ticket: &Ticket)
         files: Vec::new(),
         assets: Vec::new(),
         duplicate: true,
+        outdated: false,
     }
 }
 
@@ -1120,6 +1176,7 @@ fn audit_one_ticket(
     let mut stale = 0usize;
     let mut any_drifted = false;
     let mut any_missing = false;
+    let mut outdated = false;
     if dir_gone {
         // classify_mirror_file's contract: no directory on disk at all —
         // every file is Missing (repair recreates the whole directory;
@@ -1137,6 +1194,7 @@ fn audit_one_ticket(
                 rel_dir,
                 dir_gone,
                 duplicate: false,
+                outdated: false,
             },
             stale,
         ));
@@ -1165,6 +1223,11 @@ fn audit_one_ticket(
                             .all(|state| state.ticket_revision != ticket.revision)
                     {
                         stale += 1;
+                    }
+                    // TCK-0129: a clean ticket.md in an older layout —
+                    // the same bytes, no second read.
+                    if name == "ticket.md" && mirror::import::frontmatter_outdated(&bytes) {
+                        outdated = true;
                     }
                     FileAudit::Clean
                 } else {
@@ -1238,6 +1301,9 @@ fn audit_one_ticket(
             rel_dir,
             dir_gone,
             duplicate: false,
+            // Only a fully clean ticket is regenerated by the catch-up; a
+            // drifted sibling sends it through the import pass instead.
+            outdated: outdated && state == "clean",
         },
         stale,
     ))

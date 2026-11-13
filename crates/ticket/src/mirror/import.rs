@@ -10,10 +10,14 @@
 //! frontmatter strictly (must start with `---\n`, must close with `\n---\n`;
 //! EOF before the close is a parse error), parses the frontmatter with
 //! serde_yaml under `deny_unknown_fields` — the known keys are exactly the
-//! rendered set (`id, title, status, theme, release, priority, created,
-//! modified, closed, status_changed, history, revision, blocks, related,
-//! parent, deleted`; `status_changed` since TCK-0108, `parent` since
-//! TCK-0116, `history` since TCK-0118 — older files lack them); an unknown key
+//! rendered set plus the retired ones (`id, was, title, status, theme,
+//! release, priority, created, modified, closed, status_changed, history,
+//! revision, blocks, related, parent, deleted`; `status_changed` since
+//! TCK-0108, `parent` since TCK-0116, `history` since TCK-0118 — older
+//! files lack them; `priority` (TCK-0080) and `modified`/`revision`
+//! (TCK-0129) are no longer rendered, tolerated and dropped in old files —
+//! never a conflict). Blank lines between fields (TCK-0129's grouped
+//! layout) and the old dense layout parse alike; an unknown key
 //! is an error naming the line, because silently dropping a human edit is
 //! the one failure this engine must never make — and requires the
 //! frontmatter `id` to match the directory's id (catches moved files). The
@@ -76,8 +80,11 @@
 //! parse + validate, create the ticket through the normal create pipeline
 //! shape ([`Store::adopt_ticket`]) but preserving the file's identity —
 //! id from the frontmatter (which must match the directory and the
-//! project's shortcode), `created`/`modified`/`closed` from the frontmatter
-//! (NOT now), a fresh local `num` — then a forced full regeneration (the
+//! project's shortcode), `created`/`closed`/`status_changed`/`history` from
+//! the frontmatter (NOT now), `modified_at` derived from the file as the
+//! latest of `created`, `closed`, `status_changed`, the last `history`
+//! entry and a legacy `modified:` line (TCK-0129 — never a file mtime,
+//! which a checkout sets to now), a fresh local `num` — then a forced full regeneration (the
 //! one-time canonicalization diff, possibly a directory rename onto the
 //! canonical slug, is expected). Invalid anything → conflict, file
 //! preserved. TCK-0128: the id is a hash id, or a legacy id that is not
@@ -251,6 +258,9 @@ pub struct ParsedTicketMd {
     pub theme: Option<String>,
     pub release: Option<i64>,
     pub created: Option<String>,
+    /// The legacy `modified:` line (TCK-0129 retired it from the render).
+    /// Never imported; adoption folds it into its `modified_at` derivation
+    /// so pre-TCK-0129 files keep their exact activity stamp.
     pub modified: Option<String>,
     pub closed: Option<String>,
     /// TCK-0108: applied only alongside a status change (see Apply rules);
@@ -260,8 +270,6 @@ pub struct ParsedTicketMd {
     /// non-decreasing timestamps). `None` = no line or an empty list
     /// (pre-TCK-0118 files, legacy tickets).
     pub history: Option<Vec<StatusEntry>>,
-    /// Parsed for strictness, never trusted as data (recomputed on write).
-    pub revision: Option<String>,
     /// Read-only in v1: parsed for strictness, never applied as links.
     pub blocks: Vec<String>,
     pub related: Vec<String>,
@@ -300,10 +308,17 @@ struct RawFrontmatter {
     #[allow(dead_code)]
     priority: Option<String>,
     created: Option<String>,
+    /// Legacy line (TCK-0129 removed it from the render): tolerated in
+    /// pre-removal files, never imported; adoption reads it as one input
+    /// of its `modified_at` derivation.
     modified: Option<String>,
     closed: Option<String>,
     status_changed: Option<String>,
     history: Option<Vec<String>>,
+    /// Legacy line (TCK-0129 removed it from the render — the revision is
+    /// recomputable from content and lives in the database): parsed so
+    /// pre-removal files still import, the value dropped. Never a conflict.
+    #[allow(dead_code)]
     revision: Option<String>,
     blocks: Option<Vec<String>>,
     related: Option<Vec<String>>,
@@ -353,7 +368,7 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
         closed: raw.closed,
         status_changed: raw.status_changed,
         history: parse_history(raw.history)?,
-        revision: raw.revision,
+        // raw.revision (the legacy line) is deliberately dropped.
         blocks: raw.blocks.unwrap_or_default(),
         related: raw.related.unwrap_or_default(),
         parent: raw
@@ -433,6 +448,65 @@ pub(crate) fn generated_parent_line(bytes: &[u8]) -> Option<String> {
         .find_map(|line| line.strip_prefix("parent:"))
         .map(|value| value.trim().trim_matches('\'').to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Frontmatter keys the renderer no longer writes (TCK-0129 catch-up
+/// regeneration): `priority` (TCK-0080), `modified` and `revision`
+/// (TCK-0129). Later format retirements (TCK-0130's `history`) extend
+/// this list.
+pub const RETIRED_FRONTMATTER_KEYS: [&str; 3] = ["priority", "modified", "revision"];
+
+/// The retired frontmatter keys (see [`RETIRED_FRONTMATTER_KEYS`]) a
+/// `ticket.md` still carries, in file order — a line scan of the
+/// frontmatter, no YAML parse (the audit calls it on every clean file it
+/// already read). Non-UTF-8 or frontmatter-less bytes carry none.
+pub fn legacy_frontmatter_keys(bytes: &[u8]) -> Vec<&'static str> {
+    let Some(front) = frontmatter_text(bytes) else {
+        return Vec::new();
+    };
+    front
+        .lines()
+        .filter_map(|line| {
+            let key = line.split_once(':')?.0;
+            RETIRED_FRONTMATTER_KEYS
+                .iter()
+                .find(|retired| **retired == key)
+                .copied()
+        })
+        .collect()
+}
+
+/// Does this `ticket.md` predate the current mirror layout, so one
+/// regeneration would rewrite it (TCK-0129's catch-up)? True when it
+/// carries a retired key ([`legacy_frontmatter_keys`]) or uses the dense
+/// pre-TCK-0129 layout: every current render separates the `id` group
+/// from `title:` with a blank line, so a `title:` line directly under a
+/// non-blank line is the old shape. Only meaningful for CLEAN files (bytes
+/// the engine generated) — a hand edit is the import decision's business.
+pub fn frontmatter_outdated(bytes: &[u8]) -> bool {
+    if !legacy_frontmatter_keys(bytes).is_empty() {
+        return true;
+    }
+    let Some(front) = frontmatter_text(bytes) else {
+        return false;
+    };
+    let mut previous: Option<&str> = None;
+    for line in front.lines() {
+        if line.starts_with("title:") {
+            return previous.is_some_and(|prev| !prev.trim().is_empty());
+        }
+        previous = Some(line);
+    }
+    false
+}
+
+/// The frontmatter text between the opening `---\n` and the closing
+/// `\n---\n` (or the rest of the file when unterminated); `None` when the
+/// bytes are not UTF-8 or do not open with the delimiter.
+fn frontmatter_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let front = text.strip_prefix("---\n")?;
+    Some(&front[..front.find("\n---\n").unwrap_or(front.len())])
 }
 
 /// Parse `spec.md` bytes: the entire file is the spec, canonicalized (the
@@ -1232,9 +1306,14 @@ pub(crate) fn adopt_dir(
         Ok(value) => value,
         Err(reason) => return Ok(conflict(reason)),
     };
-    let modified_at = match timestamp("modified", &parsed.modified) {
-        Ok(value) => value,
-        Err(reason) => return Ok(conflict(reason)),
+    // TCK-0129: `modified:` is a legacy line — optional, but a present
+    // value must still be well-formed (a malformed one conflicts).
+    let legacy_modified = match &parsed.modified {
+        Some(_) => match timestamp("modified", &parsed.modified) {
+            Ok(value) => Some(value),
+            Err(reason) => return Ok(conflict(reason)),
+        },
+        None => None,
     };
     let closed_at = match &parsed.closed {
         Some(value) => match timestamp("closed", &parsed.closed) {
@@ -1244,13 +1323,17 @@ pub(crate) fn adopt_dir(
         None => None,
     };
     // TCK-0108: optional — pre-TCK-0108 files lack the line and default
-    // like the v8 backfill (`closed`, else `modified`; q-000029).
+    // like the v8 backfill (`closed`, else `modified`; q-000029), else
+    // `created` (TCK-0129: a file may carry neither line).
     let mut status_changed_at = match &parsed.status_changed {
         Some(_) => match timestamp("status_changed", &parsed.status_changed) {
             Ok(value) => value,
             Err(reason) => return Ok(conflict(reason)),
         },
-        None => closed_at.clone().unwrap_or_else(|| modified_at.clone()),
+        None => closed_at
+            .clone()
+            .or_else(|| legacy_modified.clone())
+            .unwrap_or_else(|| created_at.clone()),
     };
     // TCK-0118: an adopted history (a fresh clone) is the record of every
     // move; it must end with the file's status, and the stamp follows it.
@@ -1261,6 +1344,19 @@ pub(crate) fn adopt_dir(
     if let Some(last) = status_history.last() {
         status_changed_at = last.at.clone();
     }
+    // TCK-0129: the file no longer carries `modified:` — derive the latest
+    // activity the file itself proves. Deterministic (two clones adopting
+    // one commit agree) and never "now" or a file mtime (a checkout stamps
+    // every mtime with the checkout time). String max is the time max:
+    // every input is a validated canonical timestamp. A legacy `modified:`
+    // keeps its exact value whenever it is the latest.
+    let modified_at = adopted_modified_at(
+        &created_at,
+        closed_at.as_deref(),
+        &status_changed_at,
+        status_history.last().map(|entry| entry.at.as_str()),
+        legacy_modified.as_deref(),
+    );
 
     // The spec rides along when the directory carries one.
     let spec = match std::fs::read(abs_dir.join("spec.md")) {
@@ -1372,6 +1468,31 @@ pub(crate) fn finish_adoption(
     super::regenerate_ticket_forced(resolved, &note.id)?;
     super::assets::reconcile_ticket(resolved, &note.id)?;
     Ok(None)
+}
+
+/// The adoption `modified_at` rule (TCK-0129, SPEC §5.2.1): the latest of
+/// `created`, `closed`, `status_changed`, the last history entry and a
+/// legacy `modified:` line. All inputs are canonical timestamps, so the
+/// lexicographic max is the chronological max.
+fn adopted_modified_at(
+    created: &str,
+    closed: Option<&str>,
+    status_changed: &str,
+    last_history: Option<&str>,
+    legacy_modified: Option<&str>,
+) -> String {
+    [
+        Some(created),
+        closed,
+        Some(status_changed),
+        last_history,
+        legacy_modified,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(created)
+    .to_string()
 }
 
 /// The canonical second-precision UTC timestamp shape

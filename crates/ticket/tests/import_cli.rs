@@ -327,7 +327,8 @@ fn unparsable_file_conflicts_naming_the_line() {
     let id = new_ticket(&registry, &project, "Broken yaml");
     let dir = owned_dir(&project, &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
-    // An unknown key on frontmatter line 5 (after id/title/status/theme).
+    // An unknown key on file line 7 (`---`, id, blank, title, blank,
+    // status — the TCK-0129 grouped layout).
     let edited = text.replace("status: todo\n", "status: todo\nurgency: high\n");
     std::fs::write(dir.join("ticket.md"), edited).unwrap();
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
@@ -341,7 +342,7 @@ fn unparsable_file_conflicts_naming_the_line() {
             "conflict: 1  docs/tasks/{id}-Broken_Yaml/ticket.md · ticket.md frontmatter \
              is not valid YAML: unknown field `urgency`"
         )))
-        .stdout(contains("at line 5"))
+        .stdout(contains("at line 7"))
         .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 0"));
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
 }

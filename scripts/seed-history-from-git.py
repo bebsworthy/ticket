@@ -18,7 +18,8 @@ Rules:
 - the last entry is pinned to the file's current `status:` +
   `status_changed:` (the import requires it — a pre-TCK-0108 file without
   the line uses `closed:` else `modified:`, the v8 backfill rule the
-  database applied), earlier stamps are clamped so the list never goes
+  database applied, else `created:` — TCK-0129 files carry no
+  `modified:` line), earlier stamps are clamped so the list never goes
   backwards, and consecutive repeats collapse.
 Granularity is per commit: moves between two commits collapse to the
 committed state. A ticket git only ever saw in its current status (filed
@@ -26,7 +27,8 @@ and closed in one commit, or never moved) is skipped: a one-entry history
 says no more than the timeline already shows for an unrecorded ticket,
 and would claim a 0 cycle time. Importing a history-only edit keeps the
 ticket's `modified` stamp, so each seeded file changes by its `history:`
-block and its `revision:` line only.
+block only (TCK-0129 removed the `revision:` and `modified:` lines from the
+file; older commits still carry them and are read as before).
 
 Usage (from the project root, or pass it):
     scripts/seed-history-from-git.py [ROOT] [--task-dir docs/tasks] [--write]
@@ -109,10 +111,16 @@ def plan(root, rel_path, current_text):
     current = frontmatter(current_text)
     status = current.get("status")
     # Pre-TCK-0108 files lack `status_changed:`; the database backfilled
-    # it from `closed`, else `modified` (v8) — pin to the same moment.
-    stamp = current.get("status_changed") or current.get("closed") or current.get("modified")
+    # it from `closed`, else `modified` (v8) — pin to the same moment. A
+    # TCK-0129 file has no `modified:`; `created` is the last fallback.
+    stamp = (
+        current.get("status_changed")
+        or current.get("closed")
+        or current.get("modified")
+        or current.get("created")
+    )
     if not status or not stamp:
-        return None, "no status / status_changed / modified line"
+        return None, "no status / status_changed / modified / created line"
     entries = []  # [status, at]
     last_stamp = None
     history = versions(root, rel_path) + [(None, current_text)]

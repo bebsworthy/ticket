@@ -26,9 +26,17 @@
 //! ## Format contract
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
-//! order `id, title, status, theme, release, created, modified, closed,
-//! status_changed, revision, blocks, related, parent` (plus `deleted:` when
-//! tombstoned; `parent:` since TCK-0116, bare when none), flow-style
+//! order `id, was, title, status, closed, status_changed, history, theme,
+//! release, created, blocks, related, parent` (plus `deleted:` when
+//! tombstoned; `was:` only on a migrated ticket; `history:` omitted while
+//! empty; `parent:` since TCK-0116, bare when none), in blank-line
+//! separated groups (TCK-0129: `id, was` · `title` · `status, closed,
+//! status_changed, history` · `theme` · `release` · `created` · `blocks` ·
+//! `related` · `parent` · `deleted` — independently changing fields merge
+//! cleanly under plain git). TCK-0129 dropped the volatile `modified:` and
+//! `revision:` lines (database state; the importer tolerates and drops
+//! them in old files, and `ticket sync` rewrites clean old-layout files
+//! once — [`import::frontmatter_outdated`]). Flow-style
 //! lists (`blocks: [TCK-0031]`, exactly the example's style), `closed:`
 //! rendered bare when null, and the body `blank line ·
 //! # Description · blank line · canonical description bytes` — with one
@@ -434,62 +442,85 @@ pub fn render_ticket_md_with_parent(
     related: &[String],
     parent: Option<&str>,
 ) -> String {
-    let mut out = String::new();
-    out.push_str("---\n");
-    out.push_str(&format!("id: {}\n", yaml_scalar(&ticket.id)));
-    // TCK-0128: the legacy id a migrated ticket carried (`ticket_aliases`)
-    // — only when an alias exists; DB-owned and not revision-covered.
+    // TCK-0129: the frontmatter is a sequence of field GROUPS separated by
+    // one blank line. git merges touching hunks as one conflict, so fields
+    // that change independently sit in separate groups (two clones editing
+    // `title:` and `status:` merge cleanly with plain git); fields that
+    // always move together share one (`status`/`closed`/`status_changed`/
+    // `history`). An absent optional field contributes nothing, and an
+    // empty group is skipped whole (no doubled blank line). New fields
+    // (TCK-0133 `rank`, TCK-0137 `assignee`) are one more group pushed in
+    // order. The volatile `modified:` and `revision:` lines are gone: both
+    // stay database state (`task <ID>` and `--json` still show them), so a
+    // write that carries nothing shareable — a comment, a question, a rank
+    // drag — leaves the file's bytes alone.
+    let mut groups: Vec<String> = Vec::new();
+
+    // id · was. TCK-0128: the legacy id a migrated ticket carried
+    // (`ticket_aliases`) — only when an alias exists; DB-owned and not
+    // revision-covered; never changes after the migration.
+    let mut identity = format!("id: {}\n", yaml_scalar(&ticket.id));
     if let Some(was) = &ticket.was {
-        out.push_str(&format!("was: {}\n", yaml_scalar(was)));
+        identity.push_str(&format!("was: {}\n", yaml_scalar(was)));
     }
-    out.push_str(&format!("title: {}\n", yaml_scalar(&ticket.title)));
-    out.push_str(&format!("status: {}\n", yaml_scalar(&ticket.status)));
-    out.push_str(&optional_text("theme", &ticket.theme));
-    out.push_str(&match ticket.release {
-        Some(release) => format!("release: {release}\n"),
-        None => "release:\n".to_string(),
-    });
-    // The `priority:` line that TCK-0041 inserted here is gone (TCK-0080
-    // removed the field): regeneration drops the line on each file's next
-    // write, and the importer tolerates-and-drops it in pre-existing
-    // files — never a conflict.
-    out.push_str(&format!("created: {}\n", yaml_scalar(&ticket.created_at)));
-    out.push_str(&format!("modified: {}\n", yaml_scalar(&ticket.modified_at)));
-    out.push_str(&optional_text("closed", &ticket.closed_at));
+    groups.push(identity);
+
+    groups.push(format!("title: {}\n", yaml_scalar(&ticket.title)));
+
+    // status · closed · status_changed · history: every status change
+    // moves them together.
+    let mut status = format!("status: {}\n", yaml_scalar(&ticket.status));
+    status.push_str(&optional_text("closed", &ticket.closed_at));
     // TCK-0108: when the ticket entered its current status — mirrored so
     // the time-in-status survives git round-trips (q-000028).
-    out.push_str(&format!(
+    status.push_str(&format!(
         "status_changed: {}\n",
         yaml_scalar(&ticket.status_changed_at)
     ));
     // TCK-0118: every status the ticket entered, oldest first — a block
     // list (one entry per line: an appended move diffs as one added line).
-    // Omitted while empty (a legacy ticket with nothing recorded), so
-    // pre-TCK-0118 files stay byte-identical until their next move.
+    // Omitted while empty (a legacy ticket with nothing recorded).
     if !ticket.status_history.is_empty() {
-        out.push_str("history:\n");
+        status.push_str("history:\n");
         for entry in &ticket.status_history {
             // `status@timestamp` is a plain scalar (`@` is an indicator
             // only as a first character); anything odd a hand-edited
             // database could hold falls back to the quoting renderer.
             let token = entry.token();
             if structural_plain(&entry.status) && structural_plain(&entry.at) {
-                out.push_str(&format!("- {token}\n"));
+                status.push_str(&format!("- {token}\n"));
             } else {
-                out.push_str(&format!("- {}\n", yaml_scalar(&token)));
+                status.push_str(&format!("- {}\n", yaml_scalar(&token)));
             }
         }
     }
-    out.push_str(&format!("revision: {}\n", yaml_scalar(&ticket.revision)));
-    out.push_str(&flow_list("blocks", blocks));
-    out.push_str(&flow_list("related", related));
-    out.push_str(&optional_text("parent", &parent.map(str::to_string)));
+    groups.push(status);
+
+    groups.push(optional_text("theme", &ticket.theme));
+    groups.push(match ticket.release {
+        Some(release) => format!("release: {release}\n"),
+        None => "release:\n".to_string(),
+    });
+    // The `priority:` line TCK-0041 added is gone (TCK-0080 removed the
+    // field); the importer tolerates-and-drops it in old files.
+    groups.push(format!("created: {}\n", yaml_scalar(&ticket.created_at)));
+    groups.push(flow_list("blocks", blocks));
+    groups.push(flow_list("related", related));
+    groups.push(optional_text("parent", &parent.map(str::to_string)));
     // Tombstone marker, present only when soft-deleted (soft delete keeps
-    // the directory; SPEC §5.2/TCK-0010 spec "Edge cases"). Appended after
-    // the fixed example sequence so live tickets' frontmatter is
-    // byte-identical to the example.
+    // the directory; SPEC §5.2/TCK-0010 spec "Edge cases").
     if let Some(deleted) = &ticket.deleted_at {
-        out.push_str(&format!("deleted: {}\n", yaml_scalar(deleted)));
+        groups.push(format!("deleted: {}\n", yaml_scalar(deleted)));
+    }
+
+    let mut out = String::from("---\n");
+    let mut first = true;
+    for group in groups.iter().filter(|group| !group.is_empty()) {
+        if !first {
+            out.push('\n');
+        }
+        out.push_str(group);
+        first = false;
     }
     // TCK-0040: the separator blank line only ever precedes content — an
     // empty description must not leave it behind as a trailing blank line
@@ -1213,9 +1244,10 @@ fn regenerate_ticket_impl(
         )?;
         report.written.push(rel_path);
     }
-    // The board import's other touched tickets: their `modified:` line
-    // moved with the renumber, so their mirrors render here (the board
-    // file is already canonical, making these passes cheap).
+    // The board import's other touched tickets: their mirrors render here
+    // (since TCK-0129 a rank change leaves `ticket.md` byte-identical, but
+    // the pass still lands any outdated layout and keeps their rows
+    // current; the board file is already canonical, making these cheap).
     for changed in &board_changed {
         if changed == id {
             continue;

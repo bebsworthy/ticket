@@ -79,6 +79,8 @@ const TOKENS: &[&str] = &[
     "release: 1.5",
     "release: '2'",
     "created: 2026-08-24T10:00:00Z",
+    // Legacy keys (TCK-0129 retired them from the render; the parser
+    // still accepts them) — the seed render no longer carries them.
     "modified: 2026-08-24",
     "closed:",
     "closed: ~",
@@ -89,6 +91,8 @@ const TOKENS: &[&str] = &[
     "deleted:",
     "deleted: 2026-08-24T10:00:00Z",
     "unknown_key: value",
+    // TCK-0129: the blank group separator.
+    "",
     "# Description",
     "\n# Description\n",
     "body text\n",
@@ -222,6 +226,9 @@ fn fuzz_iteration(rng: &mut Rng, index: u64) {
             String::from_utf8_lossy(&bytes)
         ),
     }
+    // TCK-0129: the catch-up line scans never panic on any bytes.
+    let _ = ticket::mirror::import::legacy_frontmatter_keys(&bytes);
+    let _ = ticket::mirror::import::frontmatter_outdated(&bytes);
     // parse_spec_md: UTF-8 or a positioned error, always.
     match ticket::mirror::import::parse_spec_md(&bytes) {
         Ok(_) => {}

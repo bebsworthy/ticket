@@ -227,3 +227,13 @@ here (through the journal + reviewer curation), never in someone's memory.**
   run the e2e leg against a hermetic server you start yourself on 7879
   (exported HOME/TICKET_REGISTRY/TICKET_EMBED_MODELS_DIR, cwd in a temp
   world, `CI` unset so `reuseExistingServer` picks it up).
+- **`ticket.md` carries no `modified:`/`revision:` (TCK-0129)** and its
+  frontmatter is blank-line separated groups. Tests that line-edit a
+  rendered file must expect the blank lines (serde_yaml line numbers
+  count them); a test simulating an upgraded checkout writes the old
+  layout AND records its hash (`Store::mirror_record`) — an unrecorded
+  old file is a hand edit, not a clean file (`tests/mirror_layout.rs`
+  `plant_legacy`). A new frontmatter field is one more group in
+  `render_ticket_md_with_parent`; retiring one adds its key to
+  `mirror::import::RETIRED_FRONTMATTER_KEYS` (and `RawFrontmatter`
+  keeps tolerating it).

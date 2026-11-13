@@ -160,8 +160,11 @@ fn parser_reads_the_canonical_render_back_exactly() {
     assert_eq!(parsed.description, "Line one.\nLine two.\n");
     assert_eq!(parsed.blocks, Vec::<String>::new());
     assert_eq!(parsed.related, Vec::<String>::new());
-    // The stored revision string parses (round-trip), but is never data.
-    assert!(parsed.revision.unwrap().len() == 16);
+    // TCK-0129: the volatile lines are gone from the render.
+    assert_eq!(parsed.modified, None);
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert!(!text.contains("\nrevision:"), "{text}");
+    assert!(!text.contains("\nmodified:"), "{text}");
 }
 
 #[test]
@@ -594,7 +597,14 @@ fn apply_revision_frontmatter_is_never_trusted() {
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Revision untrusted");
     let dir = owned_dir(&resolved, &id);
-    edit_ticket_md(&dir, &[("revision", "deadbeefdeadbeef")]);
+    // TCK-0129: the render no longer carries the line — a legacy (or
+    // hand-added) one is tolerated and never trusted.
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    std::fs::write(
+        dir.join("ticket.md"),
+        text.replacen("\nblocks:", "\nrevision: deadbeefdeadbeef\nblocks:", 1),
+    )
+    .unwrap();
     edit_description(&dir, "Edited under a lying revision.\n");
 
     let out = sync_with(&resolved, false, false, false).expect("sync");
@@ -602,8 +612,10 @@ fn apply_revision_frontmatter_is_never_trusted() {
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_ne!(ticket.revision, "deadbeefdeadbeef");
     assert_eq!(ticket.description, "Edited under a lying revision.\n");
+    // TCK-0129: the legacy line imports as nothing and the regeneration
+    // drops it (the revision is database state).
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
-    assert!(text.contains(&format!("revision: {}", ticket.revision)));
+    assert!(!text.contains("revision:"), "{text}");
 }
 
 /// `deleted` frontmatter is never trusted either: a hand-added tombstone
@@ -944,7 +956,9 @@ fn adoption_adopts_a_whole_hand_authored_backlog() {
         .ends_with("Forty_Second"));
     let text = std::fs::read_to_string(owned_dir(&resolved, "TCK-0005").join("ticket.md"))
         .expect("ticket.md");
-    assert!(text.contains(&format!("revision: {}", five.revision)));
+    // TCK-0129: neither volatile line survives the canonicalization.
+    assert!(!text.contains("revision:"), "{text}");
+    assert!(!text.contains("modified:"), "{text}");
     assert!(
         !text.contains("hand-authored"),
         "the lying revision is gone"
@@ -1085,7 +1099,7 @@ fn adoption_records_the_was_line_as_an_alias() {
     let text =
         std::fs::read_to_string(resolved.task_dir.join("TCK-k3v9-Migrated/ticket.md")).unwrap();
     assert!(
-        text.starts_with("---\nid: TCK-k3v9\nwas: TCK-0004\ntitle: Migrated\n"),
+        text.starts_with("---\nid: TCK-k3v9\nwas: TCK-0004\n\ntitle: Migrated\n"),
         "{text}"
     );
     // The legacy id works through a core.

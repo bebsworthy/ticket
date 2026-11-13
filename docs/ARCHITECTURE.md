@@ -183,7 +183,12 @@ freely. File changed, DB unchanged since last generation → **auto-import**
 regenerate. Both changed / unparseable → **conflict**: `sync --keep-file`
 (refuses, with pointer) or `--keep-db` (archives the file to
 `.ticket/lost+found/<id>-<stem>-<utc>.md`, regenerates). `sync` exits 2
-while drift/conflicts remain. Kill-point tests (`tests/kill_points.rs`,
+while drift/conflicts remain. `ticket.md` mirrors only shareable
+content (TCK-0129): `modified_at` and `revision` stay in the DB, and the
+frontmatter is blank-line separated field groups so plain git merges
+edits to different fields; `sync` rewrites clean files left in an older
+layout once (`mirror::import::frontmatter_outdated` — the hook later
+format changes extend). Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 

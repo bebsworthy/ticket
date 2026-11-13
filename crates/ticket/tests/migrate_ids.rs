@@ -274,7 +274,7 @@ fn migrates_a_legacy_project_and_a_rerun_is_a_no_op() {
     });
     let md = std::fs::read_to_string(r.join(format!("docs/tasks/{a}-Ticket_1/ticket.md"))).unwrap();
     assert!(
-        md.starts_with(&format!("---\nid: {a}\nwas: TST-0001\ntitle: Ticket 1\n")),
+        md.starts_with(&format!("---\nid: {a}\nwas: TST-0001\n\ntitle: Ticket 1\n")),
         "{md}"
     );
     assert!(md.contains(&format!(

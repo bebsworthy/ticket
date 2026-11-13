@@ -280,7 +280,7 @@ fn the_frontmatter_carries_a_history_block() {
     let entries = history(&resolved, &id);
     let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
     let block = format!(
-        "status_changed: {}\nhistory:\n- todo@{}\n- doing@{}\nrevision:",
+        "status_changed: {}\nhistory:\n- todo@{}\n- doing@{}\n\ntheme:",
         entries[1].at, entries[0].at, entries[1].at
     );
     assert!(text.contains(&block), "{text}");
@@ -384,11 +384,9 @@ fn a_history_only_hand_edit_imports() {
     // A record of past moves is not an edit of the ticket: `modified`
     // stays (the git seed must not read as "everything updated now").
     assert_eq!(ticket.modified_at, modified_before);
+    // TCK-0129: `modified` is database state, never in the file.
     let text = std::fs::read_to_string(owned_dir(&resolved, &id).join("ticket.md")).unwrap();
-    assert!(
-        text.contains(&format!("modified: {modified_before}\n")),
-        "{text}"
-    );
+    assert!(!text.contains("modified:"), "{text}");
 }
 
 #[test]

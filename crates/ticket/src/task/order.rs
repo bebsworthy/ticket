@@ -145,9 +145,10 @@ fn looks_like_id(token: &str) -> bool {
 }
 
 /// Reorder one column: validate every listed id (exists, live, in this
-/// column), apply in one transaction, regenerate the mirrors whose
-/// `modified:` line moved (the board file rides their regeneration), and
-/// print the new column under a summary line.
+/// column), apply in one transaction, regenerate the moved tickets'
+/// mirrors (the board file rides their regeneration; since TCK-0129 their
+/// `ticket.md` bytes stay identical — rank and `modified_at` are database
+/// state), and print the new column under a summary line.
 pub fn order_set_with(
     resolved: &mut ResolvedProject,
     status: TicketStatus,
