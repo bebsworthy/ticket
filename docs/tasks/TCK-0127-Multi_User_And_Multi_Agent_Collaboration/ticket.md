@@ -12,7 +12,7 @@ history:
 - backlog@2026-11-13T07:27:43Z
 revision: be3a5cad24bbff7e
 blocks: []
-related: []
+related: [TCK-0138]
 parent:
 ---
 
