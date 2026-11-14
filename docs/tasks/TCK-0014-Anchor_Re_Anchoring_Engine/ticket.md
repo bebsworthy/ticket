@@ -1,20 +1,25 @@
 ---
 id: TCK-0014
+
 title: Anchor re-anchoring engine
+
 status: done
-theme: comments-questions
-release: 2
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-25T06:45:00Z
 closed: 2026-08-25T06:45:00Z
 status_changed: 2026-08-25T06:45:00Z
-history:
-- backlog@2026-08-24T18:00:00Z
-- done@2026-08-25T06:45:00Z
-revision: dca0841e289aec8a
+
+theme: comments-questions
+
+release: 2
+
+created: 2026-08-24T18:00:00Z
+
 blocks: []
+
 related: [TCK-0005]
+
 parent:
+
+rank:
 ---
 
 # Description

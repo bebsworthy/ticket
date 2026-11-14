@@ -1,19 +1,25 @@
 ---
 id: TCK-0143
+
 title: Stop the generated questions.md from conflicting in git
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-14T06:02:36Z
-modified: 2026-11-14T06:02:38Z
 closed:
 status_changed: 2026-11-14T06:02:36Z
-history:
-- todo@2026-11-14T06:02:36Z
-revision: ae4deeadb8a61db3
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-14T06:02:36Z
+
 blocks: []
+
 related: [TCK-0139]
+
 parent:
+
+rank: 9437184
 ---
 
 # Description

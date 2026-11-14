@@ -1,16 +1,25 @@
 ---
 id: TCK-0072
+
 title: just install ships the embeddings feature
+
 status: done
-theme:
-release:
-priority: none
-created: 2026-08-28T17:18:18Z
-modified: 2026-08-28T17:20:01Z
 closed: 2026-08-28T17:20:01Z
-revision: 2be5d927b04ee103
+status_changed: 2026-08-28T17:20:01Z
+
+theme:
+
+release:
+
+created: 2026-08-28T17:18:18Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

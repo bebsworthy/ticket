@@ -1,20 +1,25 @@
 ---
 id: TCK-0011
+
 title: 'Drift detection and sync audit (warn-only)'
+
 status: done
-theme: mirror-sync
-release: 1
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-25T00:05:53Z
 closed: 2026-08-25T00:05:53Z
 status_changed: 2026-08-25T00:05:53Z
-history:
-- todo@2026-08-24T18:00:00Z
-- done@2026-08-25T00:05:53Z
-revision: 4cd15a08d3471c22
+
+theme: mirror-sync
+
+release: 1
+
+created: 2026-08-24T18:00:00Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

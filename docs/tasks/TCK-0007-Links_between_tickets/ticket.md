@@ -1,20 +1,25 @@
 ---
 id: TCK-0007
+
 title: Links between tickets
+
 status: done
-theme: cli
-release: 1
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T21:20:44Z
 closed: 2026-08-24T21:20:44Z
 status_changed: 2026-08-24T21:20:44Z
-history:
-- todo@2026-08-24T18:00:00Z
-- done@2026-08-24T21:20:44Z
-revision: e3d6b405753369e2
+
+theme: cli
+
+release: 1
+
+created: 2026-08-24T18:00:00Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

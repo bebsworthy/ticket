@@ -1,21 +1,25 @@
 ---
 id: TCK-0136
+
 title: Serialize git operations from concurrent processes
+
 status: done
-theme: core
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T20:33:58Z
 closed: 2026-11-13T20:33:58Z
 status_changed: 2026-11-13T20:33:58Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-13T20:04:13Z
-- done@2026-11-13T20:33:58Z
-revision: 367d58a73cfd4dca
+
+theme: core
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: [TCK-0128, TCK-0134]
+
 related: [TCK-0139]
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

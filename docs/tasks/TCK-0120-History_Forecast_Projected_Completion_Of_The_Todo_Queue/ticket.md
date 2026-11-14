@@ -1,21 +1,25 @@
 ---
 id: TCK-0120
+
 title: 'History forecast: projected completion of the todo queue'
+
 status: done
-theme: core
-release:
-created: 2026-11-08T12:19:49Z
-modified: 2026-11-08T14:39:37Z
 closed: 2026-11-08T14:39:37Z
 status_changed: 2026-11-08T14:39:37Z
-history:
-- todo@2026-11-08T12:19:49Z
-- doing@2026-11-08T14:32:39Z
-- done@2026-11-08T14:39:37Z
-revision: 3e7070b9a0beb7d2
+
+theme: core
+
+release:
+
+created: 2026-11-08T12:19:49Z
+
 blocks: []
+
 related: [TCK-0118]
+
 parent:
+
+rank:
 ---
 
 # Description

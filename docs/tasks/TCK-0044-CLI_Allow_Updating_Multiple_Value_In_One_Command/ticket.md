@@ -1,15 +1,25 @@
 ---
 id: TCK-0044
+
 title: CLI allow updating multiple value in one command
+
 status: idea
-theme: cli
-release:
-created: 2026-08-27T19:07:36Z
-modified: 2026-08-27T19:10:26Z
 closed:
-revision: 41c6a0f897acb6a7
+status_changed: 2026-08-27T19:10:26Z
+
+theme: cli
+
+release:
+
+created: 2026-08-27T19:07:36Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank: 2949120
 ---
 
 # Description

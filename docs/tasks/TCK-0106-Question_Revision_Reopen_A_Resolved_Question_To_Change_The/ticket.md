@@ -1,15 +1,25 @@
 ---
 id: TCK-0106
+
 title: 'Question revision — reopen a resolved question to change the decision'
+
 status: done
-theme:
-release:
-created: 2026-10-23T13:19:13Z
-modified: 2026-10-23T16:50:39Z
 closed: 2026-10-23T16:50:39Z
-revision: 89441b5f3e87c4fa
+status_changed: 2026-10-23T16:50:39Z
+
+theme:
+
+release:
+
+created: 2026-10-23T13:19:13Z
+
 blocks: []
+
 related: [TCK-0091]
+
+parent:
+
+rank:
 ---
 
 # Description

@@ -1,16 +1,25 @@
 ---
 id: TCK-0115
+
 title: Inbox focus hands over to the next row after approving a mid-list question
+
 status: done
-theme:
-release:
-created: 2026-10-31T06:15:36Z
-modified: 2026-10-31T06:18:28Z
 closed: 2026-10-31T06:18:28Z
 status_changed: 2026-10-31T06:18:28Z
-revision: d0b37d16785c6b94
+
+theme:
+
+release:
+
+created: 2026-10-31T06:15:36Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

@@ -1,15 +1,25 @@
 ---
 id: TCK-0089
+
 title: 'Flaky under load: sse api_theme_and_link_writes_stay_single_events_with_fingerprints'
+
 status: backlog
-theme: quality
-release:
-created: 2026-09-09T17:44:45Z
-modified: 2026-09-09T17:44:48Z
 closed:
-revision: 92fad2b7bf514b22
+status_changed: 2026-09-09T17:44:48Z
+
+theme: quality
+
+release:
+
+created: 2026-09-09T17:44:45Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank: 4718592
 ---
 
 # Description

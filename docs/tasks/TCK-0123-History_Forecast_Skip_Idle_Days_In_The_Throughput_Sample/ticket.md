@@ -1,20 +1,25 @@
 ---
 id: TCK-0123
+
 title: 'History forecast: skip idle days in the throughput sample'
+
 status: done
-theme:
-release:
-created: 2026-11-12T20:42:25Z
-modified: 2026-11-12T21:09:50Z
 closed: 2026-11-12T21:09:50Z
 status_changed: 2026-11-12T21:09:50Z
-history:
-- todo@2026-11-12T20:42:25Z
-- done@2026-11-12T21:09:50Z
-revision: 4ccbdcaef0724bdf
+
+theme:
+
+release:
+
+created: 2026-11-12T20:42:25Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

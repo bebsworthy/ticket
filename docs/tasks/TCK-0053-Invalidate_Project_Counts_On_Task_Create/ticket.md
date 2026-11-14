@@ -1,20 +1,25 @@
 ---
 id: TCK-0053
+
 title: Invalidate project counts on task create
+
 status: done
-theme: web-ui
-release:
-created: 2026-08-28T09:14:20Z
-modified: 2026-08-28T12:31:59Z
 closed: 2026-08-28T12:31:59Z
 status_changed: 2026-08-28T12:31:59Z
-history:
-- todo@2026-08-28T09:14:20Z
-- done@2026-08-28T12:31:59Z
-revision: d4efe59e6e01b29f
+
+theme: web-ui
+
+release:
+
+created: 2026-08-28T09:14:20Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

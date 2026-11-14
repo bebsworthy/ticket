@@ -1,16 +1,25 @@
 ---
 id: TCK-0113
+
 title: Board filter matches partial ticket numbers
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-29T23:08:52Z
-modified: 2026-10-29T23:21:45Z
 closed: 2026-10-29T23:21:45Z
 status_changed: 2026-10-29T23:21:45Z
-revision: 3e3123fca8b353ec
+
+theme: web-ui
+
+release:
+
+created: 2026-10-29T23:08:52Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

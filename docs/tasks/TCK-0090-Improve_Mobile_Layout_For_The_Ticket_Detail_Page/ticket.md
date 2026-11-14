@@ -1,20 +1,25 @@
 ---
 id: TCK-0090
+
 title: Improve mobile layout for the ticket detail page
+
 status: done
-theme:
-release:
-created: 2026-09-10T09:17:21Z
-modified: 2026-09-10T13:56:32Z
 closed: 2026-09-10T13:56:32Z
 status_changed: 2026-09-10T13:56:32Z
-history:
-- doing@2026-09-10T09:17:21Z
-- done@2026-09-10T13:56:32Z
-revision: 65ea378c3daccadb
+
+theme:
+
+release:
+
+created: 2026-09-10T09:17:21Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

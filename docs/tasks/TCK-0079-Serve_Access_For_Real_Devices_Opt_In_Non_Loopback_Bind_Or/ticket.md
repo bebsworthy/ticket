@@ -1,20 +1,25 @@
 ---
 id: TCK-0079
+
 title: 'Serve access for real devices — opt-in non-loopback bind or documented tunnel recipe'
+
 status: idea
-theme: core
-release:
-created: 2026-08-29T12:44:53Z
-modified: 2026-08-29T16:47:10Z
 closed:
 status_changed: 2026-08-29T16:47:10Z
-history:
-- todo@2026-08-29T12:44:53Z
-- idea@2026-08-29T16:47:10Z
-revision: e460fc3936cba0a0
+
+theme: core
+
+release:
+
+created: 2026-08-29T12:44:53Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank: 5242880
 ---
 
 # Description

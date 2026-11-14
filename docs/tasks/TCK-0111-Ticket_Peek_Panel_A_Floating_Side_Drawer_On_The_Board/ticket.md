@@ -1,20 +1,25 @@
 ---
 id: TCK-0111
+
 title: 'Ticket peek panel — a floating side drawer on the board'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-29T21:57:33Z
-modified: 2026-10-29T22:16:31Z
 closed: 2026-10-29T22:16:31Z
 status_changed: 2026-10-29T22:16:31Z
-history:
-- backlog@2026-10-29T21:57:33Z
-- done@2026-10-29T22:16:31Z
-revision: 3960bff4dbf40918
+
+theme: web-ui
+
+release:
+
+created: 2026-10-29T21:57:33Z
+
 blocks: [TCK-0112]
+
 related: [TCK-0098]
+
 parent:
+
+rank:
 ---
 
 # Description

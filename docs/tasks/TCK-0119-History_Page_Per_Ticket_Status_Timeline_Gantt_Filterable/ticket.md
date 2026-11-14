@@ -1,17 +1,25 @@
 ---
 id: TCK-0119
+
 title: 'History page — per-ticket status timeline (gantt), filterable'
+
 status: done
-theme: core
-release:
-created: 2026-11-08T06:54:27Z
-modified: 2026-11-08T07:51:41Z
 closed: 2026-11-08T07:51:41Z
 status_changed: 2026-11-08T07:51:41Z
-revision: 81a89c7008193a87
+
+theme: core
+
+release:
+
+created: 2026-11-08T06:54:27Z
+
 blocks: [TCK-0120]
+
 related: [TCK-0057]
+
 parent:
+
+rank:
 ---
 
 # Description

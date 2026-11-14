@@ -1,21 +1,25 @@
 ---
 id: TCK-0129
+
 title: Drop volatile revision and modified lines from ticket.md
+
 status: done
-theme: mirror-sync
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T22:09:12Z
 closed: 2026-11-13T22:09:12Z
 status_changed: 2026-11-13T22:09:12Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-13T21:45:53Z
-- done@2026-11-13T22:09:12Z
-revision: 0ca9642b35a75a8e
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: [TCK-0130, TCK-0133, TCK-0135]
+
 related: []
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

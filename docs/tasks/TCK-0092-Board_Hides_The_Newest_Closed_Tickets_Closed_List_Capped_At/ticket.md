@@ -1,20 +1,25 @@
 ---
 id: TCK-0092
+
 title: 'Board hides the newest closed tickets — closed list capped at 50 by id, not by closed_at'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-22T19:21:51Z
-modified: 2026-10-22T19:49:54Z
 closed: 2026-10-22T19:49:54Z
 status_changed: 2026-10-22T19:49:54Z
-history:
-- todo@2026-10-22T19:21:51Z
-- done@2026-10-22T19:49:54Z
-revision: b40982465d1ef60e
+
+theme: web-ui
+
+release:
+
+created: 2026-10-22T19:21:51Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

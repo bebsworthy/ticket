@@ -1,16 +1,25 @@
 ---
 id: TCK-0041
+
 title: 'Task priority — rank tickets against each other'
+
 status: done
-theme: core
-release:
-priority: none
-created: 2026-08-27T18:57:10Z
-modified: 2026-08-27T19:55:42Z
 closed: 2026-08-27T19:55:42Z
-revision: ab86f9e2c2d831b3
+status_changed: 2026-08-27T19:55:42Z
+
+theme: core
+
+release:
+
+created: 2026-08-27T18:57:10Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

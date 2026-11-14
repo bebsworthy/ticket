@@ -1,20 +1,25 @@
 ---
 id: TCK-0049
+
 title: Submit the new-ticket composer on Enter
+
 status: done
-theme: web-ui
-release:
-created: 2026-08-28T09:14:20Z
-modified: 2026-08-28T10:50:33Z
 closed: 2026-08-28T10:50:33Z
 status_changed: 2026-08-28T10:50:33Z
-history:
-- todo@2026-08-28T09:14:20Z
-- done@2026-08-28T10:50:33Z
-revision: 199742fb75549b88
+
+theme: web-ui
+
+release:
+
+created: 2026-08-28T09:14:20Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

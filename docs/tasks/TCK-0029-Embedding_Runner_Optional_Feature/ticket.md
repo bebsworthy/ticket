@@ -1,20 +1,25 @@
 ---
 id: TCK-0029
+
 title: 'Embedding runner (optional feature)'
+
 status: done
-theme: search
-release: 4
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-26T19:19:11Z
 closed: 2026-08-26T19:19:11Z
 status_changed: 2026-08-26T19:19:11Z
-history:
-- backlog@2026-08-24T18:00:00Z
-- done@2026-08-26T19:19:11Z
-revision: b0573634fc604230
+
+theme: search
+
+release: 4
+
+created: 2026-08-24T18:00:00Z
+
 blocks: [TCK-0030]
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

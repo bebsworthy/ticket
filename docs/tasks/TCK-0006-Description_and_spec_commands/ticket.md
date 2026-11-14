@@ -1,20 +1,25 @@
 ---
 id: TCK-0006
+
 title: Description and spec commands
+
 status: done
-theme: cli
-release: 1
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T20:58:23Z
 closed: 2026-08-24T20:58:23Z
 status_changed: 2026-08-24T20:58:23Z
-history:
-- todo@2026-08-24T18:00:00Z
-- done@2026-08-24T20:58:23Z
-revision: ebaa36e2885bc29a
+
+theme: cli
+
+release: 1
+
+created: 2026-08-24T18:00:00Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

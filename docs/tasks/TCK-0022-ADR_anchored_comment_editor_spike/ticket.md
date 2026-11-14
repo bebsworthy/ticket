@@ -1,20 +1,25 @@
 ---
 id: TCK-0022
+
 title: 'ADR: anchored-comment editor spike'
+
 status: done
-theme: web-ui
-release: 3
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-25T21:08:11Z
 closed: 2026-08-25T21:08:11Z
 status_changed: 2026-08-25T21:08:11Z
-history:
-- backlog@2026-08-24T18:00:00Z
-- done@2026-08-25T21:08:11Z
-revision: 1991107498591f0f
+
+theme: web-ui
+
+release: 3
+
+created: 2026-08-24T18:00:00Z
+
 blocks: [TCK-0026]
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

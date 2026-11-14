@@ -1,20 +1,25 @@
 ---
 id: TCK-0060
+
 title: Similar-tickets panel on the detail page
+
 status: done
-theme: search
-release:
-created: 2026-08-28T09:14:37Z
-modified: 2026-08-28T19:20:23Z
 closed: 2026-08-28T19:20:23Z
 status_changed: 2026-08-28T19:20:23Z
-history:
-- backlog@2026-08-28T09:14:37Z
-- done@2026-08-28T19:20:23Z
-revision: 3cd15c8a501943ce
+
+theme: search
+
+release:
+
+created: 2026-08-28T09:14:37Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

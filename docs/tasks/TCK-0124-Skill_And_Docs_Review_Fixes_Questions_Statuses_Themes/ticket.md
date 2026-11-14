@@ -1,20 +1,25 @@
 ---
 id: TCK-0124
+
 title: 'Skill and docs review fixes: questions, statuses, themes, comments, update fields'
+
 status: done
-theme:
-release:
-created: 2026-11-12T21:21:50Z
-modified: 2026-11-12T21:34:03Z
 closed: 2026-11-12T21:34:03Z
 status_changed: 2026-11-12T21:34:03Z
-history:
-- doing@2026-11-12T21:21:50Z
-- done@2026-11-12T21:34:03Z
-revision: 8d2f6f2bd6b751dd
+
+theme:
+
+release:
+
+created: 2026-11-12T21:21:50Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

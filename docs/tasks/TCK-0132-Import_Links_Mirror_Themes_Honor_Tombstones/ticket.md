@@ -1,21 +1,25 @@
 ---
 id: TCK-0132
+
 title: 'Import links, mirror themes, honor tombstones'
+
 status: done
-theme: mirror-sync
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-14T01:48:50Z
 closed: 2026-11-14T01:48:50Z
 status_changed: 2026-11-14T01:48:50Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-14T00:56:50Z
-- done@2026-11-14T01:48:50Z
-revision: 0955f46357be76fb
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: []
+
 related: []
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

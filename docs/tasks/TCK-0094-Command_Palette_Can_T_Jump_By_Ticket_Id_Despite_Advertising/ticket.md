@@ -1,20 +1,25 @@
 ---
 id: TCK-0094
+
 title: 'Command palette can''t jump by ticket id despite advertising it'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T20:32:05Z
 closed: 2026-10-22T20:32:05Z
 status_changed: 2026-10-22T20:32:05Z
-history:
-- todo@2026-10-22T19:21:58Z
-- done@2026-10-22T20:32:05Z
-revision: cfee2644cf653abd
+
+theme: web-ui
+
+release:
+
+created: 2026-10-22T19:21:58Z
+
 blocks: []
+
 related: [TCK-0095]
+
 parent:
+
+rank:
 ---
 
 # Description

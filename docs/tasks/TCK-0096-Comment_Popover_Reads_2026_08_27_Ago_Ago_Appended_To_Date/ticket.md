@@ -1,20 +1,25 @@
 ---
 id: TCK-0096
+
 title: 'Comment popover reads "2026-08-27 ago" — '' ago'' appended to date-form ages'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T20:34:13Z
 closed: 2026-10-22T20:34:13Z
 status_changed: 2026-10-22T20:34:13Z
-history:
-- todo@2026-10-22T19:21:58Z
-- done@2026-10-22T20:34:13Z
-revision: cc64116780d39413
+
+theme: web-ui
+
+release:
+
+created: 2026-10-22T19:21:58Z
+
 blocks: []
+
 related: [TCK-0099]
+
 parent:
+
+rank:
 ---
 
 # Description

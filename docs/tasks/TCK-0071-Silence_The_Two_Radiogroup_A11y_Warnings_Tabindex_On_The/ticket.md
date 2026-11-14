@@ -1,16 +1,25 @@
 ---
 id: TCK-0071
+
 title: 'Silence the two radiogroup a11y warnings — tabindex on the suggest group'
+
 status: done
-theme:
-release:
-priority: none
-created: 2026-08-28T13:32:32Z
-modified: 2026-08-28T13:35:00Z
 closed: 2026-08-28T13:35:00Z
-revision: ceed54bad7e22f39
+status_changed: 2026-08-28T13:35:00Z
+
+theme:
+
+release:
+
+created: 2026-08-28T13:32:32Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

@@ -1,20 +1,25 @@
 ---
 id: TCK-0018
+
 title: 'Conflict resolution and full `ticket sync`'
+
 status: done
-theme: mirror-sync
-release: 2
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-25T15:04:12Z
 closed: 2026-08-25T15:04:12Z
 status_changed: 2026-08-25T15:04:12Z
-history:
-- backlog@2026-08-24T18:00:00Z
-- done@2026-08-25T15:04:12Z
-revision: 74df4d84bfed2667
+
+theme: mirror-sync
+
+release: 2
+
+created: 2026-08-24T18:00:00Z
+
 blocks: [TCK-0031]
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

@@ -1,0 +1,9 @@
+{"v":1,"eid":"e8b3f3f8c88b47c9","at":"2026-08-29T09:18:51Z","n":0,"op":"question.add","id":"q-0k21ykk","by":null,"text":"probe","suggestions":["a"],"was":"q-000008"}
+{"v":1,"eid":"1161a0df0a87fba3","at":"2026-08-29T09:19:02Z","n":0,"op":"question.add","id":"q-yb1b4gt","by":null,"text":"What bytes should \"Copy id + title\" put on the clipboard?","suggestions":["BRD-0002 — Smurf herder (id, em dash, title — recommended)","BRD-0002 Smurf herder (space-separated)","Just the title — the existing Copy ID already covers the id"],"was":"q-000009"}
+{"v":1,"eid":"2e1f70e8839c0162","at":"2026-08-29T09:19:02Z","n":1,"op":"question.approve","id":"q-yb1b4gt","by":null,"suggestion":1}
+{"v":1,"eid":"1abd14781645783d","at":"2026-08-29T09:19:02Z","n":2,"op":"question.resolve","id":"q-yb1b4gt","by":null,"basis":"2e1f70e8839c0162"}
+{"v":1,"eid":"3016718db1ff34a7","at":"2026-08-29T09:19:02Z","n":3,"op":"question.add","id":"q-zvj9b30","by":null,"text":"Which surfaces should carry the new copy actions?","suggestions":["Card kebab menu + detail sidebar buttons beside Copy brief (recommended)","Detail page only — the kebab menu stays as is","Also a command-palette entry (the TCK-0055 channel)"],"was":"q-000010"}
+{"v":1,"eid":"14371c8c20bae975","at":"2026-08-29T09:19:08Z","n":0,"op":"question.answer","id":"q-0k21ykk","by":null,"text":"Format probe while learning the suggestions shape — not a real question; resolving."}
+{"v":1,"eid":"69b33b6cf01911ff","at":"2026-08-29T09:19:08Z","n":1,"op":"question.resolve","id":"q-0k21ykk","by":null,"basis":"14371c8c20bae975"}
+{"v":1,"eid":"ea8b7d50c9b6d4d8","at":"2026-08-29T09:29:31Z","n":0,"op":"question.answer","id":"q-zvj9b30","by":null,"text":"Make it copyable by clicking the ID on the details page"}
+{"v":1,"eid":"e08851941d9cae6b","at":"2026-08-29T09:29:31Z","n":1,"op":"question.resolve","id":"q-zvj9b30","by":null,"basis":"ea8b7d50c9b6d4d8"}

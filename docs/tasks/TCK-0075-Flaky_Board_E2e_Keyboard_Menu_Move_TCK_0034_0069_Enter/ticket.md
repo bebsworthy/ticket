@@ -1,16 +1,25 @@
 ---
 id: TCK-0075
+
 title: 'Flaky board e2e — keyboard menu move (TCK-0034/0069): Enter falls through to the card and routes to detail under load'
+
 status: todo
-theme:
-release:
-priority: high
-created: 2026-08-29T08:38:16Z
-modified: 2026-08-29T08:38:30Z
 closed:
-revision: f5764eef6ab02c7b
+status_changed: 2026-08-29T08:38:30Z
+
+theme:
+
+release:
+
+created: 2026-08-29T08:38:16Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank: 4980736
 ---
 
 # Description

@@ -1,19 +1,25 @@
 ---
 id: TCK-0141
+
 title: Flaky SSE no-duplicate assertion after API link writes under load
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-14T05:35:50Z
-modified: 2026-11-14T05:35:52Z
 closed:
 status_changed: 2026-11-14T05:35:50Z
-history:
-- todo@2026-11-14T05:35:50Z
-revision: 89e0a09a14872e29
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-14T05:35:50Z
+
 blocks: []
+
 related: [TCK-0134]
+
 parent:
+
+rank: 9306112
 ---
 
 # Description

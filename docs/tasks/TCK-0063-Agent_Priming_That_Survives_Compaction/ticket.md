@@ -1,16 +1,25 @@
 ---
 id: TCK-0063
+
 title: Agent priming that survives compaction
+
 status: backlog
-theme: agent-integration
-release:
-priority: medium
-created: 2026-08-28T09:14:53Z
-modified: 2026-08-28T09:14:54Z
 closed:
-revision: 61f1db14c471b9a7
+status_changed: 2026-08-28T09:14:54Z
+
+theme: agent-integration
+
+release:
+
+created: 2026-08-28T09:14:53Z
+
 blocks: []
+
 related: [TCK-0064]
+
+parent:
+
+rank: 4194304
 ---
 
 # Description

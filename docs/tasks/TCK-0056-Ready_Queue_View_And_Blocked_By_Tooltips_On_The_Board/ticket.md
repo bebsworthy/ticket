@@ -1,20 +1,25 @@
 ---
 id: TCK-0056
+
 title: Ready-queue view and blocked-by tooltips on the board
+
 status: idea
-theme: web-ui
-release:
-created: 2026-08-28T09:14:37Z
-modified: 2026-10-29T21:20:11Z
 closed:
 status_changed: 2026-10-29T21:20:11Z
-history:
-- backlog@2026-08-28T09:14:37Z
-- idea@2026-10-29T21:20:11Z
-revision: 969e2e37fbb46a6b
+
+theme: web-ui
+
+release:
+
+created: 2026-08-28T09:14:37Z
+
 blocks: []
+
 related: [TCK-0116]
+
 parent:
+
+rank: 5308416
 ---
 
 # Description

@@ -1,20 +1,25 @@
 ---
 id: TCK-0100
+
 title: 'Shell & navigation UX pass — header, routing, questions inbox, themes page'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T22:36:19Z
 closed: 2026-10-22T22:36:19Z
 status_changed: 2026-10-22T22:36:19Z
-history:
-- backlog@2026-10-22T19:21:58Z
-- done@2026-10-22T22:36:19Z
-revision: 716ee3fb59261f68
+
+theme: web-ui
+
+release:
+
+created: 2026-10-22T19:21:58Z
+
 blocks: []
+
 related: [TCK-0101]
+
 parent:
+
+rank:
 ---
 
 # Description

@@ -1,17 +1,25 @@
 ---
 id: TCK-0116
+
 title: 'Parent tickets: group a feature''s implementation tickets under it'
+
 status: done
-theme: core
-release:
-created: 2026-11-03T07:36:15Z
-modified: 2026-11-03T10:44:49Z
 closed: 2026-11-03T10:44:49Z
 status_changed: 2026-11-03T10:44:49Z
-revision: 4daab564731e15c0
+
+theme: core
+
+release:
+
+created: 2026-11-03T07:36:15Z
+
 blocks: []
+
 related: [TCK-0056, TCK-0062]
+
 parent:
+
+rank:
 ---
 
 # Description

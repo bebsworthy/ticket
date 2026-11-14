@@ -1,20 +1,25 @@
 ---
 id: TCK-0064
+
 title: 'Per-task agent briefing (ticket task <ID> brief)'
+
 status: done
-theme: agent-integration
-release:
-created: 2026-08-28T09:14:53Z
-modified: 2026-08-28T20:15:04Z
 closed: 2026-08-28T20:15:04Z
 status_changed: 2026-08-28T20:15:04Z
-history:
-- backlog@2026-08-28T09:14:53Z
-- done@2026-08-28T20:15:04Z
-revision: c6397a257e213df0
+
+theme: agent-integration
+
+release:
+
+created: 2026-08-28T09:14:53Z
+
 blocks: []
+
 related: [TCK-0063]
+
 parent:
+
+rank:
 ---
 
 # Description

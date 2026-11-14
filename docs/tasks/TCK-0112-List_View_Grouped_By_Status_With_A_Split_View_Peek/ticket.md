@@ -1,20 +1,25 @@
 ---
 id: TCK-0112
+
 title: 'List view grouped by status, with a split-view peek'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-29T21:57:33Z
-modified: 2026-10-29T22:33:35Z
 closed: 2026-10-29T22:33:35Z
 status_changed: 2026-10-29T22:33:35Z
-history:
-- backlog@2026-10-29T21:57:33Z
-- done@2026-10-29T22:33:35Z
-revision: 1b3175dcb40ad636
+
+theme: web-ui
+
+release:
+
+created: 2026-10-29T21:57:33Z
+
 blocks: []
+
 related: [TCK-0098]
+
 parent:
+
+rank:
 ---
 
 # Description

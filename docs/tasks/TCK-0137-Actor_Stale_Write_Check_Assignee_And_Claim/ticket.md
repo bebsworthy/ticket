@@ -1,21 +1,25 @@
 ---
 id: TCK-0137
+
 title: 'Actor, stale-write check, assignee and claim'
+
 status: done
-theme: core
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-14T04:37:38Z
 closed: 2026-11-14T04:37:38Z
 status_changed: 2026-11-14T04:37:38Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-14T03:28:48Z
-- done@2026-11-14T04:37:38Z
-revision: 8a24b4e790a60d29
+
+theme: core
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: [TCK-0138, TCK-0139]
+
 related: []
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

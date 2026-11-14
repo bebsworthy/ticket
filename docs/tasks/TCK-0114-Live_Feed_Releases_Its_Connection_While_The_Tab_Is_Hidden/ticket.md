@@ -1,16 +1,25 @@
 ---
 id: TCK-0114
+
 title: Live feed releases its connection while the tab is hidden
+
 status: done
-theme:
-release:
-created: 2026-10-31T05:59:52Z
-modified: 2026-10-31T06:05:11Z
 closed: 2026-10-31T06:05:11Z
 status_changed: 2026-10-31T06:05:11Z
-revision: e97606cf6cb28231
+
+theme:
+
+release:
+
+created: 2026-10-31T05:59:52Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

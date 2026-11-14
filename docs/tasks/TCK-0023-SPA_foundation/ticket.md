@@ -1,20 +1,25 @@
 ---
 id: TCK-0023
+
 title: SPA foundation
+
 status: done
-theme: web-ui
-release: 3
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-25T22:03:01Z
 closed: 2026-08-25T22:03:01Z
 status_changed: 2026-08-25T22:03:01Z
-history:
-- backlog@2026-08-24T18:00:00Z
-- done@2026-08-25T22:03:01Z
-revision: f3a4253ee58f198d
+
+theme: web-ui
+
+release: 3
+
+created: 2026-08-24T18:00:00Z
+
 blocks: [TCK-0024, TCK-0025, TCK-0028]
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

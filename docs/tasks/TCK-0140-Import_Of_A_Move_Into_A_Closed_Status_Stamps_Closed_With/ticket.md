@@ -1,19 +1,25 @@
 ---
 id: TCK-0140
+
 title: 'Import of a move into a closed status stamps closed: with import time'
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-13T23:03:11Z
-modified: 2026-11-13T23:03:25Z
 closed:
 status_changed: 2026-11-13T23:03:11Z
-history:
-- todo@2026-11-13T23:03:11Z
-revision: 4ed2d37b65dc1fbd
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-13T23:03:11Z
+
 blocks: []
+
 related: [TCK-0130]
+
 parent:
+
+rank: 9240576
 ---
 
 # Description

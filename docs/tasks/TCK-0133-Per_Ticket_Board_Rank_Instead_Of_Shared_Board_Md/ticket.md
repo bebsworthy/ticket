@@ -1,21 +1,25 @@
 ---
 id: TCK-0133
+
 title: Per-ticket board rank instead of shared _board.md
+
 status: done
-theme: mirror-sync
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T23:33:17Z
 closed: 2026-11-13T23:33:17Z
 status_changed: 2026-11-13T23:33:17Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-13T23:03:37Z
-- done@2026-11-13T23:33:17Z
-revision: 4ba4945de0287aa1
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: [TCK-0135, TCK-0139]
+
 related: []
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

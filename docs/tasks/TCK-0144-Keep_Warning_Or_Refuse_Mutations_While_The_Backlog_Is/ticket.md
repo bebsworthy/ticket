@@ -1,19 +1,25 @@
 ---
 id: TCK-0144
+
 title: Keep warning (or refuse) mutations while the backlog is unadopted
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-14T06:02:37Z
-modified: 2026-11-14T06:02:39Z
 closed:
 status_changed: 2026-11-14T06:02:37Z
-history:
-- todo@2026-11-14T06:02:37Z
-revision: 4100e7b1970e4120
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-14T06:02:37Z
+
 blocks: []
+
 related: [TCK-0139]
+
 parent:
+
+rank: 9502720
 ---
 
 # Description

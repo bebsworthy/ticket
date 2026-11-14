@@ -4,5 +4,5 @@
 
 ## Resolved
 
-- q-000006
-- q-000007
+- q-p67d3qp
+- q-fk1ck02

@@ -1,20 +1,25 @@
 ---
 id: TCK-0070
+
 title: 'Flaky parity test — mirror_state hash races the wall clock'
+
 status: done
-theme:
-release:
-created: 2026-08-28T13:26:59Z
-modified: 2026-08-28T18:22:52Z
 closed: 2026-08-28T18:22:52Z
 status_changed: 2026-08-28T18:22:52Z
-history:
-- todo@2026-08-28T13:26:59Z
-- done@2026-08-28T18:22:52Z
-revision: ed2436d1bb591895
+
+theme:
+
+release:
+
+created: 2026-08-28T13:26:59Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

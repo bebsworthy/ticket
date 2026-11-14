@@ -1,19 +1,25 @@
 ---
 id: TCK-0142
+
 title: Make ticket adoption linear in the number of tickets
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-14T06:02:36Z
-modified: 2026-11-14T06:02:38Z
 closed:
 status_changed: 2026-11-14T06:02:36Z
-history:
-- todo@2026-11-14T06:02:36Z
-revision: 096db3380567664c
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-14T06:02:36Z
+
 blocks: []
+
 related: [TCK-0139]
+
 parent:
+
+rank: 9371648
 ---
 
 # Description

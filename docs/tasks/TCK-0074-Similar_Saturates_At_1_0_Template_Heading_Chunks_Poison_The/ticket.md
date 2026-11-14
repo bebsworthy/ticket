@@ -1,16 +1,25 @@
 ---
 id: TCK-0074
+
 title: 'Similar saturates at 1.0 — template-heading chunks poison the index'
+
 status: done
-theme: search
-release:
-priority: none
-created: 2026-08-29T04:52:21Z
-modified: 2026-08-29T05:57:30Z
 closed: 2026-08-29T05:57:30Z
-revision: 6dd90968293d5855
+status_changed: 2026-08-29T05:57:30Z
+
+theme: search
+
+release:
+
+created: 2026-08-29T04:52:21Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

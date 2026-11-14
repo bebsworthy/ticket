@@ -2,7 +2,7 @@
 
 # Questions · TCK-0091
 
-## q-000026 · answered
+## q-rm12gmv · answered
 
 When should editing a question be allowed? My draft spec says `open` only — once a suggestion is approved or a free answer is written, the question is the fixed referent of that answer and rewording it would rewrite what was agreed.
 
@@ -10,7 +10,7 @@ When should editing a question be allowed? My draft spec says `open` only — on
 - [x] open + answered — reword freely until resolved
 - [ ] any state before resolved
 
-## q-000027 · answered
+## q-dcrd61q · answered
 
 Should an edit leave a trace? You asked for no history pollution, so default is a silent in-place edit — but a lightweight `edited_at` marker (like comment edit) is cheap and keeps the log honest about rewording after the fact.
 

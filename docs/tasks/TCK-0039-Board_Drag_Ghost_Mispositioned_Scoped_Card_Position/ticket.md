@@ -1,15 +1,25 @@
 ---
 id: TCK-0039
+
 title: 'Board drag ghost mispositioned — scoped .card position:relative shadows .drag-ghost fixed'
+
 status: done
-theme:
-release:
-created: 2026-08-27T18:25:04Z
-modified: 2026-08-27T18:33:11Z
 closed: 2026-08-27T18:33:11Z
-revision: 14037dd46ac958e2
+status_changed: 2026-08-27T18:33:11Z
+
+theme:
+
+release:
+
+created: 2026-08-27T18:25:04Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

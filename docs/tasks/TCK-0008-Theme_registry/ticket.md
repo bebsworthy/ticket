@@ -1,20 +1,25 @@
 ---
 id: TCK-0008
+
 title: Theme registry
+
 status: done
-theme: cli
-release: 1
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T22:12:32Z
 closed: 2026-08-24T22:12:32Z
 status_changed: 2026-08-24T22:12:32Z
-history:
-- todo@2026-08-24T18:00:00Z
-- done@2026-08-24T22:12:32Z
-revision: f0e604e886b41371
+
+theme: cli
+
+release: 1
+
+created: 2026-08-24T18:00:00Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

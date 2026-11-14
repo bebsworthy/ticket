@@ -1,20 +1,25 @@
 ---
 id: TCK-0009
+
 title: Markdown output contract and list
+
 status: done
-theme: cli
-release: 1
-created: 2026-08-24T18:00:00Z
-modified: 2026-08-24T22:43:20Z
 closed: 2026-08-24T22:43:20Z
 status_changed: 2026-08-24T22:43:20Z
-history:
-- todo@2026-08-24T18:00:00Z
-- done@2026-08-24T22:43:20Z
-revision: db874d7feef46cda
+
+theme: cli
+
+release: 1
+
+created: 2026-08-24T18:00:00Z
+
 blocks: [TCK-0019]
+
 related: [TCK-0020]
+
 parent:
+
+rank:
 ---
 
 # Description

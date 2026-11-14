@@ -1,15 +1,25 @@
 ---
 id: TCK-0107
+
 title: 'Local-time stamps — show absolute times in the viewer''s timezone, not UTC'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-24T16:26:16Z
-modified: 2026-10-24T16:55:10Z
 closed: 2026-10-24T16:55:10Z
-revision: 4f8ab074c047acff
+status_changed: 2026-10-24T16:55:10Z
+
+theme: web-ui
+
+release:
+
+created: 2026-10-24T16:26:16Z
+
 blocks: []
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description

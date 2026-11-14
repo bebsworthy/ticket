@@ -2,7 +2,7 @@
 
 # Questions · TCK-0108
 
-## q-000028 · answered
+## q-vcvt029 · answered
 
 Should the time-in-status stamp (`status_changed_at`) be mirrored to `ticket.md` frontmatter, or stay database-only like `card_rank`?
 
@@ -11,7 +11,7 @@ Should the time-in-status stamp (`status_changed_at`) be mirrored to `ticket.md`
 
 > **Answer** (2026-10-24 16:33): Mirrored in ticket.md frontmatter and revision-covered. Precedent is `closed_at` (a status-transition stamp, already mirrored as `closed:` and revision-covered), not `card_rank`: card_rank is DB-only because same-column drags would churn ticket.md/revisions, but this stamp only moves on a status change, which already rewrites `status:` and bumps the revision — zero added churn. DB-only would be wrong across clones: sync-imported status changes would be stamped at import time (a 2-week-old move reads "5m"). Cost correction vs the suggestion text: adding the frontmatter line needs NO MD_FMT_VERSION bump — like `priority:` in 0.4, files lacking it import cleanly and fall to the backfill (q-000029); version + goldens move only if CLI show output changes (q-000030). A hand edit of `status:` without the stamp stamps import time.
 
-## q-000029 · answered
+## q-68h63cs · answered
 
 How should existing open tickets be backfilled when the column lands?
 
@@ -19,14 +19,14 @@ How should existing open tickets be backfilled when the column lands?
 - [ ] `created_at` — never too recent, often far too old
 - [ ] NULL, and the card falls back to creation age until the next status change
 
-## q-000030 · answered
+## q-j5ypz2x · answered
 
 Does the CLI surface time-in-status in v1, or is it board-only?
 
 - [x] Board + JSON rows only; markdown output unchanged (no contract change)
 - [ ] Also on the `task show` meta line (markdown contract change: MD_FMT_VERSION + goldens)
 
-## q-000031 · answered
+## q-5zgatfp · answered
 
 Is `closed_at` just the closed-status case of `status_changed_at`?
 

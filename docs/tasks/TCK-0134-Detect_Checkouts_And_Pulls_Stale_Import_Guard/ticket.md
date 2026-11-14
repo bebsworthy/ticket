@@ -1,21 +1,25 @@
 ---
 id: TCK-0134
+
 title: 'Detect checkouts and pulls; stale-import guard'
+
 status: done
-theme: mirror-sync
-release:
-created: 2026-11-13T07:28:26Z
-modified: 2026-11-14T02:47:22Z
 closed: 2026-11-14T02:47:22Z
 status_changed: 2026-11-14T02:47:22Z
-history:
-- backlog@2026-11-13T07:28:26Z
-- doing@2026-11-14T01:48:50Z
-- done@2026-11-14T02:47:22Z
-revision: 0c03f8402d658a0a
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-13T07:28:26Z
+
 blocks: [TCK-0139]
+
 related: [TCK-0141]
+
 parent: TCK-0127
+
+rank:
 ---
 
 # Description

@@ -1,20 +1,25 @@
 ---
 id: TCK-0108
+
 title: 'Time in status — cards show how long a ticket has been in its current status'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-24T16:26:34Z
-modified: 2026-10-24T18:19:02Z
 closed: 2026-10-24T18:19:02Z
 status_changed: 2026-10-24T18:19:02Z
-history:
-- todo@2026-10-24T16:26:34Z
-- done@2026-10-24T18:19:02Z
-revision: fbb5b25593359a80
+
+theme: web-ui
+
+release:
+
+created: 2026-10-24T16:26:34Z
+
 blocks: []
+
 related: [TCK-0118]
+
 parent:
+
+rank:
 ---
 
 # Description

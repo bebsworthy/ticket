@@ -1,21 +1,25 @@
 ---
 id: TCK-0138
+
 title: Parallel work plan (streams) for orchestrating implementers
+
 status: done
-theme: agent-integration
-release:
-created: 2026-11-13T15:26:48Z
-modified: 2026-11-14T05:35:39Z
 closed: 2026-11-14T05:35:39Z
 status_changed: 2026-11-14T05:35:39Z
-history:
-- backlog@2026-11-13T15:26:48Z
-- doing@2026-11-14T04:37:38Z
-- done@2026-11-14T05:35:39Z
-revision: 5e136f4543128875
+
+theme: agent-integration
+
+release:
+
+created: 2026-11-13T15:26:48Z
+
 blocks: []
+
 related: [TCK-0127]
+
 parent:
+
+rank:
 ---
 
 # Description

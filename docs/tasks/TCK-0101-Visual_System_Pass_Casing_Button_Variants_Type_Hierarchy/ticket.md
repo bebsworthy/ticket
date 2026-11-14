@@ -1,20 +1,25 @@
 ---
 id: TCK-0101
+
 title: 'Visual system pass — casing, button variants, type hierarchy, color, dead tokens'
+
 status: done
-theme: web-ui
-release:
-created: 2026-10-22T19:21:58Z
-modified: 2026-10-22T21:12:46Z
 closed: 2026-10-22T21:12:46Z
 status_changed: 2026-10-22T21:12:46Z
-history:
-- backlog@2026-10-22T19:21:58Z
-- done@2026-10-22T21:12:46Z
-revision: 7470be586d7c6ef7
+
+theme: web-ui
+
+release:
+
+created: 2026-10-22T19:21:58Z
+
 blocks: []
+
 related: [TCK-0098, TCK-0099, TCK-0100]
+
 parent:
+
+rank:
 ---
 
 # Description

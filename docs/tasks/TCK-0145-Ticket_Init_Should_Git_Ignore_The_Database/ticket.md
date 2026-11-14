@@ -1,19 +1,25 @@
 ---
 id: TCK-0145
+
 title: ticket init should git-ignore the database
+
 status: todo
-theme: mirror-sync
-release:
-created: 2026-11-14T06:02:37Z
-modified: 2026-11-14T06:02:39Z
 closed:
 status_changed: 2026-11-14T06:02:37Z
-history:
-- todo@2026-11-14T06:02:37Z
-revision: f52b75dcfffdd0cf
+
+theme: mirror-sync
+
+release:
+
+created: 2026-11-14T06:02:37Z
+
 blocks: []
+
 related: [TCK-0139]
+
 parent:
+
+rank: 9568256
 ---
 
 # Description

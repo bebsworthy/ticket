@@ -1,20 +1,25 @@
 ---
 id: TCK-0126
+
 title: 'Dependency audit gates, advisory fixes, dist drift check, unwrap lint'
+
 status: done
-theme:
-release:
-created: 2026-11-12T21:55:40Z
-modified: 2026-11-12T21:55:42Z
 closed: 2026-11-12T21:55:42Z
 status_changed: 2026-11-12T21:55:42Z
-history:
-- todo@2026-11-12T21:55:40Z
-- done@2026-11-12T21:55:42Z
-revision: 695a8e902411da46
+
+theme:
+
+release:
+
+created: 2026-11-12T21:55:40Z
+
 blocks: []
+
 related: []
+
 parent:
+
+rank:
 ---
 
 # Description

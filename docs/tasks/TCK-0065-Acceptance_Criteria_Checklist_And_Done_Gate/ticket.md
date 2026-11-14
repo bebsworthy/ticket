@@ -1,20 +1,25 @@
 ---
 id: TCK-0065
+
 title: Acceptance criteria checklist and done gate
+
 status: idea
-theme: core
-release:
-created: 2026-08-28T09:14:53Z
-modified: 2026-10-29T21:20:20Z
 closed:
 status_changed: 2026-10-29T21:20:20Z
-history:
-- backlog@2026-08-28T09:14:53Z
-- idea@2026-10-29T21:20:20Z
-revision: edcbdeae83b35e98
+
+theme: core
+
+release:
+
+created: 2026-08-28T09:14:53Z
+
 blocks: []
+
 related: [TCK-0068]
+
 parent:
+
+rank: 2211840
 ---
 
 # Description

@@ -1,20 +1,25 @@
 ---
 id: TCK-0122
+
 title: 'CLI board order: sorted list, order command, move --top/--bottom, next'
+
 status: done
-theme:
-release:
-created: 2026-11-12T20:27:07Z
-modified: 2026-11-12T20:59:56Z
 closed: 2026-11-12T20:59:56Z
 status_changed: 2026-11-12T20:59:56Z
-history:
-- doing@2026-11-12T20:27:07Z
-- done@2026-11-12T20:59:56Z
-revision: b6e4d66c582e09b5
+
+theme:
+
+release:
+
+created: 2026-11-12T20:27:07Z
+
 blocks: []
+
 related: [TCK-0121]
+
 parent:
+
+rank:
 ---
 
 # Description

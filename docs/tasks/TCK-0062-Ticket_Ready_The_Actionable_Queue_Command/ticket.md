@@ -1,20 +1,25 @@
 ---
 id: TCK-0062
+
 title: 'ticket ready — the actionable-queue command'
+
 status: idea
-theme: cli
-release:
-created: 2026-08-28T09:14:53Z
-modified: 2026-10-29T21:20:14Z
 closed:
 status_changed: 2026-10-29T21:20:14Z
-history:
-- backlog@2026-08-28T09:14:53Z
-- idea@2026-10-29T21:20:14Z
-revision: b1088cb2694e781d
+
+theme: cli
+
+release:
+
+created: 2026-08-28T09:14:53Z
+
 blocks: []
+
 related: [TCK-0116]
+
 parent:
+
+rank: 5373952
 ---
 
 # Description

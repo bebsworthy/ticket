@@ -1,16 +1,25 @@
 ---
 id: TCK-0091
+
 title: 'Question editing — reword a question in place'
+
 status: todo
-theme:
-release:
-created: 2026-09-14T17:42:10Z
-modified: 2026-10-29T21:19:53Z
 closed:
 status_changed: 2026-10-24T16:34:12Z
-revision: 0aece528f023ad44
+
+theme:
+
+release:
+
+created: 2026-09-14T17:42:10Z
+
 blocks: []
+
 related: [TCK-0106]
+
+parent:
+
+rank: 5046272
 ---
 
 # Description

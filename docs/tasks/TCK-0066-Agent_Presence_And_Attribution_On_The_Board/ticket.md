@@ -1,16 +1,25 @@
 ---
 id: TCK-0066
+
 title: Agent presence and attribution on the board
+
 status: backlog
-theme: agent-integration
-release:
-priority: medium
-created: 2026-08-28T09:14:54Z
-modified: 2026-08-28T09:14:55Z
 closed:
-revision: ec8b3be949b3e4a2
+status_changed: 2026-08-28T09:14:55Z
+
+theme: agent-integration
+
+release:
+
+created: 2026-08-28T09:14:54Z
+
 blocks: []
+
 related: [TCK-0057]
+
+parent:
+
+rank: 4390912
 ---
 
 # Description

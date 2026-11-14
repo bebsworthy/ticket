@@ -1,17 +1,25 @@
 ---
 id: TCK-0118
+
 title: 'Status history — record every status transition, mirrored in frontmatter (+ git seed)'
+
 status: done
-theme: storage
-release:
-created: 2026-11-08T06:54:27Z
-modified: 2026-11-08T07:51:41Z
 closed: 2026-11-08T07:51:41Z
 status_changed: 2026-11-08T07:51:41Z
-revision: 62ffd2d96c0f391a
+
+theme: storage
+
+release:
+
+created: 2026-11-08T06:54:27Z
+
 blocks: [TCK-0119]
+
 related: [TCK-0057, TCK-0108, TCK-0120]
+
 parent:
+
+rank:
 ---
 
 # Description

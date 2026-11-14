@@ -4,7 +4,7 @@
 
 ## Resolved
 
-- q-000022
-- q-000023
-- q-000024
-- q-000025
+- q-qpm8f62
+- q-9my7vyp
+- q-8nw19ha
+- q-yc7nbxw

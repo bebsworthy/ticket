@@ -1,16 +1,25 @@
 ---
 id: TCK-0078
+
 title: 'Mobile-friendly web UI — touch, viewport, and responsive pass over the SPA'
+
 status: done
-theme: web-ui
-release:
-priority: none
-created: 2026-08-29T10:09:43Z
-modified: 2026-08-29T13:35:12Z
 closed: 2026-08-29T13:35:12Z
-revision: 1990c76cd62cec62
+status_changed: 2026-08-29T13:35:12Z
+
+theme: web-ui
+
+release:
+
+created: 2026-08-29T10:09:43Z
+
 blocks: [TCK-0079]
+
 related: []
+
+parent:
+
+rank:
 ---
 
 # Description
