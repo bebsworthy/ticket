@@ -1283,10 +1283,8 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         vec![("answered".into(), false), ("created".into(), true)],
         "add+answer in one window: created AND answered, none consumed"
     );
-    assert!(
-        client.next_frame(Duration::from_millis(600)).is_none(),
-        "add+answer may not echo"
-    );
+    let echo = client.next_frame(Duration::from_millis(600));
+    assert!(echo.is_none(), "add+answer may not echo: {echo:?}");
 
     // Burst 2: THE LOOP's own cadence — CLI add, API approve (the
     // in-process twin), CLI resolve: three mutations, three events (the
@@ -1317,10 +1315,8 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         ],
         "the whole loop in one window announces all three mutations once"
     );
-    assert!(
-        client.next_frame(Duration::from_millis(600)).is_none(),
-        "the loop burst may not echo"
-    );
+    let echo = client.next_frame(Duration::from_millis(600));
+    assert!(echo.is_none(), "the loop burst may not echo: {echo:?}");
 
     // Burst 3: answer + resolve of the BASELINED q-000001 — the
     // per-dimension diff must announce both kinds (the old ranked diff
@@ -1347,10 +1343,8 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         collect(&mut client, 2, "answer+resolve"),
         vec![("answered".into(), false), ("resolved".into(), false)],
     );
-    assert!(
-        client.next_frame(Duration::from_millis(600)).is_none(),
-        "answer+resolve may not echo"
-    );
+    let echo = client.next_frame(Duration::from_millis(600));
+    assert!(echo.is_none(), "answer+resolve may not echo: {echo:?}");
 
     // Burst 4: approve + resolve of the BASELINED q-000002 — and the
     // `resolved` here must not be swallowed by burst 3's `resolved` ring
@@ -1379,10 +1373,8 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
         vec![("approved".into(), false), ("resolved".into(), false)],
         "approve+resolve in one window, and after a prior resolve — none consumed"
     );
-    assert!(
-        client.next_frame(Duration::from_millis(600)).is_none(),
-        "approve+resolve may not echo"
-    );
+    let echo = client.next_frame(Duration::from_millis(600));
+    assert!(echo.is_none(), "approve+resolve may not echo: {echo:?}");
 }
 
 /// A `Last-Event-ID` AHEAD of the newest seq (Run 2 finding 3) must not

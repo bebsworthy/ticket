@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-fgq3 — the SSE watcher no longer gaps on the tail of a write.**
+  A tick landing inside a mirror-regenerating mutation (the domain commit,
+  then each regenerated file's bookkeeping commits) attributed the domain
+  row, and the next tick saw the bookkeeping tail as an unattributable
+  commit: a spurious refetch-everything `gap` frame after an ordinary
+  write (the `sse` single-event flakes under load). The watcher and the
+  reconnect sweep now scan only while the mirror lock is free, leaving a
+  bump pending while a batch holds it, and reconcile anyway after 8 busy
+  ticks (~2 s). No contract change.
 - **TCK-j36d — a pulled close keeps the mover's `closed:` stamp.**
   Importing a move into `done`/`canceled` (a `git pull` of another clone's
   close, a merge-driver result, a resolved `ticket.md`, a replaced

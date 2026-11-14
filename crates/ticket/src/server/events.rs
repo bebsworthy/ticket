@@ -55,12 +55,24 @@
 //!   stream-level gap shape — whose client remedy is refetch-everything.
 //!   The same tail covers every other future "the diff cannot name it"
 //!   commit (mirror-only writes, net-zero fingerprint aggregates) instead
-//!   of leaving them to the paused-only fallback poll.
+//!   of leaving them to the paused-only fallback poll. It must never
+//!   fire for the TAIL of a write an earlier tick already attributed: a
+//!   mirror-regenerating mutation is a run of commits (the domain row,
+//!   then each regenerated file's `mirror_*` bookkeeping) under the
+//!   writer's cross-process mirror lock, so the watcher reconciles only
+//!   BETWEEN mirror batches (TCK-fgq3): it try-acquires that lock around
+//!   the `data_version` read and the scan, leaves a bump pending while
+//!   the lock is busy, and reconciles anyway after
+//!   [`WATCH_MAX_DEFER`] busy ticks (~2 s) so a long batch never
+//!   freezes the feed.
 //! - **Dedupe:** the server's own writes bump the watcher's data_version
 //!   too, so reconciliation cross-checks each candidate against the
 //!   replay ring before synthesizing — an in-process event suppresses
-//!   the synthetic twin ([`EventHub::reconcile`] covers the narrow
-//!   commit↦emit race with a 25 ms grace).
+//!   the synthetic twin. A mirror-batch writer emits before it releases
+//!   the lock, so its twins are always in the ring by the time the
+//!   watcher can scan; [`EventHub::announce`]'s 25 ms grace stays the
+//!   safety net for the commit↦emit race of writers outside the lock
+//!   (DB-only plan and claim writes).
 //! - **Event ids** are monotonic `counters` rows (`event`, INSERT OR
 //!   IGNORE at first use — no schema migration; ids persist across
 //!   restarts so `Last-Event-ID` resume stays meaningful). The SSE writer
@@ -154,7 +166,14 @@ const RING_CAPACITY: usize = 1000;
 /// acceptance bar for a CLI move to move a card).
 const WATCH_TICK: Duration = Duration::from_millis(250);
 
-/// The reconcile's commit↦emit grace (see [`EventHub::reconcile`]): a
+/// How many consecutive watcher ticks may defer a pending `data_version`
+/// bump because another writer holds the mirror lock (TCK-fgq3): 8 ticks
+/// (~2 s). Past it the tick reconciles anyway — a long `ticket sync` or a
+/// write loop must not freeze the feed, and the worst a mid-batch scan
+/// costs is one spurious refetch-everything `gap`.
+const WATCH_MAX_DEFER: u32 = 8;
+
+/// The reconcile's commit↦emit grace (see [`EventHub::announce`]): a
 /// `*_with` core commits, then emits a breath later; a synthetic twin
 /// announced inside that breath is a duplicate. 25 ms is three orders
 /// past the actual window and noise against the 250 ms cadence.
@@ -533,6 +552,9 @@ pub(crate) struct EventHub {
     /// TCK-0134: the project's mirror probe — `None` in unit tests that
     /// build a bare hub.
     mirror: Option<MirrorWatch>,
+    /// The project root — whose cross-process mirror lock the watcher
+    /// try-acquires around every scan (see [`EventHub::poll_external_changes`]).
+    root: PathBuf,
 }
 
 /// The watcher's view of the mirror on disk (TCK-0134): a pull or a
@@ -647,6 +669,9 @@ struct HubInner {
     /// Last seen `PRAGMA data_version` — unchanged means nobody else
     /// wrote since the last tick.
     data_version: i32,
+    /// Consecutive ticks that saw a `data_version` bump but found the
+    /// mirror lock busy (capped at [`WATCH_MAX_DEFER`]).
+    deferred_ticks: u32,
 }
 
 impl EventHub {
@@ -691,6 +716,7 @@ impl EventHub {
         let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
         Ok(EventHub {
             mirror: None,
+            root: root.to_path_buf(),
             sender,
             inner: Mutex::new(HubInner {
                 conn,
@@ -708,6 +734,7 @@ impl EventHub {
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
+                deferred_ticks: 0,
             }),
         })
     }
@@ -821,30 +848,69 @@ impl EventHub {
 
     /// The watcher tick: cheap `data_version` compare; reconcile only
     /// when another process (or the server's own shared connection —
-    /// also "another" connection from here) committed.
+    /// also "another" connection from here) committed, and only BETWEEN
+    /// mirror batches (TCK-fgq3).
+    ///
+    /// A mirror-regenerating mutation is not one commit: the domain write,
+    /// its in-process emits, then each regenerated file's `mirror_*`
+    /// bookkeeping autocommits — all under the writer's mirror lock. A
+    /// tick landing inside that run attributed the domain row, and the
+    /// next tick saw the bookkeeping tail bump `data_version` with no
+    /// nameable delta: a spurious unattributed `gap`. So a bump is only
+    /// consumed while the lock is free (try-acquired, held across the
+    /// `data_version` read and the scan): a busy lock leaves the bump
+    /// pending and the next free tick sees the whole batch as one delta —
+    /// with its in-process twins already in the ring. Capped at
+    /// [`WATCH_MAX_DEFER`] consecutive busy ticks.
     fn poll_external_changes(&self) {
         // TCK-0134: the mirror probe first — its imports commit before the
         // data_version read below, so this same tick announces them.
         let mirror_ran = self.watch_mirror();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let version: i32 = match inner
-            .conn
-            .query_row("PRAGMA data_version", (), |row| row.get(0))
+        // The cheap gate first, lock-free: an idle tick never touches the
+        // lock file.
         {
-            Ok(version) => version,
-            Err(err) => {
-                tracing::warn!("cannot read data_version, skipping this tick: {err}");
-                return;
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match read_data_version(&inner.conn) {
+                Some(version) if version != inner.data_version => {}
+                _ => return,
+            }
+        }
+        let guard = match self.try_mirror_lock() {
+            Some(guard) => Some(guard),
+            None => {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.deferred_ticks += 1;
+                if inner.deferred_ticks < WATCH_MAX_DEFER {
+                    // Mid-batch: leave the bump pending for a free tick.
+                    return;
+                }
+                // Starved: reconcile anyway (today's behaviour).
+                None
             }
         };
-        if version == inner.data_version {
-            return;
-        }
-        inner.data_version = version;
-        drop(inner);
+        let candidates = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.deferred_ticks = 0;
+            // Re-read under the lock: the batch that held it is complete.
+            let Some(version) = read_data_version(&inner.conn) else {
+                return;
+            };
+            if version == inner.data_version {
+                return;
+            }
+            inner.data_version = version;
+            self.scan_locked(&mut inner)
+        };
+        drop(guard);
         // A bump the diff cannot attribute is still a real commit the
         // clients must see (TCK-0073): announce the refetch-everything
         // gap instead of silently absorbing the write. The forced
@@ -852,9 +918,21 @@ impl EventHub {
         // this — finding nothing missed is the normal reconnect case.
         // The probe's own bookkeeping commit (the recorded fingerprint or
         // task-dir mtime) is not an external change worth a refetch.
-        if !self.reconcile() && !mirror_ran {
+        if !self.announce(candidates) && !mirror_ran {
             self.emit(Change::unattributed_external_change());
         }
+    }
+
+    /// Try-acquire the project's mirror lock (zero wait). `None` means
+    /// another writer — an API core on a request thread or another
+    /// process — is mid-batch. The unsupported-filesystem fallback
+    /// (an unlocked guard) counts as acquired: there is no batch boundary
+    /// to wait for.
+    fn try_mirror_lock(&self) -> Option<crate::mirror::lock::MirrorLock> {
+        crate::mirror::lock::with_wait_limit(Duration::ZERO, || {
+            crate::mirror::lock::acquire_root(&self.root)
+        })
+        .ok()
     }
 
     /// The mirror probe (see [`MirrorWatch`]): `true` when the pre-flight
@@ -909,13 +987,28 @@ impl EventHub {
         true
     }
 
-    /// A forced reconcile (the `Last-Event-ID` reconnect sweep).
+    /// A forced reconcile (the `Last-Event-ID` reconnect sweep). Like
+    /// the tick it scans only between mirror batches: a busy lock skips
+    /// the sweep — the pending bump is the next free tick's.
     fn reconcile_now(&self) {
-        self.reconcile();
+        let Some(guard) = self.try_mirror_lock() else {
+            return;
+        };
+        let candidates = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.scan_locked(&mut inner)
+        };
+        drop(guard);
+        self.announce(candidates);
     }
 
-    /// The two-phase sweep. Phase 1 scans (under the lock) and hands
-    /// back the candidate synthetic events; phase 2 waits out
+    /// Phase 2 of the two-phase sweep. Phase 1 ([`EventHub::scan_locked`],
+    /// under the hub lock and the mirror lock) hands back the candidate
+    /// synthetic events; this phase — with the mirror lock already
+    /// released — waits out
     /// [`EMIT_GRACE`] and re-checks each candidate against the ring
     /// before emitting. The grace closes the commit↦emit race: a
     /// `*_with` core commits its store write (bumping `data_version`)
@@ -924,15 +1017,11 @@ impl EventHub {
     /// announce the twin twice. Returns whether the scan found any
     /// nameable delta at all — `false` means the observed write(s)
     /// carried nothing the diff can see (all candidates empty), which
-    /// the caller may surface as an unattributed gap.
-    fn reconcile(&self) -> bool {
-        let candidates = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.scan_locked(&mut inner)
-        };
+    /// the caller may surface as an unattributed gap. The grace stays the
+    /// safety net for writers outside the mirror lock (DB-only plan and
+    /// claim writes); mirror-batch writers have emitted before the
+    /// watcher can take the lock.
+    fn announce(&self, candidates: Vec<Candidate>) -> bool {
         if candidates.is_empty() {
             return false;
         }
@@ -2032,6 +2121,18 @@ fn ring_covers_change(
     }
 }
 
+/// The connection's `PRAGMA data_version` (`None` — logged — when the
+/// read fails: the tick is skipped).
+fn read_data_version(conn: &Connection) -> Option<i32> {
+    match conn.query_row("PRAGMA data_version", (), |row| row.get(0)) {
+        Ok(version) => Some(version),
+        Err(err) => {
+            tracing::warn!("cannot read data_version, skipping this tick: {err}");
+            None
+        }
+    }
+}
+
 /// Allocate the next event seq from the `counters` table (the
 /// `Store::next_id` transaction shape; the row is created on first use —
 /// no schema migration, ids persist across restarts).
@@ -2904,6 +3005,191 @@ mod tests {
             hub.ring_after(before).is_empty(),
             "a reconnect sweep stays silent"
         );
+    }
+
+    /// Hold `root`'s mirror lock on another thread (the watcher's lock is
+    /// reentrant per thread, so a same-thread hold would not contend) —
+    /// the stand-in for an API core or a CLI process mid-batch. Dropping
+    /// the returned sender releases it; the join handle waits for that.
+    fn hold_mirror_lock(root: &Path) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let root = root.to_path_buf();
+        let holder = std::thread::spawn(move || {
+            let guard = crate::mirror::lock::acquire_root(&root).expect("hold the mirror lock");
+            assert!(guard.is_locked());
+            held_tx.send(()).expect("signal held");
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        held_rx.recv().expect("the holder holds");
+        (release_tx, holder)
+    }
+
+    fn two_tickets(store: &Store) -> (String, String) {
+        let mut ids = Vec::new();
+        for title in ["a", "b"] {
+            let ticket = store
+                .create_ticket(
+                    "TCK",
+                    NewTicket {
+                        title: title.into(),
+                        status: TicketStatus::Todo,
+                        theme: None,
+                        release: None,
+                    },
+                )
+                .expect("ticket");
+            ids.push(ticket.id);
+        }
+        (ids[0].clone(), ids[1].clone())
+    }
+
+    /// The `(type, ticket)` pairs of `events`, sorted.
+    fn kinds(events: &[SequencedChange]) -> Vec<(ChangeType, Option<String>)> {
+        let mut out: Vec<_> = events
+            .iter()
+            .map(|event| (event.change.ty, event.change.ticket.clone()))
+            .collect();
+        out.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        out
+    }
+
+    /// TCK-fgq3: a mirror-regenerating write is a RUN of commits (the
+    /// domain row, then each regenerated file's `mirror_*` bookkeeping)
+    /// under the writer's mirror lock. The watcher must never consume
+    /// half of it: while the lock is held a bump stays pending, and the
+    /// first free tick sees the whole batch as one delta — one `link`
+    /// per endpoint, no unattributed `gap` for the bookkeeping tail.
+    #[test]
+    fn the_watcher_defers_while_a_mirror_batch_holds_the_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let (a, b) = two_tickets(&store);
+        let hub = EventHub::new(dir.path()).expect("hub");
+        let before = hub.latest_seq();
+
+        let (release, holder) = hold_mirror_lock(dir.path());
+        store
+            .link_add(&a, crate::store::LinkKind::Related, &b)
+            .expect("link");
+        hub.poll_external_changes();
+        store
+            .mirror_record("docs/tasks/x/ticket.md", "h", "2026-01-01T00:00:00Z", "r")
+            .expect("bookkeeping tail");
+        hub.poll_external_changes();
+        assert!(
+            hub.ring_after(before).is_empty(),
+            "nothing announced mid-batch: {:?}",
+            hub.ring_after(before)
+        );
+        // The reconnect sweep defers too.
+        hub.reconcile_now();
+        assert!(
+            hub.ring_after(before).is_empty(),
+            "the sweep skips mid-batch"
+        );
+
+        drop(release);
+        holder.join().expect("holder joins");
+        hub.poll_external_changes();
+        let events = hub.ring_after(before);
+        assert_eq!(
+            kinds(&events),
+            kinds_of(&[(ChangeType::Link, &a), (ChangeType::Link, &b)]),
+            "one link per endpoint, no gap: {events:?}"
+        );
+        // Nothing left pending.
+        let before = hub.latest_seq();
+        hub.poll_external_changes();
+        assert!(hub.ring_after(before).is_empty());
+    }
+
+    /// The control for the test above — the pre-TCK-fgq3 race, on purpose:
+    /// a tick landing BETWEEN the domain commit and the bookkeeping tail
+    /// (no lock held, so nothing defers it) attributes the link, and the
+    /// next tick sees a delta-less bump — the unattributed gap the lock
+    /// gate exists to prevent. (A finished external mirror-only write
+    /// still gaps by design: TCK-0073.)
+    #[test]
+    fn without_the_lock_a_split_batch_gaps_on_its_tail() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let (a, b) = two_tickets(&store);
+        let hub = EventHub::new(dir.path()).expect("hub");
+
+        let before = hub.latest_seq();
+        store
+            .link_add(&a, crate::store::LinkKind::Related, &b)
+            .expect("link");
+        hub.poll_external_changes();
+        assert_eq!(
+            kinds(&hub.ring_after(before)),
+            kinds_of(&[(ChangeType::Link, &a), (ChangeType::Link, &b)])
+        );
+        let before = hub.latest_seq();
+        store
+            .mirror_record("docs/tasks/x/ticket.md", "h", "2026-01-01T00:00:00Z", "r")
+            .expect("bookkeeping tail");
+        hub.poll_external_changes();
+        let events = hub.ring_after(before);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].change.ty, ChangeType::Gap);
+        let payload: Value = serde_json::from_str(&events[0].change.payload()).expect("payload");
+        assert_eq!(payload["reason"], UNATTRIBUTED_GAP_REASON);
+    }
+
+    /// The starvation cap: a lock held past [`WATCH_MAX_DEFER`] ticks (a
+    /// long `ticket sync`, a write loop) no longer defers — the pending
+    /// delta announces anyway, and the counter restarts.
+    #[test]
+    fn a_starved_watcher_reconciles_after_the_defer_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let (a, b) = two_tickets(&store);
+        let hub = EventHub::new(dir.path()).expect("hub");
+        let before = hub.latest_seq();
+
+        let (release, holder) = hold_mirror_lock(dir.path());
+        store
+            .link_add(&a, crate::store::LinkKind::Related, &b)
+            .expect("link");
+        for _ in 1..WATCH_MAX_DEFER {
+            hub.poll_external_changes();
+        }
+        assert!(hub.ring_after(before).is_empty(), "deferred up to the cap");
+        hub.poll_external_changes();
+        assert_eq!(
+            kinds(&hub.ring_after(before)),
+            kinds_of(&[(ChangeType::Link, &a), (ChangeType::Link, &b)]),
+            "the cap tick announces the delta"
+        );
+        // The counter restarted: the next busy bump defers again.
+        let before = hub.latest_seq();
+        store
+            .link_remove(&a, crate::store::LinkKind::Related, &b)
+            .expect("unlink");
+        hub.poll_external_changes();
+        assert!(
+            hub.ring_after(before).is_empty(),
+            "defers again after the cap"
+        );
+        drop(release);
+        holder.join().expect("holder joins");
+        hub.poll_external_changes();
+        assert_eq!(
+            kinds(&hub.ring_after(before)),
+            kinds_of(&[(ChangeType::Link, &a), (ChangeType::Link, &b)])
+        );
+    }
+
+    fn kinds_of(pairs: &[(ChangeType, &String)]) -> Vec<(ChangeType, Option<String>)> {
+        let mut out: Vec<_> = pairs
+            .iter()
+            .map(|(ty, ticket)| (*ty, Some((*ticket).clone())))
+            .collect();
+        out.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        out
     }
 
     /// TCK-0133: a rank-only import (a pulled or hand-edited `rank:` line)
