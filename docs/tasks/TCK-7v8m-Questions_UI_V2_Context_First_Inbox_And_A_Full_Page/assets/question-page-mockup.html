@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Question page mockup</title>
+<style>
+:root { --bg:#f6f5f2; --card:#fff; --text:#1f1e1d; --muted:#6b6a66; --border:rgba(0,0,0,.12); --accent-bg:#e6f1fb; --accent:#185fa5; --warn:#854f0b; --chip:#efeee9; }
+@media (prefers-color-scheme: dark) { :root { --bg:#1b1b1a; --card:#262624; --text:#ecebe6; --muted:#a3a29c; --border:rgba(255,255,255,.14); --accent-bg:#0c447c; --accent:#b5d4f4; --warn:#fac775; --chip:#333331; } }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.65 system-ui, sans-serif; }
+.wrap { max-width:760px; margin:0 auto; padding:16px; }
+.nav { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--muted); margin-bottom:12px; }
+.doc { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 20px; }
+.meta { font-size:12px; color:var(--muted); }
+.meta code { font-family:ui-monospace, monospace; }
+h1 { font-size:20px; font-weight:500; margin:10px 0 4px; }
+h2 { font-size:16px; font-weight:500; margin:16px 0 4px; }
+section { border-top:1px solid var(--border); margin-top:16px; padding-top:12px; }
+.badge { font-size:12px; font-weight:400; padding:1px 8px; border-radius:6px; margin-left:4px; }
+.rec { background:var(--accent-bg); color:var(--accent); }
+.def { background:var(--chip); color:var(--muted); }
+.warn { color:var(--warn); }
+.note { font-size:13px; color:var(--muted); }
+button { font:inherit; font-size:14px; padding:4px 12px; border-radius:6px; border:1px solid var(--border); background:transparent; color:var(--text); cursor:pointer; }
+textarea { width:100%; box-sizing:border-box; min-height:64px; font:inherit; border-radius:6px; border:1px solid var(--border); background:transparent; color:var(--text); padding:6px 8px; }
+.row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Agreed 2026-11-14 for TCK-7v8m. Layout only: the example content is illustrative. -->
+  <div class="nav"><span>← Questions</span><span><button aria-label="Previous question">‹</button> 3 of 8 open <button aria-label="Next question">›</button></span></div>
+  <div class="doc">
+    <div class="meta"><code>TCK-gchx</code> · Keep warning (or refuse) mutations while the backlog is unadopted · <span class="warn">blocking</span> · asked 2h ago</div>
+    <h1>Should a change refuse while the backlog isn't adopted yet?</h1>
+
+    <h2>Context</h2>
+    <p>After <code>git clone</code>, or in a new worktree, the ticket files are on disk but the database is empty until <code>ticket sync</code> adopts them. Writes before that leave the database holding a single ticket: the board shows one card instead of 150, and <code>next</code> and <code>plan</code> answer from an almost empty backlog.</p>
+    <p class="note">The context is free markdown of any length: more paragraphs, a mermaid diagram, images, code.</p>
+
+    <section>
+      <h2>Option 1 · Refuse until sync <span class="badge rec">recommended</span><span class="badge def">default if unanswered</span></h2>
+      <p>Every write exits 2 (HTTP 409 in the UI) with "run <code>ticket sync</code> first" until the database has seen the task directory once. Reads keep working.</p>
+      <p>This is the safest choice: the board and <code>next</code> can never answer from a partial backlog, and an agent that hits the refusal sees the exact command to run. The cost is one extra command after every clone or worktree, and exit 2 is shared with drift, so a script can't tell the two apart.</p>
+      <p class="note">The option body is the agent's free markdown, rendered as written: prose, a list, a table, a diagram. The UI imposes no structure.</p>
+      <button>✓ Approve option 1</button>
+    </section>
+
+    <section>
+      <h2>Option 2 · Allow, keep warning</h2>
+      <p>Writes proceed, and every command prints the warning until sync runs, not just the first one…</p>
+      <button>✓ Approve option 2</button>
+    </section>
+
+    <section>
+      <h2>Option 3 · Auto-adopt on the first write</h2>
+      <p>…</p>
+      <button>✓ Approve option 3</button>
+    </section>
+
+    <section>
+      <h2>None of these, or not sure</h2>
+      <textarea placeholder="Answer in your own words, or say what's missing"></textarea>
+      <div class="row"><button>Send answer</button><button>Need more context</button></div>
+    </section>
+  </div>
+</div>
+</body>
+</html>

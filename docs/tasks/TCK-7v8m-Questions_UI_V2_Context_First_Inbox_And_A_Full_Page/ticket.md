@@ -15,7 +15,7 @@ created: 2026-11-14T18:43:50Z
 
 blocks: []
 
-related: []
+related: [TCK-5kha]
 
 parent: TCK-1hys
 
@@ -39,3 +39,6 @@ The full-page single-question view reads like a short design doc, top to bottom,
 4. **Each option as a full-width section**: heading with `recommended` / `default if unanswered` badges, then the option's free markdown body rendered as-is (no special pros/cons layout — if the agent wrote a list or a table, it renders as a list or a table), and its own **Approve option N** button at the end of the section (key `1`–`9`).
 5. **"None of these, or not sure"** at the bottom: free answer textarea, `Send answer`, `Need more context` (the clarify flag, TCK-6cbv; the textarea is the optional note).
 After any decision, advance to the next open question. Rejected designs: side-by-side option cards with one-line pros/cons (too terse); pros/cons as columns or any structure the UI imposes on an option body; a sticky decision rail beside the document (forces memorizing options).
+
+
+**Agreed mockup:** [question-page-mockup.html](assets/question-page-mockup.html) (asset a-000002) — layout only; its example content is illustrative.
