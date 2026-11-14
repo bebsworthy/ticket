@@ -5,7 +5,9 @@
 //! `TICKET_PROJECT` → registry; CWD walk-up to the nearest
 //! `.ticket/config.toml`, redirected from a linked git worktree to the
 //! main checkout's project — TCK-0104, [`worktree`]), and the managed
-//! `.gitattributes` block init maintains (TCK-0130, [`gitattributes`]).
+//! `.gitattributes` block init maintains (TCK-0130, [`gitattributes`]) plus
+//! the per-clone `ticket.md` merge-driver registration (TCK-0135,
+//! [`git_driver`]).
 //!
 //! Testability rules (journal pointers): the registry path, home
 //! directory, and working directory are **injected** everywhere below the
@@ -16,6 +18,7 @@
 
 pub mod commands;
 pub mod config;
+pub mod git_driver;
 pub mod git_state;
 pub mod gitattributes;
 pub mod registry;

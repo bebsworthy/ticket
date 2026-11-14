@@ -758,6 +758,48 @@ fn version_parses() {
 }
 
 #[test]
+fn hidden_merge_file_parses_and_stays_out_of_root_help() {
+    // TCK-0135: git's driver invocation shape.
+    let cli = parse(&[
+        "merge-file",
+        ".merge_file_O",
+        ".merge_file_A",
+        ".merge_file_B",
+        "--marker-size",
+        "9",
+        "--path",
+        "docs/tasks/PRJ-k3v9-X/ticket.md",
+    ]);
+    let Commands::MergeFile {
+        base,
+        ours,
+        theirs,
+        marker_size,
+        path,
+    } = &cli.command
+    else {
+        panic!("expected merge-file");
+    };
+    assert_eq!(base.to_str(), Some(".merge_file_O"));
+    assert_eq!(ours.to_str(), Some(".merge_file_A"));
+    assert_eq!(theirs.to_str(), Some(".merge_file_B"));
+    assert_eq!(*marker_size, Some(9));
+    assert_eq!(path.as_deref(), Some("docs/tasks/PRJ-k3v9-X/ticket.md"));
+    assert!(matches!(
+        parse(&["merge-file", "o", "a", "b"]).command,
+        Commands::MergeFile {
+            marker_size: None,
+            path: None,
+            ..
+        }
+    ));
+    // Hidden: the frozen root help never names it.
+    use clap::CommandFactory;
+    let help = Cli::command().render_help().to_string();
+    assert!(!help.contains("merge-file"), "{help}");
+}
+
+#[test]
 fn global_flags_work_at_root_and_leaf_positions() {
     // Root position (before the subcommand).
     let cli = parse(&["--json", "--project", "PRJ", "list"]);

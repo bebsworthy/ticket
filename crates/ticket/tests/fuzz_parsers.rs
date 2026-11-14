@@ -339,6 +339,53 @@ fn fuzz_iteration(rng: &mut Rng, index: u64) {
         let _ = ticket::mirror::themes::parse(&bytes, "core");
         let _ = ticket::mirror::purged::fold(&String::from_utf8_lossy(&bytes));
     }
+    // TCK-0135: the merge driver core never panics on any triple, a clean
+    // result always parses, and merging a canonical file with itself is
+    // the identity. Every 8th iteration (three YAML parses per merge); the
+    // description merger is a stub (no git subprocess in the harness).
+    if index.is_multiple_of(8) {
+        use ticket::mirror::merge::{merge_texts, MergeOutcome};
+        let base = seed_ticket(index);
+        let mut ours = base.clone();
+        mutate(rng, &mut ours);
+        let theirs = if rng.below(2) == 0 {
+            let mut theirs = base.clone();
+            mutate(rng, &mut theirs);
+            theirs
+        } else {
+            bytes.clone()
+        };
+        let mut body = |b: &str, o: &str, t: &str, _: usize| -> Result<(String, bool), String> {
+            if b.len().is_multiple_of(5) {
+                Err("stub fallback".to_string())
+            } else {
+                Ok((format!("{o}{t}"), b != o))
+            }
+        };
+        for (b, o, t) in [
+            (&base, &ours, &theirs),
+            (&ours, &base, &theirs),
+            (&theirs, &ours, &base),
+            (&bytes, &bytes, &bytes),
+        ] {
+            if let MergeOutcome::Merged { text, conflicts } = merge_texts(b, o, t, 7, &mut body) {
+                if conflicts.is_empty() {
+                    assert!(
+                        ticket::mirror::import::parse_ticket_md_any(text.as_bytes()).is_ok(),
+                        "a clean merge parses:\n{text}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            merge_texts(&base, &base, &base, 7, &mut body),
+            MergeOutcome::Merged {
+                text: String::from_utf8(base.clone()).expect("utf8"),
+                conflicts: Vec::new()
+            },
+            "merge(x, x, x) == x"
+        );
+    }
     // parse_spec_md: UTF-8 or a positioned error, always.
     match ticket::mirror::import::parse_spec_md(&bytes) {
         Ok(_) => {}

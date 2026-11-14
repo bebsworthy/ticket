@@ -19,6 +19,7 @@ libfuzzer-sys = "0.4"
 #   cargo +nightly fuzz run parse_ticket_md -- -max_total_time=120
 #   cargo +nightly fuzz run parse_spec_md -- -max_total_time=120
 #   cargo +nightly fuzz run frontmatter_yaml -- -max_total_time=120
+#   cargo +nightly fuzz run merge_ticket_md -- -max_total_time=120
 # Corpus/artifacts/target dirs are gitignored (see the root .gitignore);
 # seed with the golden mirror fixtures under crates/ticket/tests/golden
 # and the rendered tickets the stable harness mutes.
@@ -50,6 +51,13 @@ bench = false
 [[bin]]
 name = "fold_status_history"
 path = "fuzz_targets/fold_status_history.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "merge_ticket_md"
+path = "fuzz_targets/merge_ticket_md.rs"
 test = false
 doc = false
 bench = false

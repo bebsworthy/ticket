@@ -464,6 +464,20 @@ struct RawFrontmatter {
 /// Parse `ticket.md` bytes (SPEC §5.2.1 import surface). `dir_id` is the
 /// id the directory name carries; the frontmatter `id` must equal it.
 pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, TicketError> {
+    parse_ticket_md_inner(bytes, Some(dir_id))
+}
+
+/// [`parse_ticket_md`] without the directory-id check (TCK-0135): the merge
+/// driver gets git's temp files, not the ticket directory. Every other
+/// rule is identical.
+pub fn parse_ticket_md_any(bytes: &[u8]) -> Result<ParsedTicketMd, TicketError> {
+    parse_ticket_md_inner(bytes, None)
+}
+
+fn parse_ticket_md_inner(
+    bytes: &[u8],
+    dir_id: Option<&str>,
+) -> Result<ParsedTicketMd, TicketError> {
     let text = utf8_or_conflict(bytes, "ticket.md")?;
     let text = canonicalize_newlines(&text);
     // TCK-0133: a git conflict on the `rank:` line alone resolves here.
@@ -479,7 +493,7 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
             format!("ticket.md frontmatter is not valid YAML: {err}"),
         )
     })?;
-    if raw.id != dir_id {
+    if let Some(dir_id) = dir_id.filter(|dir_id| raw.id != *dir_id) {
         return Err(TicketError::new(
             ErrorKind::Invalid,
             format!(

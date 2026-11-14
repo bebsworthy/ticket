@@ -204,7 +204,8 @@ fn init_rerun_is_a_noop_and_config_is_never_rewritten() {
 
 const UNION_BLOCK: &str = "# >>> ticket\ndocs/tasks/**/history.log merge=union\n\
                            docs/tasks/**/discussion.jsonl merge=union\n\
-                           docs/tasks/_purged.log merge=union\n# <<< ticket\n";
+                           docs/tasks/_purged.log merge=union\n\
+                           docs/tasks/**/ticket.md merge=ticket\n# <<< ticket\n";
 
 #[test]
 fn init_writes_the_gitattributes_block_and_a_rerun_is_byte_stable() {
@@ -215,14 +216,23 @@ fn init_writes_the_gitattributes_block_and_a_rerun_is_byte_stable() {
     assert_eq!(fs::read_to_string(&path).unwrap(), UNION_BLOCK);
     assert_eq!(out.data["gitattributes"]["status"], "updated");
     assert!(
-        out.markdown.contains("gitattributes: ") && out.markdown.ends_with("(updated)"),
+        out.markdown.contains("gitattributes: ")
+            && out
+                .markdown
+                .ends_with("(updated)\nmerge driver: skipped (not running as the ticket binary)"),
         "{}",
         out.markdown
     );
 
     let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
     assert_eq!(out.data["gitattributes"]["status"], "present");
-    assert!(out.markdown.ends_with("(present)"), "{}", out.markdown);
+    assert!(
+        out.markdown.contains("(present)\nmerge driver: skipped"),
+        "{}",
+        out.markdown
+    );
+    // TCK-0135: in-process init never registers a test harness as the driver.
+    assert_eq!(out.data["merge_driver"], "skipped");
     assert_eq!(fs::read_to_string(&path).unwrap(), UNION_BLOCK);
 }
 
@@ -284,7 +294,8 @@ fn init_with_a_custom_task_dir_lands_in_the_pattern() {
     assert_eq!(
         fs::read_to_string(proj.join(".gitattributes")).unwrap(),
         "# >>> ticket\nwork/tickets/**/history.log merge=union\n\
-         work/tickets/**/discussion.jsonl merge=union\nwork/tickets/_purged.log merge=union\n# <<< ticket\n"
+         work/tickets/**/discussion.jsonl merge=union\nwork/tickets/_purged.log merge=union\n\
+         work/tickets/**/ticket.md merge=ticket\n# <<< ticket\n"
     );
 }
 

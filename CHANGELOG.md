@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0135 — a field-level merge driver for `ticket.md`.** Two clones
+  editing the same ticket used to need a hand merge whenever git's text
+  merge met two edits to one line: both adding a `blocks`/`related` link,
+  both re-ranking a card, both moving the status. `ticket init` (also
+  re-run in an existing project or a fresh clone) now adds
+  `docs/tasks/**/ticket.md merge=ticket` to `.gitattributes` and registers
+  a merge driver in the clone's `.git/config`: git then merges `ticket.md`
+  field by field — one-sided changes apply, link lists merge as sets
+  (additions and removals from both sides), the lower rank wins, the
+  description goes through git's own line merge — and leaves conflict
+  markers only around a field both sides changed differently. A file it
+  cannot read (a newer format, a hand edit with an unknown key) falls back
+  to git's line merge. The driver is optional: a clone without it merges
+  as before. Run `ticket init <CODE>` once per clone to install it.
+
 - **TCK-0134 — branch checkouts and pulls.** Checking out an older branch
   (or `git stash`, `reset --hard`) used to make its older files look like
   hand edits, and the next command imported them over newer database

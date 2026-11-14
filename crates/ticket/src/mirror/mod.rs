@@ -104,6 +104,7 @@ pub mod duplicates;
 pub mod git;
 pub mod import;
 pub mod lock;
+pub mod merge;
 pub mod purged;
 pub mod themes;
 
@@ -584,75 +585,211 @@ pub fn render_ticket_md_links(ticket: &Ticket, links: &crate::store::TicketLinks
 /// The full `ticket.md` render: TCK-0116's `parent:` line follows
 /// `related:` — `parent: <ID>`, or a bare `parent:` when the ticket has
 /// none (the `closed:` null convention). Children are derived and never
-/// written to the parent's file.
+/// written to the parent's file. A thin wrapper over
+/// [`render_ticket_md_fields`] (TCK-0135: the merge driver renders through
+/// the same function).
 pub fn render_ticket_md_with_parent(
     ticket: &Ticket,
     blocks: &[String],
     related: &[String],
     parent: Option<&str>,
 ) -> String {
+    render_ticket_md_fields(&TicketMdFields::from_ticket(
+        ticket, blocks, related, parent,
+    ))
+}
+
+/// The `ticket.md` FILE view (TCK-0135): exactly the values the file
+/// carries — the frontmatter fields plus the canonical description —
+/// built from a database row ([`TicketMdFields::from_ticket`]) or from a
+/// merged parse (`mirror::merge`). One renderer serves both, so the merge
+/// driver's output is byte-identical to a regeneration of the same values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketMdFields {
+    pub id: String,
+    pub was: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub closed: Option<String>,
+    pub status_changed: String,
+    pub theme: Option<String>,
+    pub release: Option<i64>,
+    pub created: String,
+    pub blocks: Vec<String>,
+    pub related: Vec<String>,
+    pub parent: Option<String>,
+    /// The `rank:` value (bare when `None`; [`rank_value`]).
+    pub rank: Option<i64>,
+    pub deleted: Option<String>,
+    /// Canonical description bytes (`hashes::canonicalize_document`).
+    pub description: String,
+}
+
+/// The frontmatter field groups of `ticket.md`, in render order (TCK-0129:
+/// one blank line between groups). The merge driver conflicts per group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FieldGroup {
+    Identity,
+    Title,
+    Status,
+    Theme,
+    Release,
+    Created,
+    Blocks,
+    Related,
+    Parent,
+    Rank,
+    Deleted,
+}
+
+impl FieldGroup {
+    /// Every group, in render order.
+    pub const ALL: [FieldGroup; 11] = [
+        FieldGroup::Identity,
+        FieldGroup::Title,
+        FieldGroup::Status,
+        FieldGroup::Theme,
+        FieldGroup::Release,
+        FieldGroup::Created,
+        FieldGroup::Blocks,
+        FieldGroup::Related,
+        FieldGroup::Parent,
+        FieldGroup::Rank,
+        FieldGroup::Deleted,
+    ];
+
+    /// The group's name in messages (its first key).
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldGroup::Identity => "id/was",
+            FieldGroup::Title => "title",
+            FieldGroup::Status => "status",
+            FieldGroup::Theme => "theme",
+            FieldGroup::Release => "release",
+            FieldGroup::Created => "created",
+            FieldGroup::Blocks => "blocks",
+            FieldGroup::Related => "related",
+            FieldGroup::Parent => "parent",
+            FieldGroup::Rank => "rank",
+            FieldGroup::Deleted => "deleted",
+        }
+    }
+}
+
+impl TicketMdFields {
+    /// The file view of a database row and its stored links.
+    pub fn from_ticket(
+        ticket: &Ticket,
+        blocks: &[String],
+        related: &[String],
+        parent: Option<&str>,
+    ) -> TicketMdFields {
+        TicketMdFields {
+            id: ticket.id.clone(),
+            was: ticket.was.clone(),
+            title: ticket.title.clone(),
+            status: ticket.status.clone(),
+            closed: ticket.closed_at.clone(),
+            status_changed: ticket.status_changed_at.clone(),
+            theme: ticket.theme.clone(),
+            release: ticket.release,
+            created: ticket.created_at.clone(),
+            blocks: blocks.to_vec(),
+            related: related.to_vec(),
+            parent: parent.map(str::to_string),
+            rank: rank_value(ticket),
+            deleted: ticket.deleted_at.clone(),
+            description: ticket.description.clone(),
+        }
+    }
+
+    /// One group's rendered lines (each `\n`-terminated); empty when the
+    /// group has nothing to write (`deleted` on a live ticket).
+    pub fn group(&self, group: FieldGroup) -> String {
+        match group {
+            // id · was. TCK-0128: the legacy id a migrated ticket carried
+            // (`ticket_aliases`) — only when an alias exists; DB-owned and
+            // not revision-covered; never changes after the migration.
+            FieldGroup::Identity => {
+                let mut identity = format!("id: {}\n", yaml_scalar(&self.id));
+                if let Some(was) = &self.was {
+                    identity.push_str(&format!("was: {}\n", yaml_scalar(was)));
+                }
+                identity
+            }
+            FieldGroup::Title => format!("title: {}\n", yaml_scalar(&self.title)),
+            // status · closed · status_changed: every status change moves
+            // them together. TCK-0108: `status_changed` (when the ticket
+            // entered its current status) is mirrored so the
+            // time-in-status survives git round-trips (q-000028).
+            // TCK-0118's `history:` block moved to `history.log`
+            // (TCK-0130, [`render_history_log`]): both clones appending to
+            // the block conflicted in git; the log merges with
+            // `merge=union`.
+            FieldGroup::Status => {
+                let mut status = format!("status: {}\n", yaml_scalar(&self.status));
+                status.push_str(&optional_text("closed", &self.closed));
+                status.push_str(&format!(
+                    "status_changed: {}\n",
+                    yaml_scalar(&self.status_changed)
+                ));
+                status
+            }
+            FieldGroup::Theme => optional_text("theme", &self.theme),
+            FieldGroup::Release => match self.release {
+                Some(release) => format!("release: {release}\n"),
+                None => "release:\n".to_string(),
+            },
+            // The `priority:` line TCK-0041 added is gone (TCK-0080
+            // removed the field); the importer tolerates-and-drops it in
+            // old files.
+            FieldGroup::Created => format!("created: {}\n", yaml_scalar(&self.created)),
+            FieldGroup::Blocks => flow_list("blocks", &self.blocks),
+            FieldGroup::Related => flow_list("related", &self.related),
+            FieldGroup::Parent => optional_text("parent", &self.parent),
+            // TCK-0133: the board rank — its own group, so a drag never
+            // shares a hunk with another field (and two clones dragging
+            // different cards touch different files).
+            FieldGroup::Rank => match self.rank {
+                Some(value) => format!("rank: {value}\n"),
+                None => "rank:\n".to_string(),
+            },
+            // Tombstone marker, present only when soft-deleted (soft delete
+            // keeps the directory; SPEC §5.2/TCK-0010 spec "Edge cases").
+            FieldGroup::Deleted => match &self.deleted {
+                Some(deleted) => format!("deleted: {}\n", yaml_scalar(deleted)),
+                None => String::new(),
+            },
+        }
+    }
+}
+
+/// Render `ticket.md` from its file view (the one `ticket.md` renderer).
+pub fn render_ticket_md_fields(fields: &TicketMdFields) -> String {
+    let groups: Vec<String> = FieldGroup::ALL
+        .iter()
+        .map(|group| fields.group(*group))
+        .collect();
+    assemble_ticket_md(&groups, &fields.description)
+}
+
+/// Assemble rendered frontmatter groups and a canonical description into
+/// `ticket.md` bytes (shared with the merge driver, whose conflicted
+/// groups arrive as marker blocks).
+pub(crate) fn assemble_ticket_md(groups: &[String], description: &str) -> String {
     // TCK-0129: the frontmatter is a sequence of field GROUPS separated by
     // one blank line. git merges touching hunks as one conflict, so fields
     // that change independently sit in separate groups (two clones editing
     // `title:` and `status:` merge cleanly with plain git); fields that
-    // always move together share one (`status`/`closed`/`status_changed`/
-    // `history`). An absent optional field contributes nothing, and an
-    // empty group is skipped whole (no doubled blank line). New fields
-    // (TCK-0133 `rank`, TCK-0137 `assignee`) are one more group pushed in
-    // order. The volatile `modified:` and `revision:` lines are gone: both
-    // stay database state (`task <ID>` and `--json` still show them), so a
+    // always move together share one (`status`/`closed`/`status_changed`).
+    // An absent optional field contributes nothing, and an empty group is
+    // skipped whole (no doubled blank line). New fields (TCK-0133 `rank`,
+    // TCK-0137 `assignee`) are one more [`FieldGroup`] in order. The
+    // volatile `modified:` and `revision:` lines are gone: both stay
+    // database state (`task <ID>` and `--json` still show them), so a
     // write that carries nothing shareable — a comment, a question —
     // leaves the file's bytes alone (a rank drag rewrites the `rank:`
     // group only, TCK-0133).
-    let mut groups: Vec<String> = Vec::new();
-
-    // id · was. TCK-0128: the legacy id a migrated ticket carried
-    // (`ticket_aliases`) — only when an alias exists; DB-owned and not
-    // revision-covered; never changes after the migration.
-    let mut identity = format!("id: {}\n", yaml_scalar(&ticket.id));
-    if let Some(was) = &ticket.was {
-        identity.push_str(&format!("was: {}\n", yaml_scalar(was)));
-    }
-    groups.push(identity);
-
-    groups.push(format!("title: {}\n", yaml_scalar(&ticket.title)));
-
-    // status · closed · status_changed · history: every status change
-    // moves them together.
-    let mut status = format!("status: {}\n", yaml_scalar(&ticket.status));
-    status.push_str(&optional_text("closed", &ticket.closed_at));
-    // TCK-0108: when the ticket entered its current status — mirrored so
-    // the time-in-status survives git round-trips (q-000028).
-    status.push_str(&format!(
-        "status_changed: {}\n",
-        yaml_scalar(&ticket.status_changed_at)
-    ));
-    // TCK-0118's `history:` block moved to `history.log` (TCK-0130,
-    // [`render_history_log`]): both clones appending to the block
-    // conflicted in git; the log merges with `merge=union`.
-    groups.push(status);
-
-    groups.push(optional_text("theme", &ticket.theme));
-    groups.push(match ticket.release {
-        Some(release) => format!("release: {release}\n"),
-        None => "release:\n".to_string(),
-    });
-    // The `priority:` line TCK-0041 added is gone (TCK-0080 removed the
-    // field); the importer tolerates-and-drops it in old files.
-    groups.push(format!("created: {}\n", yaml_scalar(&ticket.created_at)));
-    groups.push(flow_list("blocks", blocks));
-    groups.push(flow_list("related", related));
-    groups.push(optional_text("parent", &parent.map(str::to_string)));
-    // TCK-0133: the board rank — its own group, so a drag never shares a
-    // hunk with another field (and two clones dragging different cards
-    // touch different files).
-    groups.push(rank_line(ticket));
-    // Tombstone marker, present only when soft-deleted (soft delete keeps
-    // the directory; SPEC §5.2/TCK-0010 spec "Edge cases").
-    if let Some(deleted) = &ticket.deleted_at {
-        groups.push(format!("deleted: {}\n", yaml_scalar(deleted)));
-    }
-
     let mut out = String::from("---\n");
     let mut first = true;
     for group in groups.iter().filter(|group| !group.is_empty()) {
@@ -667,11 +804,11 @@ pub fn render_ticket_md_with_parent(
     // at EOF (`git diff --check`: "new blank line at EOF"). A non-empty
     // description is canonical (exactly one trailing LF, hashes.rs), so the
     // body form below already ends the file on a single terminator.
-    if ticket.description.is_empty() {
+    if description.is_empty() {
         out.push_str("---\n\n# Description\n");
     } else {
         out.push_str("---\n\n# Description\n\n");
-        out.push_str(&ticket.description);
+        out.push_str(description);
     }
     out
 }
@@ -684,11 +821,17 @@ pub fn render_ticket_md_with_parent(
 /// q-000019). Not revision-covered (`hashes.rs`): every rank write
 /// regenerates the file in the same command instead.
 pub fn rank_line(ticket: &Ticket) -> String {
-    let open = crate::model::TicketStatus::parse(&ticket.status).is_some_and(|s| !s.is_closed());
-    match crate::store::rank::parse(ticket.card_rank.as_deref()).filter(|_| open) {
+    match rank_value(ticket) {
         Some(value) => format!("rank: {value}\n"),
         None => "rank:\n".to_string(),
     }
+}
+
+/// The value [`rank_line`] writes: `None` for a missing/invalid key or a
+/// closed status.
+pub fn rank_value(ticket: &Ticket) -> Option<i64> {
+    let open = crate::model::TicketStatus::parse(&ticket.status).is_some_and(|s| !s.is_closed());
+    crate::store::rank::parse(ticket.card_rank.as_deref()).filter(|_| open)
 }
 
 /// Render `history.log` (TCK-0130): one [`StatusEntry::token`] per line,

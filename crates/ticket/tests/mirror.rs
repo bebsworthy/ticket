@@ -1156,7 +1156,12 @@ fn project_level_operations_never_touch_the_task_dir() {
         for entry in std::fs::read_dir(Path::new(manifest).join(dir)).expect("src dir") {
             let path = entry.expect("entry").path();
             if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                let text = std::fs::read_to_string(&path).expect("src file");
+                // TCK-0135: `mirror::git` (the one way to spawn git, under
+                // the mirror lock) is allowed — init's `git config` call
+                // writes no mirror file.
+                let text = std::fs::read_to_string(&path)
+                    .expect("src file")
+                    .replace("mirror::git::", "");
                 assert!(
                     !text.contains("mirror::"),
                     "{} must not call the mirror (project-level ops write no mirror)",

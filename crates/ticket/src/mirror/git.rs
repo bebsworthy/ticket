@@ -13,7 +13,14 @@
 //! Directory renames do NOT go through git (TCK-0136: plain atomic
 //! renames; git's similarity-based rename detection pairs the paths at
 //! `git add -A`/commit time). The callers are the per-repo migration
-//! commit (TCK-0128) and the `git config` registration (TCK-0135).
+//! commit (TCK-0128) and `ticket init`'s `git config` registration of the
+//! merge driver (TCK-0135, [`run_at_root`]: init has no open store).
+//!
+//! The one exception to "under the lock, with contention retry" is
+//! [`run_plain`], used only by the merge driver (`ticket merge-file`,
+//! TCK-0135) for `git merge-file`: it runs INSIDE a git merge — git itself
+//! holds `index.lock` for the whole merge, so the contention heuristic
+//! would misfire — and it has no project (no store, no mirror lock).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -57,6 +64,47 @@ where
         .collect();
     let _lock = super::lock::acquire(resolved)?;
     run_in(&resolved.root, &args, GIT_INDEX_LOCK_WAIT)
+}
+
+/// [`run`] for a project root without an open store (TCK-0135: `ticket
+/// init`). Same lock, same retry policy.
+pub fn run_at_root<I, S>(root: &Path, args: I) -> Result<GitOutcome, TicketError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let args: Vec<OsString> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect();
+    let _lock = super::lock::acquire_root(root)?;
+    run_in(root, &args, GIT_INDEX_LOCK_WAIT)
+}
+
+/// Run `git <args>` in `cwd` once: no mirror lock, no contention retry
+/// (see the module docs — the merge driver only).
+pub fn run_plain<I, S>(cwd: &Path, args: I) -> Result<GitOutcome, TicketError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot launch git in {}: {err}", cwd.display()),
+            )
+        })?;
+    Ok(GitOutcome {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// The lock-free core of [`run`] with an explicit contention budget.

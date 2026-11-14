@@ -149,13 +149,14 @@ purpose and ticket provenance:
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
-| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104, and `git_dirs` (gitdir/commondir); `git_state.rs`: the HEAD/ORIG_HEAD fingerprint from files + move classes, TCK-0134; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
+| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104, and `git_dirs` (gitdir/commondir); `git_state.rs`: the HEAD/ORIG_HEAD fingerprint from files + move classes, TCK-0134; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`; `git_driver.rs`: init's per-clone `merge.ticket.*` registration through `git config`, TCK-0135 — only the binary `main()` declared registers itself) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
 | `mirror/discussion.rs` | `discussion.jsonl` on disk (TCK-0131): the set-based verdict (`LogState`), replay of file-only events, the grow-only append, `--keep-db`/`--keep-file` landings |
 | `mirror/board.rs` | the one-time retirement of the TCK-0080 `_board.md` (TCK-0133; the order lives in each `ticket.md` `rank:`) |
 | `mirror/themes.rs` | the theme registry mirror `_themes/<slug>.toml` (TCK-0132): render/strict parse, the per-slug plan (per-field 3-way against `mirror_themes`, the deletion policy), the two-phase pass, theme-op landings, `--keep-file`/`--keep-db` |
 | `mirror/purged.rs` | `_purged.log` (TCK-0132): the order-independent fold (latest wins, restore wins ties), the append; the sync purge pass and the shared purge core (`task::purge_core`) consume it |
+| `mirror/merge.rs` | the `ticket.md` git merge driver (TCK-0135, hidden `ticket merge-file`, run by git before any project resolution): parse three sides (`import::parse_ticket_md_any`), merge per field (scalars, the status tuple, rank lower-wins, `blocks`/`related` 3-way sets, the body via `git merge-file`), render through `render_ticket_md_fields` (the one renderer, `TicketMdFields`), markers per conflicted group, a whole-file `git merge-file` fallback; exit 0/1 only |
 | `mirror/checkout.rs` | branch checkouts and pulls (TCK-0134): the mutation pre-flight (fingerprint vs `mirror_meta`, the check pass, the pause, pre-mutation adoption via `sync::adopt_new_dirs`), the deliberate-sync scope, the SSE watcher's tick |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
@@ -232,7 +233,12 @@ guarded regeneration then holds drift as `paused:` conflicts and every
 mutation exits 2 until `ticket sync` (the deliberate import) reconciles.
 A REGRESSED file (R1: one of our earlier generations, `mirror_history`;
 R2: a status history that lost entries) is never imported or overwritten,
-and its ticket's mirror is left untouched. Kill-point tests (`tests/kill_points.rs`,
+and its ticket's mirror is left untouched. The optional merge driver
+(TCK-0135, `mirror/merge.rs`) runs inside `git merge` with no project at
+all: its output is the renderer's canonical bytes for the merged values,
+so after a pull the merged `ticket.md` is just a hand edit the next
+import applies (never an earlier generation, never a lost history entry).
+Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 
@@ -283,7 +289,9 @@ score as 0.
 <task_dir>/_themes/<slug>.toml     theme registry mirror, one file per theme
                                    (imported, 3-way per field — TCK-0132)
 <task_dir>/_purged.log             purge propagation log, merge=union (TCK-0132)
-<project>/.gitattributes           managed `# >>> ticket` block (init, TCK-0130)
+<project>/.gitattributes           managed `# >>> ticket` block (init, TCK-0130;
+                                   + `ticket.md merge=ticket`, TCK-0135)
+.git/config [merge "ticket"]       per-clone merge driver (init, TCK-0135; optional)
 .ticket/lost+found/                --keep-db archives, never pruned
 ~/.config/ticket/projects.toml     the global project registry
 ~/.cache/ticket/models/…           optional embedding model cache

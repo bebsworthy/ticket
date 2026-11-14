@@ -19,7 +19,7 @@
 //! - **One block, many entries**: [`managed_lines`] is the single list of
 //!   lines the block carries. Later mirror files (TCK-0131's
 //!   `discussion.jsonl`, TCK-0132's `_purged.log`, TCK-0135's `ticket.md`
-//!   driver) add their line THERE, and every `ticket init` re-run brings
+//!   merge driver) add their line THERE, and every `ticket init` re-run brings
 //!   an existing project's block up to date.
 //! - Written even outside a git repository (harmless; git reads it once
 //!   the directory becomes one). `merge=union` is built into git: no
@@ -75,6 +75,10 @@ pub fn managed_lines(task_dir: &str) -> Vec<String> {
             &format!("{base}{}", crate::consts::PURGED_LOG),
             "merge=union",
         ),
+        // TCK-0135: the field-level merge driver. Only the attribute is
+        // committed; the driver itself is per-clone `.git/config`
+        // (`project::git_driver`) — a clone without it merges as text.
+        pattern_line(&format!("{base}**/ticket.md"), "merge=ticket"),
     ]
 }
 
@@ -241,7 +245,8 @@ mod tests {
             vec![
                 "docs/tasks/**/history.log merge=union",
                 "docs/tasks/**/discussion.jsonl merge=union",
-                "docs/tasks/_purged.log merge=union"
+                "docs/tasks/_purged.log merge=union",
+                "docs/tasks/**/ticket.md merge=ticket"
             ]
         );
         assert_eq!(
@@ -249,7 +254,8 @@ mod tests {
             vec![
                 "work/**/history.log merge=union",
                 "work/**/discussion.jsonl merge=union",
-                "work/_purged.log merge=union"
+                "work/_purged.log merge=union",
+                "work/**/ticket.md merge=ticket"
             ]
         );
         assert_eq!(
@@ -257,7 +263,8 @@ mod tests {
             vec![
                 "**/history.log merge=union",
                 "**/discussion.jsonl merge=union",
-                "_purged.log merge=union"
+                "_purged.log merge=union",
+                "**/ticket.md merge=ticket"
             ]
         );
         assert_eq!(
@@ -265,7 +272,8 @@ mod tests {
             vec![
                 "\"my tasks/**/history.log\" merge=union",
                 "\"my tasks/**/discussion.jsonl\" merge=union",
-                "\"my tasks/_purged.log\" merge=union"
+                "\"my tasks/_purged.log\" merge=union",
+                "\"my tasks/**/ticket.md\" merge=ticket"
             ]
         );
     }

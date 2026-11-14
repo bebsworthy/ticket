@@ -22,6 +22,7 @@ use crate::project::config::{
     task_dir_inside_root, validate_shortcode, validate_task_dir_rel, write_config_new,
     ProjectConfig, DEFAULT_TASK_DIR,
 };
+use crate::project::git_driver::{self, DriverOutcome};
 use crate::project::gitattributes;
 use crate::project::registry::{summarize_entries, Registry, RegistryEntry};
 use crate::project::resolution::{resolve, ResolvedProject};
@@ -190,9 +191,9 @@ pub fn init_with(
                 registered_at: now_utc(),
             });
             registry.save()?;
-            // TCK-0130: the committed merge rules for the mirror's
-            // append-only files (SPEC §8 rule 2).
-            let gitattributes = gitattributes::ensure(&root, task_dir_rel)?;
+            // TCK-0130/0135: the committed merge rules for the mirror's
+            // files and the per-clone merge driver (SPEC §8 rule 2).
+            let (gitattributes, merge_driver) = ensure_merge_setup(&root, task_dir_rel)?;
 
             let data = InitData {
                 shortcode: shortcode.to_string(),
@@ -205,11 +206,12 @@ pub fn init_with(
                 registered: true,
                 schema,
                 gitattributes: GitattributesData::from(&gitattributes),
+                merge_driver: merge_driver.status(),
             };
             Ok(Output::new(
                 format!(
                     "initialized project {} at {}\nconfig: {}\ndatabase: {} (schema \
-                     {schema})\ntask_dir: {}\nregistered: {}\ngitattributes: {} ({})",
+                     {schema})\ntask_dir: {}\nregistered: {}\ngitattributes: {} ({})\n{}",
                     data.shortcode,
                     data.path.display(),
                     data.config.display(),
@@ -217,7 +219,8 @@ pub fn init_with(
                     data.task_dir.display(),
                     data.registry.display(),
                     gitattributes.path.display(),
-                    gitattributes.status()
+                    gitattributes.status(),
+                    merge_driver.line()
                 ),
                 serde_json::to_value(&data).unwrap_or(Value::Null),
             ))
@@ -318,9 +321,10 @@ fn init_on_existing_config(
         }
     };
 
-    // TCK-0130: re-running init is how an existing project (or a fresh
-    // clone) gets the current `.gitattributes` block (SPEC §8 rule 3).
-    let gitattributes = gitattributes::ensure(root, &config.task_dir)?;
+    // TCK-0130/0135: re-running init is how an existing project (or a
+    // fresh clone) gets the current `.gitattributes` block and the merge
+    // driver (SPEC §8 rule 3).
+    let (gitattributes, merge_driver) = ensure_merge_setup(root, &config.task_dir)?;
 
     let data = InitData {
         shortcode: shortcode.to_string(),
@@ -333,6 +337,7 @@ fn init_on_existing_config(
         registered,
         schema: config.version,
         gitattributes: GitattributesData::from(&gitattributes),
+        merge_driver: merge_driver.status(),
     };
     let registry_line = if registered {
         format!("registered: {}", data.registry.display())
@@ -344,15 +349,28 @@ fn init_on_existing_config(
     Ok(Output::new(
         format!(
             "project {} already initialized at {} (config unchanged)\ntask_dir: \
-                     {}\n{registry_line}\ngitattributes: {} ({})",
+                     {}\n{registry_line}\ngitattributes: {} ({})\n{}",
             data.shortcode,
             data.path.display(),
             data.task_dir.display(),
             gitattributes.path.display(),
-            gitattributes.status()
+            gitattributes.status(),
+            merge_driver.line()
         ),
         serde_json::to_value(&data).unwrap_or(Value::Null),
     ))
+}
+
+/// Both init arms end here (TCK-0130/0135): the managed `.gitattributes`
+/// block (written even outside git) and, inside a git work tree, the
+/// `ticket.md` merge driver in the local git config.
+fn ensure_merge_setup(
+    root: &Path,
+    task_dir_rel: &str,
+) -> Result<(gitattributes::Ensured, DriverOutcome), TicketError> {
+    let gitattributes = gitattributes::ensure(root, task_dir_rel)?;
+    let driver = git_driver::register_merge_driver(root)?;
+    Ok((gitattributes, driver))
 }
 
 /// "registry shortcode bound to another path" (last line of the decision
@@ -404,6 +422,8 @@ struct InitData {
     schema: u32,
     /// TCK-0130: the managed `.gitattributes` block (additive field).
     gitattributes: GitattributesData,
+    /// TCK-0135: `registered`|`updated`|`present`|`skipped` (additive).
+    merge_driver: &'static str,
 }
 
 /// `{"path": …, "status": "updated"|"present"}`.

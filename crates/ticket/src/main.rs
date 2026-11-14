@@ -28,6 +28,27 @@ use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAc
 fn main() -> ExitCode {
     cli::init_tracing();
     let cli = Cli::parse();
+    // TCK-0135: the git merge driver runs inside `git merge` — no project,
+    // no store, no envelope; its exit code is exactly 0 or 1 (git reads
+    // 128+ as a crashed driver and fails the whole merge).
+    if let Commands::MergeFile {
+        base,
+        ours,
+        theirs,
+        marker_size,
+        path,
+    } = &cli.command
+    {
+        return ExitCode::from(ticket::mirror::merge::merge_file(
+            base,
+            ours,
+            theirs,
+            *marker_size,
+            path.as_deref(),
+        ));
+    }
+    // TCK-0135: `ticket init` registers THIS binary as the merge driver.
+    ticket::project::git_driver::declare_binary();
     let mut ctx = CliContext::from(&cli);
     match run(&cli, &mut ctx) {
         Ok(out) => {
@@ -151,6 +172,11 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             SkillCommand::Uninstall => ticket::skill::cmd_uninstall(),
         },
         Commands::Version => Ok(version_output()),
+        // Handled in `main()` before dispatch; unreachable here.
+        Commands::MergeFile { .. } => Err(TicketError::new(
+            ticket::error::ErrorKind::Invalid,
+            "merge-file is git's merge driver and runs before dispatch",
+        )),
     }
 }
 

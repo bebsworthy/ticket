@@ -1,16 +1,18 @@
 ---
 id: TCK-0135
 title: Field-level merge driver installed by ticket init
-status: backlog
+status: done
 theme: agent-integration
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T16:17:52Z
-closed:
-status_changed: 2026-11-13T07:28:26Z
+modified: 2026-11-14T03:28:48Z
+closed: 2026-11-14T03:28:48Z
+status_changed: 2026-11-14T03:28:48Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: 388b97c08611d9ad
+- doing@2026-11-14T02:47:22Z
+- done@2026-11-14T03:28:48Z
+revision: bb2c2eba38d2cf05
 blocks: []
 related: []
 parent: TCK-0127

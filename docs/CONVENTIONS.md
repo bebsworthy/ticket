@@ -318,3 +318,18 @@ here (through the journal + reviewer curation), never in someone's memory.**
   Pulled reverts are exempt while HEAD has advanced un-reconciled. A
   history log that drops an entry is regressed or diverged (R2): tests
   that backdate history must keep the database's entries.
+- **`ticket init` registers the merge driver (TCK-0135)** — but only from
+  the real binary: `main()` calls `project::git_driver::declare_binary`,
+  and an in-process `init_with` (every library-level test) reports
+  `skipped` (its `current_exe` is a test harness; git would run it as the
+  driver and it would "merge" by keeping ours). Binary-level tests that
+  `init` inside a git repo therefore merge `ticket.md` with the driver; a
+  test that needs plain git's conflict removes the whole section (`git
+  config --local --remove-section merge.ticket`) — a `merge.ticket.name`
+  without its `driver` line is FATAL to git ("custom merge driver ticket
+  lacks command line"). The driver's subprocess is `git merge-file`
+  through `mirror::git::run_plain` (no lock, no retry: git holds
+  `index.lock` for the whole merge). Two different titles also rename the
+  directory on both sides — git's rename/rename conflict, before and
+  independent of the driver; same-field conflict tests use a scalar such
+  as `release`.

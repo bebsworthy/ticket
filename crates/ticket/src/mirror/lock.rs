@@ -179,6 +179,13 @@ pub fn acquire(resolved: &ResolvedProject) -> Result<MirrorLock, TicketError> {
     })
 }
 
+/// [`acquire`] by project root, for callers without an open store
+/// (TCK-0135: `ticket init`'s driver registration). No SQLite transaction
+/// can be open there, so the autocommit precondition holds trivially.
+pub fn acquire_root(root: &Path) -> Result<MirrorLock, TicketError> {
+    acquire_at(&lock_path(root), || true)
+}
+
 fn acquire_at(path: &Path, autocommit: impl FnOnce() -> bool) -> Result<MirrorLock, TicketError> {
     let nested = HELD.with(|held| match held.borrow_mut().get_mut(path) {
         Some(entry) => {

@@ -296,6 +296,30 @@ pub enum Commands {
 
     /// Print version information (CLI semver, storage schema, markdown format)
     Version,
+
+    /// The field-level git merge driver for `ticket.md` (TCK-0135):
+    /// invoked by git as `merge.ticket.driver`, never by hand. Hidden, so
+    /// the root help bytes stay frozen; `main()` handles it before any
+    /// project resolution (no store, no envelope, nothing on stdout; exit
+    /// 0 clean, 1 conflicts left in OURS).
+    #[command(hide = true)]
+    MergeFile {
+        /// The merge base (git's %O)
+        #[arg(value_name = "BASE")]
+        base: std::path::PathBuf,
+        /// Our version, overwritten with the result (git's %A)
+        #[arg(value_name = "OURS")]
+        ours: std::path::PathBuf,
+        /// Their version (git's %B)
+        #[arg(value_name = "THEIRS")]
+        theirs: std::path::PathBuf,
+        /// Conflict-marker width (git's %L; default 7)
+        #[arg(long, value_name = "N")]
+        marker_size: Option<usize>,
+        /// The file's path in the repository, for messages (git's %P)
+        #[arg(long, value_name = "P")]
+        path: Option<String>,
+    },
 }
 
 /// `ticket migrate …` subcommands (TCK-0128). Removable in a later
@@ -839,16 +863,24 @@ pub fn try_parse_task_target(tokens: &[String]) -> Result<TaskTarget, clap::Erro
 /// `"ticket task <ID>"` (the external capture keeps no named children at
 /// stage one; stage two owns them). The TCK-0012 sync test pins the embedded
 /// SKILL.md's command list against this — the clap tree is the single
-/// source, the test enforces the sync.
+/// source, the test enforces the sync. Git plumbing ([`GIT_PLUMBING`]) is
+/// left out: no agent or human ever invokes it.
 pub fn live_command_paths() -> Vec<String> {
     let mut out = vec!["ticket".to_string()];
     walk_subcommands(&Cli::command(), "ticket", &mut out);
     out
 }
 
+/// Hidden top-level commands only git runs (TCK-0135: the `ticket.md`
+/// merge driver) — not part of the agent-facing command list.
+pub const GIT_PLUMBING: [&str; 1] = ["merge-file"];
+
 /// Recurse one level of `cmd`'s subcommands under `prefix`.
 fn walk_subcommands(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
     for sub in cmd.get_subcommands() {
+        if prefix == "ticket" && GIT_PLUMBING.contains(&sub.get_name()) {
+            continue;
+        }
         let path = format!("{} {}", prefix, sub.get_name());
         out.push(path.clone());
         walk_subcommands(sub, &path, out);

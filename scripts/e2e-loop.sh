@@ -325,6 +325,33 @@ if command -v git >/dev/null 2>&1; then
     out=$(printf '{"release": 6}' | t 0 "$BIN" task "$GB" update)
     case "$out" in *"auto-import is paused"*) die "still paused: $out" ;; esac
     t 0 "$BIN" sync >/dev/null
+    # TCK-0135: init registered the ticket.md merge driver; two branches
+    # adding different `blocks` edges to one ticket merge without markers.
+    step "git leg: the merge driver unions concurrent link additions"
+    out=$(t 0 "$BIN" init G2E)
+    assert_in "$out" "merge driver: present"
+    GC=$(t 0 "$BIN" task new "Third" | head -1)
+    t 0 "$BIN" sync >/dev/null
+    G add -A
+    G commit -q -m third
+    GMD=$(ls -d docs/tasks/"$GA"-*)/ticket.md
+    G checkout -q -b side
+    awk -v id="$GB" '{ if ($0 == "blocks: []") print "blocks: [" id "]"; else print }' \
+        "$GMD" > "$GMD.tmp" && mv "$GMD.tmp" "$GMD"
+    G commit -q -a -m "side: $GA blocks $GB"
+    G checkout -q -
+    t 0 "$BIN" task "$GA" link add blocks "$GC" >/dev/null
+    G add -A
+    G commit -q -m "main: $GA blocks $GC"
+    sleep 3
+    G merge -q --no-edit side
+    out=$(cat "$GMD")
+    case "$out" in *"<<<<<<<"*) die "markers after a driver merge: $out" ;; esac
+    out=$(t 0 "$BIN" sync)
+    assert_in "$out" "imported: 1"
+    out=$(t 0 "$BIN" --json task "$GA" links)
+    assert_in "$out" "\"id\":\"$GB\""
+    assert_in "$out" "\"id\":\"$GC\""
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
     echo "git leg skipped: git not on PATH" | tee -a "$LOG"
