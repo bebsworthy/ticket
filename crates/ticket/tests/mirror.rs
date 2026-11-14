@@ -1148,9 +1148,11 @@ fn project_level_operations_never_touch_the_task_dir() {
             .collect();
         assert!(entries.is_empty(), "no mirror writes for project ops");
     }
-    // And the static audit: no project/theme module references the mirror.
+    // And the static audit: no project module references the mirror.
+    // (TCK-0132: theme ops DO write the registry mirror,
+    // `<task_dir>/_themes/<slug>.toml` — `tests/theme_cli.rs` pins that.)
     let manifest = env!("CARGO_MANIFEST_DIR");
-    for dir in ["src/project", "src/theme"] {
+    for dir in ["src/project"] {
         for entry in std::fs::read_dir(Path::new(manifest).join(dir)).expect("src dir") {
             let path = entry.expect("entry").path();
             if path.extension().and_then(|e| e.to_str()) == Some("rs") {

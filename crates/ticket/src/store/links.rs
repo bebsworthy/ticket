@@ -183,6 +183,86 @@ impl Store {
         finish_tx(conn, result)
     }
 
+    /// Validate one link target a mirror import would ADD (TCK-0132,
+    /// before any field applies): the link-add order minus the live-target
+    /// checks — not a self-link, same project, the target exists. Soft
+    /// delete keeps edges, and a pull may land a target's `deleted:` before
+    /// this edge, so a tombstoned endpoint is accepted on import (`link
+    /// add` stays strict).
+    pub fn link_import_check(&self, id: &str, other: &str) -> Result<(), TicketError> {
+        let conn = &self.conn;
+        let from_ticket = require_ticket(conn, id)?;
+        if id == other {
+            return Err(self_link_error(id));
+        }
+        if let Some(prefix) = shortcode_prefix(&from_ticket.id) {
+            if shortcode_prefix(other) != Some(prefix) {
+                return Err(cross_project_error(other, prefix));
+            }
+        }
+        require_ticket(conn, other)?;
+        Ok(())
+    }
+
+    /// Insert one imported edge, idempotently (TCK-0132): an edge that
+    /// already exists is a no-op, never the duplicate Conflict. The caller
+    /// validated with [`Store::link_import_check`]. Returns the cycle a new
+    /// `blocks` edge closed (cycles stay permitted — the import note
+    /// carries the path). Never touches the ticket rows.
+    pub fn link_import(
+        &self,
+        id: &str,
+        kind: LinkKind,
+        other: &str,
+    ) -> Result<Option<Vec<String>>, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let (from, to, stored_kind) = stored_edge(id, kind, other);
+            if stored_kind == LinkKind::Related {
+                conn.execute(
+                    "INSERT OR IGNORE INTO related (a, b) VALUES (?1, ?2)",
+                    params![from, to],
+                )?;
+                Ok(None)
+            } else {
+                let inserted = conn.execute(
+                    "INSERT OR IGNORE INTO blocks (blocker, blocked) VALUES (?1, ?2)",
+                    params![from, to],
+                )?;
+                if inserted == 0 {
+                    return Ok(None);
+                }
+                blocks_cycle(conn, &from, &to)
+            }
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Remove one imported edge, idempotently (TCK-0132): a missing edge
+    /// is a no-op, never the "no such link" NotFound. Returns whether a
+    /// row went.
+    pub fn link_unimport(
+        &self,
+        id: &str,
+        kind: LinkKind,
+        other: &str,
+    ) -> Result<bool, TicketError> {
+        let (from, to, stored_kind) = stored_edge(id, kind, other);
+        let removed = if stored_kind == LinkKind::Related {
+            self.conn.execute(
+                "DELETE FROM related WHERE a = ?1 AND b = ?2",
+                params![from, to],
+            )?
+        } else {
+            self.conn.execute(
+                "DELETE FROM blocks WHERE blocker = ?1 AND blocked = ?2",
+                params![from, to],
+            )?
+        };
+        Ok(removed > 0)
+    }
+
     /// The `task <ID> links` view data: the three lists with each target's
     /// title joined in (titles come from the ticket rows; a soft-deleted
     /// target keeps its row and therefore its title — soft delete keeps

@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0132 — links, themes and tombstones travel through git.** Three
+  things used to stay behind in one clone's database. `blocks:` and
+  `related:` in `ticket.md` now import like `parent:` — edit them by hand
+  or pull them, and the links follow (a bad id is a conflict; a blocks
+  cycle is applied and named). Custom themes are mirrored as one file per
+  theme, `docs/tasks/_themes/<slug>.toml` (name, description, color), so a
+  fresh clone knows them and two clones adding different themes never
+  conflict; deleting a theme on one clone deletes it on the others. A
+  `deleted:` line is honored: tombstoned tickets no longer come back on a
+  fresh clone, and a restore propagates too. A purge is recorded in
+  `docs/tasks/_purged.log` (union-merged), so other clones purge the
+  ticket on their next `ticket sync` (`purged:` line) instead of
+  reporting it `missing` — unless they still hold local files for it,
+  which is a conflict (`--keep-db` purges, `--keep-file` restores).
+  Upgrading migrates the database on first use; then per project run
+  `ticket init <CODE>` (adds the `.gitattributes` line), `ticket sync`
+  (writes `_themes/`), and commit.
+
 - **TCK-0131 — comments and questions travel through git.** They used to
   live only in each clone's database, so an agent's question asked on one
   machine never reached the human on another. Each ticket now carries a

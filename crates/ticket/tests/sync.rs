@@ -669,13 +669,14 @@ fn extra_dir_shape_matches_the_id_pattern_greedily() {
 }
 
 /// A purged ticket's directory coming back (the purge-without-dir-removal
-/// simulation: stash outside the task dir, purge, put it back) is no
-/// longer "extra" — since TCK-0017 `ticket sync` ADOPTS no-row
-/// directories with a ticket.md (the deliberate evolution of the
-/// TCK-0011 pin). The row comes back with the file's identity, the
-/// report says `adopted:`, and the run exits 0.
+/// simulation: stash outside the task dir, purge, put it back) is the
+/// stale-branch class TCK-0132 guards: the purge is in `_purged.log`, so
+/// `ticket sync` never re-adopts it silently — the directory is a
+/// conflict (and extra) until a human decides. `--keep-file` restores it
+/// (a `restore` line, then the ordinary adoption with the file's
+/// identity); the evolution of the TCK-0017 "adopted back" pin.
 #[test]
-fn purged_tickets_directory_renamed_back_is_adopted() {
+fn purged_tickets_directory_renamed_back_is_a_conflict_until_keep_file() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let doomed = new_ticket(&mut resolved, "Purge me");
@@ -689,30 +690,37 @@ fn purged_tickets_directory_renamed_back_is_adopted() {
         Ok(String::new())
     })
     .expect("purge");
+    let log = std::fs::read_to_string(resolved.task_dir.join("_purged.log")).expect("log");
+    assert!(log.starts_with(&format!("purge {doomed} ")), "{log}");
     // The crash/orphan class: the directory returns with no ticket row.
     std::fs::rename(&stash, &dir).expect("put it back");
 
     let out = audit_markdown(&resolved, false);
-    assert_eq!(
-        out.data["extra"],
-        serde_json::json!([]),
-        "adopted, not extra"
+    assert!(out.needs_attention_code(), "{}", out.markdown);
+    assert!(
+        out.markdown
+            .contains("by another clone — --keep-db purges it here too"),
+        "{}",
+        out.markdown
     );
-    assert!(out
-        .markdown
-        .contains(&r("  adopted:  1  docs/tasks/TCK-0001-Purge_Me/ticket.md")));
-    assert!(out
-        .markdown
-        .contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
-    assert!(!out.needs_attention_code(), "adoption alone exits 0");
+    assert!(resolved.store.get_ticket(&doomed).unwrap().is_none());
+
+    let rel = format!(
+        "{}/ticket.md",
+        dir.strip_prefix(&resolved.root).unwrap().to_string_lossy()
+    );
+    let kept = ticket::sync::sync_full(&resolved, Some(&rel), None, false, false, false, false)
+        .expect("keep-file");
+    assert!(!kept.needs_attention_code(), "{}", kept.markdown);
+    let log = std::fs::read_to_string(resolved.task_dir.join("_purged.log")).expect("log");
+    assert!(log.contains(&format!("restore {doomed} ")), "{log}");
     // The row is back with the file's identity: same id, same title, and
-    // (deterministic hashes over identical content) the same revision —
-    // the mirror files never even churned.
+    // (deterministic hashes over identical content) the same bytes.
     let ticket = resolved
         .store
         .get_ticket(&doomed)
         .unwrap()
-        .unwrap_or_else(|| panic!("ticket {doomed} adopted back"));
+        .unwrap_or_else(|| panic!("ticket {doomed} restored"));
     assert_eq!(ticket.title, "Purge me");
     assert_eq!(
         std::fs::read(dir.join("ticket.md")).unwrap(),

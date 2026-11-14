@@ -122,7 +122,19 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// lists order by creation stamp instead of id, and `comment add` prints
 /// the new id alone on line 1 before the block. MD_FMT_VERSION moves to
 /// `6` with the re-pinned goldens.
-pub const MD_FMT_VERSION: u32 = 6;
+/// TCK-0132 **adds a line kind** to the `ticket sync` report — `purged:`,
+/// one line per ticket another clone purged that this run purged here too
+/// ([`sync_purged_line`], pinned by sync-purged.md) — and import lines may
+/// carry a ` (cycle: A → B → A)` segment or a bare ` · added`/` · removed`
+/// verb (theme files). MD_FMT_VERSION moves to `7` with the new golden.
+pub const MD_FMT_VERSION: u32 = 7;
+
+/// One `ticket sync` report line for a purge propagated from another
+/// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
+/// clone`, aligned with the report's other line kinds.
+pub fn sync_purged_line(index: usize, id: &str, at: &str) -> String {
+    format!("  purged:   {index}  {id} · purged on {at} by another clone")
+}
 
 /// How many characters of a target's title render inline (show relations,
 /// links view) before truncating to `…`. Char-boundary safe; JSON channels

@@ -698,6 +698,8 @@ fn clones(titles: &[&str]) -> Clones {
     let a_sb = sandbox_at(&a_path);
     let mut a = a_sb.resolved();
     let ids: Vec<String> = titles.iter().map(|t| new_ticket(&mut a, t)).collect();
+    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
+    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
     commit_all(&a_path, "seed");
     git(
         world.path(),

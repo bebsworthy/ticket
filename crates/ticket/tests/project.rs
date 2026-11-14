@@ -203,7 +203,8 @@ fn init_rerun_is_a_noop_and_config_is_never_rewritten() {
 // --- TCK-0130: the managed .gitattributes block ------------------------------------
 
 const UNION_BLOCK: &str = "# >>> ticket\ndocs/tasks/**/history.log merge=union\n\
-                           docs/tasks/**/discussion.jsonl merge=union\n# <<< ticket\n";
+                           docs/tasks/**/discussion.jsonl merge=union\n\
+                           docs/tasks/_purged.log merge=union\n# <<< ticket\n";
 
 #[test]
 fn init_writes_the_gitattributes_block_and_a_rerun_is_byte_stable() {
@@ -283,7 +284,7 @@ fn init_with_a_custom_task_dir_lands_in_the_pattern() {
     assert_eq!(
         fs::read_to_string(proj.join(".gitattributes")).unwrap(),
         "# >>> ticket\nwork/tickets/**/history.log merge=union\n\
-         work/tickets/**/discussion.jsonl merge=union\n# <<< ticket\n"
+         work/tickets/**/discussion.jsonl merge=union\nwork/tickets/_purged.log merge=union\n# <<< ticket\n"
     );
 }
 
@@ -549,7 +550,7 @@ fn resolution_walks_up_from_nested_directories() {
         resolved.task_dir,
         proj.canonicalize().unwrap().join("docs").join("tasks")
     );
-    assert_eq!(resolved.store.schema_version().unwrap(), 13);
+    assert_eq!(resolved.store.schema_version().unwrap(), 14);
 }
 
 #[test]

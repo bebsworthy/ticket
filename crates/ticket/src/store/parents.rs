@@ -195,6 +195,42 @@ impl Store {
         validate_parent(&self.conn, child, parent)
     }
 
+    /// [`Store::parent_check`] for a mirror IMPORT (TCK-0132): tombstoned
+    /// endpoints are accepted (soft delete keeps edges, and a pull may land
+    /// a `deleted:` before the edge), so pull order never matters. Self,
+    /// foreign, unknown and cycle stay refused.
+    pub fn parent_check_imported(&self, child: &str, parent: &str) -> Result<(), TicketError> {
+        validate_parent_with(&self.conn, child, parent, true)
+    }
+
+    /// [`Store::parent_set`] for a mirror import: the
+    /// [`Store::parent_check_imported`] rules, and setting the current
+    /// parent again is a no-op (never the duplicate Conflict).
+    pub fn parent_set_imported(&self, child: &str, parent: &str) -> Result<(), TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            if parent_of(conn, child)?.as_deref() == Some(parent) {
+                return Ok(());
+            }
+            validate_parent_with(conn, child, parent, true)?;
+            conn.execute(
+                "INSERT INTO parents (child, parent) VALUES (?1, ?2) \
+                 ON CONFLICT(child) DO UPDATE SET parent = excluded.parent",
+                params![child, parent],
+            )?;
+            Ok(())
+        })();
+        finish_tx(conn, result)
+    }
+
+    /// Clear `child`'s parent for a mirror import, idempotently.
+    pub fn parent_clear_imported(&self, child: &str) -> Result<(), TicketError> {
+        self.conn
+            .execute("DELETE FROM parents WHERE child = ?1", params![child])?;
+        Ok(())
+    }
+
     /// Validate a parent for a ticket that does not exist yet (`task new
     /// --parent`): same project as `shortcode`, exists, live. A new ticket
     /// cannot close a cycle.
@@ -333,8 +369,19 @@ pub(super) fn parent_set_tx(
 /// Endpoint checks shared with `blocks` (fixed order): child exists → child
 /// live → not self → same project → parent exists → parent live.
 fn validate_endpoints(conn: &Connection, child: &str, parent: &str) -> Result<(), TicketError> {
+    validate_endpoints_with(conn, child, parent, false)
+}
+
+/// [`validate_endpoints`], with the two live checks skipped when
+/// `allow_tombstones` (the mirror import's relaxation, TCK-0132).
+fn validate_endpoints_with(
+    conn: &Connection,
+    child: &str,
+    parent: &str,
+    allow_tombstones: bool,
+) -> Result<(), TicketError> {
     let child_ticket = require_ticket(conn, child)?;
-    if child_ticket.deleted_at.is_some() {
+    if child_ticket.deleted_at.is_some() && !allow_tombstones {
         return Err(deleted_link_error(child, &child_ticket));
     }
     if child == parent {
@@ -346,7 +393,7 @@ fn validate_endpoints(conn: &Connection, child: &str, parent: &str) -> Result<()
         }
     }
     let parent_ticket = require_ticket(conn, parent)?;
-    if parent_ticket.deleted_at.is_some() {
+    if parent_ticket.deleted_at.is_some() && !allow_tombstones {
         return Err(deleted_link_error(parent, &parent_ticket));
     }
     Ok(())
@@ -357,7 +404,17 @@ fn validate_endpoints(conn: &Connection, child: &str, parent: &str) -> Result<()
 /// list (one parent per ticket); the visited set bounds a pre-existing
 /// cycle (only a hand-seeded database could hold one).
 fn validate_parent(conn: &Connection, child: &str, parent: &str) -> Result<(), TicketError> {
-    validate_endpoints(conn, child, parent)?;
+    validate_parent_with(conn, child, parent, false)
+}
+
+/// [`validate_parent`] with the import's tombstone relaxation switch.
+fn validate_parent_with(
+    conn: &Connection,
+    child: &str,
+    parent: &str,
+    allow_tombstones: bool,
+) -> Result<(), TicketError> {
+    validate_endpoints_with(conn, child, parent, allow_tombstones)?;
     let mut path = vec![child.to_string(), parent.to_string()];
     let mut visited: HashSet<String> = HashSet::new();
     visited.insert(parent.to_string());

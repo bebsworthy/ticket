@@ -189,6 +189,8 @@ fn task_dirs(root: &Path) -> Vec<String> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        // TCK-0132: the theme registry mirror is not a ticket directory.
+        .filter(|name| name != "_themes")
         .collect();
     names.sort();
     names
@@ -670,6 +672,7 @@ fn comments_reanchor_when_the_id_grows_to_five_chars() {
             resolved
                 .store
                 .adopt_ticket(AdoptTicket {
+                    deleted_at: None,
                     id: format!("BIG-{i:04}"),
                     was: None,
                     title: format!("T{i}"),

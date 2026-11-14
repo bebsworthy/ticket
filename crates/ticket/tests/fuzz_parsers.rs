@@ -314,6 +314,31 @@ fn fuzz_iteration(rng: &mut Rng, index: u64) {
             ),
         }
     }
+    // TCK-0132: the theme-file parser and the purge-log fold never panic;
+    // a parsed theme renders to a fixed point. Every 4th iteration (the
+    // TOML parse is the costliest step), over a mutated real theme file.
+    if index.is_multiple_of(4) {
+        let theme = ticket::model::Theme {
+            slug: "core".to_string(),
+            name: format!("Core {index}"),
+            description: index
+                .is_multiple_of(3)
+                .then(|| "a \"quoted\" description".to_string()),
+            color: index.is_multiple_of(2).then(|| "#3b82f6".to_string()),
+        };
+        let mut file = ticket::mirror::themes::render(&theme).into_bytes();
+        mutate(rng, &mut file);
+        if let Ok(parsed) = ticket::mirror::themes::parse(&file, "core") {
+            let again = ticket::mirror::themes::render(&parsed);
+            assert_eq!(
+                ticket::mirror::themes::parse(again.as_bytes(), "core").ok(),
+                Some(parsed),
+                "theme render is a fixed point"
+            );
+        }
+        let _ = ticket::mirror::themes::parse(&bytes, "core");
+        let _ = ticket::mirror::purged::fold(&String::from_utf8_lossy(&bytes));
+    }
     // parse_spec_md: UTF-8 or a positioned error, always.
     match ticket::mirror::import::parse_spec_md(&bytes) {
         Ok(_) => {}

@@ -328,6 +328,32 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: Some(super::discussion::backfill_v13),
         },
+        Migration {
+            // TCK-0132: mirror bookkeeping beside `mirror_parents`. Link and
+            // tombstone ops never move the revision, so the importer needs
+            // the values last GENERATED into each ticket.md to tell a hand
+            // edit from a DB-side change the file has not caught up with:
+            // `mirror_lines` holds the `blocks:`/`related:` lists (space
+            // separated) and the `deleted:` stamp ('' = none) per ticket;
+            // `mirror_themes` the last generated `_themes/<slug>.toml`
+            // fields per slug (the 3-way baseline of the theme registry
+            // mirror). No backfill: no baseline means "the database is the
+            // baseline" until the next regeneration records one.
+            version: 14,
+            sql: "CREATE TABLE IF NOT EXISTS mirror_lines (\n\
+                  \x20 ticket TEXT PRIMARY KEY,\n\
+                  \x20 blocks TEXT NOT NULL,\n\
+                  \x20 related TEXT NOT NULL,\n\
+                  \x20 deleted TEXT NOT NULL\n\
+                  );\n\
+                  CREATE TABLE IF NOT EXISTS mirror_themes (\n\
+                  \x20 slug TEXT PRIMARY KEY,\n\
+                  \x20 name TEXT NOT NULL,\n\
+                  \x20 description TEXT,\n\
+                  \x20 color TEXT\n\
+                  );",
+            post_fn: None,
+        },
     ]
 }
 

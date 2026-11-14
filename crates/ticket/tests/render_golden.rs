@@ -619,3 +619,15 @@ fn show_relation_titles_truncate_at_40_chars() {
         "{rendered}"
     );
 }
+
+/// TCK-0132: the `ticket sync` report's `purged:` line kind (a purge
+/// another clone made, propagated here). Synthetic like the `changed:`
+/// lines: the timestamp is the other clone's, so a fixture cannot fix it.
+#[test]
+fn golden_sync_purged_lines() {
+    let lines = [
+        render::sync_purged_line(1, "TST-k3v9", "2026-08-24T10:00:00Z"),
+        render::sync_purged_line(2, "TST-m4x2", "2026-08-24T11:30:00Z"),
+    ];
+    check_or_bless("sync-purged.md", &lines.join("\n"));
+}

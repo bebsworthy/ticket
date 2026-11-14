@@ -260,6 +260,7 @@ fn replay(
         reanchored: 0,
         reanchor_fuzzy: 0,
         reanchor_drifted: 0,
+        ..ImportNote::default()
     };
     Ok(Ok(Some((note, notes))))
 }
@@ -295,6 +296,7 @@ pub(crate) fn force_import(
             reanchored: 0,
             reanchor_fuzzy: 0,
             reanchor_drifted: 0,
+            ..ImportNote::default()
         },
         Err(reason) => return Err(hard(reason)),
     };

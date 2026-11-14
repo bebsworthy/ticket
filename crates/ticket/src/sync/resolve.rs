@@ -270,6 +270,15 @@ fn archive_asset(
 /// imported, Q-034) are hard errors pointing at `--keep-db`. Parse or
 /// validation failures propagate before anything is applied.
 pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportNote, TicketError> {
+    // TCK-0132: a theme file's file side — parsed and applied (an absent
+    // file removes the theme).
+    if let Some(slug) = mirror::themes::slug_of_path(resolved, path) {
+        return mirror::themes::force_import(resolved, &slug);
+    }
+    // TCK-0132: a ticket another clone purged — the file side restores it.
+    if let Some(id) = purged_conflict_id(resolved, path)? {
+        return keep_file_purged(resolved, &id, path);
+    }
     // TCK-0086: an asset conflict's keep-file side re-registers the file's
     // current bytes — restoring a tombstoned row, or re-importing into a
     // live one. The bytes on disk are the surviving truth; there is
@@ -351,6 +360,7 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
             reanchored: 0,
             reanchor_fuzzy: 0,
             reanchor_drifted: 0,
+            ..ImportNote::default()
         });
     }
     let name = basename(path);
@@ -398,7 +408,13 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
             format!("ticket {id} has no mirror directory on disk — cannot import {name} from it"),
         ));
     };
-    let note = mirror::import::force_import_file(resolved, &ticket, &rel_dir, name)?;
+    let mut note = mirror::import::force_import_file(resolved, &ticket, &rel_dir, name)?;
+    // TCK-0132: the other endpoints of imported `related` changes.
+    for other in std::mem::take(&mut note.touched) {
+        if other != id && resolved.store.get_ticket(&other)?.is_some() {
+            mirror::regenerate_ticket(resolved, &other)?;
+        }
+    }
     // Land the canonical bytes for THIS file (never a full forced
     // regeneration — unresolved sibling conflicts must keep their bytes).
     let written = mirror::regenerate_file_forced(resolved, &id, name)?;
@@ -433,6 +449,17 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
 /// file's canonical render. A deleted-with-recorded-hash conflict resolves
 /// here by regenerating (nothing to archive).
 pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNote, TicketError> {
+    // TCK-0132: a theme file's database side — archived, then rewritten
+    // from the registry (or removed when the registry has no such theme).
+    if let Some(slug) = mirror::themes::slug_of_path(resolved, path) {
+        let (path, archived_to) = mirror::themes::keep_db(resolved, &slug)?;
+        return Ok(KeptDbNote { path, archived_to });
+    }
+    // TCK-0132: a ticket another clone purged — the database side is the
+    // purge: local files are archived first, then the ticket goes here too.
+    if let Some(id) = purged_conflict_id(resolved, path)? {
+        return keep_db_purged(resolved, &id, path);
+    }
     // TCK-0086: an asset conflict's keep-db side keeps the tombstone —
     // the replacement bytes are archived (never pruned, never silent) and
     // the file goes, finishing the removal the human just confirmed.
@@ -505,6 +532,110 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
     })
 }
 
+// --- purged tickets (TCK-0132) ------------------------------------------------------
+
+/// The ticket id of a conflicted path when that id's latest `_purged.log`
+/// entry is a purge (the purge-propagation and stale-adoption conflicts).
+fn purged_conflict_id(
+    resolved: &ResolvedProject,
+    path: &str,
+) -> Result<Option<String>, TicketError> {
+    let Some(id) = conflict_ticket_id(path) else {
+        return Ok(None);
+    };
+    let id = resolved.store.resolve_ticket_id(&id)?;
+    Ok(mirror::purged::purged_ids(resolved)?
+        .contains_key(&id)
+        .then_some(id))
+}
+
+/// `--keep-file` on a purged ticket: append a `restore` line (the restore
+/// propagates like the purge did), then bring the ticket back from its
+/// files — a row still here lands every file (drifted ones force-imported
+/// first), a directory without a row is adopted.
+fn keep_file_purged(
+    resolved: &ResolvedProject,
+    id: &str,
+    path: &str,
+) -> Result<ImportNote, TicketError> {
+    mirror::purged::append(resolved, mirror::purged::PurgeKind::Restore, id)?;
+    let note = ImportNote {
+        path: path.to_string(),
+        fields: vec!["restored".to_string()],
+        ..ImportNote::default()
+    };
+    if let Some(ticket) = resolved.store.get_ticket(id)? {
+        mirror::ensure_unique_dir(resolved, id)?;
+        let located = locate_ticket(resolved, id)?;
+        if let Some(rel_dir) = &located.rel_dir {
+            for name in ["ticket.md", "spec.md"] {
+                let present = resolved.root.join(rel_dir).join(name).exists();
+                if present
+                    && mirror::classify_mirror_file(resolved, &located, name)?
+                        == mirror::FileAudit::Drifted
+                {
+                    let ticket = resolved.store.get_ticket(id)?.unwrap_or(ticket.clone());
+                    mirror::import::force_import_file(resolved, &ticket, rel_dir, name)?;
+                }
+            }
+        }
+        mirror::regenerate_ticket_forced(resolved, id)?;
+        return Ok(note);
+    }
+    let rel_task = mirror::relative_task_dir(resolved)?;
+    let dir_name = path
+        .strip_prefix(&format!("{rel_task}/"))
+        .and_then(|rest| rest.split('/').next())
+        .ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::Invalid,
+                format!("{path} is not inside the task directory"),
+            )
+        })?
+        .to_string();
+    match mirror::import::adopt_dir(resolved, &rel_task, &dir_name, id)? {
+        mirror::import::AdoptOutcome::Adopted(_, _) => Ok(note),
+        mirror::import::AdoptOutcome::AdoptedPending(adopted, pending) => {
+            mirror::import::finish_adoption(resolved, &adopted, &pending)?;
+            Ok(note)
+        }
+        mirror::import::AdoptOutcome::Conflict(record) => Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("{} cannot be restored: {}", record.path, record.reason),
+        )),
+    }
+}
+
+/// `--keep-db` on a purged ticket: archive every file its directory still
+/// holds to lost+found (never a silent loss), then purge it here too (a
+/// row through the shared purge core; a bare directory is removed).
+fn keep_db_purged(
+    resolved: &ResolvedProject,
+    id: &str,
+    path: &str,
+) -> Result<KeptDbNote, TicketError> {
+    let mut archived_to = None;
+    if let Some(rel_dir) = locate_ticket(resolved, id)?.rel_dir {
+        let names = MIRROR_FILES.iter().copied().chain([mirror::DISCUSSION_LOG]);
+        for name in names {
+            let rel_path = format!("{rel_dir}/{name}");
+            if let Ok(bytes) = std::fs::read(resolved.root.join(&rel_path)) {
+                let archive = archive_hand_edit(resolved, id, &rel_path, &bytes)?;
+                archived_to.get_or_insert(archive);
+            }
+        }
+    }
+    if resolved.store.get_ticket(id)?.is_some() {
+        crate::task::purge_core(resolved, id)?;
+    } else {
+        mirror::purge_ticket(resolved, id)?;
+    }
+    Ok(KeptDbNote {
+        path: path.to_string(),
+        archived_to,
+    })
+}
+
 /// Archive one discarded hand edit to
 /// `.ticket/lost+found/<id>-<stem>-<timestamp>.md` (the stem drops the
 /// `.md` — the archive's own suffix supplies it; the timestamp is the one
@@ -573,6 +704,21 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
             ),
             None => "(binary asset — no text diff; the file side is not registered)".to_string(),
         };
+    }
+    // TCK-0132: a theme file against the registry row's render.
+    let theme_side = mirror::themes::slug_of_path(resolved, &record.path)
+        .map(|slug| mirror::themes::database_side(resolved, &slug));
+    if let Some(database_side) = theme_side {
+        let file_side = std::fs::read(resolved.root.join(&record.path))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let diff = similar::TextDiff::from_lines(file_side.as_str(), database_side.as_str());
+        return format!(
+            "{}",
+            diff.unified_diff()
+                .context_radius(3)
+                .header("file (hand edit)", "regenerate (database)")
+        );
     }
     let Some(id) = conflict_ticket_id(&record.path) else {
         return format!("(cannot render a diff for {})", record.path);

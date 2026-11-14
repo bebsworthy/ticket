@@ -563,10 +563,11 @@ fn apply_invalid_theme_conflicts_and_preserves_the_file() {
     assert_eq!(ticket.theme, None, "DB untouched");
 }
 
-/// blocks/related are read-only in v1: a hand-edited link list imports as
-/// nothing (the frontmatter converges back to the stored edges on regen).
+/// TCK-0132: blocks/related import like `parent:` — a hand-edited link
+/// list adds the edge (a set diff against the generated baseline), and the
+/// file converges on the canonical render.
 #[test]
-fn apply_links_are_read_only() {
+fn apply_links_import() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Link holder");
@@ -575,18 +576,17 @@ fn apply_links_are_read_only() {
     edit_ticket_md(&dir, &[("blocks", &format!("[{b}]"))]);
 
     let out = sync_with(&resolved, false, false, false).expect("sync");
-    // The edit IS importable (valid YAML) — it simply applies no links:
-    // fields is empty and the file converges to the stored truth.
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(
         out.data["imports"][0]["fields"],
-        serde_json::json!([]),
-        "no link fields apply"
+        serde_json::json!(["blocks"]),
+        "{}",
+        out.markdown
     );
     let links = resolved.store.ticket_links(&a).unwrap();
-    assert!(links.blocks.is_empty(), "no link rows were created");
+    assert_eq!(links.blocks, vec![b.clone()], "the edge was created");
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
-    assert!(text.contains("blocks: []"), "converged back: {text}");
+    assert!(text.contains(&format!("blocks: [{b}]")), "{text}");
 }
 
 /// `revision` frontmatter is never trusted: a bogus value imports as
@@ -618,14 +618,14 @@ fn apply_revision_frontmatter_is_never_trusted() {
     assert!(!text.contains("revision:"), "{text}");
 }
 
-/// `deleted` frontmatter is never trusted either: a hand-added tombstone
-/// line on a LIVE ticket imports as nothing (tombstones are database
-/// state) and the regeneration renders the true row.
+/// TCK-0132: `deleted:` is honored — a hand-added tombstone line on a
+/// LIVE ticket soft-deletes it with the file's stamp; removing the line
+/// restores it.
 #[test]
-fn apply_deleted_frontmatter_is_never_trusted() {
+fn apply_deleted_frontmatter_tombstones_and_restores() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Deleted untrusted");
+    let id = new_ticket(&mut resolved, "Deleted honored");
     let dir = owned_dir(&resolved, &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let edited = text.replace(
@@ -633,17 +633,53 @@ fn apply_deleted_frontmatter_is_never_trusted() {
         "related: []\ndeleted: 2026-01-01T00:00:00Z\n",
     );
     assert_ne!(edited, text, "the deleted line was inserted");
-    std::fs::write(dir.join("ticket.md"), edited).unwrap();
+    std::fs::write(dir.join("ticket.md"), &edited).unwrap();
 
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert!(
-        ticket.deleted_at.is_none(),
-        "a file can not tombstone its ticket"
-    );
+    assert_eq!(ticket.deleted_at.as_deref(), Some("2026-01-01T00:00:00Z"));
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
-    assert!(!text.contains("deleted:"), "converged back to the live row");
+    assert!(text.contains("deleted: 2026-01-01T00:00:00Z"), "{text}");
+
+    // A stamp-only edit is ignored, like `closed:`.
+    std::fs::write(
+        dir.join("ticket.md"),
+        text.replace("2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+    )
+    .unwrap();
+    sync_with(&resolved, false, false, false).expect("sync");
+    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(ticket.deleted_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+
+    // Removing the line restores (the import scope includes tombstones).
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    std::fs::write(
+        dir.join("ticket.md"),
+        text.replace("\ndeleted: 2026-01-01T00:00:00Z\n", "\n"),
+    )
+    .unwrap();
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert!(ticket.deleted_at.is_none(), "restored");
+
+    // A malformed stamp is a conflict, nothing applied.
+    let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
+    std::fs::write(
+        dir.join("ticket.md"),
+        text.replace("related: []\n", "related: []\ndeleted: yesterday\n"),
+    )
+    .unwrap();
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 1, "{}", out.markdown);
+    assert!(resolved
+        .store
+        .get_ticket(&id)
+        .unwrap()
+        .unwrap()
+        .deleted_at
+        .is_none());
 }
 
 /// A joint hand edit of ticket.md AND spec.md (one editing session) must

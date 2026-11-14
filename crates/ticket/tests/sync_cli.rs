@@ -445,24 +445,33 @@ fn extra_dirs_are_flagged_and_user_files_ignored() {
         .stdout
         .clone();
     let text = String::from_utf8(output).unwrap();
-    // TCK-0017 evolution: the purge-orphan carries a ticket.md and has no
-    // row — sync ADOPTS it (row recreated with the file's identity);
-    // the ticket.md-less fake stays extra, keeping the run at exit 2.
-    let expected = r("\
+    // TCK-0132 evolution: the purge-orphan's id is in `_purged.log` — the
+    // directory is never adopted back silently (a conflict naming both
+    // resolutions, and still extra); the ticket.md-less fake stays extra.
+    let stamp = text
+        .split("purged on ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default()
+        .to_string();
+    let mut extras = [
+        r("docs/tasks/TCK-0002-Purge_Me"),
+        "docs/tasks/TCK-9999-Fake".to_string(),
+    ];
+    extras.sort();
+    let expected = r(&format!(
+        "\
 sync audit · TCK
-  adopted:  1  docs/tasks/TCK-0002-Purge_Me/ticket.md
-  extra:    1  docs/tasks/TCK-9999-Fake
-  conflicts: 0 · missing: 0 · extra: 1 · clean: 2
-");
+  conflict: 1  docs/tasks/TCK-0002-Purge_Me/ticket.md · purged on {stamp} by another clone — --keep-db purges it here too, --keep-file restores it
+      resolve: ticket sync --keep-file docs/tasks/TCK-0002-Purge_Me/ticket.md
+            or ticket sync --keep-db  TCK-0002:ticket.md
+  extra:    1  {}
+  extra:    2  {}
+  conflicts: 0 · missing: 0 · extra: 2 · clean: 1
+",
+        extras[0], extras[1]
+    ));
     assert_eq!(text, expected, "byte-exact sync block");
-    let title: String = db(&project)
-        .query_row(
-            &r("SELECT title FROM tickets WHERE id = 'TCK-0002'"),
-            (),
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(title, "Purge me", "the orphan was adopted back");
     assert!(task_dir(&project).join("README.md").is_file());
     assert!(task_dir(&project).join("my-notes").is_dir());
     // Repair never removes extras either.

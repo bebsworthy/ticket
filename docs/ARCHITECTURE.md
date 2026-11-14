@@ -154,9 +154,11 @@ purpose and ticket provenance:
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
 | `mirror/discussion.rs` | `discussion.jsonl` on disk (TCK-0131): the set-based verdict (`LogState`), replay of file-only events, the grow-only append, `--keep-db`/`--keep-file` landings |
 | `mirror/board.rs` | the one-time retirement of the TCK-0080 `_board.md` (TCK-0133; the order lives in each `ticket.md` `rank:`) |
+| `mirror/themes.rs` | the theme registry mirror `_themes/<slug>.toml` (TCK-0132): render/strict parse, the per-slug plan (per-field 3-way against `mirror_themes`, the deletion policy), the two-phase pass, theme-op landings, `--keep-file`/`--keep-db` |
+| `mirror/purged.rs` | `_purged.log` (TCK-0132): the order-independent fold (latest wins, restore wins ties), the append; the sync purge pass and the shared purge core (`task::purge_core`) consume it |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
-| `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` `themes` `fts` `mirror_state` `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
+| `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` (TCK-0132: + the idempotent import ops) `themes` `fts` `mirror_state` `mirror_lines` (TCK-0132: the link/tombstone/theme generation baselines) `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
 | `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
 | `server/api.rs` | the `/api` subtree — REST twin of the CLI + `/api/events` SSE |
 | `server/events.rs` | per-project EventHub + reconcile fingerprints + `synthetic_seq` |
@@ -209,7 +211,16 @@ clean in any line order; file-only events replay inside the guard after
 the `ticket.md`/`spec.md` imports and before `questions.md` renders;
 database-only events are appended; an unreadable log is a conflict), and
 the sync audit carries its verdict beside the per-file ones. A
-`questions.md` equal to the current render is clean whoever wrote it. Kill-point tests (`tests/kill_points.rs`,
+`questions.md` equal to the current render is clean whoever wrote it.
+TCK-0132 completes the shareable state: `blocks:`/`related:`/`deleted:`
+import as a 3-way merge against the values last GENERATED into the file
+(`mirror_lines` — link and tombstone ops never move the revision, the
+`mirror_parents` model), a `related` change regenerates the other
+endpoint; the theme registry mirrors to `_themes/<slug>.toml` (per-field
+3-way against `mirror_themes`); purges propagate through the union-merged
+`_purged.log`. A sync pass runs purge log → theme adds/updates → tickets
+(imports, adoptions) → theme removals, over tombstones too (`--all` only
+scopes the report). Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 
@@ -254,6 +265,9 @@ score as 0.
                                    imported with ticket.md — TCK-0130)
                                    discussion.jsonl (comment/question event
                                    log, merge=union, replayed — TCK-0131)
+<task_dir>/_themes/<slug>.toml     theme registry mirror, one file per theme
+                                   (imported, 3-way per field — TCK-0132)
+<task_dir>/_purged.log             purge propagation log, merge=union (TCK-0132)
 <project>/.gitattributes           managed `# >>> ticket` block (init, TCK-0130)
 .ticket/lost+found/                --keep-db archives, never pruned
 ~/.config/ticket/projects.toml     the global project registry
@@ -276,7 +290,10 @@ entered (TCK-0118; mirrored as `history:`, since TCK-0130 as `history.log`; no b
 `discussion_events` (per-ticket event set, the canonical line kept) +
 `discussion_aliases` (legacy comment/question id → random id) +
 `comments.created_at`/`created_n`, `questions.created_n`, with the
-backfill of every legacy row (TCK-0131). Mirror
+backfill of every legacy row (TCK-0131) · v14 `mirror_lines` (the
+`blocks`/`related`/`deleted` lines last generated per ticket.md) +
+`mirror_themes` (the fields last generated per theme file), no backfill
+(TCK-0132). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.

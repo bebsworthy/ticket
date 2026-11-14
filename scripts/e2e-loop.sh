@@ -236,7 +236,18 @@ EXPECTED="docs/tasks/$ID-Loop_Test/discussion.jsonl
 docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
-docs/tasks/$ID-Loop_Test/ticket.md"
+docs/tasks/$ID-Loop_Test/ticket.md
+docs/tasks/_themes/agent-integration.toml
+docs/tasks/_themes/cli.toml
+docs/tasks/_themes/comments-questions.toml
+docs/tasks/_themes/core.toml
+docs/tasks/_themes/mirror-sync.toml
+docs/tasks/_themes/quality.toml
+docs/tasks/_themes/search.toml
+docs/tasks/_themes/storage.toml
+docs/tasks/_themes/web-ui.toml"
+# (TCK-0132: the first sync writes the theme registry mirror, one
+# `_themes/<slug>.toml` per theme — the nine seeded defaults here.)
 [ "$TREE" = "$EXPECTED" ] || die "tree mismatch:
 got:
 $TREE

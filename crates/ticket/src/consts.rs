@@ -22,9 +22,11 @@
 /// `status_history` column); `12` since TCK-0128 (the `ticket_aliases`
 /// table + the `(created_at, id)` order index); `13` since TCK-0131 (the
 /// `discussion_events` log, `discussion_aliases`, the comment/question
-/// creation-order columns + the legacy-id backfill); migrations are
+/// creation-order columns + the legacy-id backfill); `14` since TCK-0132
+/// (`mirror_lines` + `mirror_themes`, the link/tombstone/theme mirror
+/// baselines); migrations are
 /// append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 13;
+pub const STORAGE_SCHEMA_VERSION: u32 = 14;
 
 /// The birthday budget of hash ticket ids (TCK-0128, SPEC §4.1): a project
 /// about to hold its `n`-th ticket draws suffixes of the smallest length
@@ -83,3 +85,7 @@ pub const SERVER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// `status` in the checkout, which the mirror lock cannot see) before it
 /// fails with a Conflict naming the lock file (TCK-0136).
 pub const GIT_INDEX_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The purge-propagation log inside the task dir (TCK-0132, SPEC §5.2):
+/// `purge <ID> <ts>` / `restore <ID> <ts>` lines, `merge=union`.
+pub const PURGED_LOG: &str = "_purged.log";

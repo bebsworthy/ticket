@@ -54,12 +54,15 @@
 //!
 //! Import applies **only diffs** (field-by-field compare parsed vs DB) —
 //! unchanged fields are untouched, which also protects against parser
-//! normalization noise. `blocks`/`related` are read-only in v1 (no link
-//! mutations from import; SPEC §5.2.1 narrow surface) — except TCK-0116's
-//! `parent:`, which imports through the store's parent ops (a bad id is a
-//! conflict, validated before any field applies) — and `revision`/
-//! `deleted` frontmatter keys are never trusted as data (recomputed /
-//! ignored). Imported mutations set `modified_at = now` like any other
+//! normalization noise. TCK-0116's `parent:` imports through the store's
+//! parent ops (a bad id is a conflict, validated before any field
+//! applies); since TCK-0132 `blocks:`/`related:` import too — a 3-way set
+//! merge against the lines last generated into the file
+//! ([`link_set_diff`], `mirror_lines`), validated the same way, a
+//! tombstoned target accepted, a `related` change regenerating the other
+//! endpoint — and `deleted:` soft-deletes or restores against its own
+//! generated baseline. The `revision` key is never trusted as data
+//! (recomputed). Imported mutations set `modified_at = now` like any other
 //! write. `status_changed` (TCK-0108) applies only together with a status
 //! change: a file that moved both (a pull of another clone's move) keeps
 //! the file's stamp; a status edit that left the stamp alone stamps the
@@ -113,6 +116,7 @@
 //! records its alias in the adoption transaction.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
@@ -126,7 +130,7 @@ use crate::store::{AdoptTicket, ContentTarget, TicketPatch};
 // --- reports -----------------------------------------------------------------------
 
 /// One successfully imported file (the `RegenReport`/sync report unit).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportNote {
     /// Project-root-relative path of the imported file (final location —
     /// post-rename when the import itself retitled the ticket).
@@ -146,6 +150,18 @@ pub struct ImportNote {
     /// count the TCK-0014 content summary reports — GATE-2 hardening: the
     /// import note printed only two of the three counts, hiding drift).
     pub reanchor_drifted: usize,
+    /// TCK-0132: the cycle each imported `blocks` edge closed (cycles stay
+    /// permitted; the line names the path — `blocks changed (cycle: A → B
+    /// → A)`).
+    pub cycles: Vec<Vec<String>>,
+    /// TCK-0132: informational lines the import produced (a link target
+    /// purged by another clone was dropped) — moved to the report's notes
+    /// channel by the regeneration that ran the import.
+    pub notes: Vec<String>,
+    /// TCK-0132: OTHER tickets whose rendered lines the import changed (a
+    /// `related` edge renders on both endpoints) — the regeneration that
+    /// ran the import regenerates them too. Never rendered.
+    pub touched: Vec<String>,
 }
 
 impl ImportNote {
@@ -159,8 +175,21 @@ impl ImportNote {
     /// `ticket sync` report appends after its own `imported: <n>` label.
     pub fn line_body(&self) -> String {
         let mut line = self.path.clone();
-        if !self.fields.is_empty() {
-            line.push_str(&format!(" · {} changed", self.fields.join(", ")));
+        // TCK-0132: whole-entity verbs (a theme file added or removed, a
+        // purged ticket restored) print bare; field names print "changed".
+        let (verbs, fields): (Vec<&String>, Vec<&String>) = self
+            .fields
+            .iter()
+            .partition(|field| matches!(field.as_str(), "added" | "removed" | "restored"));
+        for verb in verbs {
+            line.push_str(&format!(" · {verb}"));
+        }
+        if !fields.is_empty() {
+            let fields: Vec<&str> = fields.iter().map(|field| field.as_str()).collect();
+            line.push_str(&format!(" · {} changed", fields.join(", ")));
+        }
+        for cycle in &self.cycles {
+            line.push_str(&format!(" (cycle: {})", cycle.join(" → ")));
         }
         if let Some((old, new)) = self.desc_lines {
             line.push_str(&format!(" · desc {old}→{new} lines"));
@@ -182,6 +211,9 @@ impl ImportNote {
     /// The `--json` object of this note.
     pub fn json(&self) -> serde_json::Value {
         let mut value = serde_json::json!({ "path": self.path, "fields": self.fields });
+        if !self.cycles.is_empty() {
+            value["cycles"] = serde_json::json!(self.cycles);
+        }
         if let Some((old, new)) = self.desc_lines {
             value["desc_old_lines"] = old.into();
             value["desc_new_lines"] = new.into();
@@ -298,8 +330,12 @@ pub struct ParsedTicketMd {
     /// The legacy `history:` block's raw items, in file order (empty when
     /// the file has none) — the block half of the TCK-0130 fold input.
     pub history_block: Vec<String>,
-    /// Read-only in v1: parsed for strictness, never applied as links.
+    /// TCK-0132: IMPORTED like `parent:` — a set diff against the
+    /// generated baseline (`mirror_lines`), validated (an unknown, foreign
+    /// or self id is a conflict); legacy ids resolve through the aliases.
     pub blocks: Vec<String>,
+    /// TCK-0132: imported like `blocks` (symmetric: one edge, rendered on
+    /// both endpoints).
     pub related: Vec<String>,
     /// TCK-0116: the `parent:` line — IMPORTED (unlike `blocks`/`related`):
     /// a hand edit sets, replaces or clears the parent through the store's
@@ -311,9 +347,10 @@ pub struct ParsedTicketMd {
     /// range-checked (`0 < v < 10^12`). `None` = bare `rank:` or no line
     /// (pre-TCK-0133 files); never an edit by itself.
     pub rank: Option<i64>,
-    /// Parsed for strictness, never trusted as data — tombstones are
-    /// database state, not file state; a hand-added `deleted:` line is
-    /// ignored and regeneration renders the true row.
+    /// TCK-0132: the tombstone stamp — IMPORTED against the generated
+    /// baseline (a `deleted:` the baseline lacks soft-deletes a live row
+    /// with the file's stamp; a baseline `deleted:` gone from the file
+    /// restores; a stamp-only edit is ignored) and honored on adoption.
     pub deleted: Option<String>,
     /// The description: content after the first exact `# Description` H1,
     /// or the whole body when absent. NOT yet canonicalized.
@@ -429,7 +466,10 @@ pub fn parse_ticket_md(bytes: &[u8], dir_id: &str) -> Result<ParsedTicketMd, Tic
             .map(|parent| parent.trim().to_string())
             .filter(|parent| !parent.is_empty()),
         rank: raw.rank,
-        deleted: raw.deleted,
+        deleted: raw
+            .deleted
+            .map(|deleted| deleted.trim().to_string())
+            .filter(|deleted| !deleted.is_empty()),
         description: description_of(body),
     })
 }
@@ -570,6 +610,38 @@ pub(crate) fn generated_parent_line(bytes: &[u8]) -> Option<String> {
         .find_map(|line| line.strip_prefix("parent:"))
         .map(|value| value.trim().trim_matches('\'').to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// The `blocks:`/`related:`/`deleted:` values of a GENERATED ticket.md
+/// (TCK-0132 bookkeeping, the [`generated_parent_line`] siblings):
+/// canonical flow lists and a bare-or-stamped `deleted:` line, so a line
+/// scan suffices. Non-generated shapes read as empty.
+pub(crate) fn generated_lines(bytes: &[u8]) -> crate::store::GeneratedLines {
+    let mut out = crate::store::GeneratedLines::default();
+    let Some(front) = frontmatter_text(bytes) else {
+        return out;
+    };
+    let list = |value: &str| -> Vec<String> {
+        value
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|id| id.trim().trim_matches('\'').to_string())
+            .filter(|id| !id.is_empty())
+            .collect()
+    };
+    for line in front.lines() {
+        if let Some(value) = line.strip_prefix("blocks:") {
+            out.blocks = list(value);
+        } else if let Some(value) = line.strip_prefix("related:") {
+            out.related = list(value);
+        } else if let Some(value) = line.strip_prefix("deleted:") {
+            let value = value.trim().trim_matches('\'');
+            out.deleted = (!value.is_empty()).then(|| value.to_string());
+        }
+    }
+    out
 }
 
 /// Frontmatter keys the renderer no longer writes (TCK-0129 catch-up
@@ -1294,10 +1366,20 @@ fn apply_ticket_md(
     // record (pre-v10 generation, keep-file on an adopted file) the DB's
     // current parent is the baseline.
     // TCK-0128: a hand-written legacy parent id resolves through its alias.
-    let parsed_parent = match &parsed.parent {
+    // TCK-0132: an id another clone purged (`_purged.log`) is dropped with
+    // a note — the purge propagated; it is never a conflict.
+    let purged = super::purged::purged_ids(resolved)?;
+    let mut notes: Vec<String> = Vec::new();
+    let mut parsed_parent = match &parsed.parent {
         Some(parent) => Some(resolved.store.resolve_ticket_id(parent)?),
         None => None,
     };
+    if let Some(parent) = parsed_parent.as_ref().filter(|p| purged.contains_key(*p)) {
+        notes.push(format!(
+            "{rel_path}: parent: {parent} was purged by another clone — dropped"
+        ));
+        parsed_parent = None;
+    }
     let current_parent = resolved.store.parent_of(&ticket.id)?;
     let baseline = match resolved.store.mirror_parent_generated(&ticket.id)? {
         Some(generated) => generated,
@@ -1306,7 +1388,8 @@ fn apply_ticket_md(
     let parent_change = parsed_parent != baseline && parsed_parent != current_parent;
     if parent_change {
         if let Some(parent) = &parsed_parent {
-            if let Err(err) = resolved.store.parent_check(&ticket.id, parent) {
+            // TCK-0132: a tombstoned parent is accepted on import.
+            if let Err(err) = resolved.store.parent_check_imported(&ticket.id, parent) {
                 let err = TicketError::new(
                     err.kind,
                     format!("parent: {parent} cannot be imported: {}", err.message),
@@ -1318,6 +1401,120 @@ fn apply_ticket_md(
             }
         }
         fields.push("parent");
+    }
+    // TCK-0132: `blocks:`/`related:` — the 3-way set merge against the
+    // value last GENERATED into the file (link ops never move the
+    // revision): adds = (F − B) − D, removes = (B − F) ∩ D. No baseline
+    // (a pre-v14 generation, adoption) or `--keep-file` → B := D, so the
+    // file wins on every difference. Adds are validated here, before any
+    // field applies (unknown, foreign or self → conflict; a tombstoned
+    // target is accepted). `related` is symmetric: both endpoints render
+    // the edge, so a changed edge regenerates the other side too.
+    let links_now = resolved.store.ticket_links(&ticket.id)?;
+    let generated = if force {
+        None
+    } else {
+        resolved.store.mirror_lines_generated(&ticket.id)?
+    };
+    let resolve_set = |ids: &[String]| -> Result<BTreeSet<String>, TicketError> {
+        ids.iter()
+            .map(|id| resolved.store.resolve_ticket_id(id.trim()))
+            .collect()
+    };
+    let mut link_ops: Vec<(crate::store::LinkKind, Vec<String>, Vec<String>)> = Vec::new();
+    for (kind, file_ids, base_ids, db_ids) in [
+        (
+            crate::store::LinkKind::Blocks,
+            &parsed.blocks,
+            generated.as_ref().map(|g| &g.blocks),
+            &links_now.blocks,
+        ),
+        (
+            crate::store::LinkKind::Related,
+            &parsed.related,
+            generated.as_ref().map(|g| &g.related),
+            &links_now.related,
+        ),
+    ] {
+        let mut file_set = resolve_set(file_ids)?;
+        file_set.retain(|id| {
+            let gone = purged.contains_key(id);
+            if gone {
+                notes.push(format!(
+                    "{rel_path}: {}: {id} was purged by another clone — dropped",
+                    kind.as_str()
+                ));
+            }
+            !gone
+        });
+        let db_set: BTreeSet<String> = db_ids.iter().cloned().collect();
+        let base_set = match base_ids {
+            Some(ids) => resolve_set(ids)?,
+            None => db_set.clone(),
+        };
+        let (adds, removes) = link_set_diff(&file_set, &base_set, &db_set);
+        for other in &adds {
+            if let Err(err) = resolved.store.link_import_check(&ticket.id, other) {
+                let err = TicketError::new(
+                    err.kind,
+                    format!(
+                        "{}: {other} cannot be imported: {}",
+                        kind.as_str(),
+                        err.message
+                    ),
+                );
+                if force {
+                    return Err(err);
+                }
+                return map_store_error(err, conflict);
+            }
+        }
+        if !adds.is_empty() || !removes.is_empty() {
+            fields.push(kind.as_str());
+            link_ops.push((kind, adds, removes));
+        }
+    }
+    // TCK-0132: `deleted:` against its generated baseline (soft delete
+    // never moves the revision — the parent-style rule): deleted in the
+    // file, not in the baseline, live in the database → soft delete with
+    // the file's stamp; deleted in the baseline, gone from the file,
+    // tombstoned in the database → restore; a stamp-only edit is ignored.
+    if let Some(stamp) = &parsed.deleted {
+        if !is_canonical_timestamp(stamp) {
+            let err = TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "deleted timestamp {stamp:?} is not in the canonical format \
+                     2026-08-24T18:00:00Z"
+                ),
+            );
+            if force {
+                return Err(err);
+            }
+            return Ok(conflict(err.message));
+        }
+    }
+    let db_deleted = ticket.deleted_at.is_some();
+    let base_deleted = match &generated {
+        Some(lines) => lines.deleted.is_some(),
+        None => db_deleted,
+    };
+    let delete_stamp = parsed
+        .deleted
+        .clone()
+        .filter(|_| !base_deleted && !db_deleted);
+    let restore = parsed.deleted.is_none() && base_deleted && db_deleted;
+    if delete_stamp.is_some() || restore {
+        fields.push("deleted");
+    }
+    if restore {
+        // Before the field patch: the store refuses to patch a tombstone.
+        if let Err(err) = resolved.store.restore_ticket(&ticket.id) {
+            if force {
+                return Err(err);
+            }
+            return map_store_error(err, conflict);
+        }
     }
     // TCK-0133: the board rank (range-checked by the parser). An edit only
     // when its key differs from the database's: a status edit that kept
@@ -1365,6 +1562,7 @@ fn apply_ticket_md(
         reanchored: 0,
         reanchor_fuzzy: 0,
         reanchor_drifted: 0,
+        ..ImportNote::default()
     };
     let new_desc = canonicalize_document(&parsed.description);
     if new_desc != ticket.description {
@@ -1391,8 +1589,8 @@ fn apply_ticket_md(
     }
     if parent_change {
         let applied = match (&parsed_parent, &current_parent) {
-            (Some(parent), _) => resolved.store.parent_set(&ticket.id, parent).map(|_| ()),
-            (None, Some(old)) => resolved.store.parent_clear(&ticket.id, old).map(|_| ()),
+            (Some(parent), _) => resolved.store.parent_set_imported(&ticket.id, parent),
+            (None, Some(_)) => resolved.store.parent_clear_imported(&ticket.id),
             (None, None) => Ok(()),
         };
         if let Err(err) = applied {
@@ -1402,7 +1600,59 @@ fn apply_ticket_md(
             return map_store_error(err, conflict);
         }
     }
+    for (kind, adds, removes) in link_ops {
+        for other in &adds {
+            let cycle = resolved.store.link_import(&ticket.id, kind, other)?;
+            if let Some(cycle) = cycle {
+                note.cycles.push(cycle);
+            }
+            if kind == crate::store::LinkKind::Related {
+                note.touched.push(other.clone());
+            }
+        }
+        for other in &removes {
+            resolved.store.link_unimport(&ticket.id, kind, other)?;
+            if kind == crate::store::LinkKind::Related {
+                note.touched.push(other.clone());
+            }
+        }
+    }
+    if let Some(stamp) = &delete_stamp {
+        // After every field: the store refuses to patch a tombstone.
+        if let Err(err) = resolved.store.soft_delete_ticket_at(&ticket.id, stamp) {
+            if force {
+                return Err(err);
+            }
+            return map_store_error(err, conflict);
+        }
+    }
+    note.touched.sort();
+    note.touched.dedup();
+    note.notes = notes;
     Ok(ImportOutcome::Imported(note))
+}
+
+/// The 3-way set merge of one link list (TCK-0132): `file` (F) against the
+/// generated `base` (B) and the database's current `db` (D). Only what the
+/// file changed applies — `adds = (F − B) − D`, `removes = (B − F) ∩ D` —
+/// so a DB-side change since the generation survives, and the result is
+/// idempotent (adding a present edge or removing an absent one is no op).
+pub fn link_set_diff(
+    file: &BTreeSet<String>,
+    base: &BTreeSet<String>,
+    db: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let adds = file
+        .difference(base)
+        .filter(|id| !db.contains(*id))
+        .cloned()
+        .collect();
+    let removes = base
+        .difference(file)
+        .filter(|id| db.contains(*id))
+        .cloned()
+        .collect();
+    (adds, removes)
 }
 
 /// Apply a parsed `spec.md` (content-only import).
@@ -1431,6 +1681,7 @@ fn apply_spec_md(
         reanchored: 0,
         reanchor_fuzzy: 0,
         reanchor_drifted: 0,
+        ..ImportNote::default()
     };
     if new_spec != ticket.spec {
         match resolved
@@ -1552,12 +1803,38 @@ pub(crate) enum AdoptOutcome {
     /// Adopted; the records are the forced regeneration's conflicts
     /// (TCK-0131: a `discussion.jsonl` that does not parse).
     Adopted(AdoptionNote, Vec<ConflictRecord>),
-    /// TCK-0116: adopted, but the file names a `parent:` — the parent may
-    /// be another directory of the same adoption run, so the edge, the
-    /// forced regeneration and the asset reconcile wait for
-    /// [`finish_adoption`] after every directory has adopted.
-    AdoptedPendingParent(AdoptionNote, String),
+    /// TCK-0116/TCK-0132: adopted, but the file names a `parent:` or
+    /// `blocks:`/`related:` targets — they may be other directories of the
+    /// same adoption run, so the edges, the forced regeneration and the
+    /// asset reconcile wait for [`finish_adoption`] after every directory
+    /// has adopted.
+    AdoptedPending(AdoptionNote, PendingLinks),
     Conflict(ConflictRecord),
+}
+
+/// The link lines an adopted `ticket.md` names (TCK-0132 generalizes
+/// TCK-0116's pending parent), set once every directory of the run exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PendingLinks {
+    pub parent: Option<String>,
+    pub blocks: Vec<String>,
+    pub related: Vec<String>,
+}
+
+impl PendingLinks {
+    fn is_empty(&self) -> bool {
+        self.parent.is_none() && self.blocks.is_empty() && self.related.is_empty()
+    }
+}
+
+/// The adoption conflict for a directory whose id another clone purged
+/// (TCK-0132, `_purged.log`): a stale branch reintroduced it. Never
+/// adopted silently.
+pub(crate) fn purged_reason(at: &str) -> String {
+    format!(
+        "purged on {at} by another clone — --keep-db purges it here too, --keep-file \
+         restores it"
+    )
 }
 
 /// Attempt to adopt one hand-authored directory (no ticket row, no
@@ -1592,6 +1869,20 @@ pub(crate) fn adopt_dir(
     let parsed = match parse_ticket_md(&bytes, dir_id) {
         Ok(parsed) => parsed,
         Err(err) => return Ok(conflict(err.message)),
+    };
+    // TCK-0132: an id another clone purged is never adopted silently.
+    if let Some(at) = super::purged::purged_ids(resolved)?.get(dir_id) {
+        return Ok(conflict(purged_reason(at)));
+    }
+    // TCK-0132: a tombstone adopts tombstoned (no resurrection).
+    let deleted_at = match &parsed.deleted {
+        Some(stamp) if !is_canonical_timestamp(stamp) => {
+            return Ok(conflict(format!(
+                "deleted timestamp {stamp:?} is not in the canonical format \
+                 2026-08-24T18:00:00Z"
+            )))
+        }
+        other => other.clone(),
     };
 
     // Identity (TCK-0128): the id must belong to THIS project — a hash id
@@ -1788,6 +2079,7 @@ pub(crate) fn adopt_dir(
         card_rank: parsed.rank.map(crate::store::rank::key),
         description: canonicalize_document(&parsed.description),
         spec,
+        deleted_at,
     };
     let adopted = match resolved.store.adopt_ticket(input) {
         Ok(ticket) => ticket,
@@ -1796,13 +2088,18 @@ pub(crate) fn adopt_dir(
             _ => return Err(err),
         },
     };
-    if let Some(parent) = parsed.parent {
-        return Ok(AdoptOutcome::AdoptedPendingParent(
+    let pending = PendingLinks {
+        parent: parsed.parent,
+        blocks: parsed.blocks,
+        related: parsed.related,
+    };
+    if !pending.is_empty() {
+        return Ok(AdoptOutcome::AdoptedPending(
             AdoptionNote {
                 path: rel_path,
                 id: adopted.id,
             },
-            parent,
+            pending,
         ));
     }
     // Full canonical regeneration (forced — the guard has no recorded
@@ -1824,23 +2121,76 @@ pub(crate) fn adopt_dir(
     ))
 }
 
-/// Finish an [`AdoptOutcome::AdoptedPendingParent`] (TCK-0116), once
-/// every directory of the run has adopted: set the parent edge, then the
-/// forced regeneration and asset reconcile [`adopt_dir`] deferred. A
-/// parent that cannot be set (unknown id, foreign, a cycle) is a CONFLICT
-/// on the adopted `ticket.md` — the file keeps its bytes (never a silent
-/// drop of the line): `--keep-file` re-imports it once the id is fixed,
-/// `--keep-db` regenerates without the parent.
+/// Finish an [`AdoptOutcome::AdoptedPending`] (TCK-0116, TCK-0132), once
+/// every directory of the run has adopted: set the parent edge and the
+/// `blocks`/`related` edges, then the forced regeneration and asset
+/// reconcile [`adopt_dir`] deferred. A target that cannot be linked
+/// (unknown id, foreign, self, a parent cycle) is a CONFLICT on the adopted
+/// `ticket.md` — the file keeps its bytes (never a silent drop of the
+/// line): `--keep-file` re-imports it once the id is fixed, `--keep-db`
+/// regenerates without it. A target another clone purged is dropped. A
+/// tombstoned target is accepted (the import relaxation).
 pub(crate) fn finish_adoption(
     resolved: &ResolvedProject,
     note: &AdoptionNote,
-    parent: &str,
+    pending: &PendingLinks,
 ) -> Result<Vec<ConflictRecord>, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
-    // TCK-0128: a legacy parent id resolves through its alias.
-    let parent = &resolved.store.resolve_ticket_id(parent)?;
-    let parent: &str = parent;
-    if let Err(err) = resolved.store.parent_set(&note.id, parent) {
+    let purged = super::purged::purged_ids(resolved)?;
+    let result = (|| -> Result<(), TicketError> {
+        // Validate everything first (nothing applies on a bad id).
+        // TCK-0128: legacy ids resolve through their aliases.
+        let mut parent = None;
+        if let Some(raw) = &pending.parent {
+            let id = resolved.store.resolve_ticket_id(raw)?;
+            if !purged.contains_key(&id) {
+                resolved
+                    .store
+                    .parent_check_imported(&note.id, &id)
+                    .map_err(|err| {
+                        TicketError::new(
+                            err.kind,
+                            format!("parent: {id} cannot be imported: {}", err.message),
+                        )
+                    })?;
+                parent = Some(id);
+            }
+        }
+        let mut edges = Vec::new();
+        for (kind, ids) in [
+            (crate::store::LinkKind::Blocks, &pending.blocks),
+            (crate::store::LinkKind::Related, &pending.related),
+        ] {
+            for raw in ids {
+                let other = resolved.store.resolve_ticket_id(raw.trim())?;
+                if purged.contains_key(&other) {
+                    continue;
+                }
+                resolved
+                    .store
+                    .link_import_check(&note.id, &other)
+                    .map_err(|err| {
+                        TicketError::new(
+                            err.kind,
+                            format!(
+                                "{}: {other} cannot be imported: {}",
+                                kind.as_str(),
+                                err.message
+                            ),
+                        )
+                    })?;
+                edges.push((kind, other));
+            }
+        }
+        if let Some(parent) = parent {
+            resolved.store.parent_set_imported(&note.id, &parent)?;
+        }
+        for (kind, other) in edges {
+            resolved.store.link_import(&note.id, kind, &other)?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
         return match err.kind {
             ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => {
                 let bytes = std::fs::read(resolved.root.join(&note.path)).unwrap_or_default();
@@ -1866,7 +2216,7 @@ pub(crate) fn finish_adoption(
                         path: note.path.clone(),
                         file_hash: file_hash(&bytes),
                         db_rev,
-                        reason: format!("parent: {parent} cannot be imported: {}", err.message),
+                        reason: err.message,
                         duplicate: None,
                     },
                 );

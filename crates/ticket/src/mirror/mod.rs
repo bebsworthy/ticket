@@ -98,6 +98,8 @@ pub mod duplicates;
 pub mod git;
 pub mod import;
 pub mod lock;
+pub mod purged;
+pub mod themes;
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -1169,6 +1171,7 @@ fn regenerate_ticket_impl(
     let mut report = RegenReport::default();
     let mut blocked: Vec<&'static str> = Vec::new();
     let mut questions_pulled: Option<Vec<u8>> = None;
+    let mut touched: Vec<String> = Vec::new();
     if let (true, Some(current_dir)) = (guard, &current) {
         let current_rel = current_dir.to_string_lossy().into_owned();
         let base_revision = ticket.revision.clone();
@@ -1245,7 +1248,11 @@ fn regenerate_ticket_impl(
             let unit = load_ticket_unit(resolved, &ticket, &current_rel)?;
             let view = unit.view(&current_rel);
             match import::import_ticket_unit(resolved, &ticket, &states, &view, &base_revision)? {
-                import::UnitOutcome::Imported(note) => {
+                import::UnitOutcome::Imported(mut note) => {
+                    // TCK-0132: a changed `related` edge renders on the other
+                    // endpoint too — regenerated after this ticket's writes.
+                    touched.append(&mut note.touched);
+                    report.notes.append(&mut note.notes);
                     report.imported.push(note);
                     // The DB absorbed the edit: re-read for the renders.
                     ticket = resolved
@@ -1500,6 +1507,15 @@ fn regenerate_ticket_impl(
     if !log_blocked {
         if let Some(path) = discussion::write(resolved, &rel_dir, &ticket)? {
             report.written.push(path);
+        }
+    }
+    // TCK-0132: the other endpoints of imported `related` changes — guard
+    // on (a pulled endpoint imports its own file first; a clean one is
+    // regenerated to the new edge set). Converges: a second pass over this
+    // ticket finds it clean.
+    for other in touched {
+        if other != id && resolved.store.get_ticket(&other)?.is_some() {
+            report.merge(&regenerate_ticket_impl(resolved, &other, true)?);
         }
     }
     Ok(report)
@@ -1908,6 +1924,11 @@ pub(crate) fn write_mirror_file(
         if let Some(id) = dir_ticket_id(dir, &resolved.shortcode) {
             let parent = import::generated_parent_line(bytes);
             resolved.store.mirror_parent_record(id, parent.as_deref())?;
+            // TCK-0132: and the `blocks:`/`related:`/`deleted:` lines (link
+            // and tombstone ops never move the revision either).
+            resolved
+                .store
+                .mirror_lines_record(id, &import::generated_lines(bytes))?;
         }
     }
     Ok(())

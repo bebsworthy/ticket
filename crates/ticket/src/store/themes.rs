@@ -323,7 +323,7 @@ fn fetch_theme(conn: &Connection, slug: &str) -> Result<Option<Theme>, TicketErr
 /// Theme names mirror ticket titles: one non-empty line. Returns the
 /// trimmed name (the stored form — whitespace around a display name is
 /// shell noise, not data).
-fn validate_theme_name(name: &str) -> Result<String, TicketError> {
+pub(crate) fn validate_theme_name(name: &str) -> Result<String, TicketError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(TicketError::new(
@@ -344,7 +344,7 @@ fn validate_theme_name(name: &str) -> Result<String, TicketError> {
 /// [`SLUG_MAX`] chars. Trailing dashes are allowed (the spec regex does);
 /// a leading dash, uppercase letters, other characters, and over-length
 /// are `Invalid`. Case-sensitive like every other enum-ish value here.
-fn validate_explicit_slug(slug: &str) -> Result<(), TicketError> {
+pub(crate) fn validate_explicit_slug(slug: &str) -> Result<(), TicketError> {
     let len = slug.chars().count();
     let first_ok = slug
         .chars()
@@ -374,7 +374,7 @@ fn invalid_slug_error(slug: &str) -> TicketError {
 /// Validate a color and canonicalize it: hex digits are case-folded first,
 /// so `#A1B2C3` is accepted and stored as `#a1b2c3` (the spec's stored form
 /// `#rrggbb` is lowercase). Returns the canonical form.
-fn validate_color(raw: &str) -> Result<String, TicketError> {
+pub(crate) fn validate_color(raw: &str) -> Result<String, TicketError> {
     let lowered = raw.to_lowercase();
     let digits = lowered.strip_prefix('#').unwrap_or("");
     let valid = lowered.starts_with('#')

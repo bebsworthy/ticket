@@ -13,6 +13,7 @@ mod assets;
 mod discussion;
 mod fts;
 mod links;
+mod mirror_lines;
 mod mirror_state;
 mod parents;
 pub mod rank;
@@ -51,9 +52,12 @@ pub use fts::{
     SOURCE_SPEC, SOURCE_TITLE,
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use mirror_lines::GeneratedLines;
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
 pub use questions::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
+pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
+pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
 pub use tickets::{
     format_ticket_id, invalid_status, AdoptTicket, BoardPosition, ContentTarget, ContentWrite,
     DeletedFilter, ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks,

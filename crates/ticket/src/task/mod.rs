@@ -894,51 +894,14 @@ pub fn delete_with(
         // TCK-0136: lock AFTER the confirmation prompt — never hold the
         // mirror lock across a human prompt.
         let _lock = mirror::lock::acquire(resolved)?;
-        // Capture the linked endpoints BEFORE the store cascade deletes the
-        // edges: those survivors' frontmatter still names the purged id, and
-        // the purge must leave no mirror reference to a nonexistent ticket
-        // (the link ops regenerate both endpoints; purge owes the same).
-        let linked = resolved.store.ticket_links(id)?;
-        // Import the survivors' drifted files FIRST (the link-op rule):
-        // their hand edits are judged against the pre-purge world.
-        let mut pre = mirror::RegenReport::default();
-        for survivor in linked
-            .blocks
-            .iter()
-            .chain(&linked.blocked_by)
-            .chain(&linked.related)
-            .chain(linked.parent.iter())
-            .chain(&linked.children)
-        {
-            pre.merge(&mirror::import_pass(resolved, survivor)?);
-        }
-        let before = parent::snapshot(resolved, std::slice::from_ref(&linked.parent))?;
-        let report = resolved.store.purge_ticket(id)?;
-        events::emit(resolved, events::Change::task_purged(id));
-        mirror::purge_ticket(resolved, id)?;
-        let mut survivors: Vec<String> = linked
-            .blocks
-            .iter()
-            .chain(&linked.blocked_by)
-            .chain(&linked.related)
-            // TCK-0116: the children's `parent:` frontmatter names the
-            // purged id; the parent's derived children view changed.
-            .chain(linked.parent.iter())
-            .chain(&linked.children)
-            .cloned()
-            .collect();
-        survivors.sort();
-        survivors.dedup();
-        let mut regen = mirror::RegenReport::default();
-        for survivor in &survivors {
-            regen.merge(&mirror::regenerate_ticket(resolved, survivor)?);
-        }
-        regen.imported.splice(0..0, pre.imported);
-        // The purge's cascade removed the survivors' link edges — their
-        // derived views changed, so they get link events too.
-        for survivor in &survivors {
-            events::emit(resolved, events::Change::link(survivor));
-        }
+        let before = parent::snapshot(
+            resolved,
+            std::slice::from_ref(&resolved.store.ticket_links(id)?.parent),
+        )?;
+        let Purged { report, regen } = purge_core(resolved, id)?;
+        // TCK-0132: the purge propagates to other clones through the
+        // union-merged `_purged.log` (never surfacing there as `missing`).
+        mirror::purged::append(resolved, mirror::purged::PurgeKind::Purge, id)?;
         let hints = parent::child_hints(resolved, id, parent::ChildEvent::Deleted, &before)?;
         let out = Output::new(
             format!(
@@ -986,6 +949,67 @@ pub fn delete_with(
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
     .with_notes(import_notes(&[report]));
     Ok(parent::attach(out, hints))
+}
+
+/// What [`purge_core`] removed and regenerated.
+pub(crate) struct Purged {
+    pub report: crate::store::PurgeReport,
+    pub regen: mirror::RegenReport,
+}
+
+/// The shared purge core (TCK-0132: `task <ID> delete --purge` and the
+/// sync pass that propagates another clone's purge): the store cascade,
+/// the directory removal, and every survivor's regeneration. The caller
+/// holds the mirror lock.
+pub(crate) fn purge_core(resolved: &ResolvedProject, id: &str) -> Result<Purged, TicketError> {
+    // Capture the linked endpoints BEFORE the store cascade deletes the
+    // edges: those survivors' frontmatter still names the purged id, and
+    // the purge must leave no mirror reference to a nonexistent ticket
+    // (the link ops regenerate both endpoints; purge owes the same).
+    let linked = resolved.store.ticket_links(id)?;
+    // Import the survivors' drifted files FIRST (the link-op rule):
+    // their hand edits are judged against the pre-purge world.
+    let mut pre = mirror::RegenReport::default();
+    for survivor in linked
+        .blocks
+        .iter()
+        .chain(&linked.blocked_by)
+        .chain(&linked.related)
+        .chain(linked.parent.iter())
+        .chain(&linked.children)
+    {
+        pre.merge(&mirror::import_pass(resolved, survivor)?);
+    }
+    let report = resolved.store.purge_ticket(id)?;
+    events::emit(resolved, events::Change::task_purged(id));
+    mirror::purge_ticket(resolved, id)?;
+    let mut survivors: Vec<String> = linked
+        .blocks
+        .iter()
+        .chain(&linked.blocked_by)
+        .chain(&linked.related)
+        // TCK-0116: the children's `parent:` frontmatter names the
+        // purged id; the parent's derived children view changed.
+        .chain(linked.parent.iter())
+        .chain(&linked.children)
+        .cloned()
+        .collect();
+    survivors.sort();
+    survivors.dedup();
+    let mut regen = mirror::RegenReport::default();
+    for survivor in &survivors {
+        if resolved.store.get_ticket(survivor)?.is_some() {
+            regen.merge(&mirror::regenerate_ticket(resolved, survivor)?);
+        }
+    }
+    regen.imported.splice(0..0, pre.imported);
+    regen.notes.splice(0..0, pre.notes);
+    // The purge's cascade removed the survivors' link edges — their
+    // derived views changed, so they get link events too.
+    for survivor in &survivors {
+        events::emit(resolved, events::Change::link(survivor));
+    }
+    Ok(Purged { report, regen })
 }
 
 /// Confirmation must equal `purge <ID>` exactly (a trailing newline/CR from

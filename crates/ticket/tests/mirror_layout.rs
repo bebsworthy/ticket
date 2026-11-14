@@ -544,6 +544,8 @@ fn two_clones_editing_different_field_groups_merge_with_plain_git() {
         false,
     )
     .expect("spec");
+    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
+    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
     commit_all(&a_path, "seed");
 
     // Clone B adopts the committed files byte-for-byte.

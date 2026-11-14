@@ -170,6 +170,8 @@ fn clones(desc: &str, attributes: bool) -> Clones {
         "{\"question\":\"Which way?\",\"suggestions\":[{\"text\":\"left\"},{\"text\":\"right\"}]}\n",
     )
     .expect("question");
+    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
+    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
     commit_all(&a_path, "seed");
     git(
         world.path(),
@@ -721,7 +723,7 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
 fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     let (_world, sb, id) = upgraded_project();
     let mut resolved = sb.resolved(); // migrates
-    assert_eq!(resolved.store.schema_version().unwrap(), 13);
+    assert_eq!(resolved.store.schema_version().unwrap(), 14);
     let comments = resolved
         .store
         .list_comments(&id, &CommentFilter::default())

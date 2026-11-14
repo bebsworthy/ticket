@@ -13,8 +13,12 @@
 //!   (live + tombstoned, the delete-guard number). The API twin
 //!   ([`list_usage_with`], TCK-0028) adds `usage` — the non-deleted count —
 //!   for the web manager's "in use" column; the CLI shape stays pinned.
-//! - Theme ops never touch ticket rows, so there is no mirror regeneration
-//!   (the seam is a no-op until TCK-0010 anyway).
+//! - Theme ops never touch ticket rows. Since TCK-0132 the registry is
+//!   mirrored as `<task_dir>/_themes/<slug>.toml` ([`crate::mirror::themes`]):
+//!   every op holds the mirror lock, imports pending theme-file changes
+//!   first (the import-before-write rule), then writes or removes its
+//!   theme's file — a hand-edited file is never overwritten (a conflict
+//!   warning, exit 2).
 //!
 //! Rename semantics (Q-012, kept visible in `theme rename --help`): the
 //! slug is the stable identity; rename mutates display fields only, which
@@ -25,6 +29,7 @@ use serde_json::{json, Value};
 use crate::cli::{CliContext, ThemeCommand};
 use crate::envelope::Output;
 use crate::error::TicketError;
+use crate::mirror::{self, themes};
 use crate::model::Theme;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::server::events;
@@ -87,12 +92,40 @@ fn clearable_text(value: &Option<String>) -> Option<Option<String>> {
 /// `theme add` — derivation/collision errors come from the store; success
 /// prints the one-line summary and the theme object as the JSON payload.
 pub fn add_with(resolved: &ResolvedProject, input: NewTheme) -> Result<Output, TicketError> {
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = themes::pass(resolved, themes::Phase::All)?;
     let theme = resolved.store.theme_add(input)?;
     events::emit(resolved, events::Change::theme("created", &theme.slug));
-    Ok(Output::new(
-        format!("theme added: {} ({})", theme.slug, theme.name),
-        theme_json(&theme),
+    let post = themes::regenerate(resolved, &theme.slug)?;
+    Ok(with_mirror(
+        Output::new(
+            format!("theme added: {} ({})", theme.slug, theme.name),
+            theme_json(&theme),
+        ),
+        pre,
+        post,
     ))
+}
+
+/// The theme ops' mirror channels (TCK-0132): imported theme-file changes
+/// as notes, conflicts (the pre-pass's and the op's own file) as warnings.
+fn with_mirror(
+    out: Output,
+    pre: themes::ThemePass,
+    post: Option<mirror::ConflictRecord>,
+) -> Output {
+    let notes: Vec<String> = pre
+        .imported
+        .iter()
+        .map(|note| note.markdown_line())
+        .collect();
+    let warnings: Vec<String> = pre
+        .conflicts
+        .iter()
+        .chain(post.iter())
+        .map(mirror::conflict_warning)
+        .collect();
+    out.with_warnings(warnings).with_notes(notes)
 }
 
 /// `theme rename` — summary line plus `changed:` entries (name,
@@ -103,27 +136,41 @@ pub fn rename_with(
     slug: &str,
     patch: ThemePatch,
 ) -> Result<Output, TicketError> {
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = themes::pass(resolved, themes::Phase::All)?;
     let (old, new) = resolved.store.theme_rename(slug, &patch)?;
     events::emit(resolved, events::Change::theme("updated", &new.slug));
+    let post = themes::regenerate(resolved, &new.slug)?;
     let changed = changed_entries(&old, &new);
     let mut markdown = format!("theme updated: {} ({})", new.slug, new.name);
     for entry in &changed {
         markdown.push_str(&format!("\nchanged: {entry}"));
     }
-    Ok(Output::new(
-        markdown,
-        json!({ "theme": theme_json(&new), "changed": changed }),
+    Ok(with_mirror(
+        Output::new(
+            markdown,
+            json!({ "theme": theme_json(&new), "changed": changed }),
+        ),
+        pre,
+        post,
     ))
 }
 
 /// `theme deleted: <slug>` (recovery via re-add is documented in the
 /// delete help text).
 pub fn delete_with(resolved: &ResolvedProject, slug: &str) -> Result<Output, TicketError> {
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = themes::pass(resolved, themes::Phase::All)?;
     let theme = resolved.store.theme_delete(slug)?;
     events::emit(resolved, events::Change::theme("deleted", &theme.slug));
-    Ok(Output::new(
-        format!("theme deleted: {}", theme.slug),
-        json!({ "deleted": theme.slug }),
+    let post = themes::forget(resolved, &theme.slug)?;
+    Ok(with_mirror(
+        Output::new(
+            format!("theme deleted: {}", theme.slug),
+            json!({ "deleted": theme.slug }),
+        ),
+        pre,
+        post,
     ))
 }
 

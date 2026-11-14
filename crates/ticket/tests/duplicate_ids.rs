@@ -143,6 +143,8 @@ fn dir_names(task_dir: &Path) -> Vec<String> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        // TCK-0132: the theme registry mirror is not a ticket directory.
+        .filter(|name| name != "_themes")
         .collect();
     names.sort();
     names

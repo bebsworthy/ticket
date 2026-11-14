@@ -117,6 +117,7 @@ pub fn reconcile_one(
                         reanchored: 0,
                         reanchor_fuzzy: 0,
                         reanchor_drifted: 0,
+                        ..ImportNote::default()
                     });
                 }
             }
@@ -205,6 +206,7 @@ pub fn reconcile_one(
             reanchored: 0,
             reanchor_fuzzy: 0,
             reanchor_drifted: 0,
+            ..ImportNote::default()
         });
     }
     Ok(report)

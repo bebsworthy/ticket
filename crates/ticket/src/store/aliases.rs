@@ -243,6 +243,9 @@ fn migrate_tx(
             "UPDATE parents SET parent = ?2 WHERE parent = ?1",
             "UPDATE mirror_parents SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE mirror_parents SET parent = ?2 WHERE parent = ?1",
+            // TCK-0132: the baseline lists keep their old ids; the
+            // importer resolves every baseline id through the aliases.
+            "UPDATE mirror_lines SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE comments SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE questions SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE assets SET ticket = ?2 WHERE ticket = ?1",

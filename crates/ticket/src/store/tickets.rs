@@ -103,6 +103,9 @@ pub struct AdoptTicket {
     pub card_rank: Option<String>,
     pub description: String,
     pub spec: String,
+    /// TCK-0132: the file's `deleted:` stamp (validated canonical by the
+    /// caller) — the row is adopted tombstoned, never resurrected.
+    pub deleted_at: Option<String>,
 }
 
 /// Where a ticket lands inside its (target) board column — the PATCH
@@ -652,6 +655,12 @@ impl Store {
     /// Soft-delete: sets `deleted_at` (only that column — see module docs).
     /// Returns the tombstoned ticket. Already-deleted → Invalid.
     pub fn soft_delete_ticket(&self, id: &str) -> Result<Ticket, TicketError> {
+        self.soft_delete_ticket_at(id, &now_utc())
+    }
+
+    /// [`Store::soft_delete_ticket`] with an explicit stamp (TCK-0132: an
+    /// imported `deleted:` keeps the other clone's time).
+    pub fn soft_delete_ticket_at(&self, id: &str, stamp: &str) -> Result<Ticket, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -668,7 +677,7 @@ impl Store {
             }
             conn.execute(
                 "UPDATE tickets SET deleted_at = ?1 WHERE id = ?2",
-                params![now_utc(), id],
+                params![stamp, id],
             )?;
             // TCK-0016: soft delete removes the search rows — deleted
             // tickets never match, structurally.
@@ -733,6 +742,8 @@ impl Store {
                 )?;
             // Its mirror bookkeeping goes with the directory.
             conn.execute("DELETE FROM mirror_parents WHERE ticket = ?1", params![id])?;
+            // TCK-0132: and its link/tombstone baseline.
+            conn.execute("DELETE FROM mirror_lines WHERE ticket = ?1", params![id])?;
             // TCK-0086: the asset rows die with the ticket (their mirror
             // files go with the task directory in `mirror::purge_ticket`).
             let assets = conn.execute("DELETE FROM assets WHERE ticket = ?1", params![id])?;
@@ -1358,6 +1369,10 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         release: input.release,
         card_rank: if input.status.is_closed() {
             None
+        } else if input.deleted_at.is_some() {
+            // TCK-0132: a tombstone keeps the file's rank verbatim (soft
+            // delete keeps `card_rank`); it never joins a column tail.
+            input.card_rank
         } else {
             match input.card_rank {
                 Some(key) => Some(key),
@@ -1374,14 +1389,14 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         revision: String::new(),
         description: input.description,
         spec: input.spec,
-        deleted_at: None,
+        deleted_at: input.deleted_at,
     };
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
          revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, NULL)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, ?18)",
         params![
             draft.id,
             draft.num,
@@ -1399,13 +1414,17 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.revision,
             draft.description,
             draft.spec,
-            encode_status_history(&draft.status_history)
+            encode_status_history(&draft.status_history),
+            draft.deleted_at
         ],
     )?;
     // TCK-0016: adopted tickets are searchable immediately — the index row
     // lands in the same transaction, through the same helper as every
-    // other write path (no fixture-bypass raw inserts).
-    super::fts::reindex_ticket_in_tx(conn, &draft.id)?;
+    // other write path (no fixture-bypass raw inserts). TCK-0132: a
+    // tombstone adopts unindexed (soft delete removes the search rows).
+    if draft.deleted_at.is_none() {
+        super::fts::reindex_ticket_in_tx(conn, &draft.id)?;
+    }
     require_ticket(conn, &draft.id)
 }
 

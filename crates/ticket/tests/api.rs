@@ -1538,7 +1538,15 @@ fn duplicate_id_dirs_conflict_over_the_api_without_a_pick() {
         )
         .expect("write FromB");
     }
-    let tree = || dump_mirror_tree(&task_dir);
+    // TCK-0132: the theme registry mirror (`_themes/`, written by the
+    // first sync) is not part of either ticket directory.
+    let tree = || {
+        let dump = dump_mirror_tree(&task_dir);
+        match dump.find("== _themes/") {
+            Some(at) => dump[..at].to_string(),
+            None => dump,
+        }
+    };
     let before = tree();
 
     let patched = request(

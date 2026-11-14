@@ -1927,6 +1927,49 @@ fn external_theme_writes_reach_connected_views() {
     );
 }
 
+/// TCK-0132: an external `ticket sync` that IMPORTS a hand-edited theme
+/// file and a hand-edited `blocks:` line writes the database through the
+/// store (no in-process emit) — the existing theme and link fingerprints
+/// surface both as synthetics, so connected views refetch.
+#[test]
+fn external_sync_imports_of_themes_and_links_reach_connected_views() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "Holder"], None);
+    cli(&server, &["task", "new", "Target"], None);
+    cli(&server, &["sync"], None); // writes `_themes/` (the upgrade catch-up)
+    let task_dir = server.root.join("docs/tasks");
+
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    let core = task_dir.join("_themes/core.toml");
+    let text = std::fs::read_to_string(&core).expect("core.toml");
+    std::fs::write(&core, text.replace("\"Core\"", "\"Kernel\"")).unwrap();
+    cli(&server, &["sync"], None);
+    let frame = client
+        .next_named("theme", Duration::from_secs(2))
+        .expect("theme event for the imported theme file");
+    assert_eq!(frame.data_json()["kind"], "updated");
+
+    let holder = std::fs::read_dir(&task_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().ends_with("-Holder"))
+        .expect("holder dir");
+    let md = std::fs::read_to_string(holder.join("ticket.md")).unwrap();
+    std::fs::write(
+        holder.join("ticket.md"),
+        md.replace("blocks: []", &r("blocks: [TCK-0002]")),
+    )
+    .unwrap();
+    cli(&server, &["sync"], None);
+    let frame = client
+        .next_named("link", Duration::from_secs(2))
+        .expect("link event for the imported blocks edge");
+    assert_eq!(frame.data_json()["kind"], "changed");
+}
+
 /// The asset twin (TCK-0087): an external CLI `asset add` touches no
 /// ticket row the revision covers, so the per-ticket asset fingerprint is
 /// what surfaces it — one id-less `changed` event naming the ticket.

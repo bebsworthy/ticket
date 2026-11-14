@@ -396,11 +396,30 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
             }
         }
     }
+    // TCK-0132: the theme registry mirror and pending purges preview too.
+    conflicts.extend(mirror::themes::preview(resolved)?);
+    for (id, at) in pending_purges(resolved)? {
+        let path = match locate_ticket(resolved, &id)?.rel_dir {
+            Some(dir) => format!("{dir}/ticket.md"),
+            None => format!("{}/{id}", mirror::relative_task_dir(resolved)?),
+        };
+        conflicts.push(ConflictRecord {
+            path,
+            file_hash: String::new(),
+            db_rev: String::new(),
+            reason: format!(
+                "purged on {at} by another clone — a mutating pass (ticket sync, or POST \
+                 /api/sync) purges it here"
+            ),
+            duplicate: None,
+        });
+    }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
     build_report(
         resolved,
         &audit,
         conflicts,
+        &[],
         &[],
         &[],
         &[],
@@ -454,16 +473,27 @@ pub fn sync_full(
     // phase's conflict records ride `conflicts`.
     let mut imported: Vec<ImportNote> = Vec::new();
     let mut adopted: Vec<AdoptionNote> = Vec::new();
-    let mut audit = run_audit(resolved, all)?;
+    // TCK-0132: the import scope always includes tombstones (a pulled
+    // restore or link edit of a tombstoned ticket must be seen); `--all`
+    // governs only the report scope ([`report_scope`]).
+    let mut audit = run_audit(resolved, true)?;
     let mut repaired: Vec<String> = Vec::new();
     if repair {
-        repaired = run_repair(resolved, &audit)?;
-        audit = run_audit(resolved, all)?;
+        repaired = run_repair(resolved, &report_scope(&audit, all))?;
+        audit = run_audit(resolved, true)?;
     }
     // TCK-0131: informational lines (a replayed resolve the fold ignored).
     let mut notes: Vec<String> = Vec::new();
-    let (mut conflicts, mut imports_changed) =
-        run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted, &mut notes)?;
+    // TCK-0132: ids another clone purged, propagated by this run.
+    let mut purged: Vec<PurgedNote> = Vec::new();
+    let (mut conflicts, mut imports_changed) = run_imports_and_adoptions(
+        resolved,
+        &audit,
+        &mut imported,
+        &mut adopted,
+        &mut notes,
+        &mut purged,
+    )?;
     // TCK-0129: the catch-up regeneration — clean files in an older mirror
     // layout are rewritten once (guard on: clean bytes cannot lose a hand
     // edit), so one sync per project yields one reviewable format commit.
@@ -487,7 +517,7 @@ pub fn sync_full(
     // writes) — a clean sync keeps the audit it already paid for
     // (TCK-0031 perf: the unconditional re-read doubled the audit cost).
     if imports_changed {
-        audit = run_audit(resolved, all)?;
+        audit = run_audit(resolved, true)?;
     }
 
     // TCK-0018 phase: flags → picker. Each side names its paths against
@@ -544,8 +574,13 @@ pub fn sync_full(
         resolved_any = true;
     }
     if resolved_any {
-        (audit, conflicts) =
-            recompute_after_resolution(resolved, all, &mut imported, &mut adopted, &mut notes)?;
+        (audit, conflicts) = recompute_after_resolution(
+            resolved,
+            &mut imported,
+            &mut adopted,
+            &mut notes,
+            &mut purged,
+        )?;
     }
 
     // The TTY picker over whatever the flags left (interactive runs only;
@@ -582,14 +617,20 @@ pub fn sync_full(
             }
         }
         if resolved_any {
-            (audit, conflicts) =
-                recompute_after_resolution(resolved, all, &mut imported, &mut adopted, &mut notes)?;
+            (audit, conflicts) = recompute_after_resolution(
+                resolved,
+                &mut imported,
+                &mut adopted,
+                &mut notes,
+                &mut purged,
+            )?;
         }
     }
 
     // The run's summary event (TCK-0021): imports and adoptions above
     // went through the store helpers directly, so their rows surface as
     // watcher synthetics; this event announces the pass itself.
+    let audit = report_scope(&audit, all);
     let (conflict_count, missing_count, extra_count, _clean) = audit.counts();
     events::emit(
         resolved,
@@ -600,6 +641,7 @@ pub fn sync_full(
         resolved,
         &audit,
         conflicts,
+        &purged,
         &imported,
         &adopted,
         &kept_db,
@@ -623,6 +665,7 @@ fn build_report(
     resolved: &ResolvedProject,
     audit: &Audit,
     mut conflicts: Vec<ConflictRecord>,
+    purged: &[PurgedNote],
     imported: &[ImportNote],
     adopted: &[AdoptionNote],
     kept_db: &[KeptDbNote],
@@ -635,7 +678,7 @@ fn build_report(
     retired_board: Option<&mirror::BoardRetirement>,
     notes: &[String],
 ) -> Result<Output, TicketError> {
-    let (conflict_count, missing, extra, clean) = audit.counts();
+    let (mut conflict_count, missing, extra, clean) = audit.counts();
 
     // Every drifted file of an in-scope ticket must carry a conflict
     // record from the import phase; heal any gap (defensive — e.g. drift
@@ -659,6 +702,10 @@ fn build_report(
     // TCK-0103: a duplicate directory's record can arrive twice (the
     // audit's own set plus a regeneration of the same id).
     conflicts.dedup_by(|a, b| a.duplicate.is_some() && b.duplicate.is_some() && a.path == b.path);
+    // TCK-0132: conflicts no audited ticket accounts for — a theme file, a
+    // purge that met local files, a tombstone outside the report scope —
+    // count once per owner (ticket id, or path for a theme file).
+    conflict_count += uncounted_conflicts(audit, &conflicts);
 
     // Markdown report — the TCK-0011 block shape, grown by the import,
     // adoption and keep-db lines, the per-conflict resolve commands
@@ -678,6 +725,13 @@ fn build_report(
     }
     for (index, note) in adopted.iter().enumerate() {
         lines.push(format!("  adopted:  {}  {}", index + 1, note.path));
+    }
+    for (index, note) in purged.iter().enumerate() {
+        lines.push(crate::render::sync_purged_line(
+            index + 1,
+            &note.id,
+            &note.at,
+        ));
     }
     for (index, note) in kept_db.iter().enumerate() {
         lines.push(format!("  kept db:  {}  {}", index + 1, note.line_body()));
@@ -818,6 +872,12 @@ fn build_report(
         },
         "stray_temp_files": audit.strays,
     });
+    if !purged.is_empty() {
+        data["purged"] = json!(purged
+            .iter()
+            .map(|note| json!({ "id": note.id, "at": note.at }))
+            .collect::<Vec<_>>());
+    }
     if resolved_any {
         data["resolutions"] = json!({
             "kept_file": kept_file_paths,
@@ -884,14 +944,151 @@ fn conflict_json(record: &ConflictRecord) -> Value {
 /// report rather than vanishing.
 fn recompute_after_resolution(
     resolved: &ResolvedProject,
-    all: bool,
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
     notes: &mut Vec<String>,
+    purged: &mut Vec<PurgedNote>,
 ) -> Result<(Audit, Vec<ConflictRecord>), TicketError> {
-    let audit = run_audit(resolved, all)?;
-    let (conflicts, _) = run_imports_and_adoptions(resolved, &audit, imported, adopted, notes)?;
-    Ok((run_audit(resolved, all)?, conflicts))
+    let audit = run_audit(resolved, true)?;
+    let (conflicts, _) =
+        run_imports_and_adoptions(resolved, &audit, imported, adopted, notes, purged)?;
+    Ok((run_audit(resolved, true)?, conflicts))
+}
+
+/// One id another clone purged that this run purged here too (TCK-0132,
+/// the report's `purged:` line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgedNote {
+    pub id: String,
+    /// The purge's `_purged.log` timestamp.
+    pub at: String,
+}
+
+/// The report scope (TCK-0132): imports always run over tombstones too;
+/// without `--all` the report keeps showing live tickets only — plus any
+/// tombstone that needs a human (a conflict), so attention is never
+/// hidden.
+fn report_scope(audit: &Audit, all: bool) -> Audit {
+    let mut scoped = audit.clone();
+    if !all {
+        scoped
+            .tickets
+            .retain(|entry| entry.ticket.deleted_at.is_none() || entry.state == "conflict");
+    }
+    scoped
+}
+
+/// Conflict records no audited state accounts for (see [`build_report`]).
+fn uncounted_conflicts(audit: &Audit, conflicts: &[ConflictRecord]) -> usize {
+    let mut counted: std::collections::HashSet<String> = audit
+        .tickets
+        .iter()
+        .filter(|entry| entry.state == "conflict")
+        .map(|entry| entry.ticket.id.clone())
+        .chain(audit.duplicates.iter().map(|dup| dup.id.clone()))
+        .collect();
+    for dir in &audit.extra {
+        if let Some(id) = dir.rsplit('/').next().and_then(ticket_dir_id) {
+            counted.insert(id);
+        }
+    }
+    let mut owners: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for record in conflicts {
+        if record.duplicate.is_some() {
+            continue;
+        }
+        match resolve::conflict_ticket_id(&record.path) {
+            Some(id) if counted.contains(&id) => {}
+            Some(id) => {
+                owners.insert(id);
+            }
+            None => {
+                owners.insert(record.path.clone());
+            }
+        }
+    }
+    owners.len()
+}
+
+/// Purged ids (latest `_purged.log` entry a purge) that still have a row
+/// here, sorted — the purge pass's work list.
+fn pending_purges(resolved: &ResolvedProject) -> Result<Vec<(String, String)>, TicketError> {
+    let mut out = Vec::new();
+    for (raw, at) in mirror::purged::purged_ids(resolved)? {
+        let id = resolved.store.resolve_ticket_id(&raw)?;
+        if resolved.store.get_ticket(&id)?.is_some() {
+            out.push((id, at));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The purge-propagation pass (TCK-0132, first in every import pass):
+/// each id another clone purged that still has a row here is purged
+/// through the shared core — unless its directory still holds files (local
+/// work the pull did not delete: a modify/delete merge, an uncommitted
+/// file), which is a conflict on each such file (`--keep-db` purges,
+/// `--keep-file` restores). Returns the ids handled (purged or held), so
+/// the ticket pass skips them.
+fn run_purge_pass(
+    resolved: &ResolvedProject,
+    imported: &mut Vec<ImportNote>,
+    notes: &mut Vec<String>,
+    purged: &mut Vec<PurgedNote>,
+    conflicts: &mut Vec<ConflictRecord>,
+) -> Result<(std::collections::HashSet<String>, bool), TicketError> {
+    let mut handled = std::collections::HashSet::new();
+    let mut changed = false;
+    for (id, at) in pending_purges(resolved)? {
+        handled.insert(id.clone());
+        let located = locate_ticket(resolved, &id)?;
+        let mut held = Vec::new();
+        if let Some(rel_dir) = &located.rel_dir {
+            let db_rev = resolved
+                .store
+                .get_ticket(&id)?
+                .map(|ticket| ticket.revision)
+                .unwrap_or_default();
+            let names = MIRROR_FILES.iter().copied().chain([mirror::DISCUSSION_LOG]);
+            for name in names {
+                let rel_path = format!("{rel_dir}/{name}");
+                if let Ok(bytes) = std::fs::read(resolved.root.join(&rel_path)) {
+                    held.push(ConflictRecord {
+                        path: rel_path,
+                        file_hash: file_hash(&bytes),
+                        db_rev: db_rev.clone(),
+                        reason: mirror::import::purged_reason(&at),
+                        duplicate: None,
+                    });
+                } else if name != mirror::DISCUSSION_LOG
+                    && mirror::classify_mirror_file(resolved, &located, name)? == FileAudit::Drifted
+                {
+                    held.push(ConflictRecord {
+                        path: rel_path,
+                        file_hash: mirror::import::recorded_hash(&located, name),
+                        db_rev: db_rev.clone(),
+                        reason: mirror::import::purged_reason(&at),
+                        duplicate: None,
+                    });
+                }
+            }
+        }
+        if held
+            .iter()
+            .any(|record| resolved.root.join(&record.path).exists())
+        {
+            conflicts.extend(held);
+            continue;
+        }
+        let crate::task::Purged { regen, .. } = crate::task::purge_core(resolved, &id)?;
+        imported.extend(regen.imported);
+        notes.extend(regen.notes);
+        conflicts.extend(regen.conflicts);
+        purged.push(PurgedNote { id, at });
+        changed = true;
+    }
+    Ok((handled, changed))
 }
 
 /// The TCK-0017 phase: import drifted importable files (through the
@@ -905,9 +1102,16 @@ fn run_imports_and_adoptions(
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
     notes: &mut Vec<String>,
+    purged: &mut Vec<PurgedNote>,
 ) -> Result<(Vec<ConflictRecord>, bool), TicketError> {
     let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, audit)?;
-    let mut changed = false;
+    // TCK-0132 pass order: purge log → theme adds/updates → tickets
+    // (imports, then adoptions) → theme removals.
+    let (handled, mut changed) = run_purge_pass(resolved, imported, notes, purged, &mut conflicts)?;
+    let themes = mirror::themes::pass(resolved, mirror::themes::Phase::AddsUpdates)?;
+    changed |= themes.changed();
+    imported.extend(themes.imported);
+    conflicts.extend(themes.conflicts);
     let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
     let located = mirror::locate_tickets(resolved, &ids)?;
     // TCK-0086: ONE whole-table asset read for the whole pass, grouped by
@@ -924,6 +1128,9 @@ fn run_imports_and_adoptions(
     for entry in &audit.tickets {
         if entry.duplicate {
             continue; // TCK-0103: neither directory imports or reconciles
+        }
+        if handled.contains(&entry.ticket.id) {
+            continue; // TCK-0132: purged by the log (or held as a conflict)
         }
         let mirror = match located.get(&entry.ticket.id) {
             Some(mirror) => mirror.clone(),
@@ -989,7 +1196,7 @@ fn run_imports_and_adoptions(
     // else stays extra (reported by the audit), and a failed adoption
     // adds its conflict record on top.
     let rel_task = mirror::relative_task_dir(resolved)?;
-    let mut pending_parents: Vec<(AdoptionNote, String)> = Vec::new();
+    let mut pending_parents: Vec<(AdoptionNote, mirror::import::PendingLinks)> = Vec::new();
     for dir in &audit.extra {
         let Some(name) = dir.rsplit_once('/').map(|(_, name)| name.to_string()) else {
             continue;
@@ -1013,19 +1220,25 @@ fn run_imports_and_adoptions(
                 adopted.push(note);
                 conflicts.extend(records);
             }
-            mirror::import::AdoptOutcome::AdoptedPendingParent(note, parent) => {
+            mirror::import::AdoptOutcome::AdoptedPending(note, pending) => {
                 changed = true;
-                pending_parents.push((note, parent));
+                pending_parents.push((note, pending));
             }
             mirror::import::AdoptOutcome::Conflict(record) => conflicts.push(record),
         }
     }
-    // TCK-0116: parent edges once every directory of the run exists (a
-    // child may sort before its parent).
-    for (note, parent) in pending_parents {
-        conflicts.extend(mirror::import::finish_adoption(resolved, &note, &parent)?);
+    // TCK-0116/TCK-0132: parent and link edges once every directory of
+    // the run exists (a child may sort before its parent).
+    for (note, pending) in pending_parents {
+        conflicts.extend(mirror::import::finish_adoption(resolved, &note, &pending)?);
         adopted.push(note);
     }
+    // TCK-0132: theme removals last — a pull that retargets tickets and
+    // deletes their theme lands in this one pass.
+    let removals = mirror::themes::pass(resolved, mirror::themes::Phase::Removals)?;
+    changed |= removals.changed();
+    imported.extend(removals.imported);
+    conflicts.extend(removals.conflicts);
     Ok((conflicts, changed))
 }
 
