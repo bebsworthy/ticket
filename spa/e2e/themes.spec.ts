@@ -303,10 +303,10 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     await expect(refused).toContainText("remove references first or reassign via ticket edits");
     const referrers = refused.locator('[data-testid="theme-referrers"] li');
     await expect(referrers).toHaveCount(2); // THM-0001 (live) + THM-0009 (tombstoned)
-    await expect(refused.locator('[data-testid="theme-referrers"] a').first()).toHaveAttribute(
-      "href",
-      r("/THM/t/THM-0001"),
-    );
+    // Order follows the (random, TCK-0128) ids: match the live link by href.
+    await expect(
+      refused.locator(`[data-testid="theme-referrers"] a[href="${r("/THM/t/THM-0001")}"]`),
+    ).toHaveCount(1);
     // The row survives.
     await expect(page.locator('[data-testid="themes-row"][data-slug="web-ui"]')).toBeVisible();
   });
