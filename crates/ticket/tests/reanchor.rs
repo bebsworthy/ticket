@@ -36,6 +36,7 @@ fn comment(id: &str, from_lc: &str, to_lc: &str, src: &str) -> Comment {
         status: "open".to_string(),
         drifted: false,
         deleted_at: None,
+        actor: None,
     }
 }
 

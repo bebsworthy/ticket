@@ -139,7 +139,7 @@ impl Store {
                     )
                 })
                 .collect();
-            append_batch_tx(conn, &ticket, "", ops)?;
+            append_batch_tx(conn, &ticket, "", self.actor().as_deref(), ops)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // TCK-0016: the whole batch's question texts entered the index
             // in this same transaction (the fold apply reindexed).
@@ -165,6 +165,7 @@ impl Store {
             Some(status) => {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     asked_by, answered_by, resolved_by, revised_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
                 )?;
@@ -176,6 +177,7 @@ impl Store {
             None => {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     asked_by, answered_by, resolved_by, revised_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
                 )?;
@@ -217,7 +219,8 @@ impl Store {
         let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
                     q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
                     t.status AS ticket_status, t.theme AS ticket_theme, \
-                    (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was \
+                    (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
+                    q.asked_by, q.answered_by, q.resolved_by, q.revised_by \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
@@ -322,7 +325,14 @@ impl Store {
                 ));
             }
             let suggestion = picked.idx + 1;
-            append_local_tx(conn, &ticket, qid, "", Op::QuestionApprove { suggestion })?;
+            append_local_tx(
+                conn,
+                &ticket,
+                qid,
+                "",
+                self.actor().as_deref(),
+                Op::QuestionApprove { suggestion },
+            )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // TCK-0016: approve only flips flags/status — no searchable text
             // changes (suggestions are not in the index), so no reindex.
@@ -362,6 +372,7 @@ impl Store {
                 &ticket,
                 qid,
                 &floor,
+                self.actor().as_deref(),
                 Op::QuestionAnswer {
                     text: text.to_string(),
                 },
@@ -413,7 +424,14 @@ impl Store {
                         .question(qid)
                         .map(|q| q.last_decision.clone())
                         .unwrap_or_default();
-                    append_local_tx(conn, &ticket, qid, "", Op::QuestionResolve { basis })?;
+                    append_local_tx(
+                        conn,
+                        &ticket,
+                        qid,
+                        "",
+                        self.actor().as_deref(),
+                        Op::QuestionResolve { basis },
+                    )?;
                     bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
                     // TCK-0016: resolve changes no searchable text — no
                     // reindex. Logged decision.
@@ -456,7 +474,14 @@ impl Store {
             // The fold clears every approval and lands in answered (answer
             // text kept) or open, stamping `revised_at` = the event's `at`.
             let floor = monotonic_after(latest_question_date(&view), &now_utc());
-            append_local_tx(conn, &ticket, qid, &floor, Op::QuestionReopen)?;
+            append_local_tx(
+                conn,
+                &ticket,
+                qid,
+                &floor,
+                self.actor().as_deref(),
+                Op::QuestionReopen,
+            )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // Reopen changes no searchable text (the answer stays; suggestions
             // are not indexed) — no reindex, the resolve rule.
@@ -489,6 +514,7 @@ fn require_question(
     let question = conn
         .query_row(
             "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     asked_by, answered_by, resolved_by, revised_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
@@ -557,6 +583,10 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         answer_text: row.get("answer_text")?,
         revised_at: row.get("revised_at")?,
         was: row.get("was")?,
+        asked_by: row.get("asked_by")?,
+        answered_by: row.get("answered_by")?,
+        resolved_by: row.get("resolved_by")?,
+        revised_by: row.get("revised_by")?,
     })
 }
 

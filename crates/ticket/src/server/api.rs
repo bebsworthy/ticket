@@ -89,6 +89,8 @@ pub fn api_router() -> axum::Router<AppState> {
                 .delete(task_delete),
         )
         .route("/tasks/{id}/restore", axum::routing::post(task_restore))
+        .route("/tasks/{id}/claim", axum::routing::post(task_claim))
+        .route("/tasks/{id}/unclaim", axum::routing::post(task_unclaim))
         .route(
             "/tasks/{id}/desc",
             axum::routing::get(task_desc_get).put(task_desc_set),
@@ -1001,6 +1003,49 @@ async fn task_restore(
     .await
 }
 
+/// `POST /api/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
+/// server's actor (its `TICKET_ACTOR`, else the project's git
+/// `user.name`) takes the ticket; a held ticket is 409 `ok:false`
+/// `conflict`. Empty body.
+async fn task_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        task::claim_with(resolved, &id)
+    })
+    .await
+}
+
+/// `POST /api/tasks/{id}/unclaim` (TCK-0137) — `task <ID> unclaim`.
+async fn task_unclaim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        task::unclaim_with(resolved, &id)
+    })
+    .await
+}
+
 // --- content (desc / spec) ------------------------------------------------------------
 
 /// `GET /api/tasks/{id}/desc|spec` — `{target,hash,content}` (the `get`
@@ -1117,27 +1162,39 @@ async fn content_run(
     op: ContentOp,
     request: Option<Request>,
 ) -> Response {
-    let content = match request {
-        None => String::new(),
+    let (content, expect_revision) = match request {
+        None => (String::new(), None),
         Some(request) => match read_body(request).await {
             Ok(bytes) => match strict_json::<ContentBody>(&bytes, "the content body") {
-                Ok(body) => body.content,
+                Ok(body) => (body.content, body.expect_revision),
                 Err(err) => return error_response(err),
             },
             Err(err) => return error_response(err),
         },
     };
     respond_with(&state, &headers, move |resolved| {
-        task::content_with(resolved, &id, target, op, content.as_bytes(), false)
+        task::content_expecting_with(
+            resolved,
+            &id,
+            target,
+            op,
+            content.as_bytes(),
+            false,
+            expect_revision.as_deref(),
+        )
     })
     .await
 }
 
-/// `PUT`/`POST append` body: `{content}` (markdown as one JSON string).
+/// `PUT`/`POST append` body: `{content}` (markdown as one JSON string),
+/// plus TCK-0137's optional `expect_revision` (the revision the editor
+/// loaded — a stale one is 409 `ok:false` `conflict`, nothing written).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContentBody {
     content: String,
+    #[serde(default)]
+    expect_revision: Option<String>,
 }
 
 // --- comments -----------------------------------------------------------------------

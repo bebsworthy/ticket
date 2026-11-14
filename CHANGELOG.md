@@ -5,6 +5,25 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0137 — actors, stale-write checks, assignee and atomic claim.**
+  Several agents (or a human in the browser next to an agent on the CLI)
+  used to overwrite each other silently. Now every status move, ticket
+  creation, comment and question event records *who* did it
+  (`TICKET_ACTOR`, else `git config user.name`, suffixed with the worktree
+  name inside a linked worktree), mirrored into `history.log` and
+  `discussion.jsonl` and shown as `· by <name>` in comment and question
+  blocks. Tickets gain an `assignee` (a `ticket.md` line of its own when
+  set): `ticket task <ID> claim` takes a ticket and moves it to doing in
+  one atomic step — exit 1 if anyone already holds it —, `unclaim`
+  releases it, and `ticket next --claim` claims the next ready ticket,
+  moving on to the following one when another agent wins the race; plain
+  `next` skips assigned tickets. `update` accepts
+  `"expect_revision": "<revision>"` and refuses (exit 1, conflict) when
+  the ticket changed since it was read; the web UI always sends it, keeps
+  your draft when a save is refused, and saves again on request to
+  overwrite. Storage schema 16; markdown format 8 (new `assignee:` /
+  `by` segments only — nothing changes for tickets without them).
+
 - **TCK-0135 — a field-level merge driver for `ticket.md`.** Two clones
   editing the same ticket used to need a hand merge whenever git's text
   merge met two edits to one line: both adding a `blocks`/`related` link,

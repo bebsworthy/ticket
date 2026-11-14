@@ -35,7 +35,8 @@
 //!   `meta` = title ‖ `0x1f` ‖ status ‖ `0x1f` ‖ theme-or-`-` ‖ `0x1f` ‖
 //!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖
 //!   status_changed_at ‖ `0x1f` ‖ status_history-or-`-` ‖ `0x1f` ‖ id
-//!   (`status_history` = the space-separated `status@at` tokens).
+//!   [‖ `0x1f` ‖ assignee, only when assigned]
+//!   (`status_history` = the space-separated `status@at[@actor]` tokens).
 //!
 //! TCK-0041 widened `meta` by inserting a `priority` slot between `release`
 //! and `closed_at`; TCK-0080 removed that slot again (the field is gone
@@ -56,7 +57,10 @@
 //! `status`, so it adds no churn — and stored revisions self-heal on each
 //! ticket's next write, as before. TCK-0118 inserted the `status_history`
 //! slot after it on the same grounds (mirrored, importable; it moves only
-//! with `status` or an imported history edit).
+//! with `status` or an imported history edit). TCK-0137 appends the
+//! `assignee` (mirrored, importable) only when it is set, so no unassigned
+//! ticket's revision moves; an actor-stamped history token changes the
+//! bytes of new entries only.
 //!
 //! `0x1f` (ASCII unit separator) delimits fields, so no concatenation of
 //! adjacent values can collide with a single longer value.
@@ -115,9 +119,10 @@ pub fn doc_hash(content: &str) -> String {
 /// the identity/state metadata. The exact byte stream is a frozen contract —
 /// see the module docs (TCK-0041 inserted a `priority` slot; TCK-0080
 /// removed it again; TCK-0108 added `status_changed_at` — each change
-/// self-heals stored revisions on next write).
+/// self-heals stored revisions on next write; TCK-0137 appends
+/// `\x1f<assignee>` only when assigned).
 pub fn revision(ticket: &Ticket) -> String {
-    let meta = format!(
+    let mut meta = format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         ticket.title,
         ticket.status,
@@ -132,6 +137,13 @@ pub fn revision(ticket: &Ticket) -> String {
             .unwrap_or_else(|| "-".to_string()),
         ticket.id,
     );
+    // TCK-0137: the assignee is mirror-importable, so revision-covered —
+    // appended ONLY when set, so every unassigned ticket keeps its exact
+    // pre-TCK-0137 revision (the TCK-0085 "empty = identical bytes" rule).
+    if let Some(assignee) = &ticket.assignee {
+        meta.push('\u{1f}');
+        meta.push_str(assignee);
+    }
     let mut hasher = Sha256::new();
     hasher.update(ticket.desc_hash.as_bytes());
     hasher.update(b"\x1f"); // 0x1f unit separator

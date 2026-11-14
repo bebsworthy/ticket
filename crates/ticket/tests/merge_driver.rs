@@ -543,7 +543,7 @@ fn an_unparseable_side_falls_back_to_a_line_merge() {
     let path = b.ticket_md(id);
     let edited = std::fs::read_to_string(&path)
         .unwrap()
-        .replace("\nrank:", "\nassignee: someone\n\nrank:");
+        .replace("\nrank:", "\nreviewer: someone\n\nrank:");
     std::fs::write(&path, edited).unwrap();
     b.commit("b: unknown key");
     settle();
@@ -555,7 +555,7 @@ fn an_unparseable_side_falls_back_to_a_line_merge() {
     assert!(out.status.success(), "these lines merge as text: {all}");
     let merged = b.read(id);
     assert!(merged.contains("\ntitle: Fallback A\n"), "{merged}");
-    assert!(merged.contains("\nassignee: someone\n"), "{merged}");
+    assert!(merged.contains("\nreviewer: someone\n"), "{merged}");
 }
 
 #[test]
@@ -748,4 +748,78 @@ fn the_driver_binary_exits_0_or_1_and_touches_no_project() {
     // No project, no registry, no database appeared.
     assert!(!side.root.join(".ticket").exists());
     assert!(!side.home.join("projects.toml").exists());
+}
+
+// --- TCK-0137: the assignee through git ------------------------------------------
+
+/// `task <ID> claim` as `actor` in one clone.
+fn claim_as(side: &Side, id: &str, actor: &str) {
+    let out = side
+        .ticket()
+        .env("TICKET_ACTOR", actor)
+        .args(["task", id, "claim"])
+        .output()
+        .expect("ticket runs");
+    assert!(out.status.success(), "claim: {}", text(&out));
+}
+
+#[test]
+fn a_claim_merges_with_an_edit_on_the_other_side() {
+    require_git!();
+    let world = World::new();
+    let (a, b, ids) = world.pair(&["Claimable"]);
+    let id = &ids[0];
+    settle();
+    claim_as(&a, id, "alice");
+    a.commit("a: claim");
+    b.update(id, r#"{"title": "Claimable, renamed"}"#);
+    b.commit("b: title");
+    settle();
+
+    let out = b.merge_from(&a);
+    assert_merged_clean(&out);
+    let merged = b.read(id);
+    assert_canonical(&merged);
+    assert!(merged.contains("\nassignee: alice\n"), "{merged}");
+    assert!(merged.contains("\nstatus: doing\n"), "{merged}");
+    assert!(
+        merged.contains("\ntitle: 'Claimable, renamed'\n"),
+        "{merged}"
+    );
+    b.sync_clean();
+    let shown = b.show(id);
+    assert_eq!(shown["ticket"]["assignee"], "alice");
+    assert_eq!(shown["ticket"]["status"], "doing");
+    // The claim's history entry carries its actor through history.log.
+    let history = shown["ticket"]["status_history"].as_array().unwrap();
+    assert_eq!(history.last().unwrap()["actor"], "alice", "{history:?}");
+}
+
+#[test]
+fn two_clones_claiming_one_ticket_conflict_on_the_assignee() {
+    require_git!();
+    let world = World::new();
+    let (a, b, ids) = world.pair(&["Contested"]);
+    let id = &ids[0];
+    settle();
+    claim_as(&a, id, "alice");
+    a.commit("a: claim");
+    claim_as(&b, id, "bob");
+    b.commit("b: claim");
+    settle();
+
+    let out = b.merge_from(&a);
+    assert!(
+        !out.status.success(),
+        "a contested claim conflicts:\n{}",
+        text(&out)
+    );
+    let all = text(&out);
+    assert!(all.contains("conflict in assignee"), "{all}");
+    let merged = b.read(id);
+    assert_eq!(merged.matches("<<<<<<<").count(), 1, "{merged}");
+    assert!(
+        merged.contains("<<<<<<< ours\nassignee: bob\n=======\nassignee: alice\n>>>>>>> theirs\n"),
+        "{merged}"
+    );
 }

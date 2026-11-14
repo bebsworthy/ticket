@@ -233,9 +233,10 @@ pub(super) fn append_local_tx(
     ticket: &Ticket,
     id: &str,
     floor: &str,
+    by: Option<&str>,
     op: Op,
 ) -> Result<(Event, FoldState), TicketError> {
-    let mut appended = append_batch_tx(conn, ticket, floor, vec![(id.to_string(), op)])?;
+    let mut appended = append_batch_tx(conn, ticket, floor, by, vec![(id.to_string(), op)])?;
     let state = appended.1;
     let event = appended.0.pop().ok_or_else(|| {
         TicketError::new(ErrorKind::Storage, "discussion append produced no event")
@@ -245,10 +246,12 @@ pub(super) fn append_local_tx(
 
 /// Append several local events sharing ONE `at` (a `question add` batch:
 /// consecutive `n`, batch order preserved), then re-apply the fold.
+/// TCK-0137: every event carries `by` (the writer's actor, or null).
 pub(super) fn append_batch_tx(
     conn: &Connection,
     ticket: &Ticket,
     floor: &str,
+    by: Option<&str>,
     ops: Vec<(String, Op)>,
 ) -> Result<(Vec<Event>, FoldState), TicketError> {
     let mut stmt = conn.prepare("SELECT at, n FROM discussion_events WHERE ticket = ?1")?;
@@ -258,7 +261,13 @@ pub(super) fn append_batch_tx(
     let (at, first_n) = discussion::next_stamp(&stamps, floor, &now_utc());
     let mut events = Vec::with_capacity(ops.len());
     for (offset, (id, op)) in ops.into_iter().enumerate() {
-        let event = Event::new(&at, first_n + offset as i64, &id, None, op);
+        let event = Event::new(
+            &at,
+            first_n + offset as i64,
+            &id,
+            by.map(str::to_string),
+            op,
+        );
         insert_event_tx(conn, &ticket.id, &event)?;
         events.push(event);
     }
@@ -349,6 +358,7 @@ struct CommentCache {
     text: String,
     status: String,
     deleted_at: Option<String>,
+    actor: Option<String>,
 }
 
 fn apply_comment(
@@ -358,7 +368,7 @@ fn apply_comment(
 ) -> Result<bool, TicketError> {
     let existing: Option<CommentCache> = conn
         .query_row(
-            "SELECT date, created_at, created_n, text, status, deleted_at FROM comments \
+            "SELECT date, created_at, created_n, text, status, deleted_at, actor FROM comments \
              WHERE id = ?1 AND ticket = ?2",
             params![comment.id, ticket.id],
             |row| {
@@ -369,6 +379,7 @@ fn apply_comment(
                     text: row.get(3)?,
                     status: row.get(4)?,
                     deleted_at: row.get(5)?,
+                    actor: row.get(6)?,
                 })
             },
         )
@@ -383,13 +394,14 @@ fn apply_comment(
                 && row.created_n == comment.created_n
                 && row.text == comment.text
                 && row.status == comment.status
-                && row.deleted_at == comment.deleted_at;
+                && row.deleted_at == comment.deleted_at
+                && row.actor == comment.actor;
             if same {
                 return Ok(false);
             }
             conn.execute(
                 "UPDATE comments SET date = ?1, created_at = ?2, created_n = ?3, text = ?4, \
-                 status = ?5, deleted_at = ?6 WHERE id = ?7",
+                 status = ?5, deleted_at = ?6, actor = ?8 WHERE id = ?7",
                 params![
                     comment.date,
                     comment.created_at,
@@ -397,7 +409,8 @@ fn apply_comment(
                     comment.text,
                     comment.status,
                     comment.deleted_at,
-                    comment.id
+                    comment.id,
+                    comment.actor
                 ],
             )?;
             Ok(row.text != comment.text || row.deleted_at != comment.deleted_at)
@@ -432,6 +445,7 @@ fn apply_comment(
                     status: comment.status.clone(),
                     drifted: false,
                     deleted_at: comment.deleted_at.clone(),
+                    actor: comment.actor.clone(),
                 };
                 let report = reanchor(doc, doc, std::slice::from_ref(&probe));
                 match report.outcomes.first() {
@@ -451,8 +465,8 @@ fn apply_comment(
             };
             conn.execute(
                 "INSERT INTO comments (id, ticket, date, created_at, created_n, target, \
-                 target_revision, from_lc, to_lc, src_text, text, status, drifted, deleted_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 target_revision, from_lc, to_lc, src_text, text, status, drifted, deleted_at, \
+                 actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     comment.id,
                     ticket.id,
@@ -467,7 +481,8 @@ fn apply_comment(
                     comment.text,
                     comment.status,
                     i64::from(drifted),
-                    comment.deleted_at
+                    comment.deleted_at,
+                    comment.actor
                 ],
             )?;
             Ok(true)
@@ -484,6 +499,7 @@ struct QuestionCache {
     answer_date: Option<String>,
     answer_text: Option<String>,
     revised_at: Option<String>,
+    actors: [Option<String>; 4],
 }
 
 fn apply_question(
@@ -493,7 +509,8 @@ fn apply_question(
 ) -> Result<bool, TicketError> {
     let existing: Option<QuestionCache> = conn
         .query_row(
-            "SELECT date, created_n, status, question, answer_date, answer_text, revised_at \
+            "SELECT date, created_n, status, question, answer_date, answer_text, revised_at, \
+             asked_by, answered_by, resolved_by, revised_by \
              FROM questions WHERE id = ?1 AND ticket = ?2",
             params![question.id, ticket.id],
             |row| {
@@ -505,6 +522,7 @@ fn apply_question(
                     answer_date: row.get(4)?,
                     answer_text: row.get(5)?,
                     revised_at: row.get(6)?,
+                    actors: [row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?],
                 })
             },
         )
@@ -512,6 +530,12 @@ fn apply_question(
     if let Some(was) = &question.was {
         record_alias_tx(conn, &ticket.id, was, &question.id)?;
     }
+    let actors = [
+        question.asked_by.clone(),
+        question.answered_by.clone(),
+        question.resolved_by.clone(),
+        question.revised_by.clone(),
+    ];
     let reindex = match existing {
         Some(row) => {
             let same = row.date == question.date
@@ -520,11 +544,13 @@ fn apply_question(
                 && row.question == question.text
                 && row.answer_date == question.answer_date
                 && row.answer_text == question.answer_text
-                && row.revised_at == question.revised_at;
+                && row.revised_at == question.revised_at
+                && row.actors == actors;
             if !same {
                 conn.execute(
                     "UPDATE questions SET date = ?1, created_n = ?2, status = ?3, question = ?4, \
-                     answer_date = ?5, answer_text = ?6, revised_at = ?7 WHERE id = ?8",
+                     answer_date = ?5, answer_text = ?6, revised_at = ?7, asked_by = ?9, \
+                     answered_by = ?10, resolved_by = ?11, revised_by = ?12 WHERE id = ?8",
                     params![
                         question.date,
                         question.created_n,
@@ -533,7 +559,11 @@ fn apply_question(
                         question.answer_date,
                         question.answer_text,
                         question.revised_at,
-                        question.id
+                        question.id,
+                        actors[0],
+                        actors[1],
+                        actors[2],
+                        actors[3]
                     ],
                 )?;
             }
@@ -542,7 +572,8 @@ fn apply_question(
         None => {
             conn.execute(
                 "INSERT INTO questions (id, ticket, date, created_n, status, question, \
-                 answer_date, answer_text, revised_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 answer_date, answer_text, revised_at, asked_by, answered_by, resolved_by, \
+                 revised_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     question.id,
                     ticket.id,
@@ -552,7 +583,11 @@ fn apply_question(
                     question.text,
                     question.answer_date,
                     question.answer_text,
-                    question.revised_at
+                    question.revised_at,
+                    actors[0],
+                    actors[1],
+                    actors[2],
+                    actors[3]
                 ],
             )?;
             true

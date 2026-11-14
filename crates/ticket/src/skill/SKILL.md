@@ -30,6 +30,8 @@ ticket task <ID>
 ticket task <ID> update
 ticket task <ID> edit
 ticket task <ID> move
+ticket task <ID> claim
+ticket task <ID> unclaim
 ticket task <ID> delete
 ticket task <ID> restore
 ticket task <ID> desc
@@ -84,7 +86,9 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 **stdin**, so shell quoting never fights the payload:
 
 - `ticket task <ID> update` with a JSON merge patch over `title`, `status`,
-  `theme`, `release`, `position` — e.g. `{"status":"doing"}`
+  `theme`, `release`, `position`, `assignee` — e.g. `{"status":"doing"}`;
+  add `"expect_revision":"<revision>"` (from the `--json` view you read) to
+  refuse the write with exit 1 if the ticket changed since
 - `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
 - `ticket task <ID> question add` with one JSON object per line, e.g.
   `{"question":"Use A or B?","suggestions":[{"text":"A"},{"text":"B"}]}`
@@ -125,8 +129,18 @@ Exit codes:
 
 ## Workflow etiquette
 
-1. **Pick up work.** `ticket next` names the first unblocked todo ticket
-   (`--brief` prints its full briefing); `ticket list` shows the whole queue
+1. **Pick up work by claiming it.** `ticket next --claim` takes the first
+   unblocked, unassigned todo ticket for you — assignee + `doing` in one
+   atomic step (`--brief` prints its full briefing). If another agent
+   claims it first, it moves on to the next one; exit 1 only means every
+   candidate was taken. Claim a specific ticket with
+   `ticket task <ID> claim` (exit 1 = someone already holds it: pick
+   another, never take it over), and `ticket task <ID> unclaim` when you
+   stop without finishing (then `move todo`). Your identity is
+   `TICKET_ACTOR`, else `git config user.name` — **set `TICKET_ACTOR` to
+   a name of your own** (e.g. `TICKET_ACTOR="agent-auth"`) when several
+   agents share one checkout or git identity. Plain `ticket next` only
+   names a ticket. `ticket list` shows the whole queue
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
    for handing it to a sub-agent.
@@ -148,7 +162,7 @@ Exit codes:
    spec (mostly from the web UI); `ticket task <ID>` shows the open count.
    Read them with `ticket task <ID> comment list --status open`, address
    each, then `ticket task <ID> comment close <cid>`.
-6. Keep status honest: `move doing` when you start, `move done` only when
+6. Keep status honest: claim (or `move doing`) when you start, `move done` only when
    the acceptance criteria hold, `move canceled` for work that will not
    happen.
 7. **Board order is the priority order.** Each open column (idea, backlog,

@@ -50,7 +50,7 @@
   import { requestParentPicker } from "../lib/relationsCommands.svelte.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
-  import { ConflictError } from "../api/envelope.ts";
+  import { ConflictError, isStaleWrite } from "../api/envelope.ts";
   import type { ParentCounts, TaskListData, ThemeRow, Ticket, TicketRow } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed } from "../events/feed.svelte.ts";
   import Detail from "./Detail.svelte";
@@ -421,6 +421,17 @@
     patch: Record<string, unknown>,
     orderBefore?: string | null,
   ): Promise<PatchResult> {
+    // TCK-0137: a status move is a checked write against the row's
+    // revision — unless an earlier move of this card is still in flight
+    // (its response will move the revision; the guard would trip on our
+    // own write). Pure reorders never move the revision, so they carry no
+    // check (order is not content).
+    const quiet = overrides[id] === undefined && orderOverrides[id] === undefined;
+    const revision = rowById.get(id)?.revision;
+    const body: Record<string, unknown> =
+      typeof patch.status === "string" && quiet && revision
+        ? { ...patch, expect_revision: revision }
+        : patch;
     const seq = claimMove(moveSeqs, id); // this move's guard token
     // Only status is a board-visual field (the card jumps columns); the
     // other merge fields ride the authoritative response instead.
@@ -430,7 +441,7 @@
     try {
       // The raw merge-patch body IS the CLI patch; the server owns
       // closed_at (SPEC §4.1) and the card_rank (TCK-0080).
-      const result = await taskUpdate(id, JSON.stringify(patch));
+      const result = await taskUpdate(id, JSON.stringify(body));
       mergeIntoQueries(result.ticket, seq);
       // TCK-0116: a parent's counts / suggestion live on OTHER rows — a
       // hinted move refreshes the lists (SSE would too, a beat later).
@@ -440,6 +451,15 @@
       if (!isCurrentMove(moveSeqs, id, seq)) return { kind: "stale" }; // superseded: the newer move owns the rollback
       if (to !== null) delete overrides[id]; // revert: the card snaps back
       if (patch.position !== undefined) delete orderOverrides[id];
+      if (isStaleWrite(error)) {
+        // TCK-0137: the card changed elsewhere — nothing written; the
+        // card snapped back, the lists reload.
+        invalidateTaskLists();
+        return {
+          kind: "failed",
+          error: new Error(`${id} changed elsewhere — the board reloaded; move it again`),
+        };
+      }
       if (error instanceof ConflictError) {
         // 409 ok:true — the move COMMITTED with drift remaining: keep the
         // server's truth (refetch) and surface the byte-pinned commands.

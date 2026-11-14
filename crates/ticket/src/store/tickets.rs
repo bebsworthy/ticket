@@ -106,6 +106,8 @@ pub struct AdoptTicket {
     /// TCK-0132: the file's `deleted:` stamp (validated canonical by the
     /// caller) — the row is adopted tombstoned, never resurrected.
     pub deleted_at: Option<String>,
+    /// TCK-0137: the file's `assignee:` (validated by the caller).
+    pub assignee: Option<String>,
 }
 
 /// Where a ticket lands inside its (target) board column — the PATCH
@@ -139,12 +141,27 @@ pub struct TicketPatch {
     /// (a same-column reorder) or alongside `status` (a positioned move);
     /// a move without it appends to the target column.
     pub position: Option<BoardPosition>,
+    /// TCK-0137: set (`Some(Some)`) or clear (`Some(None)`) the assignee.
+    pub assignee: Option<Option<String>>,
+    /// TCK-0137 precondition (not a field): the revision the writer last
+    /// read. A stored revision that differs is a Conflict — nothing is
+    /// written.
+    pub expect_revision: Option<String>,
+    /// TCK-0137 compare-and-set guard (not a field): the assignee the row
+    /// must hold (`Some(None)` = unassigned). The final UPDATE carries it
+    /// as `AND assignee IS ?`, and its rows-affected count is the verdict.
+    pub expect_assignee: Option<Option<String>>,
 }
 
 impl TicketPatch {
-    /// True when no key of the whitelist is present.
+    /// True when no key of the whitelist is present (the preconditions
+    /// `expect_revision`/`expect_assignee` are not keys).
     pub fn is_empty(&self) -> bool {
-        *self == TicketPatch::default()
+        TicketPatch {
+            expect_revision: None,
+            expect_assignee: None,
+            ..self.clone()
+        } == TicketPatch::default()
     }
 }
 
@@ -395,9 +412,10 @@ impl Store {
     ) -> Result<Ticket, TicketError> {
         validate_title(&input.title)?;
         let now = now_utc();
+        let actor = self.actor();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = create_ticket_tx(conn, shortcode, input, &now, vacant, &|| {
+        let result = create_ticket_tx(conn, shortcode, input, &now, actor, vacant, &|| {
             self.draw_id_bits()
         })
         .and_then(|ticket| {
@@ -469,12 +487,7 @@ impl Store {
         id: &str,
         patch: &TicketPatch,
     ) -> Result<(Ticket, Ticket), TicketError> {
-        if let Some(title) = &patch.title {
-            validate_title(title)?;
-        }
-        if let Some(Some(theme)) = &patch.theme {
-            validate_theme(&self.conn, theme)?;
-        }
+        validate_patch(&self.conn, patch)?;
         self.update_ticket_rekeyed(id, patch)
             .map(|(old, new, _)| (old, new))
     }
@@ -488,17 +501,74 @@ impl Store {
         id: &str,
         patch: &TicketPatch,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        if let Some(title) = &patch.title {
-            validate_title(title)?;
-        }
-        if let Some(Some(theme)) = &patch.theme {
-            validate_theme(&self.conn, theme)?;
-        }
+        validate_patch(&self.conn, patch)?;
+        let actor = self.actor();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
-        let result = update_ticket_tx(conn, id, patch, None, None, &mut rekeyed);
+        let result = update_ticket_tx(conn, id, patch, None, None, actor.as_deref(), &mut rekeyed);
         finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
+    }
+
+    /// `claim` (TCK-0137): assignee = `actor` and status `doing` in ONE
+    /// guarded UPDATE (`AND assignee IS NULL`; rows-affected is the
+    /// verdict). Strict: a ticket already held — by anyone, `actor`
+    /// included — is a Conflict naming the holder (details
+    /// `{assignee}`); a Closed or soft-deleted ticket is Invalid. The
+    /// status entry the move appends records `actor`. Third value: the
+    /// re-keyed neighbours ([`Store::update_ticket_rekeyed`]).
+    pub fn claim_ticket(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
+        crate::actor::validate("actor", actor)?;
+        let patch = TicketPatch {
+            status: Some(TicketStatus::Doing),
+            assignee: Some(Some(actor.to_string())),
+            expect_assignee: Some(None),
+            ..TicketPatch::default()
+        };
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let mut rekeyed = Vec::new();
+        let result = (|| {
+            let old = require_ticket(conn, id)?;
+            if old.deleted_at.is_some() {
+                return Err(deleted_mutation_error(id, &old));
+            }
+            if TicketStatus::parse(&old.status).is_some_and(TicketStatus::is_closed) {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "{id} is {} — a closed ticket cannot be claimed (reopen it first: \
+                         `ticket task {id} move todo`)",
+                        old.status
+                    ),
+                )
+                .with_details(serde_json::json!({ "status": old.status, "claim": "lost" })));
+            }
+            update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed)
+        })();
+        finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
+    }
+
+    /// `unclaim` (TCK-0137): clear the assignee when it is `actor`
+    /// (compare-and-set, the same guarded UPDATE as [`Store::claim_ticket`]).
+    /// The status is untouched. A ticket held by someone else, or no
+    /// longer held, is a Conflict (details `{assignee}`); the command
+    /// layer turns "not held" into its no-op.
+    pub fn unclaim_ticket(&self, id: &str, actor: &str) -> Result<(Ticket, Ticket), TicketError> {
+        let patch = TicketPatch {
+            assignee: Some(None),
+            expect_assignee: Some(Some(actor.to_string())),
+            ..TicketPatch::default()
+        };
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let mut rekeyed = Vec::new();
+        let result = update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed);
+        finish_tx(conn, result)
     }
 
     /// [`Store::update_ticket`] for the mirror importer (TCK-0108): when the
@@ -524,16 +594,13 @@ impl Store {
         status_stamp: Option<&str>,
         history: Option<&[StatusEntry]>,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        if let Some(title) = &patch.title {
-            validate_title(title)?;
-        }
-        if let Some(Some(theme)) = &patch.theme {
-            validate_theme(&self.conn, theme)?;
-        }
+        validate_patch(&self.conn, patch)?;
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
-        let result = update_ticket_tx(conn, id, patch, status_stamp, history, &mut rekeyed);
+        // TCK-0137: an import records no actor — its history comes from
+        // the file.
+        let result = update_ticket_tx(conn, id, patch, status_stamp, history, None, &mut rekeyed);
         finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
     }
 
@@ -599,6 +666,20 @@ impl Store {
         target: ContentTarget,
         content: &str,
     ) -> Result<ContentWrite, TicketError> {
+        self.set_ticket_content_expecting(id, target, content, None)
+    }
+
+    /// [`Store::set_ticket_content`] with TCK-0137's stale-write check:
+    /// `expect_revision`, when given, must equal the stored revision —
+    /// otherwise a Conflict ([`stale_revision_error`]) and nothing is
+    /// written. Checked inside the same transaction, before the no-op test.
+    pub fn set_ticket_content_expecting(
+        &self,
+        id: &str,
+        target: ContentTarget,
+        content: &str,
+        expect_revision: Option<&str>,
+    ) -> Result<ContentWrite, TicketError> {
         let canonical = canonicalize_document(content);
         let update_sql = match target {
             ContentTarget::Desc => {
@@ -616,6 +697,11 @@ impl Store {
             let old = require_ticket(conn, id)?;
             if old.deleted_at.is_some() {
                 return Err(deleted_mutation_error(id, &old));
+            }
+            if let Some(expected) = expect_revision {
+                if old.revision != expected {
+                    return Err(stale_revision_error(id, expected, &old.revision));
+                }
             }
             if canonical == target.document(&old) {
                 return Ok(ContentWrite {
@@ -866,7 +952,7 @@ impl Store {
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, \
              description, spec, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
@@ -904,7 +990,7 @@ impl Store {
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, \
              description, spec, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
@@ -1260,6 +1346,7 @@ fn create_ticket_tx(
     shortcode: &str,
     input: NewTicket,
     now: &str,
+    actor: Option<String>,
     vacant: &dyn Fn(&str) -> Result<(), TicketError>,
     draw: &dyn Fn() -> Result<u64, TicketError>,
 ) -> Result<Ticket, TicketError> {
@@ -1294,14 +1381,17 @@ fn create_ticket_tx(
         modified_at: now.to_string(),
         closed_at: closed_at.clone(),
         status_changed_at: now.to_string(),
-        // TCK-0118: creation is the first entry.
+        // TCK-0118: creation is the first entry (TCK-0137: its actor is
+        // the creator — no separate field).
         status_history: vec![StatusEntry {
             status: input.status.as_str().to_string(),
             at: now.to_string(),
+            actor,
         }],
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
+        assignee: None,
         description: String::new(),
         spec: String::new(),
         deleted_at: None,
@@ -1397,6 +1487,7 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
+        assignee: input.assignee,
         description: input.description,
         spec: input.spec,
         deleted_at: input.deleted_at,
@@ -1405,8 +1496,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
-         revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, ?18)",
+         revision, description, spec, deleted_at, assignee) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, ?18, \
+         ?19)",
         params![
             draft.id,
             draft.num,
@@ -1425,7 +1517,8 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.description,
             draft.spec,
             encode_status_history(&draft.status_history),
-            draft.deleted_at
+            draft.deleted_at,
+            draft.assignee
         ],
     )?;
     // TCK-0016: adopted tickets are searchable immediately — the index row
@@ -1445,12 +1538,37 @@ fn update_ticket_tx(
     patch: &TicketPatch,
     status_stamp: Option<&str>,
     history_override: Option<&[StatusEntry]>,
+    actor: Option<&str>,
     rekeyed: &mut Vec<String>,
 ) -> Result<(Ticket, Ticket), TicketError> {
     let old = require_ticket(conn, id)?;
     if old.deleted_at.is_some() {
         return Err(deleted_mutation_error(id, &old));
     }
+    // TCK-0137: the stale-write check — inside the write lock, before
+    // anything is decided, so a stale writer changes nothing.
+    if let Some(expected) = &patch.expect_revision {
+        if old.revision != *expected {
+            return Err(stale_revision_error(id, expected, &old.revision));
+        }
+    }
+    // TCK-0137: the compare-and-set guard, read under the write lock (the
+    // guarded UPDATE below re-states it; its rows-affected count is the
+    // authoritative verdict). Checked before the no-op test: a strict
+    // claim of a ticket the claimer already holds still loses.
+    if let Some(expected) = &patch.expect_assignee {
+        if old.assignee != *expected {
+            return Err(claimed_error(
+                id,
+                old.assignee.as_deref(),
+                expected.as_deref(),
+            ));
+        }
+    }
+    let assignee = match &patch.assignee {
+        Some(value) => value.clone(),
+        None => old.assignee.clone(),
+    };
 
     let title = patch.title.clone().unwrap_or_else(|| old.title.clone());
     let old_status = TicketStatus::parse(&old.status);
@@ -1547,6 +1665,7 @@ fn update_ticket_tx(
         || status_changed
         || (patch.theme.is_some() && theme != old.theme)
         || (patch.release.is_some() && release != old.release)
+        || assignee != old.assignee
         || rank_changed;
     let history_changed =
         history_override.is_some_and(|history| history != old.status_history.as_slice());
@@ -1615,14 +1734,13 @@ fn update_ticket_tx(
         None if status_changed => {
             let mut history = old.status_history.clone();
             if history.is_empty() {
-                history.push(StatusEntry {
-                    status: old.status.clone(),
-                    at: old.status_changed_at.clone(),
-                });
+                history.push(StatusEntry::new(&old.status, &old.status_changed_at));
             }
+            // TCK-0137: the move records who made it.
             history.push(StatusEntry {
                 status: status.clone(),
                 at: status_changed_at.clone(),
+                actor: actor.map(str::to_string),
             });
             history
         }
@@ -1646,27 +1764,50 @@ fn update_ticket_tx(
     next.closed_at = closed_at;
     next.status_changed_at = status_changed_at;
     next.status_history = status_history;
+    next.assignee = assignee;
     recompute_hashes(&mut next);
-    conn.execute(
+    // TCK-0137: with a compare-and-set guard the UPDATE carries it, and the
+    // rows-affected count decides (0 = lost: the caller's transaction rolls
+    // back on the Conflict).
+    let guard = patch.expect_assignee.as_ref();
+    let sql = format!(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
          modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10, \
-         status_changed_at = ?12, status_history = ?13 WHERE id = ?11",
-        params![
-            next.title,
-            next.status,
-            next.theme,
-            next.release,
-            next.card_rank,
-            next.modified_at,
-            next.closed_at,
-            next.desc_hash,
-            next.spec_hash,
-            next.revision,
+         status_changed_at = ?12, status_history = ?13, assignee = ?14 WHERE id = ?11{}",
+        if guard.is_some() {
+            " AND assignee IS ?15"
+        } else {
+            ""
+        }
+    );
+    let mut values: Vec<SqlValue> = vec![
+        next.title.clone().into(),
+        next.status.clone().into(),
+        next.theme.clone().into(),
+        next.release.into(),
+        next.card_rank.clone().into(),
+        next.modified_at.clone().into(),
+        next.closed_at.clone().into(),
+        next.desc_hash.clone().into(),
+        next.spec_hash.clone().into(),
+        next.revision.clone().into(),
+        id.to_string().into(),
+        next.status_changed_at.clone().into(),
+        encode_status_history(&next.status_history).into(),
+        next.assignee.clone().into(),
+    ];
+    if let Some(expected) = guard {
+        values.push(expected.clone().into());
+    }
+    let affected = conn.execute(&sql, rusqlite::params_from_iter(values.iter()))?;
+    if affected == 0 {
+        let current = require_ticket(conn, id)?;
+        return Err(claimed_error(
             id,
-            next.status_changed_at,
-            encode_status_history(&next.status_history)
-        ],
-    )?;
+            current.assignee.as_deref(),
+            guard.and_then(|value| value.as_deref()),
+        ));
+    }
     // TCK-0016: blanket reindex on every applied patch (title is the only
     // searchable field `update` touches; reindexing regardless keeps the
     // index ≡ content invariant trivially and is idempotent).
@@ -1680,7 +1821,7 @@ fn update_ticket_tx(
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
-         closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
+         closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, description, spec, \
          deleted_at, (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) \
          AS was FROM tickets WHERE id = ?1",
         params![id],
@@ -1715,6 +1856,56 @@ pub(super) fn finish_tx<T>(
 }
 
 // --- validation --------------------------------------------------------------
+
+/// The pre-transaction validations of a patch: title shape, theme
+/// existence, assignee shape (TCK-0137: the actor rules).
+fn validate_patch(conn: &Connection, patch: &TicketPatch) -> Result<(), TicketError> {
+    if let Some(title) = &patch.title {
+        validate_title(title)?;
+    }
+    if let Some(Some(theme)) = &patch.theme {
+        validate_theme(conn, theme)?;
+    }
+    if let Some(Some(assignee)) = &patch.assignee {
+        crate::actor::validate("assignee", assignee)?;
+    }
+    Ok(())
+}
+
+/// TCK-0137's stale-write Conflict: the stored revision is not the one
+/// the writer read. Details `{expected_revision, current_revision}`.
+pub fn stale_revision_error(id: &str, expected: &str, current: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Conflict,
+        format!("{id} changed since revision {expected} (now {current}) — re-read it and retry"),
+    )
+    .with_details(serde_json::json!({
+        "expected_revision": expected,
+        "current_revision": current,
+    }))
+}
+
+/// TCK-0137's lost compare-and-set: the row's assignee is `current`, not
+/// the `expected` the writer guarded on. Details `{assignee}`.
+fn claimed_error(id: &str, current: Option<&str>, expected: Option<&str>) -> TicketError {
+    let message = match (current, expected) {
+        (Some(holder), None) => format!("{id} is already claimed by {holder}"),
+        (Some(holder), Some(expected)) => {
+            format!("{id} is claimed by {holder}, not {expected}")
+        }
+        (None, Some(expected)) => format!("{id} is not claimed (expected {expected})"),
+        (None, None) => format!("{id} changed concurrently — re-read it and retry"),
+    };
+    TicketError::new(ErrorKind::Conflict, message)
+        .with_details(serde_json::json!({ "assignee": current, "claim": "lost" }))
+}
+
+/// Is `err` a lost claim — the guarded UPDATE's verdict, or a ticket that
+/// closed under the claimer (TCK-0137: `next --claim` moves on to the next
+/// eligible ticket on exactly these)?
+pub fn is_lost_claim(err: &TicketError) -> bool {
+    err.details.get("claim").and_then(|value| value.as_str()) == Some("lost")
+}
 
 /// Titles are one non-empty line (SPEC §4.1). Whitespace-only is empty.
 /// Control characters are rejected (TCK-0010 forward note, fixed at the

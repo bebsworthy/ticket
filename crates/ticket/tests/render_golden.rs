@@ -353,6 +353,10 @@ fn reopened_question_block_is_pinned() {
             answer_text: Some("Build it with id_token.".into()),
             revised_at: Some("2026-08-23T08:30:00Z".into()),
             was: None,
+            asked_by: None,
+            answered_by: None,
+            resolved_by: None,
+            revised_by: None,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
@@ -518,6 +522,7 @@ fn changed_lines_are_pinned() {
             description: "The zorglub needs a smurf because…".to_string(),
             spec: "## Plan".to_string(),
             deleted_at: None,
+            assignee: None,
         }
     }
     let mut old = base_ticket();
@@ -606,6 +611,7 @@ fn show_relation_titles_truncate_at_40_chars() {
         description: String::new(),
         spec: String::new(),
         deleted_at: None,
+        assignee: None,
     };
     let counts = Default::default();
     let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[]);
@@ -630,4 +636,114 @@ fn golden_sync_purged_lines() {
         render::sync_purged_line(2, "TST-m4x2", "2026-08-24T11:30:00Z"),
     ];
     check_or_bless("sync-purged.md", &lines.join("\n"));
+}
+
+// --- TCK-0137: assignee and actors (MD_FMT_VERSION 8) -----------------------------
+
+fn actor_ticket() -> Ticket {
+    Ticket {
+        id: "TCK-m2x7".to_string(),
+        was: None,
+        num: 2,
+        title: "Claimed work".to_string(),
+        status: "doing".to_string(),
+        theme: Some("core".to_string()),
+        release: None,
+        card_rank: None,
+        created_at: "2026-08-24T10:00:00Z".to_string(),
+        modified_at: "2026-08-24T12:00:00Z".to_string(),
+        closed_at: None,
+        status_changed_at: "2026-08-24T12:00:00Z".to_string(),
+        status_history: Vec::new(),
+        desc_hash: ticket::hashes::doc_hash("Line one.\n"),
+        spec_hash: ticket::hashes::doc_hash(""),
+        revision: "0123456789abcdef".to_string(),
+        assignee: Some("agent-auth (wt-auth)".to_string()),
+        description: "Line one.\n".to_string(),
+        spec: String::new(),
+        deleted_at: None,
+    }
+}
+
+/// The show meta line of an assigned ticket gains ` · assignee: <name>`
+/// (an unassigned ticket keeps the earlier bytes — every other show golden).
+#[test]
+fn assigned_show_is_pinned() {
+    let ticket = actor_ticket();
+    let rendered = render::ticket_show(&ticket, &Default::default(), &Default::default(), &[], &[]);
+    assert!(
+        rendered.contains(" · assignee: agent-auth (wt-auth)\n"),
+        "{rendered}"
+    );
+    check_or_bless("show-assigned.md", &rendered);
+    let mut plain = ticket.clone();
+    plain.assignee = None;
+    assert!(
+        !render::ticket_show(&plain, &Default::default(), &Default::default(), &[], &[])
+            .contains("assignee")
+    );
+}
+
+/// A comment with a known author: the status line gains ` · by <actor>`.
+#[test]
+fn comment_with_actor_is_pinned() {
+    let ticket = actor_ticket();
+    let comment = ticket::model::Comment {
+        id: "c-7k2m9xq".into(),
+        ticket: ticket.id.clone(),
+        date: "2026-08-24T12:05:00Z".into(),
+        target: "desc".into(),
+        target_revision: ticket.desc_hash.clone(),
+        from_lc: "L1-C1".into(),
+        to_lc: "L1-C10".into(),
+        src_text: "Line one.".into(),
+        text: "Say more here.".into(),
+        status: "open".into(),
+        drifted: false,
+        deleted_at: None,
+        actor: Some("Ada".into()),
+    };
+    let rendered = render::ticket_show(
+        &ticket,
+        &Default::default(),
+        &Default::default(),
+        std::slice::from_ref(&comment),
+        &[],
+    );
+    assert!(rendered.contains("Say more here.  · open · 2026-08-24 12:05 · by Ada"));
+    check_or_bless("show-comments-actor.md", &rendered);
+}
+
+/// A question block with known actors: ` · by <asker>` on the heading and
+/// ` · by <answerer>` inside the answer's parenthesis.
+#[test]
+fn question_block_with_actors_is_pinned() {
+    use ticket::model::{Question, Suggestion};
+    let view = ticket::store::QuestionView {
+        question: Question {
+            id: "q-m2x7k3a".into(),
+            ticket: "TCK-m2x7".into(),
+            date: "2026-08-22T09:00:00Z".into(),
+            status: "answered".into(),
+            question: "Build the account check?".into(),
+            answer_date: Some("2026-08-22T11:00:00Z".into()),
+            answer_text: Some("Build it.".into()),
+            revised_at: None,
+            was: None,
+            asked_by: Some("agent-auth".into()),
+            answered_by: Some("Ada".into()),
+            resolved_by: None,
+            revised_by: None,
+        },
+        suggestions: vec![Suggestion {
+            question: "q-m2x7k3a".into(),
+            idx: 0,
+            text: "Build it".into(),
+            approved: true,
+        }],
+    };
+    let rendered = render::question_block(&view);
+    assert!(rendered.starts_with("## q-m2x7k3a · answered · by agent-auth\n"));
+    assert!(rendered.contains("> **Answer** (2026-08-22 11:00 · by Ada): Build it."));
+    check_or_bless("question-block-actor.md", &rendered);
 }

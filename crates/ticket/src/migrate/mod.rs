@@ -243,6 +243,7 @@ fn select(entry: &RegistryEntry) -> Result<(ProjectRun, Option<ResolvedProject>)
         task_dir: run.task_dir.clone(),
         store,
         via_worktree: None,
+        actor: crate::actor::ActorSource::Fixed(None),
     };
     run.repo = git_toplevel(&resolved)?;
     run.resume = marker_path(&resolved.root).exists();

@@ -30,7 +30,8 @@
   } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
   import { useQuery, invalidate, projectKey } from "../state/queries.svelte.ts";
-  import { ConflictError } from "../api/envelope.ts";
+  import { ConflictError, isStaleWrite, staleCurrentRevision } from "../api/envelope.ts";
+  import { enqueueWrite } from "../lib/writeQueue.ts";
   import type {
     ContentData,
     ContentSetData,
@@ -248,12 +249,24 @@
   // pane never merges (the sticky stale banner is the offer to reload).
   $effect(() => {
     const content = desc.data?.content;
-    if (content !== undefined) panes.desc.onServerContent(content);
+    if (content !== undefined) panes.desc.onServerContent(content, desc.data?.revision ?? null);
   });
   $effect(() => {
     const content = spec.data?.content;
-    if (content !== undefined) panes.spec.onServerContent(content);
+    if (content !== undefined) panes.spec.onServerContent(content, spec.data?.revision ?? null);
   });
+
+  /** TCK-0137: this view's own write moved the ticket `from` → `to`;
+   * drafts based on `from` follow (our own write never stales them). */
+  function rebasePanes(from: string | null | undefined, to: string): void {
+    panes.desc.rebase(from, to);
+    panes.spec.rebase(from, to);
+    if (from && titleRevision === from) titleRevision = to;
+  }
+
+  /** TCK-0137: the stale-write toast (the write was refused, nothing
+   * changed on the server). */
+  const STALE_TEXT = "changed elsewhere — reload sources, or save again to overwrite";
 
   type Tab = "desc" | "spec" | "comments" | "questions";
   /** The two editor-backed tabs (Comments/Questions have no pane). */
@@ -392,6 +405,8 @@
   function openTitleEdit(): void {
     if (!ticket) return;
     titleDraft = ticket.title;
+    titleRevision = ticket.revision; // TCK-0137: what the rename is based on
+    titleOverwrite = null;
     editingTitle = true;
   }
 
@@ -408,21 +423,42 @@
    * and SSE are the server's; this view registers its own revision so
    * the open panes never banner their own echo. A validation failure
    * toasts and keeps the editor open; a 409 committed, so it closes. */
+  // TCK-0137: a rename refused as stale keeps the editor open; the next
+  // save is the explicit overwrite against the reported current revision.
+  let titleOverwrite = $state<string | null>(null);
+  let titleRevision = $state<string | null>(null);
+
   async function saveTitle(): Promise<void> {
     if (!ticket || !editingTitle || renamingTitle) return;
     if (titleDraft === ticket.title) {
       editingTitle = false; // nothing changed — close quietly
+      titleOverwrite = null;
       return;
     }
     renamingTitle = true;
     try {
-      const result = await taskUpdate(ticketId, JSON.stringify({ title: titleDraft }));
+      const result = await enqueueWrite(ticketId, () => {
+        const expected = titleOverwrite ?? titleRevision ?? show.data?.ticket.revision;
+        return taskUpdate(
+          ticketId,
+          JSON.stringify(expected ? { title: titleDraft, expect_revision: expected } : { title: titleDraft }),
+        ).then((result) => ({ result, expected }));
+      }).then(({ result, expected }) => {
+        rebasePanes(expected, result.ticket.revision);
+        return result;
+      });
       knownRevs.add(result.ticket.revision);
       if (show.data) show.data = { ...show.data, ticket: result.ticket };
       editingTitle = false;
+      titleOverwrite = null;
       toast(`renamed ${ticketId}`);
     } catch (error) {
-      if (error instanceof ConflictError) {
+      if (isStaleWrite(error)) {
+        // Nothing was written: keep the draft and the editor open.
+        titleOverwrite = staleCurrentRevision(error);
+        invalidate(`/api/tasks/${ticketId}`);
+        toast(STALE_TEXT);
+      } else if (error instanceof ConflictError) {
         invalidate(`/api/tasks/${ticketId}`);
         toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
         editingTitle = false;
@@ -444,8 +480,18 @@
     try {
       let data: ContentSetData;
       try {
-        data = await contentSet(ticketId, pane.tab, pane.draft);
+        data = await enqueueWrite(ticketId, () =>
+          contentSet(ticketId, pane.tab, pane.draft, pane.saveRevision),
+        );
       } catch (error) {
+        if (isStaleWrite(error)) {
+          // TCK-0137: refused, nothing written — the draft stays; a save
+          // made while stale is the explicit overwrite.
+          pane.onStaleSave(staleCurrentRevision(error));
+          invalidate(`/api/tasks/${ticketId}`);
+          toast(STALE_TEXT);
+          return;
+        }
         if (error instanceof ConflictError) {
           // 409 ok:true — the write COMMITTED with drift remaining: the
           // payload is the content data plus the drift warnings.
@@ -457,7 +503,10 @@
           return;
         }
       }
-      pane.markSaved();
+      // The other pane's draft was based on the pre-save revision too.
+      const other = pane === panes.desc ? panes.spec : panes.desc;
+      other.rebase(data.old_revision, data.new_revision);
+      pane.markSaved(data.new_revision);
       editing = false; // D4: a clean save lands back on the read view
       knownRevs.add(data.new_revision); // suppress our own SSE echo
       toast(formatContentSummary(data));
@@ -683,7 +732,21 @@
     metaOverrides = { ...metaOverrides, [field]: value };
     try {
       // The raw merge-patch body IS the CLI patch (null clears optionals).
-      const result = await taskUpdate(ticketId, JSON.stringify({ [field]: value }));
+      // TCK-0137: serialized per ticket, each PATCH carrying the revision
+      // current when it is SENT (after the previous one landed), so a
+      // quick status-then-theme pair never trips its own revision.
+      const result = await enqueueWrite(ticketId, async () => {
+        const expected = show.data?.ticket.revision;
+        const result = await taskUpdate(
+          ticketId,
+          JSON.stringify(expected ? { [field]: value, expect_revision: expected } : { [field]: value }),
+        );
+        rebasePanes(expected, result.ticket.revision);
+        if (show.data && show.data.ticket.revision === expected) {
+          show.data = { ...show.data, ticket: { ...show.data.ticket, revision: result.ticket.revision } };
+        }
+        return result;
+      });
       knownRevs.add(result.ticket.revision);
       const applied = applyMetaResponse(metaOverrides, metaSeqs, field, seq, result.ticket);
       if (!applied) return; // superseded: the newer PATCH owns the merge
@@ -701,7 +764,11 @@
     } catch (error) {
       if (!isCurrentMetaPatch(metaSeqs, field, seq)) return;
       metaOverrides = rollbackMetaPatch(metaOverrides, field); // snap back
-      if (error instanceof ConflictError) {
+      if (isStaleWrite(error)) {
+        // TCK-0137: changed elsewhere — nothing written; reload the row.
+        invalidate(`/api/tasks/${ticketId}`);
+        toast(`${ticketId} changed elsewhere — reloaded; set ${field} again`);
+      } else if (error instanceof ConflictError) {
         invalidate(`/api/tasks/${ticketId}`);
         toast((error.data.warnings ?? []).join("; ") || "committed — needs attention");
       } else {
@@ -1546,6 +1613,13 @@
             }}
           />
         </label>
+        {#if ticket.assignee}
+          <!-- TCK-0137: who holds it (read-only; claim/unclaim are CLI verbs). -->
+          <div class="tk-field-label assignee" data-testid="meta-assignee">
+            Assignee
+            <span class="assignee-name" title="claimed by {ticket.assignee}">{ticket.assignee}</span>
+          </div>
+        {/if}
         <dl class="dates">
           <!-- D2 (TCK-0035): humans get RELATIVE time at a glance; the
                absolute timestamps ride the tooltip. Machine internals
@@ -2371,6 +2445,16 @@
     color: var(--tk-status-done);
     font-size: var(--tk-font-size-sm);
     margin: 0;
+  }
+  .assignee {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-1);
+  }
+  .assignee-name {
+    font-weight: 500;
+    color: var(--tk-text);
+    overflow-wrap: anywhere;
   }
   .toasts {
     bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));

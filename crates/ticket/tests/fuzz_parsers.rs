@@ -186,6 +186,7 @@ fn seed_ticket(index: u64) -> Vec<u8> {
         description: format!("Seed description {index}.\nSecond line.\n"),
         spec: String::new(),
         deleted_at: None,
+        assignee: None,
     };
     render_ticket_md(&ticket, &["TCK-0002".to_string()], &[]).into_bytes()
 }

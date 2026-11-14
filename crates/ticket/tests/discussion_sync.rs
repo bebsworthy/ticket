@@ -712,7 +712,13 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
         "DROP TABLE discussion_events; DROP TABLE discussion_aliases; \
          ALTER TABLE comments DROP COLUMN created_at; \
          ALTER TABLE comments DROP COLUMN created_n; \
-         ALTER TABLE questions DROP COLUMN created_n; PRAGMA user_version = 12;",
+         ALTER TABLE questions DROP COLUMN created_n; ALTER TABLE tickets DROP COLUMN assignee; \
+             ALTER TABLE comments DROP COLUMN actor; \
+             ALTER TABLE questions DROP COLUMN asked_by; \
+             ALTER TABLE questions DROP COLUMN answered_by; \
+             ALTER TABLE questions DROP COLUMN resolved_by; \
+             ALTER TABLE questions DROP COLUMN revised_by; \
+             PRAGMA user_version = 12;",
     )
     .unwrap();
     drop(raw);
@@ -723,7 +729,7 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
 fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     let (_world, sb, id) = upgraded_project();
     let mut resolved = sb.resolved(); // migrates
-    assert_eq!(resolved.store.schema_version().unwrap(), 15);
+    assert_eq!(resolved.store.schema_version().unwrap(), 16);
     let comments = resolved
         .store
         .list_comments(&id, &CommentFilter::default())

@@ -412,6 +412,10 @@ pub struct ParsedTicketMd {
     /// range-checked (`0 < v < 10^12`). `None` = bare `rank:` or no line
     /// (pre-TCK-0133 files); never an edit by itself.
     pub rank: Option<i64>,
+    /// TCK-0137: the `assignee:` line — IMPORTED (a changed value sets it,
+    /// a removed line clears it), validated by the actor rules (a bad value
+    /// is a conflict). `None` = no line (or a bare one).
+    pub assignee: Option<String>,
     /// TCK-0132: the tombstone stamp — IMPORTED against the generated
     /// baseline (a `deleted:` the baseline lacks soft-deletes a live row
     /// with the file's stamp; a baseline `deleted:` gone from the file
@@ -458,6 +462,7 @@ struct RawFrontmatter {
     related: Option<Vec<String>>,
     parent: Option<String>,
     rank: Option<i64>,
+    assignee: Option<String>,
     deleted: Option<String>,
 }
 
@@ -520,6 +525,13 @@ fn parse_ticket_md_inner(
         }
     }
     let history = parse_history(raw.history.as_deref(), &raw.status)?;
+    let assignee = raw
+        .assignee
+        .map(|assignee| assignee.trim().to_string())
+        .filter(|assignee| !assignee.is_empty());
+    if let Some(assignee) = &assignee {
+        crate::actor::validate("ticket.md frontmatter assignee", assignee)?;
+    }
     Ok(ParsedTicketMd {
         id: raw.id,
         was: raw
@@ -545,6 +557,7 @@ fn parse_ticket_md_inner(
             .map(|parent| parent.trim().to_string())
             .filter(|parent| !parent.is_empty()),
         rank: raw.rank,
+        assignee,
         deleted: raw
             .deleted
             .map(|deleted| deleted.trim().to_string())
@@ -1035,8 +1048,11 @@ pub(crate) enum HistoryVerdict {
 }
 
 pub(crate) fn history_verdict(file: &[StatusEntry], db: &[StatusEntry]) -> HistoryVerdict {
-    let file: BTreeSet<String> = file.iter().map(StatusEntry::token).collect();
-    let db: BTreeSet<String> = db.iter().map(StatusEntry::token).collect();
+    // Keyed by the move (`status@at`): an actor-only difference (TCK-0137)
+    // is neither a lost nor a new entry.
+    let key = |entry: &StatusEntry| format!("{}@{}", entry.status, entry.at);
+    let file: BTreeSet<String> = file.iter().map(key).collect();
+    let db: BTreeSet<String> = db.iter().map(key).collect();
     let missing: Vec<String> = db.difference(&file).cloned().collect();
     let new: Vec<String> = file.difference(&db).cloned().collect();
     match (missing.is_empty(), new.is_empty()) {
@@ -1612,6 +1628,12 @@ fn apply_ticket_md(
     if parsed.release != ticket.release {
         patch.release = Some(parsed.release);
         fields.push("release");
+    }
+    // TCK-0137: the assignee — a changed value sets it, a removed line
+    // clears it (revision-covered, so the import decision already saw it).
+    if parsed.assignee != ticket.assignee {
+        patch.assignee = Some(parsed.assignee.clone());
+        fields.push("assignee");
     }
     // TCK-0116: the parent diff is validated BEFORE any write (a bad id
     // conflicts with nothing applied) and applied last. A hand edit of the
@@ -2341,6 +2363,8 @@ pub(crate) fn adopt_dir(
         description: canonicalize_document(&parsed.description),
         spec,
         deleted_at,
+        // TCK-0137: the file's assignee (validated by the parser).
+        assignee: parsed.assignee,
     };
     let adopted = match resolved.store.adopt_ticket(input) {
         Ok(ticket) => ticket,
@@ -2658,6 +2682,7 @@ mod tests {
                 StatusEntry {
                     status: status.into(),
                     at: at.into(),
+                    actor: None,
                 }
             })
             .collect();

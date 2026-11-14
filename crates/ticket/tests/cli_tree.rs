@@ -174,6 +174,8 @@ fn task_id_crud_commands_parse() {
         vec!["PRJ-0001", "delete", "--purge"],
         vec!["PRJ-0001", "delete", "--purge", "--yes-purge"],
         vec!["PRJ-0001", "restore"],
+        vec!["PRJ-0001", "claim"],
+        vec!["PRJ-0001", "unclaim"],
     ] {
         let target = parse_task(&tokens);
         assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
@@ -217,6 +219,16 @@ fn task_id_crud_commands_parse() {
         parse_task(&["PRJ-0001", "restore"]).command,
         Some(TaskIdCommand::Restore)
     ));
+    // TCK-0137: the claim verbs take no arguments.
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "claim"]).command,
+        Some(TaskIdCommand::Claim)
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "unclaim"]).command,
+        Some(TaskIdCommand::Unclaim)
+    ));
+    assert!(try_parse_task_target(&owned(&["PRJ-0001", "claim", "extra"])).is_err());
     // --yes-purge without --purge is a usage error (clap exit 2).
     assert!(try_parse_task_target(&owned(&["PRJ-0001", "delete", "--yes-purge"])).is_err());
 }
@@ -537,11 +549,16 @@ fn order_and_next_parse() {
     ));
     assert!(matches!(
         parse(&["next"]).command,
-        Commands::Next { ref status, brief: false } if status == "todo"
+        Commands::Next { ref status, brief: false, claim: false } if status == "todo"
     ));
     assert!(matches!(
         parse(&["next", "--status", "doing", "--brief"]).command,
-        Commands::Next { ref status, brief: true } if status == "doing"
+        Commands::Next { ref status, brief: true, claim: false } if status == "doing"
+    ));
+    // TCK-0137: `next --claim`.
+    assert!(matches!(
+        parse(&["next", "--claim"]).command,
+        Commands::Next { ref status, brief: false, claim: true } if status == "todo"
     ));
 }
 

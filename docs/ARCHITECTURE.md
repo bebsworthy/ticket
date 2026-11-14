@@ -142,6 +142,7 @@ purpose and ticket provenance:
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
 | `discussion.rs` | the discussion event log, pure (TCK-0131): line codec + eid, strict parser (markers skipped), the order-independent fold (concurrent-reversal / stale-resolve rules), the hybrid-clock stamp, id shapes + derivation, the legacy-row backfill synthesis |
+| `actor.rs` | actor identity (TCK-0137): resolution order, validation (shared with `assignee`), the per-root git cache, the `ActorSource` test seam |
 | `ids.rs` | the ticket-id rules (TCK-0128, permanent and pure): suffix length, hash/legacy shapes, canonical case, dir-name parsing, the migration derivation |
 | `migrate/` | `ticket migrate ids` (TCK-0128 — the removable one-shot): preflight, deterministic maps, backup + marker, the DB step (`store/aliases.rs`), the resumable file step, one commit per repo |
 | `model/mod.rs` | typed entities — one struct per table row |
@@ -319,7 +320,9 @@ backfill of every legacy row (TCK-0131) · v14 `mirror_lines` (the
 (TCK-0132) · v15 `mirror_meta` (key/value: the git fingerprint
 reconciled/checked, the pause, the task-dir mtime) + `mirror_history`
 (the newest 32 generations per ticket × `ticket.md`/`spec.md`/
-`history.log`), no backfill (TCK-0134). Mirror
+`history.log`), no backfill (TCK-0134) · v16 `tickets.assignee` + `comments.actor` + the question
+actor columns (`asked_by`/`answered_by`/`resolved_by`/`revised_by` — the
+fold of the discussion events' `by`), no backfill (TCK-0137). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.
@@ -351,8 +354,19 @@ by `ticket sync` — `mirror/board.rs`).
   `crates/ticket/tests/perf.rs`): `show` 50 ms · `list` 100 ms ·
   `search` 150 ms · clean-`sync` 2 s. Regressions are filed, not tuned
   around.
-- **Concurrency**: last-write-wins in v1; WAL mode; no optimistic
-  locking. Mirror work is serialized across processes by the **mirror
+- **Concurrency**: last-write-wins by default; WAL mode. TCK-0137 adds
+  three coordination primitives (SPEC §10): the **actor** (`actor.rs`:
+  `TICKET_ACTOR`, else `git config user.name` through `mirror::git::run`,
+  cached per root, worktree-suffixed; `ResolvedProject::stamp_actor` hands
+  it to the store, whose local writes stamp status entries and the
+  discussion events' `by` — imports never do; `resolve_with` injects
+  `ActorSource::Fixed(None)` so in-process tests never read the
+  developer's git identity), the **stale-write check** (`expect_revision`
+  in `TicketPatch` and the content write, checked inside the write
+  transaction → `stale_revision_error`, HTTP 409 `ok:false`), and the
+  **claim** (`Store::claim_ticket`: the final UPDATE carries `AND assignee
+  IS ?` and its rows-affected count is the verdict; `is_lost_claim` is
+  what `next --claim` retries on). Mirror work is serialized across processes by the **mirror
   lock** (`mirror/lock.rs`, TCK-0136, SPEC §10): an advisory flock on
   `.ticket/ticket.db-mirror.lock`, held by every mutation core for its
   whole import → DB write → regeneration batch (`sync_full` for its

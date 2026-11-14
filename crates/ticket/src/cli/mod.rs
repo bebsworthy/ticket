@@ -106,8 +106,8 @@ pub enum Commands {
     ///
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
-    /// (SPEC §6): update · edit · move <status> · delete [--purge] · restore ·
-    /// desc [get|set|append] · spec [get|set|append] ·
+    /// (SPEC §6): update · edit · move <status> · claim · unclaim ·
+    /// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
     /// asset add|list|get|remove · brief
@@ -174,11 +174,15 @@ pub enum Commands {
     },
 
     /// Show the next ticket to work on: the first ticket of the todo
-    /// column (board order) that no open ticket blocks
+    /// column (board order) that no open ticket blocks and nobody is
+    /// assigned to
     ///
-    /// Skipped blocked tickets are reported on stderr. Exits 0 with an
-    /// empty result when every ticket in the column is blocked or the
-    /// column is empty.
+    /// Skipped blocked or assigned tickets are reported on stderr. Exits 0
+    /// with an empty result when no ticket in the column is eligible or
+    /// the column is empty. With --claim the pick is claimed for you
+    /// (assignee + doing, atomically; needs TICKET_ACTOR or git
+    /// user.name): a ticket someone else claims first is skipped for the
+    /// next eligible one, and only when every one is lost does it exit 1.
     Next {
         /// Column to pick from (idea|backlog|todo|doing)
         #[arg(long, value_name = "STATUS", default_value = "todo")]
@@ -186,6 +190,9 @@ pub enum Commands {
         /// Print the ticket's agent briefing instead of the show view
         #[arg(long)]
         brief: bool,
+        /// Claim the pick (as `task <ID> claim` does)
+        #[arg(long)]
+        claim: bool,
     },
 
     /// Full-text search across tickets (FTS5)
@@ -511,7 +518,7 @@ pub enum TaskCommand {
 /// Operate on an existing ticket by ID (`ticket task <ID> …`)
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
-/// update · edit · move <status> · delete [--purge] ·
+/// update · edit · move <status> · claim · unclaim · delete [--purge] ·
 /// restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
@@ -553,13 +560,15 @@ pub struct TaskTarget {
 #[derive(Debug, Subcommand)]
 pub enum TaskIdCommand {
     /// Merge a JSON patch from stdin into the ticket (fields: title, status,
-    /// theme, release, position)
+    /// theme, release, position, assignee)
     ///
-    /// Example: `{"status":"doing"}`. `null` clears theme and release.
-    /// `position` places the ticket in its board column: "top", "bottom",
-    /// or {"after"|"before": "<ID>"}. The description and spec are not
-    /// fields — use `desc set` / `spec set`. Last-write-wins in v1 (SPEC
-    /// §10): no optimistic locking.
+    /// Example: `{"status":"doing"}`. `null` clears theme, release and
+    /// assignee. `position` places the ticket in its board column: "top",
+    /// "bottom", or {"after"|"before": "<ID>"}. The description and spec
+    /// are not fields — use `desc set` / `spec set`. Add
+    /// `"expect_revision": "<revision>"` (from `--json` output) to refuse
+    /// the write when the ticket changed since you read it (exit 1,
+    /// conflict); without it the last write wins.
     Update,
     /// Open the description in $EDITOR (humans; needs a TTY — scripts use
     /// `desc set`)
@@ -588,6 +597,18 @@ pub enum TaskIdCommand {
     },
     /// Restore a soft-deleted ticket (clears the tombstone)
     Restore,
+    /// Claim the ticket: assign it to you and move it to doing, atomically
+    ///
+    /// You are TICKET_ACTOR, else git config user.name (one is required).
+    /// Only an unassigned ticket can be claimed — a ticket anyone holds,
+    /// you included, exits 1 (conflict) naming the holder; a closed ticket
+    /// exits 1.
+    Claim,
+    /// Release your claim (clears the assignee; the status is unchanged)
+    ///
+    /// An unassigned ticket is a no-op; a ticket someone else holds exits 1
+    /// (conflict). Use `move todo` to put the ticket back in the queue.
+    Unclaim,
 
     /// Description markdown (`get` is the default)
     Desc {

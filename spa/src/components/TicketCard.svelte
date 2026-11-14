@@ -351,6 +351,12 @@
       {#if ticket.theme && showTheme}
         <ThemeChip slug={ticket.theme} label={themeName ?? undefined} color={themeColor} />
       {/if}
+      {#if ticket.assignee}
+        <!-- TCK-0137: who holds it (read-only). -->
+        <span class="badge assignee" data-testid="card-assignee" title="claimed by {ticket.assignee}">
+          {ticket.assignee}
+        </span>
+      {/if}
       {#if openQuestions > 0}
         <span
           class="badge questions"
@@ -671,6 +677,17 @@
     .card.row .progress .bar {
       display: none;
     }
+  }
+  .badge.assignee {
+    border: 1px solid var(--tk-border);
+    border-radius: 999px;
+    color: var(--tk-text-muted);
+    line-height: 1;
+    max-width: 12ch;
+    overflow: hidden;
+    padding: 2px 7px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .badge.questions {
     background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);

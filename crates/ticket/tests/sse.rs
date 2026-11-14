@@ -149,7 +149,13 @@ fn spawn_server(extra_env: &[(&str, &str)]) -> SseServer {
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", &registry_file)
         .env("TICKET_SPA_DIR", spa.path())
@@ -303,7 +309,13 @@ impl Drop for ServeGeneration {
 }
 
 fn spawn_generation(registry_file: &Path, root: &Path, spa: &Path) -> ServeGeneration {
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", registry_file)
         .env("TICKET_SPA_DIR", spa)
@@ -1770,7 +1782,13 @@ fn project_header_selects_an_isolated_feed() {
     run_cli(&registry_file, project.path(), ["init", "TCK"], None);
     run_cli(&registry_file, alp.path(), ["init", "ALP"], None);
 
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", &registry_file)
         .env("TICKET_SPA_DIR", spa.path())

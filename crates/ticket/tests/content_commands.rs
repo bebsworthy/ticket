@@ -191,13 +191,16 @@ fn get_json_envelope_is_target_hash_content() {
     assert_eq!(out.data["target"], "spec");
     assert_eq!(out.data["content"], "spec body\n");
     assert_eq!(out.data["hash"], doc_hash("spec body\n"));
+    // TCK-0137: plus the ticket's revision (additive — the stale-write
+    // check's input).
+    let revision = out.data["revision"].as_str().unwrap().to_string();
     assert_eq!(
         serde_json::to_string(&out.data).unwrap(),
         format!(
-            r#"{{"content":"spec body\n","hash":"{}","target":"spec"}}"#,
+            r#"{{"content":"spec body\n","hash":"{}","revision":"{revision}","target":"spec"}}"#,
             doc_hash("spec body\n")
         ),
-        "field set is exactly target/hash/content"
+        "field set is exactly target/hash/content/revision"
     );
 }
 
@@ -459,6 +462,7 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
             description: String::new(),
             spec,
             deleted_at: None,
+            assignee: None,
         }
     }
     let old = synthetic_ticket(doc(12), "4f2a000000000000", "77bd023100000000");
@@ -507,6 +511,7 @@ fn content_summary_with_comments_extends_the_frozen_line() {
             description: String::new(),
             spec,
             deleted_at: None,
+            assignee: None,
         }
     }
     let old = synthetic_ticket(String::new(), "4f2a000000000000", "77bd023100000000");

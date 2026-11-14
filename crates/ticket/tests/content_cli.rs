@@ -17,6 +17,10 @@ use ticket::model::Ticket;
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        // TCK-0137: hermetic actor (no developer git identity).
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("TICKET_ACTOR")
         .env_remove("TICKET_PROJECT");
     cmd
 }
@@ -83,6 +87,7 @@ fn ticket_row(project: &TempDir, id: &str) -> Ticket {
                     description: r.get(12)?,
                     spec: r.get(13)?,
                     deleted_at: r.get(14)?,
+                    assignee: None,
                 })
             },
         )

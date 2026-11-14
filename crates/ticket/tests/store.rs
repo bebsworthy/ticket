@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 15);
+    assert_eq!(first.schema_version().unwrap(), 16);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 15);
+        assert_eq!(second.schema_version().unwrap(), 16);
     }
     // Seeds ran once, not per open: exactly 4 counters at 0, 9 themes
     // (v1 seeds ticket/comment/question; the v6 step adds asset).
@@ -140,10 +140,10 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        15,
-        "version must bump 0 → 15 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
+        16,
+        "version must bump 0 → 16 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
          v6 assets, v7 question revised_at, v8 status_changed_at, v9 parents, v10 mirror_parents, \
-         v11 status_history, v12 ticket_aliases, v13 discussion log, v14 mirror baselines, v15 mirror meta + history)"
+         v11 status_history, v12 ticket_aliases, v13 discussion log, v14 mirror baselines, v15 mirror meta + history, v16 actors + assignee)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -159,7 +159,7 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 15);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 16);
 }
 
 /// TCK-0116: a pre-release v9 shipped `parents` without `mirror_parents`;
@@ -177,12 +177,18 @@ fn v9_without_mirror_parents_gains_it_at_v10() {
                 raw.execute_batch("DROP TABLE mirror_parents;").unwrap();
             }
             raw.execute_batch(
-                "ALTER TABLE tickets DROP COLUMN status_history; PRAGMA user_version = 9;",
+                "ALTER TABLE tickets DROP COLUMN status_history; ALTER TABLE tickets DROP COLUMN assignee; \
+             ALTER TABLE comments DROP COLUMN actor; \
+             ALTER TABLE questions DROP COLUMN asked_by; \
+             ALTER TABLE questions DROP COLUMN answered_by; \
+             ALTER TABLE questions DROP COLUMN resolved_by; \
+             ALTER TABLE questions DROP COLUMN revised_by; \
+             PRAGMA user_version = 9;",
             )
             .unwrap();
         }
         let store = Store::open(tmp.path()).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15, "had_table={had_table}");
+        assert_eq!(store.schema_version().unwrap(), 16, "had_table={had_table}");
         assert_eq!(count(&store, "mirror_parents"), 0, "had_table={had_table}");
     }
 }
@@ -371,7 +377,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 16, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 4, "round {round}");
     }
 }
@@ -492,6 +498,7 @@ fn ticket_rows_map_fully_onto_the_typed_struct() {
             description: "The zorglub needs a smurf because…".to_string(),
             spec: "## Plan".to_string(),
             deleted_at: None,
+            assignee: None,
         }
     );
     // Serialize (the later `--json` payloads ride on this).
@@ -521,6 +528,7 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         status: "open".into(),
         drifted: false,
         deleted_at: None,
+        actor: None,
     };
     let question = Question {
         id: "q-000045".into(),
@@ -532,6 +540,10 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         answer_text: None,
         revised_at: None,
         was: None,
+        asked_by: None,
+        answered_by: None,
+        resolved_by: None,
+        revised_by: None,
     };
     let suggestion = Suggestion {
         question: "q-000045".into(),

@@ -163,7 +163,7 @@ fn patch_parser_names_accepted_fields_and_points_rank_guesses_at_position() {
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
         err.message
-            .contains("accepted fields: title, status, theme, release, position."),
+            .contains("accepted fields: title, status, theme, release, position, assignee (plus the precondition expect_revision)."),
         "message: {}",
         err.message
     );

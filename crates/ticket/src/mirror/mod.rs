@@ -33,7 +33,8 @@
 //!
 //! `ticket.md` follows SPEC §5.2's example byte-for-byte: fixed field
 //! order `id, was, title, status, closed, status_changed, theme, release,
-//! created, blocks, related, parent, rank` (plus `deleted:` when tombstoned;
+//! created, blocks, related, parent, rank` (plus `assignee:` when assigned,
+//! TCK-0137, and `deleted:` when tombstoned;
 //! `was:` only on a migrated ticket; `parent:` since TCK-0116, bare when
 //! none; TCK-0118's `history:` block moved to `history.log` with
 //! TCK-0130 — [`render_history_log`], one `status@timestamp` line per
@@ -41,7 +42,7 @@
 //! `merge=union`), in blank-line
 //! separated groups (TCK-0129: `id, was` · `title` · `status, closed,
 //! status_changed` · `theme` · `release` · `created` · `blocks` ·
-//! `related` · `parent` · `rank` · `deleted` — independently changing fields merge
+//! `related` · `parent` · `rank` · `assignee` · `deleted` — independently changing fields merge
 //! cleanly under plain git). TCK-0129 dropped the volatile `modified:` and
 //! `revision:` lines (database state; the importer tolerates and drops
 //! them in old files, and `ticket sync` rewrites clean old-layout files
@@ -620,6 +621,8 @@ pub struct TicketMdFields {
     pub parent: Option<String>,
     /// The `rank:` value (bare when `None`; [`rank_value`]).
     pub rank: Option<i64>,
+    /// TCK-0137: the `assignee:` line (omitted when `None`).
+    pub assignee: Option<String>,
     pub deleted: Option<String>,
     /// Canonical description bytes (`hashes::canonicalize_document`).
     pub description: String,
@@ -639,12 +642,13 @@ pub enum FieldGroup {
     Related,
     Parent,
     Rank,
+    Assignee,
     Deleted,
 }
 
 impl FieldGroup {
     /// Every group, in render order.
-    pub const ALL: [FieldGroup; 11] = [
+    pub const ALL: [FieldGroup; 12] = [
         FieldGroup::Identity,
         FieldGroup::Title,
         FieldGroup::Status,
@@ -655,6 +659,7 @@ impl FieldGroup {
         FieldGroup::Related,
         FieldGroup::Parent,
         FieldGroup::Rank,
+        FieldGroup::Assignee,
         FieldGroup::Deleted,
     ];
 
@@ -671,6 +676,7 @@ impl FieldGroup {
             FieldGroup::Related => "related",
             FieldGroup::Parent => "parent",
             FieldGroup::Rank => "rank",
+            FieldGroup::Assignee => "assignee",
             FieldGroup::Deleted => "deleted",
         }
     }
@@ -698,6 +704,7 @@ impl TicketMdFields {
             related: related.to_vec(),
             parent: parent.map(str::to_string),
             rank: rank_value(ticket),
+            assignee: ticket.assignee.clone(),
             deleted: ticket.deleted_at.clone(),
             description: ticket.description.clone(),
         }
@@ -753,6 +760,15 @@ impl TicketMdFields {
             FieldGroup::Rank => match self.rank {
                 Some(value) => format!("rank: {value}\n"),
                 None => "rank:\n".to_string(),
+            },
+            // TCK-0137: who holds the ticket — its own group (a claim
+            // changes the status group AND this one; two clones claiming
+            // one ticket conflict here, deliberately). Omitted when
+            // unassigned (the `history:` precedent): no existing file
+            // changes bytes.
+            FieldGroup::Assignee => match &self.assignee {
+                Some(assignee) => format!("assignee: {}\n", yaml_scalar(assignee)),
+                None => String::new(),
             },
             // Tombstone marker, present only when soft-deleted (soft delete
             // keeps the directory; SPEC §5.2/TCK-0010 spec "Edge cases").

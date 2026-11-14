@@ -18,6 +18,10 @@ use ticket::hashes::file_hash;
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        // TCK-0137: hermetic actor (no developer git identity).
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("TICKET_ACTOR")
         .env_remove("TICKET_PROJECT")
         .env_remove("TICKET_TEST_POISON_MIRROR");
     cmd
@@ -223,17 +227,23 @@ fn concurrent_title_renames_all_succeed_without_touching_the_index() {
         .iter()
         .enumerate()
         .map(|(n, id)| {
-            let mut child = std::process::Command::new(&bin)
-                .current_dir(project.path())
-                .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-                .env_remove("TICKET_PROJECT")
-                .env_remove("TICKET_TEST_POISON_MIRROR")
-                .args(["task", id, "update"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("spawn update");
+            let mut child = {
+                let mut c = std::process::Command::new(&bin);
+                c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env_remove("TICKET_ACTOR");
+                c
+            }
+            .current_dir(project.path())
+            .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+            .env_remove("TICKET_PROJECT")
+            .env_remove("TICKET_TEST_POISON_MIRROR")
+            .args(["task", id, "update"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn update");
             use std::io::Write as _;
             child
                 .stdin

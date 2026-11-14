@@ -673,6 +673,8 @@ pub fn add_with(
     let text = trim_trailing_newlines(text);
     // TCK-0131/0136: lock → import pass → DB write → log append, one batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let (comment, mismatch) = resolved
         .store
@@ -782,6 +784,8 @@ pub fn set_status_with(
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.set_comment_status(id, cid, reopen)?;
     let post = mirror::regenerate_discussion(resolved, id)?;
@@ -828,6 +832,8 @@ pub fn edit_with(
     }
     let text = trim_trailing_newlines(text);
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.edit_comment(id, cid, text)?;
     let post = mirror::regenerate_discussion(resolved, id)?;
@@ -858,6 +864,8 @@ pub fn remove_with(
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.remove_comment(id, cid)?;
     let post = mirror::regenerate_discussion(resolved, id)?;
@@ -909,6 +917,10 @@ pub fn comment_json(comment: &Comment, ticket: &Ticket) -> Value {
     });
     if let Some(deleted_at) = &comment.deleted_at {
         value["deleted_at"] = json!(deleted_at);
+    }
+    // TCK-0137: the author, only when known (additive).
+    if let Some(actor) = &comment.actor {
+        value["actor"] = json!(actor);
     }
     value
 }

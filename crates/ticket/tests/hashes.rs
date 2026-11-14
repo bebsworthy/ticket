@@ -43,6 +43,7 @@ fn base_ticket() -> Ticket {
         description: String::new(),
         spec: String::new(),
         deleted_at: None,
+        assignee: None,
     }
 }
 
@@ -317,6 +318,7 @@ fn ten_thousand_distinct_tickets_yield_distinct_revisions() {
             description: format!("body {i}\r\n"),
             spec: String::new(),
             deleted_at: None,
+            assignee: None,
         }
     }
 
@@ -428,6 +430,9 @@ fn write_paths_persist_canonical_documents_and_recomputed_hashes() {
                 status: Some(TicketStatus::Doing),
                 theme: Some(Some("cli".to_string())),
                 release: Some(Some(3)),
+                assignee: None,
+                expect_assignee: Default::default(),
+                expect_revision: Default::default(),
             },
         )
         .unwrap();
@@ -547,5 +552,59 @@ fn dependents_and_theme_renames_never_touch_the_ticket_row() {
     assert_eq!(
         after, snapshot,
         "comments/questions/links/theme renames must leave the ticket row byte-identical"
+    );
+}
+
+/// TCK-0137: the revision byte stream of an UNASSIGNED ticket is exactly
+/// the pre-TCK-0137 one (no stored revision moves); an assignee appends
+/// `\x1f<name>`; an actor-stamped history token changes the bytes of that
+/// entry only.
+#[test]
+fn assignee_is_appended_only_when_set_and_actor_tokens_extend_history() {
+    use ticket::hashes::revision;
+    use ticket::model::StatusEntry;
+    fn independent(ticket: &Ticket, history: &str, tail: &str) -> String {
+        let meta = format!(
+            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}{tail}",
+            ticket.title,
+            ticket.status,
+            ticket.theme.as_deref().unwrap_or("-"),
+            ticket.release.map(|r| r.to_string()).unwrap_or("-".into()),
+            ticket.closed_at.as_deref().unwrap_or("-"),
+            ticket.status_changed_at,
+            history,
+            ticket.id,
+        );
+        let mut hasher = Sha256::new();
+        hasher.update(ticket.desc_hash.as_bytes());
+        hasher.update(b"\x1f");
+        hasher.update(ticket.spec_hash.as_bytes());
+        hasher.update(b"\x1f");
+        hasher.update(meta.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()[..16]
+            .to_string()
+    }
+    let mut ticket = base_ticket();
+    ticket.status_history = vec![StatusEntry::new("todo", "2026-08-24T11:00:00Z")];
+    assert_eq!(
+        revision(&ticket),
+        independent(&ticket, "todo@2026-08-24T11:00:00Z", "")
+    );
+    let mut assigned = ticket.clone();
+    assigned.assignee = Some("alice".to_string());
+    assert_eq!(
+        revision(&assigned),
+        independent(&ticket, "todo@2026-08-24T11:00:00Z", "\u{1f}alice")
+    );
+    assert_ne!(revision(&assigned), revision(&ticket));
+    let mut stamped = ticket.clone();
+    stamped.status_history[0].actor = Some("Ada L".to_string());
+    assert_eq!(
+        revision(&stamped),
+        independent(&ticket, "todo@2026-08-24T11:00:00Z@Ada%20L", "")
     );
 }

@@ -238,6 +238,15 @@ function mountDetail(feed: ProjectFeed): HTMLElement {
   return harness.target;
 }
 
+/** TCK-0137: every Detail PATCH carries the loaded revision; compare the
+ * patch fields without it (presence is asserted where it matters). */
+function stripRev(body: string): string {
+  const parsed = JSON.parse(body) as Record<string, unknown>;
+  if (typeof parsed.expect_revision !== "string") return body;
+  delete parsed.expect_revision;
+  return JSON.stringify(parsed);
+}
+
 describe("the detail editor route", () => {
   it("save PUTs the draft, toasts the summary with re-anchor counts, clears the guard", async () => {
     const feed = new ProjectFeed();
@@ -384,10 +393,10 @@ describe("the detail editor route", () => {
     input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await waitFor(() => {
       flushSync();
-      const patchesNow = patches.filter((row) => row.body === '{"title":"Renamed round trip target"}');
+      const patchesNow = patches.filter((row) => stripRev(row.body) === '{"title":"Renamed round trip target"}');
       if (patchesNow.length === 0) throw new Error("title PATCH missing");
     });
-    expect(patches).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Renamed round trip target"}' });
+    expect(patches.map((row) => ({ path: row.path, body: stripRev(row.body) }))).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Renamed round trip target"}' });
     await waitFor(() => {
       flushSync();
       if (document.querySelector('[data-testid="title-input"]')) throw new Error("editor still open");
@@ -432,7 +441,7 @@ describe("the detail editor route", () => {
         throw new Error("heading not renamed yet");
       }
     });
-    expect(patches).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Blur renamed"}' });
+    expect(patches.map((row) => ({ path: row.path, body: stripRev(row.body) }))).toContainEqual({ path: `/api/tasks/${ID}`, body: '{"title":"Blur renamed"}' });
   });
 
   it("rename (TCK-0077): an invalid title toasts and keeps the editor open (never lose keystrokes)", async () => {
@@ -550,7 +559,8 @@ describe("the detail editor route", () => {
     await waitFor(() => {
       if (patches.length !== 1) throw new Error("no PATCH");
     });
-    expect(patches[0]!.body).toBe(JSON.stringify({ status: "doing" })); // the CLI patch shape
+    expect(stripRev(patches[0]!.body)).toBe(JSON.stringify({ status: "doing" })); // the CLI patch shape
+    expect(JSON.parse(patches[0]!.body).expect_revision).toEqual(expect.any(String)); // TCK-0137
     await waitFor(() => {
       // Rolled back: the select snapped onto the server's truth.
       const after = target.querySelector<HTMLSelectElement>('[data-testid="header-status"]')!;
@@ -578,7 +588,7 @@ describe("the detail editor route", () => {
     await waitFor(() => {
       if (patches.length !== 1) throw new Error("no clear PATCH");
     });
-    expect(patches[0]!.body).toBe(JSON.stringify({ release: null }));
+    expect(stripRev(patches[0]!.body)).toBe(JSON.stringify({ release: null }));
 
     // "R4" parses to the number 4.
     input.value = "R4";
@@ -587,7 +597,7 @@ describe("the detail editor route", () => {
     await waitFor(() => {
       if (patches.length !== 2) throw new Error("no set PATCH");
     });
-    expect(patches[1]!.body).toBe(JSON.stringify({ release: 4 }));
+    expect(stripRev(patches[1]!.body)).toBe(JSON.stringify({ release: 4 }));
 
     // Junk leaves the release unchanged (no PATCH) — and the FIELD snaps
     // back to the wire value (TCK-0083: the typo never lingers looking

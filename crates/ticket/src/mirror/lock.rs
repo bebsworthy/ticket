@@ -590,6 +590,7 @@ mod tests {
             task_dir: dir.path().join("docs/tasks"),
             store: crate::store::Store::open(dir.path()).expect("store"),
             via_worktree: None,
+            actor: crate::actor::ActorSource::Fixed(None),
         };
         let mut guard = acquire(&resolved).expect("acquire");
         let free_inside = guard

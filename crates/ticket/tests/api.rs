@@ -1943,3 +1943,82 @@ fn legacy_discussion_ids_resolve_on_the_api_routes() {
         None,
     );
 }
+
+// --- TCK-0137: stale writes and claims ---------------------------------------------
+
+#[test]
+fn stale_writes_are_409_ok_false_and_claims_need_an_actor() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let created = create(port, "Guarded");
+    let id = created["ticket"]["id"].as_str().unwrap().to_string();
+    let loaded = created["ticket"]["revision"].as_str().unwrap().to_string();
+    ok(
+        port,
+        "PATCH",
+        &format!("/api/tasks/{id}"),
+        Some(r#"{"title":"Elsewhere"}"#),
+    );
+    // A PATCH carrying the loaded (now stale) revision: 409 ok:false conflict.
+    let (code, body) = status(
+        port,
+        "PATCH",
+        &format!("/api/tasks/{id}"),
+        Some(&format!(
+            r#"{{"title":"Mine","expect_revision":"{loaded}"}}"#
+        )),
+    );
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert_eq!(error_code(&body), "conflict");
+    assert_eq!(body["error"]["details"]["expected_revision"], json!(loaded));
+    // The content GET carries the revision; a stale PUT is refused the same way.
+    let desc = ok(port, "GET", &format!("/api/tasks/{id}/desc"), None);
+    let current = desc["revision"].as_str().unwrap().to_string();
+    let (code, body) = status(
+        port,
+        "PUT",
+        &format!("/api/tasks/{id}/desc"),
+        Some(&format!(
+            r#"{{"content":"Mine.\n","expect_revision":"{loaded}"}}"#
+        )),
+    );
+    assert_eq!((code, error_code(&body)), (409, "conflict"), "{body}");
+    assert_eq!(
+        ok(port, "GET", &format!("/api/tasks/{id}/desc"), None)["content"],
+        json!("")
+    );
+    ok(
+        port,
+        "PUT",
+        &format!("/api/tasks/{id}/desc"),
+        Some(&format!(
+            r#"{{"content":"Mine.\n","expect_revision":"{current}"}}"#
+        )),
+    );
+    // No server identity: claim is 422 invalid (the CLI's exit-1 Invalid).
+    let (code, body) = status(port, "POST", &format!("/api/tasks/{id}/claim"), None);
+    assert_eq!((code, error_code(&body)), (422, "invalid"), "{body}");
+}
+
+#[test]
+fn claim_routes_match_the_cli() {
+    let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "server-agent")]);
+    let port = server.port;
+    let id = create(port, "Claim me")["ticket"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let claimed = ok(port, "POST", &format!("/api/tasks/{id}/claim"), None);
+    assert_eq!(claimed["ticket"]["assignee"], json!("server-agent"));
+    assert_eq!(claimed["ticket"]["status"], json!("doing"));
+    let (code, body) = status(port, "POST", &format!("/api/tasks/{id}/claim"), None);
+    assert_eq!((code, error_code(&body)), (409, "conflict"), "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert_eq!(body["error"]["details"]["assignee"], json!("server-agent"));
+    let released = ok(port, "POST", &format!("/api/tasks/{id}/unclaim"), None);
+    assert_eq!(released["ticket"]["assignee"], Value::Null);
+    // A non-empty body is refused (empty-body routes, like restore).
+    let (code, _) = status(port, "POST", &format!("/api/tasks/{id}/claim"), Some("x"));
+    assert_eq!(code, 422);
+}

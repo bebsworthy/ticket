@@ -687,6 +687,7 @@ fn comments_reanchor_when_the_id_grows_to_five_chars() {
                     card_rank: None,
                     description,
                     spec: String::new(),
+                    assignee: None,
                 })
                 .unwrap();
         }

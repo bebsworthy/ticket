@@ -378,6 +378,22 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-0137: actors and the assignee. `tickets.assignee` (NULL =
+            // unassigned; set atomically with `doing` by `claim`);
+            // `comments.actor` and the question actors are the fold of the
+            // discussion events' `by` (the creator of a ticket is its first
+            // status-history entry's actor — no column). No backfill:
+            // everything written before is NULL = unknown.
+            version: 16,
+            sql: "ALTER TABLE tickets ADD COLUMN assignee TEXT;\n\
+                  ALTER TABLE comments ADD COLUMN actor TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN asked_by TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN answered_by TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN resolved_by TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN revised_by TEXT;",
+            post_fn: None,
+        },
     ]
 }
 

@@ -60,9 +60,9 @@ pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
 pub use tickets::{
-    format_ticket_id, invalid_status, AdoptTicket, BoardPosition, ContentTarget, ContentWrite,
-    DeletedFilter, ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks,
-    TicketOrder, TicketPatch,
+    format_ticket_id, invalid_status, is_lost_claim, stale_revision_error, AdoptTicket,
+    BoardPosition, ContentTarget, ContentWrite, DeletedFilter, ListedTicket, NewTicket,
+    PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketOrder, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another
@@ -143,6 +143,12 @@ pub struct Store {
     /// the same seed), so a seeded test's ticket ids do not depend on how
     /// many comments it drew in between.
     discussion_seed: std::cell::Cell<Option<u64>>,
+    /// TCK-0137: the actor local writes record (status-history entries,
+    /// discussion events' `by`) — set by the command cores through
+    /// [`crate::project::resolution::ResolvedProject::stamp_actor`];
+    /// `None` = unknown. Import and replay paths never read it (their
+    /// actors come from the files).
+    actor: std::cell::RefCell<Option<String>>,
 }
 
 impl Store {
@@ -195,6 +201,7 @@ impl Store {
             conn,
             id_seed: std::cell::Cell::new(None),
             discussion_seed: std::cell::Cell::new(None),
+            actor: std::cell::RefCell::new(None),
         })
     }
 
@@ -243,6 +250,16 @@ impl Store {
             *slot = byte;
         }
         Ok(u64::from_be_bytes(bytes))
+    }
+
+    /// Set the actor later local writes record (TCK-0137).
+    pub fn set_actor(&self, actor: Option<String>) {
+        *self.actor.borrow_mut() = actor;
+    }
+
+    /// The actor local writes record (TCK-0137; `None` = unknown).
+    pub fn actor(&self) -> Option<String> {
+        self.actor.borrow().clone()
     }
 
     /// The current database schema level (`PRAGMA user_version`); equals
@@ -329,7 +346,7 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, status_changed_at, status_history, desc_hash, spec_hash, revision, description, spec, \
+             closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, description, spec, \
              deleted_at, card_rank, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was \
              FROM tickets WHERE id = ?1",
@@ -465,6 +482,7 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         desc_hash: row.get("desc_hash")?,
         spec_hash: row.get("spec_hash")?,
         revision: row.get("revision")?,
+        assignee: row.get("assignee")?,
         description: row.get("description")?,
         spec: row.get("spec")?,
         deleted_at: row.get("deleted_at")?,

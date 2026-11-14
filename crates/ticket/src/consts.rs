@@ -26,8 +26,9 @@
 /// (`mirror_lines` + `mirror_themes`, the link/tombstone/theme mirror
 /// baselines); `15` since TCK-0134 (`mirror_meta` + `mirror_history`, the
 /// recorded git state and the earlier generations of each mirror file);
-/// migrations are append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 15;
+/// `16` since TCK-0137 (`tickets.assignee`, `comments.actor`, the question
+/// actor columns); migrations are append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 16;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

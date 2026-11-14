@@ -249,7 +249,7 @@ describe("hint toasts (TCK-0116)", () => {
     expect(labels).toEqual(["Undo", "Move TCK-0001 to doing"]);
     (toast.querySelector('[data-testid="toast-fix"]') as HTMLElement).click();
     await until(() => patches.find((p) => p.id === "TCK-0001"), "parent patch");
-    expect(patches.find((p) => p.id === "TCK-0001")!.body).toEqual({ status: "doing" });
+    expect(patches.find((p) => p.id === "TCK-0001")!.body).toEqual({ status: "doing", expect_revision: expect.any(String) });
   });
 
   it("a plain move without hints keeps the one-action toast", async () => {

@@ -34,7 +34,7 @@
 //!    `status_changed:` (an older layout the renderer cannot reproduce
 //!    without losing data).
 //! 3. Per field, three ways. Scalars (`was`, `title`, `theme`, `release`,
-//!    `created`, `parent`, `deleted`): equal sides → that value; one side
+//!    `created`, `parent`, `assignee` (TCK-0137), `deleted`): equal sides → that value; one side
 //!    equal to the base → the other side; else a **conflict**. The status
 //!    group (`status`, `closed`, `status_changed`) merges as ONE tuple (a
 //!    merge never yields `status: done` with an empty `closed:`); both
@@ -173,6 +173,18 @@ fn merge_inner(
             &theirs.parent,
         ),
     );
+    // TCK-0137: the assignee is a plain scalar — one side's change
+    // applies; two different claims conflict (deliberately: a contested
+    // claim must never merge silently).
+    scalar(
+        FieldGroup::Assignee,
+        take(
+            &mut merged.assignee,
+            &base.assignee,
+            &ours.assignee,
+            &theirs.assignee,
+        ),
+    );
     scalar(
         FieldGroup::Deleted,
         take(
@@ -271,6 +283,7 @@ fn side_fields(bytes: &[u8], side: &str) -> Result<TicketMdFields, String> {
         related,
         parent,
         rank,
+        assignee,
         deleted,
         description,
     } = parsed;
@@ -296,6 +309,7 @@ fn side_fields(bytes: &[u8], side: &str) -> Result<TicketMdFields, String> {
         related: sorted(&related),
         parent,
         rank,
+        assignee,
         deleted,
         description: canonicalize_document(&description),
     })
@@ -552,6 +566,7 @@ mod tests {
             related: vec![],
             parent: None,
             rank: Some(65536),
+            assignee: None,
             deleted: None,
             description: "Line one.\nLine two.\nLine three.\n".to_string(),
         }
@@ -606,6 +621,42 @@ mod tests {
             MergeOutcome::Fallback { reason } => reason,
             other => panic!("expected a fallback, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn assignee_merges_one_sided_and_conflicts_when_both_claim() {
+        let base = fields();
+        // One side claims (status group + assignee), the other edits the
+        // title: both land.
+        let mut ours = base.clone();
+        ours.status = "doing".to_string();
+        ours.assignee = Some("alice".to_string());
+        let mut theirs = base.clone();
+        theirs.title = "Other title".to_string();
+        let text = clean(merge(&base, &ours, &theirs));
+        let mut expected = ours.clone();
+        expected.title = theirs.title.clone();
+        assert_eq!(text, render_ticket_md_fields(&expected));
+        assert!(text.contains("\nassignee: alice\n"), "{text}");
+        // An unclaim on one side applies.
+        let mut held = base.clone();
+        held.assignee = Some("alice".to_string());
+        let mut cleared = held.clone();
+        cleared.assignee = None;
+        let text = clean(merge(&held, &cleared, &held));
+        assert!(!text.contains("assignee:"), "{text}");
+        // Two different claims conflict on the assignee group.
+        let mut bob = base.clone();
+        bob.status = "doing".to_string();
+        bob.assignee = Some("bob".to_string());
+        let (text, names) = conflicted(merge(&base, &ours, &bob));
+        assert_eq!(names, ["assignee"]);
+        assert!(
+            text.contains(
+                "<<<<<<< ours\nassignee: alice\n=======\nassignee: bob\n>>>>>>> theirs\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -878,7 +929,7 @@ mod tests {
         };
         assert!(fallback(run("", &base, &other)).contains("no common ancestor"));
         assert!(fallback(run(&base, "not a ticket", &other)).contains("ours does not parse"));
-        let unknown = base.replace("title:", "assignee: me\ntitle:");
+        let unknown = base.replace("title:", "reviewer: me\ntitle:");
         assert!(fallback(run(&base, &base, &unknown)).contains("theirs does not parse"));
         let foreign = other.replace("id: TST-k3v9", "id: TST-zzzz");
         assert!(fallback(run(&base, &base, &foreign)).contains("different ids"));
@@ -984,6 +1035,7 @@ mod tests {
             description: "Body.\n".to_string(),
             spec: String::new(),
             deleted_at: Some("2026-08-25T10:00:00Z".to_string()),
+            assignee: None,
         };
         let text = crate::mirror::render_ticket_md_with_parent(
             &ticket,

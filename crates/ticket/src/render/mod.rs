@@ -127,7 +127,15 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// ([`sync_purged_line`], pinned by sync-purged.md) — and import lines may
 /// carry a ` (cycle: A → B → A)` segment or a bare ` · added`/` · removed`
 /// verb (theme files). MD_FMT_VERSION moves to `7` with the new golden.
-pub const MD_FMT_VERSION: u32 = 7;
+/// TCK-0137 **adds segments**: the show meta line gains ` · assignee:
+/// <name>` on an assigned ticket, a comment block's status line and a
+/// question block's heading gain ` · by <actor>` when the actor is known,
+/// a question's answer quote gains ` · by <actor>` inside its parenthesis,
+/// and `changed:` gains an `assignee:` entry. Records without an actor
+/// render the exact earlier bytes; MD_FMT_VERSION moves to `8` with the
+/// new goldens (show-assigned.md, show-comments-actor.md,
+/// question-block-actor.md).
+pub const MD_FMT_VERSION: u32 = 8;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -197,6 +205,10 @@ pub fn ticket_show(
     // TCK-0128: a migrated ticket names the legacy id it carried.
     if let Some(was) = &ticket.was {
         meta.push_str(&format!(" · was {was}"));
+    }
+    // TCK-0137: who holds it.
+    if let Some(assignee) = &ticket.assignee {
+        meta.push_str(&format!(" · assignee: {assignee}"));
     }
     // Relations: `blocks` + `blocked-by` share one `·`-joined line,
     // `related` sits on its own; each part (and the whole block) is omitted
@@ -389,12 +401,21 @@ pub fn comment_block(comment: &Comment, ticket: &Ticket) -> String {
         )
     };
     format!(
-        "{}\n\n{}  · {} · {}",
+        "{}\n\n{}  · {} · {}{}",
         anchor_line,
         comment.text,
         comment.status,
-        header_datetime(&comment.date)
+        header_datetime(&comment.date),
+        by_segment(comment.actor.as_deref())
     )
+}
+
+/// TCK-0137: ` · by <actor>` when the actor is known, else nothing (the
+/// pre-TCK-0137 bytes).
+fn by_segment(actor: Option<&str>) -> String {
+    actor
+        .map(|actor| format!(" · by {actor}"))
+        .unwrap_or_default()
 }
 
 /// The `comment list` table (compact form, this ticket's spec):
@@ -566,8 +587,9 @@ pub fn question_block(view: &QuestionView) -> String {
         let date = question.answer_date.as_deref().unwrap_or_default();
         let mut lines = text.split('\n');
         let mut quote = format!(
-            "> **Answer** ({}): {}",
+            "> **Answer** ({}{}): {}",
             header_datetime(date),
+            by_segment(question.answered_by.as_deref()),
             lines.next().unwrap_or_default()
         );
         for line in lines {
@@ -582,8 +604,10 @@ pub fn question_block(view: &QuestionView) -> String {
         .map(|date| format!(" · revised {}", header_datetime(date)))
         .unwrap_or_default();
     format!(
-        "## {} · {}{revised}\n\n{body}",
-        question.id, question.status
+        "## {} · {}{revised}{}\n\n{body}",
+        question.id,
+        question.status,
+        by_segment(question.asked_by.as_deref())
     )
 }
 
@@ -717,6 +741,13 @@ pub fn changed_entries(old: &Ticket, new: &Ticket) -> Vec<String> {
             "release: {} -> {}",
             release(old.release),
             release(new.release)
+        ));
+    }
+    if old.assignee != new.assignee {
+        entries.push(format!(
+            "assignee: {} -> {}",
+            optional(&old.assignee),
+            optional(&new.assignee)
         ));
     }
     if old.closed_at != new.closed_at {

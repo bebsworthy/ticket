@@ -48,8 +48,13 @@ use crate::store::{
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
 /// the desc/spec commands, TCK-0006; `position` is the board-order surface,
-/// TCK-0080).
-const PATCH_FIELDS: [&str; 5] = ["title", "status", "theme", "release", "position"];
+/// TCK-0080; `assignee` the holder, TCK-0137).
+const PATCH_FIELDS: [&str; 6] = [
+    "title", "status", "theme", "release", "position", "assignee",
+];
+
+/// TCK-0137: the patch preconditions — accepted keys that are not fields.
+const PATCH_PRECONDITIONS: [&str; 1] = ["expect_revision"];
 
 // --- new -----------------------------------------------------------------------
 
@@ -160,6 +165,8 @@ pub fn new_with_parent(
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the creation entry records the creator.
+    resolved.stamp_actor()?;
     // TCK-0134: the mutation pre-flight (git moved the mirror? new
     // directories pulled?) — `task new` skips the per-ticket import pass.
     let pre = mirror::checkout::preflight(resolved)?;
@@ -332,9 +339,12 @@ fn read_stdin() -> Result<String, TicketError> {
     Ok(buf)
 }
 
-/// Apply a merge-patch (`{title,status,theme,release}` only; `null` clears
-/// the optional fields) in one transaction; prints the updated ticket plus
-/// `changed:` lines. Last-write-wins (SPEC §10).
+/// Apply a merge-patch (`{title,status,theme,release,position,assignee}`;
+/// `null` clears the optional fields) in one transaction; prints the
+/// updated ticket plus `changed:` lines. TCK-0137: an `expect_revision`
+/// key makes it a checked write (a Conflict when the ticket moved since);
+/// without one it is last-write-wins (SPEC §10). A status change records
+/// the actor.
 pub fn update_with(
     resolved: &mut ResolvedProject,
     id: &str,
@@ -359,6 +369,7 @@ pub fn update_with(
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
+    resolved.stamp_actor()?;
     // TCK-0017 single-op path: import drifted files BEFORE the patch
     // commits (the import decision needs the pre-mutation revision).
     let mut report = mirror::import_pass(resolved, id)?;
@@ -433,6 +444,7 @@ pub fn move_positioned_with(
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
+    resolved.stamp_actor()?;
     let mut report = mirror::import_pass(resolved, id)?;
     let before = parent_snapshot(resolved, id)?;
     let (old, new, rekeyed) = resolved.store.update_ticket_rekeyed(id, &patch)?;
@@ -451,6 +463,100 @@ pub fn move_positioned_with(
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]));
         parent::attach(out, hints)
+    })
+}
+
+// --- claim / unclaim (TCK-0137) -------------------------------------------------
+
+/// `task <ID> claim` (env wrapper).
+pub fn cmd_claim(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    claim_with(&mut resolved, id)
+}
+
+/// Claim a ticket for the current actor: assignee + `doing` in one guarded
+/// UPDATE (`Store::claim_ticket` — strict: a ticket already held, by
+/// anyone, is a Conflict, exit 1; a closed ticket is Invalid). Needs an
+/// actor identity (`TICKET_ACTOR` or git `user.name`). Prints the updated
+/// ticket plus `changed:` lines, like `move`.
+pub fn claim_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let actor = crate::actor::require(resolved)?;
+    claim_as(resolved, id, &actor)
+}
+
+/// [`claim_with`] for a resolved id and actor (`next --claim` retries it).
+pub(crate) fn claim_as(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    actor: &str,
+) -> Result<Output, TicketError> {
+    // TCK-0136: the whole import → write → regenerate batch runs under the
+    // cross-process mirror lock (taken before any SQLite write).
+    let _lock = mirror::lock::acquire(resolved)?;
+    resolved.store.set_actor(Some(actor.to_string()));
+    let mut report = mirror::import_pass(resolved, id)?;
+    let before = parent_snapshot(resolved, id)?;
+    let (old, new, rekeyed) = resolved.store.claim_ticket(id, actor)?;
+    events::emit(resolved, events::Change::task("updated", &new));
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    for other in &rekeyed {
+        report.merge(&mirror::regenerate_ticket(resolved, other)?);
+    }
+    let hints = status_hints(resolved, &old, &new, &before)?;
+    mutation_output(resolved, &old, &new).map(|out| {
+        let out = out
+            .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]));
+        parent::attach(out, hints)
+    })
+}
+
+/// `task <ID> unclaim` (env wrapper).
+pub fn cmd_unclaim(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    unclaim_with(&mut resolved, id)
+}
+
+/// Release the current actor's claim (compare-and-set on the assignee;
+/// the status is untouched — `move todo` puts it back). An unassigned
+/// ticket is a no-op (exit 0, nothing changes); a ticket someone else
+/// holds is a Conflict (exit 1).
+pub fn unclaim_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let actor = crate::actor::require(resolved)?;
+    let _lock = mirror::lock::acquire(resolved)?;
+    resolved.store.set_actor(Some(actor.clone()));
+    let mut report = mirror::import_pass(resolved, id)?;
+    let current = require(resolved, id)?;
+    let unchanged = |resolved: &mut ResolvedProject, ticket: &Ticket, report| {
+        mutation_output(resolved, ticket, ticket).map(|out| {
+            out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+                .with_notes(import_notes(&[report]))
+        })
+    };
+    if current.assignee.is_none() {
+        return unchanged(resolved, &current, report);
+    }
+    let (old, new) = match resolved.store.unclaim_ticket(id, &actor) {
+        Ok(pair) => pair,
+        Err(err) if err.kind == ErrorKind::Conflict => {
+            // Released by someone else meanwhile: the end state holds.
+            let now = require(resolved, id)?;
+            if now.assignee.is_none() {
+                return unchanged(resolved, &now, report);
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    events::emit(resolved, events::Change::task("updated", &new));
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    mutation_output(resolved, &old, &new).map(|out| {
+        out.with_warnings(drift_warnings(std::slice::from_ref(&report)))
+            .with_notes(import_notes(&[report]))
     })
 }
 
@@ -665,8 +771,25 @@ pub fn content_with(
     id: &str,
     target: ContentTarget,
     op: ContentOp,
+    input: impl Read,
+    allow_empty: bool,
+) -> Result<Output, TicketError> {
+    content_expecting_with(resolved, id, target, op, input, allow_empty, None)
+}
+
+/// [`content_with`] plus TCK-0137's stale-write check (the API's content
+/// PUT; the CLI `desc|spec set` has no flag for it): with
+/// `expect_revision`, a write onto a ticket whose revision moved is a
+/// Conflict and nothing is written. `Get` ignores it; its JSON carries the
+/// current `revision` (additive) so a writer can send it back.
+pub fn content_expecting_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    target: ContentTarget,
+    op: ContentOp,
     mut input: impl Read,
     allow_empty: bool,
+    expect_revision: Option<&str>,
 ) -> Result<Output, TicketError> {
     // TCK-0128: a legacy id resolves through its alias; the canonical
     // id is what every write and render below sees.
@@ -682,7 +805,12 @@ pub fn content_with(
             };
             Ok(Output::raw(
                 content.clone(),
-                json!({ "target": target.as_str(), "hash": hash, "content": content }),
+                json!({
+                    "target": target.as_str(),
+                    "hash": hash,
+                    "content": content,
+                    "revision": ticket.revision,
+                }),
             ))
         }
         ContentOp::Set | ContentOp::Append => {
@@ -710,7 +838,12 @@ pub fn content_with(
             let _lock = mirror::lock::acquire(resolved)?;
             let pre_report = mirror::import_pass(resolved, id)?;
             let write = if op == ContentOp::Set {
-                resolved.store.set_ticket_content(id, target, &addition)?
+                resolved.store.set_ticket_content_expecting(
+                    id,
+                    target,
+                    &addition,
+                    expect_revision,
+                )?
             } else {
                 let current = require(resolved, id)?;
                 let existing = canonicalize_document(target.document(&current));
@@ -724,7 +857,9 @@ pub fn content_with(
                 } else {
                     format!("{existing}\n{addition}")
                 };
-                resolved.store.set_ticket_content(id, target, &joined)?
+                resolved
+                    .store
+                    .set_ticket_content_expecting(id, target, &joined, expect_revision)?
             };
             let (old, new, reanchor) = (write.old, write.new, write.reanchor);
             if old != new {
@@ -1639,7 +1774,7 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
         return Err(TicketError::new(
             ErrorKind::Invalid,
             "empty patch on stdin — pass a JSON object over \
-             {title,status,theme,release,position} (null clears the optional fields); refusing \
+             {title,status,theme,release,position,assignee} (null clears the optional fields); refusing \
              to treat it as a no-op to catch piping mistakes",
         ));
     }
@@ -1649,19 +1784,20 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             format!("patch is not valid JSON: {err}"),
         )
     })?;
-    let map: &Map<String, Value> = match value.as_object() {
-        Some(map) => map,
-        None => {
-            return Err(TicketError::new(
+    let map: &Map<String, Value> =
+        match value.as_object() {
+            Some(map) => map,
+            None => return Err(TicketError::new(
                 ErrorKind::Invalid,
-                "patch must be a JSON object over {title,status,theme,release,position}",
-            ))
-        }
-    };
+                "patch must be a JSON object over {title,status,theme,release,position,assignee}",
+            )),
+        };
 
     let unknown: Vec<&str> = map
         .keys()
-        .filter(|key| !PATCH_FIELDS.contains(&key.as_str()))
+        .filter(|key| {
+            !PATCH_FIELDS.contains(&key.as_str()) && !PATCH_PRECONDITIONS.contains(&key.as_str())
+        })
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
@@ -1683,12 +1819,18 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             ErrorKind::Invalid,
             format!(
                 "unknown field(s): {}; content fields belong to desc/spec commands \
-                 (`ticket task <ID> desc set` / `spec set`); accepted fields: {}.{order_hint}",
+                 (`ticket task <ID> desc set` / `spec set`); accepted fields: {} (plus the \
+                 precondition {}).{order_hint}",
                 unknown.join(", "),
-                PATCH_FIELDS.join(", ")
+                PATCH_FIELDS.join(", "),
+                PATCH_PRECONDITIONS.join(", ")
             ),
         )
-        .with_details(json!({ "unknown": unknown, "accepted": PATCH_FIELDS })));
+        .with_details(json!({
+            "unknown": unknown,
+            "accepted": PATCH_FIELDS,
+            "preconditions": PATCH_PRECONDITIONS,
+        })));
     }
 
     let mut patch = TicketPatch::default();
@@ -1737,6 +1879,27 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             ));
         }
         patch.position = Some(parse_position(value)?);
+    }
+    if let Some(value) = map.get("assignee") {
+        // TCK-0137: a plain set (no claim semantics — `claim`/`unclaim` are
+        // the guarded verbs); null clears.
+        patch.assignee = match value {
+            Value::Null => Some(None),
+            Value::String(name) => {
+                let name = name.trim().to_string();
+                crate::actor::validate("assignee", &name)?;
+                Some(Some(name))
+            }
+            other => return Err(type_error(other, "assignee", "a name string or null")),
+        };
+    }
+    if let Some(value) = map.get("expect_revision") {
+        // TCK-0137: the stale-write precondition (a Conflict when the
+        // stored revision differs; nothing is written).
+        patch.expect_revision = Some(match value {
+            Value::String(revision) => revision.clone(),
+            other => return Err(type_error(other, "expect_revision", "a revision string")),
+        });
     }
     Ok(patch)
 }

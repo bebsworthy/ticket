@@ -52,7 +52,10 @@ pub struct Event {
     pub n: i64,
     /// The comment (`c-…`) or question (`q-…`) the event acts on.
     pub id: String,
-    /// The actor slot (TCK-0137 fills it; `None` in v1, ignored by the fold).
+    /// The actor (TCK-0137): who wrote the event; `None` when unknown
+    /// (every event before TCK-0137, the backfill). The fold records it on
+    /// the entity (comment author, question asked/answered/resolved/revised
+    /// by).
     pub by: Option<String>,
     pub op: Op,
 }
@@ -605,6 +608,8 @@ pub struct FoldComment {
     pub status: String,
     pub deleted_at: Option<String>,
     pub was: Option<String>,
+    /// TCK-0137: the add event's `by`.
+    pub actor: Option<String>,
 }
 
 /// One question as the fold sees it.
@@ -622,6 +627,12 @@ pub struct FoldQuestion {
     pub answer_text: Option<String>,
     pub revised_at: Option<String>,
     pub was: Option<String>,
+    /// TCK-0137 actors (the `by` of the add, the latest answer/approve,
+    /// the effective resolve, the latest reversal).
+    pub asked_by: Option<String>,
+    pub answered_by: Option<String>,
+    pub resolved_by: Option<String>,
+    pub revised_by: Option<String>,
     /// The eid of the last decision event (add/answer/approve/reopen) — the
     /// `basis` a resolve written now carries.
     pub last_decision: String,
@@ -686,6 +697,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     status: "open".to_string(),
                     deleted_at: None,
                     was: was.clone(),
+                    actor: event.by.clone(),
                 });
             }
             Op::CommentEdit { .. } | Op::CommentClose | Op::CommentReopen | Op::CommentRemove => {
@@ -730,6 +742,10 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     answer_text: None,
                     revised_at: None,
                     was: was.clone(),
+                    asked_by: event.by.clone(),
+                    answered_by: None,
+                    resolved_by: None,
+                    revised_by: None,
                     last_decision: event.eid.clone(),
                 });
             }
@@ -748,7 +764,9 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         // Concurrent reversal: legal where it was written.
                         if question.status == "resolved" {
                             question.revised_at = Some(event.at.clone());
+                            question.revised_by = event.by.clone();
                         }
+                        question.answered_by = event.by.clone();
                         question.answer_text = Some(text.clone());
                         question.answer_date = Some(event.at.clone());
                         question.status = "answered".to_string();
@@ -762,7 +780,9 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         slot.1 = true;
                         if question.status == "resolved" {
                             question.revised_at = Some(event.at.clone());
+                            question.revised_by = event.by.clone();
                         }
+                        question.answered_by = event.by.clone();
                         question.status = "answered".to_string();
                         question.last_decision = event.eid.clone();
                     }
@@ -772,6 +792,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         }
                         if *basis == question.last_decision {
                             question.status = "resolved".to_string();
+                            question.resolved_by = event.by.clone();
                         } else {
                             state
                                 .stale_resolves
@@ -792,6 +813,8 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         }
                         .to_string();
                         question.revised_at = Some(event.at.clone());
+                        question.revised_by = event.by.clone();
+                        question.resolved_by = None;
                         question.last_decision = event.eid.clone();
                     }
                 }

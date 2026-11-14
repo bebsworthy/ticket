@@ -177,7 +177,8 @@ fn creation_records_the_initial_status() {
         ticket.status_history,
         vec![StatusEntry {
             status: "todo".into(),
-            at: ticket.created_at.clone()
+            at: ticket.created_at.clone(),
+            actor: None,
         }]
     );
 }
@@ -260,7 +261,8 @@ fn a_legacy_tickets_first_move_seeds_the_status_it_leaves() {
         entries[0],
         StatusEntry {
             status: "todo".into(),
-            at: "2026-08-20T10:00:00Z".into()
+            at: "2026-08-20T10:00:00Z".into(),
+            actor: None,
         }
     );
     assert_eq!(entries[1].status, "doing");

@@ -88,10 +88,7 @@ fn history_row_json(row: &ListedTicket) -> Value {
     let history: Vec<StatusEntry> = if recorded {
         ticket.status_history.clone()
     } else {
-        vec![StatusEntry {
-            status: ticket.status.clone(),
-            at: ticket.status_changed_at.clone(),
-        }]
+        vec![StatusEntry::new(&ticket.status, &ticket.status_changed_at)]
     };
     json!({
         "id": ticket.id,

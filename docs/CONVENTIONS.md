@@ -318,6 +318,19 @@ here (through the journal + reviewer curation), never in someone's memory.**
   Pulled reverts are exempt while HEAD has advanced un-reconciled. A
   history log that drops an entry is regressed or diverged (R2): tests
   that backdate history must keep the database's entries.
+- **Actors are ambient per command (TCK-0137).** A mutation core that
+  writes a status entry or a discussion event calls
+  `resolved.stamp_actor()?` right after taking the mirror lock (claim
+  cores use `actor::require`); the store reads `Store::actor()` on local
+  writes only. In-process tests resolve through `resolve_with` and get no
+  actor; binary-level tests must not inherit the developer's git identity
+  or `TICKET_ACTOR` — every spawn helper sets `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_CONFIG_NOSYSTEM=1` and removes `TICKET_ACTOR` (a test that sets a
+  repo-local `user.name` gets that actor in its history tokens). New
+  JSON actor keys are added only when known, so actor-less payloads keep
+  their exact shape. A schema-regression fixture (`PRAGMA user_version =
+  N` over a newer database) must drop the v16 columns too — `ALTER TABLE
+  … ADD COLUMN` is not idempotent.
 - **`ticket init` registers the merge driver (TCK-0135)** — but only from
   the real binary: `main()` calls `project::git_driver::declare_binary`,
   and an in-process `init_with` (every library-level test) reports

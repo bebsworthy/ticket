@@ -448,6 +448,7 @@ mod tests {
             desc_hash: String::new(),
             spec_hash: String::new(),
             revision: String::new(),
+            assignee: None,
             description: String::new(),
             spec: String::new(),
             deleted_at: None,

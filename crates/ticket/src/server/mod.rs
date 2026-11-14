@@ -160,7 +160,9 @@ impl AppState {
         // Open through the normal resolution rules: registry lookup +
         // config backing + Store::open (WAL, busy timeout, migrations).
         let registry = Registry::load_default()?;
-        let resolved = resolution::resolve_with(Some(code), &self.boot_cwd, &registry)?;
+        let mut resolved = resolution::resolve_with(Some(code), &self.boot_cwd, &registry)?;
+        // TCK-0137: served writes take the process's actor, like the CLI.
+        resolved.actor = crate::actor::ActorSource::Process;
         let shared = Arc::new(Mutex::new(resolved));
         let mut cache = self
             .projects

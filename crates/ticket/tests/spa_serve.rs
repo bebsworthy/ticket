@@ -41,12 +41,18 @@ impl Drop for Serve {
 }
 
 fn init_project(registry_file: &Path, project: &Path, shortcode: &str) {
-    let status = Command::new(BIN)
-        .env("TICKET_REGISTRY", registry_file)
-        .current_dir(project)
-        .args(["init", shortcode])
-        .status()
-        .expect("spawn ticket init");
+    let status = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    }
+    .env("TICKET_REGISTRY", registry_file)
+    .current_dir(project)
+    .args(["init", shortcode])
+    .status()
+    .expect("spawn ticket init");
     assert!(status.success(), "fixture init failed: {status}");
 }
 
@@ -69,15 +75,21 @@ fn spawn_serve() -> Serve {
         "TCK",
     );
 
-    let mut child = Command::new(BIN)
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env("TICKET_SPA_DIR", &dist)
-        .current_dir(&project)
-        .args(["serve", "--port", "0", "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ticket serve");
+    let mut child = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    }
+    .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+    .env("TICKET_SPA_DIR", &dist)
+    .current_dir(&project)
+    .args(["serve", "--port", "0", "--no-open"])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn ticket serve");
     let stderr = child.stderr.take().expect("piped stderr");
     let mut reader = BufReader::new(stderr);
     let mut startup = String::new();

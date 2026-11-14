@@ -15,6 +15,10 @@ mod ids;
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        // TCK-0137: hermetic actor (no developer git identity).
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("TICKET_ACTOR")
         .env_remove("TICKET_PROJECT");
     cmd
 }
@@ -256,7 +260,7 @@ fn list_json_envelope_and_invalid_status_error() {
         .assert()
         .code(0)
         .stdout(contains(
-            r#"{"ok":true,"data":{"limit":50,"rows":[{"board_position":1,"card_rank":"000000065536","children_open":0,"children_total":0,"closed_at":null,"#,
+            r#"{"ok":true,"data":{"limit":50,"rows":[{"assignee":null,"board_position":1,"card_rank":"000000065536","children_open":0,"children_total":0,"closed_at":null,"#,
         ))
         .stdout(contains(r#""shown":1,"total":1,"truncated":false}"#));
 

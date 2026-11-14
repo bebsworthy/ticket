@@ -111,6 +111,12 @@ pub struct Ticket {
     pub spec_hash: String,
     /// Composite revision hash ([`crate::hashes::revision`], TCK-0005).
     pub revision: String,
+    /// Who holds the ticket (TCK-0137): set by `claim` (with `doing`, in
+    /// one guarded UPDATE) or `update`'s `assignee` key, cleared by
+    /// `unclaim`. Validated like an actor ([`crate::actor::validate`]).
+    /// Mirrored (`assignee:`, omitted when `None`) and revision-covered
+    /// only when `Some` (unassigned tickets keep their revisions).
+    pub assignee: Option<String>,
     pub description: String,
     pub spec: String,
     /// Soft-delete tombstone.
@@ -119,28 +125,94 @@ pub struct Ticket {
 
 /// One status-history entry (TCK-0118): the ticket entered `status` at
 /// `at` (canonical UTC). The previous status is the previous entry.
+/// TCK-0137: `actor` is who made the move (`None` when unknown — every
+/// entry written before TCK-0137, imports, an unresolvable identity).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusEntry {
     pub status: String,
     pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 
 impl StatusEntry {
-    /// The canonical `status@at` token — the frontmatter item and the
-    /// storage column's unit (space-separated there).
-    pub fn token(&self) -> String {
-        format!("{}@{}", self.status, self.at)
+    /// An entry without an actor.
+    pub fn new(status: &str, at: &str) -> StatusEntry {
+        StatusEntry {
+            status: status.to_string(),
+            at: at.to_string(),
+            actor: None,
+        }
     }
 
-    /// Parse one `status@at` token; shape only (the status and timestamp
-    /// are validated by the callers that need it). `None` on no `@`.
+    /// The canonical token — the `history.log` line and the storage
+    /// column's unit (space-separated there): `status@at`, or (TCK-0137)
+    /// `status@at@<actor>` with the actor percent-encoded
+    /// ([`encode_actor`]) so the token stays space- and `@`-free. An entry
+    /// without an actor keeps its exact pre-TCK-0137 bytes.
+    pub fn token(&self) -> String {
+        match &self.actor {
+            Some(actor) => format!("{}@{}@{}", self.status, self.at, encode_actor(actor)),
+            None => format!("{}@{}", self.status, self.at),
+        }
+    }
+
+    /// Parse one token; shape only (the status and timestamp are validated
+    /// by the callers that need it). `None` on no `@`. The actor slot is
+    /// everything after the second `@`, percent-decoded; an empty or
+    /// undecodable slot reads as no actor.
     pub fn parse_token(token: &str) -> Option<StatusEntry> {
-        let (status, at) = token.trim().split_once('@')?;
+        let mut parts = token.trim().splitn(3, '@');
+        let status = parts.next()?;
+        let at = parts.next()?;
+        let actor = parts.next().and_then(decode_actor);
         (!status.is_empty() && !at.is_empty()).then(|| StatusEntry {
             status: status.to_string(),
             at: at.to_string(),
+            actor,
         })
     }
+}
+
+/// Percent-encode an actor for a status-history token (TCK-0137): `%`,
+/// space, `@` and every control character become `%XX` (UTF-8 bytes), so
+/// the token never splits on whitespace or the `@` separators. Everything
+/// else passes through.
+pub fn encode_actor(actor: &str) -> String {
+    let mut out = String::with_capacity(actor.len());
+    for ch in actor.chars() {
+        if ch == '%' || ch == '@' || ch.is_whitespace() || ch.is_control() {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Invert [`encode_actor`]; `None` for an empty slot or a malformed escape
+/// (a hand edit — the entry keeps its status and stamp, just no actor).
+pub fn decode_actor(slot: &str) -> Option<String> {
+    if slot.is_empty() {
+        return None;
+    }
+    let bytes = slot.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = slot.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|text| !text.is_empty())
 }
 
 /// Fold a raw status history into its canonical form (TCK-0130, SPEC
@@ -162,7 +234,8 @@ impl StatusEntry {
 /// 4. stable sort by timestamp (a union is ours-then-theirs, so disorder
 ///    is normal); ties keep file order, except that in the final run of
 ///    equal timestamps an entry naming `status` sorts last;
-/// 5. exact duplicates (same status and timestamp) dropped anywhere;
+/// 5. exact duplicates (same status and timestamp) dropped anywhere — the
+///    first copy wins, taking a later copy's actor when it has none;
 /// 6. consecutive same-status entries collapsed, keeping the earliest
 ///    (SPEC §4.1: a same-status write records nothing).
 ///
@@ -205,6 +278,7 @@ pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, 
         entries.push(StatusEntry {
             status: state.to_string(),
             at: at.to_string(),
+            actor: parts.next().and_then(decode_actor),
         });
     }
     // 4. Stable sort; canonical timestamps compare as strings.
@@ -220,9 +294,26 @@ pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, 
         entries.extend(others);
         entries.extend(named);
     }
-    // 5. Exact duplicates anywhere.
-    let mut seen = std::collections::HashSet::new();
-    entries.retain(|entry| seen.insert((entry.status.clone(), entry.at.clone())));
+    // 5. Exact duplicates anywhere (an actor-less copy adopts the actor of
+    // a later one: the same move, recorded by a newer writer).
+    let mut first: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut kept: Vec<StatusEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let key = (entry.status.clone(), entry.at.clone());
+        match first.get(&key) {
+            Some(&index) => {
+                if kept[index].actor.is_none() {
+                    kept[index].actor = entry.actor;
+                }
+            }
+            None => {
+                first.insert(key, kept.len());
+                kept.push(entry);
+            }
+        }
+    }
+    let mut entries = kept;
     // 6. Consecutive repeats keep the earliest.
     entries.dedup_by(|later, earlier| later.status == earlier.status);
     Ok(entries)
@@ -272,7 +363,7 @@ pub struct Theme {
     pub color: Option<String>,
 }
 
-/// A comment row (SPEC §4.2 / schema v1 `comments`). Author-blind by design.
+/// A comment row (SPEC §4.2 / schema v1 `comments`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Comment {
     /// `c-7k2m9xq` (TCK-0131: random; legacy `c-000123` is an alias).
@@ -296,9 +387,12 @@ pub struct Comment {
     /// Re-anchoring failed; still readable, never an error (SPEC §4.2).
     pub drifted: bool,
     pub deleted_at: Option<String>,
+    /// TCK-0137: who added it (the `comment.add` event's `by`); `None`
+    /// when unknown.
+    pub actor: Option<String>,
 }
 
-/// A question row (SPEC §4.3 / schema v1 `questions`). Author-blind by design.
+/// A question row (SPEC §4.3 / schema v1 `questions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Question {
     /// `q-7k2m9xq` (TCK-0131: random; legacy `q-000045` is an alias).
@@ -317,6 +411,13 @@ pub struct Question {
     /// TCK-0131: the legacy sequential id (`q-000045`) a backfilled
     /// question carried — `discussion_aliases`; `None` for new questions.
     pub was: Option<String>,
+    /// TCK-0137 actors, the fold of the events' `by` (`None` = unknown):
+    /// who asked, who last answered or approved, who resolved, who
+    /// reopened.
+    pub asked_by: Option<String>,
+    pub answered_by: Option<String>,
+    pub resolved_by: Option<String>,
+    pub revised_by: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1
@@ -488,9 +589,34 @@ mod fold_tests {
     }
 
     #[test]
-    fn the_actor_slot_is_accepted_and_ignored() {
+    fn the_actor_slot_is_recorded_and_adopted_by_a_duplicate() {
         let raw = format!("todo@{T1}@alice%20b\ntodo@{T1}\n");
-        assert_eq!(fold(&raw, "todo"), [format!("todo@{T1}")]);
+        assert_eq!(fold(&raw, "todo"), [format!("todo@{T1}@alice%20b")]);
+        let raw = format!("todo@{T1}\ntodo@{T1}@alice%20b\n");
+        let folded = fold_status_history(&raw, "todo").unwrap();
+        assert_eq!(folded[0].actor.as_deref(), Some("alice b"));
+    }
+
+    #[test]
+    fn actor_tokens_round_trip() {
+        for actor in ["alice", "a b", "x@y", "100%", "tab\there", "Zoë (wt-1)"] {
+            let entry = StatusEntry {
+                status: "doing".to_string(),
+                at: T1.to_string(),
+                actor: Some(actor.to_string()),
+            };
+            let token = entry.token();
+            assert!(
+                !token.contains(' ') && token.matches('@').count() == 2,
+                "{token}"
+            );
+            assert_eq!(StatusEntry::parse_token(&token), Some(entry));
+        }
+        assert_eq!(StatusEntry::new("todo", T1).token(), format!("todo@{T1}"));
+        assert_eq!(
+            StatusEntry::parse_token(&format!("todo@{T1}@%G1")),
+            Some(StatusEntry::new("todo", T1))
+        );
     }
 
     #[test]

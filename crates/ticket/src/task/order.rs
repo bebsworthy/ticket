@@ -249,23 +249,197 @@ pub fn order_set_with(
 }
 
 /// `ticket next` (env wrapper).
-pub fn cmd_next(status: &str, brief: bool, ctx: &CliContext) -> Result<Output, TicketError> {
+pub fn cmd_next(
+    status: &str,
+    brief: bool,
+    claim: bool,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
     let status = open_status(status)?;
     let mut resolved = resolve(ctx)?;
-    next_with(&mut resolved, status, brief)
+    if claim {
+        next_claim_with(&mut resolved, status, brief)
+    } else {
+        next_with(&mut resolved, status, brief)
+    }
 }
 
 /// The first ticket of `status`'s column that no Open ticket blocks
 /// (`open_blockers == 0`, the board badge's rule — a done, canceled or
-/// deleted blocker no longer blocks). Prints its show view (or, with
-/// `brief`, its agent briefing); the blocked tickets it skipped ride the
-/// notes channel. Nothing eligible is an ordinary answer, not an error:
-/// exit 0, one explanatory line, `data.id: null`.
+/// deleted blocker no longer blocks) and nobody holds (TCK-0137: an
+/// assigned ticket is skipped with `skipped <ID>: assigned to <name>`).
+/// Prints its show view (or, with `brief`, its agent briefing); the
+/// tickets it skipped ride the notes channel. Nothing eligible is an
+/// ordinary answer, not an error: exit 0, one explanatory line,
+/// `data.id: null`.
 pub fn next_with(
     resolved: &mut ResolvedProject,
     status: TicketStatus,
     brief: bool,
 ) -> Result<Output, TicketError> {
+    let column = scan(resolved, status)?;
+    let mut seen = Seen::default();
+    for entry in &column.entries {
+        let id = match entry {
+            Entry::Skip { note, json } => {
+                seen.skip(note, json.clone());
+                continue;
+            }
+            Entry::Eligible(id) => id.clone(),
+        };
+        let out = view(resolved, &id, brief)?;
+        let data = json!({
+            "id": id,
+            "status": status.as_str(),
+            "skipped": seen.skipped,
+            "view": out.data,
+        });
+        let mut next = Output::new(out.markdown, data).with_notes(seen.notes);
+        next.raw = out.raw;
+        return Ok(next);
+    }
+    Ok(column.nothing(status, seen))
+}
+
+/// `ticket next --claim` (TCK-0137): [`next_with`]'s pick, claimed for the
+/// current actor (`task <ID> claim`). A lost race moves on to the next
+/// eligible ticket in `next` order; only when every one is lost does it
+/// fail (exit 1, a Conflict). Nothing eligible at all stays the ordinary
+/// exit-0 `data.id: null` answer. The output is the claimed ticket's view
+/// (or briefing) with `data.claimed: true` and the claim's `changed`.
+pub fn next_claim_with(
+    resolved: &mut ResolvedProject,
+    status: TicketStatus,
+    brief: bool,
+) -> Result<Output, TicketError> {
+    let actor = crate::actor::require(resolved)?;
+    let column = scan(resolved, status)?;
+    let mut seen = Seen::default();
+    let mut lost = 0usize;
+    for entry in &column.entries {
+        let id = match entry {
+            Entry::Skip { note, json } => {
+                seen.skip(note, json.clone());
+                continue;
+            }
+            Entry::Eligible(id) => id.clone(),
+        };
+        let claimed = match super::claim_as(resolved, &id, &actor) {
+            Ok(out) => out,
+            Err(err) if crate::store::is_lost_claim(&err) => {
+                let holder = err
+                    .details
+                    .get("assignee")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string);
+                let note = match &holder {
+                    Some(holder) => format!("skipped {id}: claimed by {holder} meanwhile"),
+                    None => format!("skipped {id}: changed meanwhile"),
+                };
+                seen.skip(&note, json!({ "id": id, "assignee": holder }));
+                lost += 1;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let out = view(resolved, &id, brief)?;
+        let data = json!({
+            "id": id,
+            "status": status.as_str(),
+            "skipped": seen.skipped,
+            "claimed": true,
+            "changed": claimed.data.get("changed").cloned().unwrap_or_else(|| json!([])),
+            "view": out.data,
+        });
+        let mut notes = seen.notes;
+        notes.extend(claimed.notes);
+        let mut next = Output::new(out.markdown, data)
+            .with_notes(notes)
+            .with_warnings(claimed.warnings);
+        next.raw = out.raw;
+        return Ok(next);
+    }
+    if lost == 0 {
+        return Ok(column.nothing(status, seen));
+    }
+    Err(TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "next --claim: every eligible ticket in the {} column was claimed by someone else \
+             first ({lost} lost) — run it again",
+            status.as_str()
+        ),
+    )
+    .with_details(json!({ "status": status.as_str(), "skipped": seen.skipped })))
+}
+
+/// The pick's render: the show view or the agent briefing.
+fn view(resolved: &mut ResolvedProject, id: &str, brief: bool) -> Result<Output, TicketError> {
+    if brief {
+        crate::brief::brief_with(resolved, id)
+    } else {
+        show_with(resolved, id)
+    }
+}
+
+/// One scanned row of the column.
+enum Entry {
+    /// Blocked or (TCK-0137) assigned: the note and the `skipped` item.
+    Skip {
+        note: String,
+        json: serde_json::Value,
+    },
+    Eligible(String),
+}
+
+/// One `next` scan of a column, in board order.
+struct Column {
+    rows: usize,
+    any_assigned: bool,
+    entries: Vec<Entry>,
+}
+
+/// The skips reported so far (only those before the pick are reported).
+#[derive(Default)]
+struct Seen {
+    skipped: Vec<serde_json::Value>,
+    notes: Vec<String>,
+}
+
+impl Seen {
+    fn skip(&mut self, note: &str, json: serde_json::Value) {
+        self.notes.push(note.to_string());
+        self.skipped.push(json);
+    }
+}
+
+impl Column {
+    /// The exit-0 "nothing" answer (`data.id: null`).
+    fn nothing(&self, status: TicketStatus, seen: Seen) -> Output {
+        let line = if self.rows == 0 {
+            format!("next: nothing — the {} column is empty", status.as_str())
+        } else if self.any_assigned {
+            format!(
+                "next: nothing — every ticket in the {} column is blocked or assigned",
+                status.as_str()
+            )
+        } else {
+            format!(
+                "next: nothing — every ticket in the {} column is blocked",
+                status.as_str()
+            )
+        };
+        Output::new(
+            line,
+            json!({ "id": null, "status": status.as_str(), "skipped": seen.skipped }),
+        )
+        .with_notes(seen.notes)
+    }
+}
+
+/// Scan `status`'s column in board order (see [`next_with`] for the
+/// skip rules). The blocker lookup runs only for blocked rows.
+fn scan(resolved: &ResolvedProject, status: TicketStatus) -> Result<Column, TicketError> {
     let rows = resolved
         .store
         .list_tickets_with_counts(&crate::store::TicketFilter {
@@ -273,9 +447,11 @@ pub fn next_with(
             order: crate::store::TicketOrder::Board,
             ..crate::store::TicketFilter::default()
         })?;
-    let mut skipped: Vec<serde_json::Value> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut pick = None;
+    let mut column = Column {
+        rows: rows.len(),
+        any_assigned: false,
+        entries: Vec::with_capacity(rows.len()),
+    };
     for row in &rows {
         if row.open_blockers > 0 {
             let mut blockers = Vec::new();
@@ -288,47 +464,28 @@ pub fn next_with(
                     blockers.push(blocker);
                 }
             }
-            notes.push(format!(
-                "skipped {}: blocked by {}",
-                row.ticket.id,
-                blockers.join(", ")
-            ));
-            skipped.push(json!({
-                "id": row.ticket.id,
-                "open_blockers": row.open_blockers,
-            }));
+            column.entries.push(Entry::Skip {
+                note: format!(
+                    "skipped {}: blocked by {}",
+                    row.ticket.id,
+                    blockers.join(", ")
+                ),
+                json: json!({
+                    "id": row.ticket.id,
+                    "open_blockers": row.open_blockers,
+                }),
+            });
             continue;
         }
-        pick = Some(row.ticket.id.clone());
-        break;
+        if let Some(holder) = &row.ticket.assignee {
+            column.any_assigned = true;
+            column.entries.push(Entry::Skip {
+                note: format!("skipped {}: assigned to {holder}", row.ticket.id),
+                json: json!({ "id": row.ticket.id, "assignee": holder }),
+            });
+            continue;
+        }
+        column.entries.push(Entry::Eligible(row.ticket.id.clone()));
     }
-    let Some(id) = pick else {
-        let line = if rows.is_empty() {
-            format!("next: nothing — the {} column is empty", status.as_str())
-        } else {
-            format!(
-                "next: nothing — every ticket in the {} column is blocked",
-                status.as_str()
-            )
-        };
-        return Ok(Output::new(
-            line,
-            json!({ "id": null, "status": status.as_str(), "skipped": skipped }),
-        )
-        .with_notes(notes));
-    };
-    let out = if brief {
-        crate::brief::brief_with(resolved, &id)?
-    } else {
-        show_with(resolved, &id)?
-    };
-    let data = json!({
-        "id": id,
-        "status": status.as_str(),
-        "skipped": skipped,
-        "view": out.data,
-    });
-    let mut next = Output::new(out.markdown, data).with_notes(notes);
-    next.raw = out.raw;
-    Ok(next)
+    Ok(column)
 }

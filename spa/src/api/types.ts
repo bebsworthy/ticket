@@ -48,6 +48,9 @@ export interface Ticket {
   desc_hash: string;
   spec_hash: string;
   revision: string;
+  /** TCK-0137: who holds the ticket (set by `claim`), null when nobody.
+   * Optional — absent on an older server. */
+  assignee?: string | null;
   description: string;
   spec: string;
   deleted_at: string | null;
@@ -58,6 +61,8 @@ export interface Ticket {
 export interface StatusEntry {
   status: string;
   at: string;
+  /** TCK-0137: who made the move, when known. */
+  actor?: string;
 }
 
 /** TCK-0119: one `GET /api/history` row (task/history.rs) — the
@@ -163,6 +168,9 @@ export interface ContentData {
   target: "desc" | "spec";
   hash: string;
   content: string;
+  /** TCK-0137: the ticket's revision when read — sent back as the save's
+   * `expect_revision`. Optional — absent on an older server. */
+  revision?: string;
 }
 
 /** The re-anchor report riding content writes (TCK-0014; present only

@@ -63,6 +63,10 @@ fn rotated(project: &TempDir, ring: &[&str]) -> Vec<String> {
 fn ticket(registry: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
     cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        // TCK-0137: hermetic actor (no developer git identity).
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("TICKET_ACTOR")
         .env_remove("TICKET_PROJECT");
     cmd
 }

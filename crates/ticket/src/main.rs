@@ -133,7 +133,11 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             None | Some(OrderCommand::Get) => ticket::task::order::cmd_order_get(status, ctx),
             Some(OrderCommand::Set) => ticket::task::order::cmd_order_set(status, ctx),
         },
-        Commands::Next { status, brief } => ticket::task::order::cmd_next(status, *brief, ctx),
+        Commands::Next {
+            status,
+            brief,
+            claim,
+        } => ticket::task::order::cmd_next(status, *brief, *claim, ctx),
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
         }
@@ -220,6 +224,8 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
                 }
                 Some(TaskIdCommand::Restore) => ticket::task::cmd_restore(&target.id, ctx),
+                Some(TaskIdCommand::Claim) => ticket::task::cmd_claim(&target.id, ctx),
+                Some(TaskIdCommand::Unclaim) => ticket::task::cmd_unclaim(&target.id, ctx),
                 // Link commands (TCK-0007, SPEC §4.4).
                 Some(TaskIdCommand::Link { command }) => match command {
                     LinkCommand::Add { kind, other_id } => {

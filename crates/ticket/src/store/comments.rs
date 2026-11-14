@@ -107,6 +107,7 @@ impl Store {
                 &ticket,
                 &id,
                 "",
+                self.actor().as_deref(),
                 Op::CommentAdd {
                     target: target.as_str().to_string(),
                     rev: content_hash(target, &ticket).to_string(),
@@ -145,7 +146,7 @@ impl Store {
         }
         let sql = format!(
             "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
-             text, status, drifted, deleted_at FROM comments WHERE {} \
+             text, status, drifted, deleted_at, actor FROM comments WHERE {} \
              ORDER BY created_at, created_n, id",
             clauses.join(" AND ")
         );
@@ -202,7 +203,7 @@ impl Store {
             } else {
                 Op::CommentClose
             };
-            append_local_tx(conn, &ticket, cid, "", op)?;
+            append_local_tx(conn, &ticket, cid, "", self.actor().as_deref(), op)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // TCK-0016: close/reopen changes no searchable text (closed
             // comments stay searchable — they still render as the collapsed
@@ -240,6 +241,7 @@ impl Store {
                 &ticket,
                 cid,
                 &floor,
+                self.actor().as_deref(),
                 Op::CommentEdit {
                     text: text.to_string(),
                 },
@@ -268,7 +270,14 @@ impl Store {
             // NotFound (or already-removed) when the row is not visible.
             require_comment(conn, ticket_id, cid)?;
             let now = now_utc();
-            append_local_tx(conn, &ticket, cid, "", Op::CommentRemove)?;
+            append_local_tx(
+                conn,
+                &ticket,
+                cid,
+                "",
+                self.actor().as_deref(),
+                Op::CommentRemove,
+            )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // TCK-0016: the removed comment must stop matching immediately —
             // the fold apply reindexed (its row drops out).
@@ -336,7 +345,7 @@ fn target_comments_in_tx(
 ) -> Result<Vec<Comment>, TicketError> {
     let mut stmt = conn.prepare(
         "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
-         text, status, drifted, deleted_at FROM comments \
+         text, status, drifted, deleted_at, actor FROM comments \
          WHERE ticket = ?1 AND target = ?2 AND deleted_at IS NULL \
          ORDER BY created_at, created_n, id",
     )?;
@@ -371,7 +380,7 @@ fn comment_row_where(
     conn.query_row(
         &format!(
             "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, text, \
-             status, drifted, deleted_at FROM comments WHERE ticket = ?1 AND id = ?2 {visibility_clause}"
+             status, drifted, deleted_at, actor FROM comments WHERE ticket = ?1 AND id = ?2 {visibility_clause}"
         ),
         params![ticket_id, cid],
         map_comment,
@@ -409,6 +418,7 @@ fn map_comment(row: &Row<'_>) -> rusqlite::Result<Comment> {
         status: row.get("status")?,
         drifted: row.get::<_, i64>("drifted")? != 0,
         deleted_at: row.get("deleted_at")?,
+        actor: row.get("actor")?,
     })
 }
 

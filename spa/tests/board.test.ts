@@ -364,8 +364,9 @@ describe("Board (jsdom)", () => {
     await cardIn(target, "TCK-0001");
     await menuMove(target, "TCK-0001", "doing");
     await settled(() => (columnOf(target, "TCK-0001") === "doing" ? "moved" : null));
-    expect(patches).toEqual([
-      { id: "TCK-0001", body: JSON.stringify({ status: "doing" }) },
+    // TCK-0137: a status move is a checked write against the row's revision.
+    expect(patches.map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+      { id: "TCK-0001", body: { status: "doing", expect_revision: expect.any(String) } },
     ]);
     // A move to the card's CURRENT status is a no-op: the menu item is
     // disabled and the machine refuses the redundant PATCH.
@@ -923,9 +924,9 @@ describe("board multi-select (TCK-0058)", () => {
     press("4"); // bulk: both cards to doing, in render order
     await settled(() => (columnOf(target, "TCK-0002") === "doing" ? "moved" : null));
     await until(() => {
-      expect(patches).toEqual([
-        { id: "TCK-0001", body: JSON.stringify({ status: "doing" }) },
-        { id: "TCK-0002", body: JSON.stringify({ status: "doing" }) },
+      expect(patches.map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+        { id: "TCK-0001", body: { status: "doing", expect_revision: expect.any(String) } },
+        { id: "TCK-0002", body: { status: "doing", expect_revision: expect.any(String) } },
       ]);
     });
 
@@ -939,8 +940,8 @@ describe("board multi-select (TCK-0058)", () => {
     press("3");
     await settled(() => (columnOf(target, "TCK-0003") === "todo" ? "moved" : null));
     await until(() => {
-      expect(patches.slice(2)).toEqual([
-        { id: "TCK-0003", body: JSON.stringify({ status: "todo" }) },
+      expect(patches.slice(2).map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+        { id: "TCK-0003", body: { status: "todo", expect_revision: expect.any(String) } },
       ]);
     });
   });

@@ -10,7 +10,11 @@
 // dirty is a CANONICAL comparison, so what the user sees in the preview
 // is exactly what a save lands. There is no second canonicalizer.
 //
-// Concurrency etiquette (SPEC §10 last-write-wins v1): SSE events for the
+// Concurrency etiquette (SPEC §10; TCK-0137 adds the stale-write check):
+// every save sends the revision the pane loaded (`loadedRevision`), and a
+// ticket changed elsewhere refuses it — the draft is kept, the pane goes
+// `stale`, and a save made while stale is the explicit overwrite (it sends
+// the latest known server revision). SSE events for the
 // open ticket while a pane is CLEAN silently refetch (the pane adopts the
 // fresh bytes); while DIRTY the draft is NEVER auto-merged — the pane
 // flags `stale` and the route offers "reload sources". The metadata
@@ -99,6 +103,14 @@ export class EditorPane {
   draft = $state("");
   base = $state("");
   stale = $state(false);
+  /** TCK-0137: the ticket revision the draft is based on — what a save
+   * sends as `expect_revision`. Moves only when the pane ADOPTS server
+   * content (load, clean refetch, save, revert); a dirty pane keeps it
+   * while `base` moves. */
+  loadedRevision = $state<string | null>(null);
+  /** The newest ticket revision seen from the server (refetch, or a
+   * stale-write refusal's `current_revision`) — the overwrite target. */
+  serverRevision = $state<string | null>(null);
 
   private loaded = false;
 
@@ -140,10 +152,12 @@ export class EditorPane {
    * is now "differs from the latest server bytes") and the stale banner
    * is sticky until the user saves, reverts, or reloads sources.
    */
-  onServerContent(content: string): void {
+  onServerContent(content: string, revision: string | null = null): void {
+    if (revision !== null) this.serverRevision = revision;
     if (!this.loaded) {
       this.base = content;
       if (this.draft === "") this.draft = content;
+      this.loadedRevision = revision;
       this.loaded = true;
       return;
     }
@@ -153,7 +167,31 @@ export class EditorPane {
     }
     this.draft = content; // clean: silent refetch adopt
     this.base = content;
+    this.loadedRevision = revision ?? this.loadedRevision;
     this.stale = false; // converged with the server — nothing to warn about
+  }
+
+  /** The `expect_revision` a save sends: the loaded revision — or, while
+   * stale (the user saw the warning and saves anyway), the newest server
+   * revision: the explicit overwrite. */
+  get saveRevision(): string | null {
+    return this.stale ? (this.serverRevision ?? this.loadedRevision) : this.loadedRevision;
+  }
+
+  /** A save was refused as stale (TCK-0137): keep the draft, flag it,
+   * remember the server's current revision for the overwrite. */
+  onStaleSave(currentRevision: string | null): void {
+    if (currentRevision !== null) this.serverRevision = currentRevision;
+    this.stale = true;
+  }
+
+  /** This view's OWN write moved the ticket from `from` to `to` (a title
+   * rename, a sidebar PATCH, the other pane's save): a draft based on
+   * `from` is still current — follow it, so the next save is not refused
+   * by our own write. */
+  rebase(from: string | null | undefined, to: string): void {
+    if (from && this.loadedRevision === from) this.loadedRevision = to;
+    if (from && this.serverRevision === from) this.serverRevision = to;
   }
 
   /** SSE task/comment/question for the open ticket: banner only while dirty. */
@@ -162,9 +200,13 @@ export class EditorPane {
   }
 
   /** A successful PUT: the server now holds the draft's canonical bytes. */
-  markSaved(): void {
+  markSaved(revision: string | null = null): void {
     this.base = this.canonical;
     this.stale = false;
+    if (revision !== null) {
+      this.loadedRevision = revision;
+      this.serverRevision = revision;
+    }
     clearDraft(this.id, this.tab);
   }
 
@@ -172,6 +214,7 @@ export class EditorPane {
   revert(): void {
     this.draft = this.base;
     this.stale = false;
+    this.loadedRevision = this.serverRevision ?? this.loadedRevision;
     clearDraft(this.id, this.tab);
   }
 }

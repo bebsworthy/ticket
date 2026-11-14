@@ -68,7 +68,9 @@ export function taskSimilar(id: string): Promise<SimilarData> {
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/similar`);
 }
 
-/** The raw merge-patch body IS the CLI patch (JSON string, stdin shape). */
+/** The raw merge-patch body IS the CLI patch (JSON string, stdin shape).
+ * TCK-0137: a patch carrying `expect_revision` is a checked write (a
+ * stale one throws the stale-write `ApiError` — `isStaleWrite`). */
 export function taskUpdate(
   id: string,
   patch: string,
@@ -93,12 +95,30 @@ export function contentGet(id: string, target: ContentTarget): Promise<ContentDa
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/${target}`);
 }
 
+/** TCK-0137: `expectRevision` (the revision the editor loaded) makes the
+ * save a checked write — a ticket changed since is a stale-write
+ * `ApiError` (409 `ok:false` `conflict`, see `isStaleWrite`), nothing
+ * written. */
 export function contentSet(
   id: string,
   target: ContentTarget,
   content: string,
+  expectRevision?: string | null,
 ): Promise<ContentSetData> {
-  return request("PUT", `/api/tasks/${encodeURIComponent(id)}/${target}`, { content });
+  const body: { content: string; expect_revision?: string } = { content };
+  if (expectRevision) body.expect_revision = expectRevision;
+  return request("PUT", `/api/tasks/${encodeURIComponent(id)}/${target}`, body);
+}
+
+/** TCK-0137: `task <ID> claim` — the server's actor takes the ticket
+ * (assignee + doing, atomically); a held ticket is a 409 `ok:false`. */
+export function taskClaim(id: string): Promise<{ ticket: Ticket; changed: unknown } & HintedData> {
+  return request("POST", `/api/tasks/${encodeURIComponent(id)}/claim`, undefined);
+}
+
+/** TCK-0137: `task <ID> unclaim`. */
+export function taskUnclaim(id: string): Promise<{ ticket: Ticket; changed: unknown }> {
+  return request("POST", `/api/tasks/${encodeURIComponent(id)}/unclaim`, undefined);
 }
 
 export function contentAppend(id: string, target: ContentTarget, content: string): Promise<unknown> {

@@ -70,6 +70,27 @@ export class ConflictError extends ApiError {
   }
 }
 
+/**
+ * TCK-0137: the stale-write refusal — a write that carried
+ * `expect_revision` onto a ticket that changed since. HTTP 409 with
+ * `ok:false` code `conflict` (distinct from the committed-with-drift
+ * `ConflictError`, 409 `ok:true`); details name both revisions. Nothing
+ * was written.
+ */
+export function isStaleWrite(error: unknown): error is ApiError & {
+  details: { expected_revision: string; current_revision: string };
+} {
+  if (!(error instanceof ApiError) || error instanceof ConflictError) return false;
+  if (error.code !== "conflict") return false;
+  const details = error.details as { current_revision?: unknown } | null;
+  return typeof details?.current_revision === "string";
+}
+
+/** The revision a stale-write refusal reports as current (else null). */
+export function staleCurrentRevision(error: unknown): string | null {
+  return isStaleWrite(error) ? error.details.current_revision : null;
+}
+
 interface EnvelopeLike {
   ok?: boolean;
   data?: unknown;

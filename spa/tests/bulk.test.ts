@@ -195,7 +195,7 @@ describe("bulk actions (TCK-0058)", () => {
     );
     expect(patches.map((patch) => patch.id)).toEqual(IDS);
     for (const patch of patches) {
-      expect(JSON.parse(patch.body)).toEqual({ status: "doing" });
+      expect(JSON.parse(patch.body)).toEqual({ status: "doing", expect_revision: expect.any(String) });
     }
     // Success clears the selection (and the bar with it).
     await vi.waitFor(
@@ -232,7 +232,7 @@ describe("bulk actions (TCK-0058)", () => {
     });
     expect(patches.slice(before).map((patch) => patch.id)).toEqual(IDS);
     for (const patch of patches.slice(before)) {
-      expect(JSON.parse(patch.body)).toEqual({ status: "todo" }); // the captured from
+      expect(JSON.parse(patch.body)).toEqual({ status: "todo", expect_revision: expect.any(String) }); // the captured from
     }
     await vi.waitFor(() => {
       flushSync();

@@ -421,12 +421,18 @@ fn the_v8_backfill_uses_closed_else_modified() {
             "UPDATE tickets SET modified_at = '2026-08-25T10:00:00Z', closed_at = \
              CASE WHEN closed_at IS NULL THEN NULL ELSE '2026-08-24T09:00:00Z' END; \
              ALTER TABLE tickets DROP COLUMN status_changed_at; \
-             ALTER TABLE tickets DROP COLUMN status_history; PRAGMA user_version=7;",
+             ALTER TABLE tickets DROP COLUMN status_history; ALTER TABLE tickets DROP COLUMN assignee; \
+             ALTER TABLE comments DROP COLUMN actor; \
+             ALTER TABLE questions DROP COLUMN asked_by; \
+             ALTER TABLE questions DROP COLUMN answered_by; \
+             ALTER TABLE questions DROP COLUMN resolved_by; \
+             ALTER TABLE questions DROP COLUMN revised_by; \
+             PRAGMA user_version=7;",
         )
         .unwrap();
     }
     let store = Store::open(tmp.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 15);
+    assert_eq!(store.schema_version().unwrap(), 16);
     let open = store.get_ticket(&open.id).unwrap().unwrap();
     let closed = store.get_ticket(&closed.id).unwrap().unwrap();
     assert_eq!(

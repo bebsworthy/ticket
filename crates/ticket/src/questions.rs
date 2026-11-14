@@ -116,6 +116,8 @@ pub fn add_with(
     let batch = parse_batch(stdin)?;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let inserted = resolved.store.add_questions(id, &batch)?;
     // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
@@ -253,6 +255,8 @@ pub fn answer_with(
     let text = text.trim_end_matches(['\n', '\r']);
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.answer_question(id, qid, text)?;
     let reports = file_side(resolved, id, pre)?;
@@ -276,6 +280,8 @@ pub fn approve_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
     let reports = file_side(resolved, id, pre)?;
@@ -298,6 +304,8 @@ pub fn resolve_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.resolve_question(id, qid)?;
     let reports = file_side(resolved, id, pre)?;
@@ -322,6 +330,8 @@ pub fn reopen_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.reopen_question(id, qid)?;
     let reports = file_side(resolved, id, pre)?;
@@ -453,6 +463,17 @@ pub fn question_json(view: &QuestionView) -> Value {
     // `focus=` deep links written before the migration resolve through it).
     if let Some(was) = &view.question.was {
         value["was"] = json!(was);
+    }
+    // TCK-0137: the actors, each only when known (additive).
+    for (key, actor) in [
+        ("asked_by", &view.question.asked_by),
+        ("answered_by", &view.question.answered_by),
+        ("resolved_by", &view.question.resolved_by),
+        ("revised_by", &view.question.revised_by),
+    ] {
+        if let Some(actor) = actor {
+            value[key] = json!(actor);
+        }
     }
     value
 }

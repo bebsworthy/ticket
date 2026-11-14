@@ -57,12 +57,18 @@ fn write_spa(dir: &Path) {
 /// entry) with the given shortcode. `registry_file` is the FULL registry
 /// file path (as `$TICKET_REGISTRY` expects).
 fn init_project(registry_file: &Path, project: &Path, shortcode: &str) {
-    let status = Command::new(BIN)
-        .env("TICKET_REGISTRY", registry_file)
-        .current_dir(project)
-        .args(["init", shortcode])
-        .status()
-        .expect("spawn ticket init");
+    let status = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    }
+    .env("TICKET_REGISTRY", registry_file)
+    .current_dir(project)
+    .args(["init", shortcode])
+    .status()
+    .expect("spawn ticket init");
     assert!(status.success(), "fixture init failed: {status}");
 }
 
@@ -83,7 +89,13 @@ fn spawn_serve(extra_env: &[(&str, &str)], extra_args: &[&str], no_open: bool) -
         "TCK",
     );
 
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
         .env("TICKET_SPA_DIR", spa.path())
@@ -216,7 +228,13 @@ fn serve_to_completion(
     dir: &Path,
     args: &[&str],
 ) -> (i32, String) {
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command.env("TICKET_REGISTRY", registry.join("projects.toml"));
     if let Some(spa) = spa {
         command.env("TICKET_SPA_DIR", spa);
@@ -389,7 +407,13 @@ fn registry_summary_lists_other_known_projects() {
     init_project(&registry_path, project.path(), "TCK");
     init_project(&registry_path, other.path(), "ALP");
 
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", &registry_path)
         .env("TICKET_SPA_DIR", spa.path())
@@ -640,15 +664,21 @@ fn signal_immediately_after_the_startup_line_is_always_captured() {
             project.path(),
             "TCK",
         );
-        let mut child = Command::new(BIN)
-            .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-            .env("TICKET_SPA_DIR", spa.path())
-            .current_dir(&project)
-            .args(["serve", "--port", "0", "--no-open"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn serve");
+        let mut child = {
+            let mut c = Command::new(BIN);
+            c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("TICKET_ACTOR");
+            c
+        }
+        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+        .env("TICKET_SPA_DIR", spa.path())
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
         let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
         let mut startup = String::new();
         stderr.read_line(&mut startup).expect("startup line");
