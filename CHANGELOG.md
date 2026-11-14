@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0139 — ADR 0003: per-worktree database for agent worktrees
+  (no-go).** We tested whether agent worktrees should default to their own
+  database (`TICKET_WORKTREE=local`) instead of the main checkout's. The
+  decision is no: the TCK-0104 redirect stays the default and `local`
+  stays the opt-out. No behavior change. With a database per worktree,
+  claims no longer block each other across worktrees (two claims of one
+  ticket both succeed and collide only at merge), the work plan is
+  missing in the worktree, the human loses the live board, and a fresh
+  worktree must adopt the whole backlog (95 s at 10,000 tickets). The
+  merge-back itself was clean (0 conflicts for disjoint work). The ADR
+  also records four merge defects that affect separate clones today:
+  quadratic adoption, `closed:` re-stamped on import, `questions.md` git
+  conflicts, and a mutation on an empty database hiding the backlog.
+
 - **TCK-0138 — a parallel work plan (streams) for orchestrating
   implementers.** A main agent can now split the todo backlog into
   streams for N implementers: `ticket plan set` reads a short markdown

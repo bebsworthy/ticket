@@ -5,13 +5,13 @@ status: doing
 theme: mirror-sync
 release:
 created: 2026-11-13T07:27:43Z
-modified: 2026-11-13T20:04:18Z
+modified: 2026-11-14T06:02:24Z
 closed:
 status_changed: 2026-11-13T20:04:18Z
 history:
 - backlog@2026-11-13T07:27:43Z
 - doing@2026-11-13T20:04:18Z
-revision: 477bd352be3c3bef
+revision: b5c09c4a7c09c2e1
 blocks: []
 related: [TCK-0138]
 parent:
@@ -44,3 +44,5 @@ Rollout (2026-11-13 review):
 - TCK-0136 first (lock, no more `git mv`), then TCK-0128 (the ID migration).
 - Land TCK-0129, TCK-0130 and TCK-0133 together and run one catch-up `ticket sync` per repo, so the format changes in one commit instead of three.
 - Agent worktrees keep the TCK-0104 redirect, so their mirror writes still land uncommitted in the main checkout (accepted for now). A per-worktree database is evaluated in TCK-0139.
+
+- TCK-0139 (ADR 0003, docs/adr/0003-per-worktree-database.md): per-worktree database evaluated — no-go; agent worktrees keep the TCK-0104 redirect. Its follow-ups (TCK-0140 and the adoption/questions.md/empty-DB/init tickets) fix clone-merge defects found along the way.

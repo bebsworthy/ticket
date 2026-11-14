@@ -428,7 +428,7 @@ Where the truth lives:
 | Schema DDL, migrations | `crates/ticket/src/store/schema.rs`, `consts.rs` |
 | Markdown format | `render/mod.rs` + `tests/golden/` |
 | SPA ↔ binary ↔ CI choreography | [build.md](build.md) |
-| Decisions of record | `docs/adr/0001-anchored-comment-editor.md` · `docs/adr/0002-embedding-model.md` |
+| Decisions of record | `docs/adr/0001-anchored-comment-editor.md` · `docs/adr/0002-embedding-model.md` · `docs/adr/0003-per-worktree-database.md` |
 | Conventions, gotchas, test patterns | [CONVENTIONS.md](CONVENTIONS.md) |
 | Why it was built this way (history) | [HISTORY.md](HISTORY.md) · `docs/plan/` (frozen process archive: plan, STATE ledger, 31 run journals) |
 | Open decisions | `docs/QUESTIONS.md` · the tracker itself (`ticket list`) |

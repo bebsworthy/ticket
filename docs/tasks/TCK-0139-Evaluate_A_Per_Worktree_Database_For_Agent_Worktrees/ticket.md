@@ -1,16 +1,18 @@
 ---
 id: TCK-0139
 title: Evaluate a per-worktree database for agent worktrees
-status: backlog
+status: done
 theme: mirror-sync
 release:
 created: 2026-11-13T16:17:45Z
-modified: 2026-11-13T16:17:53Z
-closed:
-status_changed: 2026-11-13T16:17:45Z
+modified: 2026-11-14T06:02:24Z
+closed: 2026-11-14T06:02:24Z
+status_changed: 2026-11-14T06:02:24Z
 history:
 - backlog@2026-11-13T16:17:45Z
-revision: 988a8db21c0845c2
+- doing@2026-11-14T05:35:56Z
+- done@2026-11-14T06:02:24Z
+revision: 72cc401b1962d823
 blocks: []
 related: [TCK-0136]
 parent: TCK-0127
