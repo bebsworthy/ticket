@@ -2,10 +2,6 @@
 
 # Questions · TCK-50ds
 
-## q-2kf8bv2 · open · by Boyd
+## Resolved
 
-TCK-50ds does not reproduce on the current tree (188 runs passed under CPU load). The code it ran against has changed since. What should we do with it?
-
-- [ ] Harden the test (wait for focus at every step, no locator.press re-focus) and add the Board Enter guard for menu-consumed keys
-- [ ] Harden the test only; leave product code alone
-- [ ] Close as no longer reproducible
+- q-2kf8bv2

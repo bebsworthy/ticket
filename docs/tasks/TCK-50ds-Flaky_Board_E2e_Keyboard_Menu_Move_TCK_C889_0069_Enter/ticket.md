@@ -4,9 +4,9 @@ was: TCK-0075
 
 title: 'Flaky board e2e — keyboard menu move (TCK-c889/0069): Enter falls through to the card and routes to detail under load'
 
-status: todo
-closed:
-status_changed: 2026-08-29T08:38:30Z
+status: canceled
+closed: 2026-11-14T19:18:07Z
+status_changed: 2026-11-14T19:18:07Z
 
 theme:
 
@@ -20,7 +20,7 @@ related: []
 
 parent:
 
-rank: 9895936
+rank:
 ---
 
 # Description
@@ -56,3 +56,7 @@ trigger reliably own Enter on first press?).
 
 **Do not chase:** SSE/fixture state — the CLI fixture and server state
 are identical in pass/fail runs; it is a pure UI-keyboard race.
+
+
+## Closed 2026-11-14 — no longer reproducible
+188 runs passed under CPU load on the current tree; the user chose to close it. Reopen if the flake returns.
