@@ -118,20 +118,8 @@ jobs:
       - name: build the server binary (embeds the fresh build in release; debug reads disk)
         run: cargo build --bin ticket
         working-directory: .
-      # Seed the disposable workspace project (GATE-4 F1): a fresh
-      # checkout has the committed .ticket/config.toml but NO database
-      # (the .db is gitignored), so `ticket serve` would expose an empty
-      # project. `project register` lists it for the switcher (/api/
-      # projects reads the runner's registry) and `ticket sync` adopts
-      # docs/tasks into the DB — the mirror-adoption path, real data, no
-      # fixture files. This reproduces the dogfood's permanent v1 state
-      # (all tickets done), which is exactly what the state-agnostic
-      # e2e/smoke.spec.ts expects.
-      - name: seed the workspace project (register + adopt docs/tasks)
-        run: |
-          target/debug/ticket project register
-          target/debug/ticket sync
-        working-directory: .
+      # No seeding step (TCK-mrnc): playwright.config.ts builds and seeds
+      # its own hermetic world (scripts/dev-world.sh) for the shared server.
       - name: install chromium
         run: npx playwright install --with-deps chromium
       - name: e2e smoke (ticket serve + built dist)

@@ -85,13 +85,12 @@ smoke:
 2. `npm run check` (tsc strict, then svelte-check over the `.svelte` files — warnings fail) and `npm test` (vitest + jsdom),
 3. `npm run build` — rebuilds the embed folder fresh,
 4. `npm run check:bundle` — the ≤ 300 KB gzip budget,
-5. `cargo build --bin ticket`, then seed the disposable workspace project
-   (GATE-4 F1: a fresh checkout ships the committed `.ticket/config.toml`
-   but no database — `ticket project register` + `ticket sync` adopts
-   docs/tasks into the runner's DB, so the specs exercise real data in
-   the dogfood's permanent all-done state), then the Playwright smoke
-   (`npx playwright install --with-deps chromium` +
-   `npm run test:e2e`) against `ticket serve` + the fresh build.
+5. `cargo build --bin ticket`, then the Playwright suite
+   (`npx playwright install --with-deps chromium` + `npm run test:e2e`).
+   No seeding step (TCK-mrnc): `playwright.config.ts` builds a hermetic
+   world at config load (temp HOME + registry, KITE seeded by
+   `scripts/dev-world.sh`) and serves it — the runner's checkout and
+   registry are never read.
 
 The rust `gate` job stays pure cargo (the committed dist serves it), and
 the release flow is the same ordering: build the SPA into the embed
@@ -113,8 +112,9 @@ someone's memory).
 `just check` = cargo test / clippy / fmt / goldens **+ `just check-spa`**
 (npm ci, tsc, vitest, build, bundle budget). `just check-spa` sources nvm
 (node is not on the default PATH — CONVENTIONS). The Playwright e2e is
-`npm run test:e2e` inside `spa/` after a `cargo build` (CI runs it; it is
-not part of `just check` to keep the gate browser-free). The perf
+`just e2e` (SPA build + `cargo build` + the suite; CI runs it; it is not
+part of `just check` to keep the gate browser-free). Manual probing:
+`just dev` (hermetic KITE world on :7878). The perf
 budgets are `cargo test --release perf_ -- --ignored --test-threads=1`
 (CI's `perf` job; locally on-demand — the 10k fixture takes a couple of
 minutes to generate; the serial flag is load-bearing for the same reason

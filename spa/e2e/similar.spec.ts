@@ -1,5 +1,6 @@
 // SimilarPanel (TCK-0060) e2e against the REAL `ticket serve` + built
-// dist, dogfood READ-ONLY: the default build IS the absent-embeddings
+// dist, over the shared server's hermetic dev world (playwright.config.ts,
+// TCK-mrnc) read-only: the default build IS the absent-embeddings
 // case, so the live panel exercises the FTS fallback route end to end
 // (200 `engine:"fts"` — rows or the invitation, never an error). The
 // row-click navigation is proven against a ROUTE-MOCKED payload carrying
@@ -44,7 +45,7 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
   }) => {
     const rows = await taskRows(request);
     const row = rows[0]!;
-    const code = row.id.split("-")[0] ?? "TCK";
+    const code = row.id.split("-")[0] ?? "KITE";
     await page.goto(`/${code}/t/${encodeURIComponent(row.id)}`);
     // The panel renders whatever the real route answers — rows or the
     // invitation — but NEVER hides: a 501/422 here would fail the test.
@@ -71,7 +72,7 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     const rows = await taskRows(request);
     expect(rows.length).toBeGreaterThanOrEqual(2);
     const [host, sibling] = [rows[0]!, rows[1]!];
-    const code = host.id.split("-")[0] ?? "TCK";
+    const code = host.id.split("-")[0] ?? "KITE";
     await page.route(`**/api/tasks/${host.id}/similar`, (route) =>
       route.fulfill({
         status: 200,

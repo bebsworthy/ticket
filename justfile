@@ -56,3 +56,25 @@ build: spa
 install: build
 	cargo install --path crates/ticket --locked --force --features embeddings
 	ticket --version
+
+# Hermetic dev world (TCK-mrnc): throwaway HOME + registry under
+# target/dev-world with a seeded KITE project, served on :7878. The real
+# ~/.config/ticket and the dogfood project are never touched. Shell into
+# the same world with `eval "$(just dev-env)"`; wipe it with `just dev-reset`.
+dev port="7878":
+	cargo build --bin ticket
+	scripts/dev-world.sh serve target/dev-world {{port}}
+
+# Print the exports that put a shell inside the dev world
+dev-env:
+	@scripts/dev-world.sh env target/dev-world
+
+# Delete the dev world (re-seeded on the next `just dev`)
+dev-reset:
+	scripts/dev-world.sh reset target/dev-world
+
+# Browser e2e (Playwright): fresh binary + SPA, then the suite. The config
+# serves its own hermetic world — safe to run from the dogfood checkout.
+e2e *args: spa
+	cargo build --bin ticket
+	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npx playwright test {{args}}

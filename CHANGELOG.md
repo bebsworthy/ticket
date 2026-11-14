@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-mrnc — hermetic dev world.** `just dev` serves a throwaway world
+  (`target/dev-world/`: its own HOME and registry, a seeded fake project
+  KITE) on :7878; `just dev-env` / `just dev-reset` shell into or wipe
+  it. Playwright's shared server now seeds and serves its own temp world
+  from the same script instead of the repo checkout and the real
+  registry, and never reuses a server already on its port. `just e2e`
+  runs the suite. CI drops its register-and-sync seeding step.
+
 - **TCK-0139 — ADR 0003: per-worktree database for agent worktrees
   (no-go).** We tested whether agent worktrees should default to their own
   database (`TICKET_WORKTREE=local`) instead of the main checkout's. The

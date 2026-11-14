@@ -1,5 +1,5 @@
 // Board e2e (TCK-0024) — the MUTATING half of the Playwright split: the
-// repo's own dogfood project stays read-only (e2e/smoke.spec.ts), while
+// shared server serves the hermetic dev world (e2e/smoke.spec.ts), while
 // everything here runs against a SPAWNED `ticket serve` on a HERMETIC
 // temp project seeded via the CLI:
 //

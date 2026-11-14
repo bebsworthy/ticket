@@ -1,19 +1,16 @@
 // SPA smoke over the real `ticket serve` + built dist (spec "Playwright
 // smoke"): switcher loads the registry, board renders the project, detail
 // deep-links work, and the seeded 409 renders the resolve commands
-// VERBATIM. The live server runs against the repo's dogfood project
-// READ-ONLY; the 409 is route-mocked with the exact shape the Rust suite
-// pins (crates/ticket/tests/api.rs — including the byte-pinned two-space
-// `--keep-db  SPEC`), so the browser test covers the RENDERING without
-// mutating the project.
+// VERBATIM. The shared server serves the HERMETIC dev world
+// (playwright.config.ts → scripts/dev-world.sh: a throwaway HOME +
+// registry with a seeded KITE project, TCK-mrnc) — never the dogfood
+// project or the real registry. The 409 is route-mocked with the exact
+// shape the Rust suite pins (crates/ticket/tests/api.rs — including the
+// byte-pinned two-space `--keep-db  SPEC`).
 //
-// STATE-AGNOSTIC (GATE-4 F1): the dogfood's in-flight state is not a
-// fixture — since v1 ALL 31 tickets are done (permanently), so bare
-// `/api/tasks` (open-default) returns 0 rows and the board keeps every
-// card inside the collapsed Closed group. The specs below therefore work
-// for ANY project state with at least one ticket: `firstTask` falls back
-// open → done, and the board spec expands the Closed group when the open
-// columns are empty.
+// STATE-AGNOSTIC (GATE-4 F1): the specs work for ANY project state with at
+// least one ticket — `firstTask` falls back open → done, and the board
+// spec expands the Closed group when the open columns are empty.
 
 import { expect, test, type APIResponse } from "@playwright/test";
 
@@ -24,7 +21,7 @@ interface TaskRow {
 }
 
 // Any ticket works for these specs — prefer the open list (the API
-// default), fall back to done (the all-closed dogfood state: bare
+// default), fall back to done (an all-closed project: bare
 // /api/tasks returns 0 rows because the default scope is open-only).
 async function firstTask(request: unknown): Promise<TaskRow> {
   const get = (url: string) =>
@@ -51,12 +48,12 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
   });
 
   test("board renders the project's tickets in status columns", async ({ page, request }) => {
-    await page.goto("/TCK");
+    const code = (await firstTask(request)).id.split("-")[0]!;
+    await page.goto(`/${code}`);
     await expect(page.getByTestId("board")).toBeVisible();
-    // State-agnostic: when every ticket is closed (the permanent v1
-    // dogfood state), the open columns render empty and all cards live in
-    // the collapsed-by-default Closed group — expand it (probe: 31 cards
-    // render; expansion is per-browser-context localStorage, so this
+    // State-agnostic: when every ticket is closed, the open columns render
+    // empty and all cards live in the collapsed-by-default Closed group —
+    // expand it (expansion is per-browser-context localStorage, so this
     // leaks nothing into the other specs).
     const openResponse = await request.get("/api/tasks");
     expect(openResponse.ok()).toBeTruthy();
@@ -82,7 +79,7 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
 
   test("detail deep-link renders meta and sanitized markdown", async ({ page, request }) => {
     const row = await firstTask(request);
-    const code = row.id.split("-")[0] ?? "TCK";
+    const code = row.id.split("-")[0] ?? "KITE";
     await page.goto(`/${code}/t/${encodeURIComponent(row.id)}`);
     await expect(page.getByTestId("detail-title")).toHaveText(row.title);
     // The desc/spec went through the no-innerHTML renderer.
@@ -92,7 +89,7 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
 
   test("a seeded sync 409 renders the byte-pinned commands verbatim", async ({ page, request }) => {
     const row = await firstTask(request);
-    const code = row.id.split("-")[0] ?? "TCK";
+    const code = row.id.split("-")[0] ?? "KITE";
     const keepFile = `ticket sync --keep-file /tmp/e2e/docs/tasks/${row.id}-Stub/spec.md`;
     const keepDb = `ticket sync --keep-db  ${row.id}:spec.md`; // two spaces — byte-pinned
     await page.route("**/api/sync", (route) =>

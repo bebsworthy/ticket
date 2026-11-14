@@ -22,10 +22,12 @@ module map, key flows, frozen contracts, test layout. Behavioral spec:
 - **The repo root is the live dogfood project**: `.ticket/` and `docs/tasks/`
   hold real data. Treat them as read-only in tests and probes; run anything
   that executes the binary in a hermetic temp world.
-- **KITE is a fake project for testing**: when probing the web UI or server
-  interactively (e.g. `ticket serve` on :7878), use KITE (`/KITE` in the SPA,
-  `--project KITE` on the CLI) — never exercise mutations against the
-  repo-root dogfood project.
+- **Probe interactively in the dev world**: `just dev` serves a hermetic
+  world (`target/dev-world/`: own HOME + registry, seeded fake project
+  KITE) on :7878 — `/KITE` in the SPA; `eval "$(just dev-env)"` puts a
+  shell inside it for CLI pokes; `just dev-reset` wipes it. Never exercise
+  mutations against the repo-root dogfood project or register test
+  projects in the real registry.
 - Hermetic wrapper — exports **before the first binary invocation** (cwd
   walk-up otherwise resolves the dogfood project): `HOME=<tmp>/home`,
   `TICKET_REGISTRY=<tmp>/registry`, `TICKET_EMBED_MODELS_DIR=<tmp>/models`,
@@ -56,7 +58,7 @@ cargo test                          # full default suite (hermetic)
 just check                          # test + clippy + fmt + goldens + SPA gates
 cargo test --features embeddings    # feature-on leg
 cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is load-bearing
-cd spa && npx playwright test       # browser e2e (build the SPA first)
+just e2e                            # browser e2e (hermetic: serves its own seeded world)
 ```
 
 ## Where things are

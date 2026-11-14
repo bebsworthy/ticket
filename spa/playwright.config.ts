@@ -1,13 +1,16 @@
 // Playwright smoke (spec "Acceptance plumbing") against the REAL server:
 // `ticket serve` serving the BUILT dist (crates/ticket/spa/dist). The
 // binary must exist first (`cargo build`); the SPA must be built
-// (`npm run build`). Locally the server runs against the repo's own
-// dogfood project READ-ONLY (the specs only GET; the conflict 409 is
-// route-mocked with the Rust-pinned shape — seeding a live conflict would
-// mutate the dogfood project, which is forbidden). CI runs the same thing
-// on a fresh checkout after `cargo build`.
+// (`npm run build`). The shared server is HERMETIC (TCK-mrnc): config
+// load builds a throwaway world — HOME, registry and models dir in a temp
+// folder, KITE seeded by scripts/dev-world.sh (the `just dev` fixture) —
+// and serves it, so a plain `npx playwright test` never reads the real
+// ~/.config/ticket or the repo's dogfood project, locally or in CI. Specs
+// that mutate spawn their own servers on their own temp projects.
 
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
@@ -25,6 +28,30 @@ if (!existsSync(bin)) {
 if (!existsSync(join(dist, "index.html"))) {
   throw new Error(`e2e needs the built SPA — run \`npm run build\` first (expected ${dist})`);
 }
+
+// One world per run: the config is re-evaluated in every worker, which
+// inherits the runner's env — so only the first evaluation builds it.
+if (!process.env.TICKET_E2E_WORLD) {
+  const world = mkdtempSync(join(tmpdir(), "ticket-e2e-world-"));
+  execFileSync("bash", [join(repoRoot, "scripts", "dev-world.sh"), "seed", world], {
+    env: { ...process.env, TICKET_BIN: bin },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  process.env.TICKET_E2E_WORLD = world;
+  process.on("exit", () => rmSync(world, { recursive: true, force: true }));
+}
+const world = process.env.TICKET_E2E_WORLD!;
+// HOME etc. go to the server ONLY: the runner keeps the real HOME so
+// Playwright still finds its browser cache.
+const serverEnv: Record<string, string> = {
+  ...(process.env as Record<string, string>),
+  HOME: join(world, "home"),
+  TICKET_REGISTRY: join(world, "registry"),
+  TICKET_EMBED_MODELS_DIR: join(world, "models"),
+  TICKET_SPA_DIR: dist,
+};
+delete serverEnv.TICKET_PROJECT; // a stray override would escape the world
+delete serverEnv.TICKET_WORKTREE;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -55,9 +82,11 @@ export default defineConfig({
   webServer: {
     command: `"${bin}" serve --port ${port} --no-open`,
     url: `http://127.0.0.1:${port}/api/health`,
-    cwd: repoRoot,
+    cwd: join(world, "kite"),
     timeout: 60_000,
-    reuseExistingServer: !process.env.CI,
-    env: { ...process.env, TICKET_SPA_DIR: dist },
+    // Never reuse: whatever already listens on the port may be serving
+    // the dogfood project or a real registry. A busy port fails loudly.
+    reuseExistingServer: false,
+    env: serverEnv,
   },
 });

@@ -189,7 +189,7 @@ SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
 | `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions (+ the inbox keyboard reducer `inboxKeys`), markdown, theme slug + preset colors (`themeColors`), status color, color scheme (`theme`: system/light/dark), router (routes, the `/:code/:id` alias, `navSection`) |
 | `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
 | `src/design/tokens.css` | the visual system (TCK-0101): color/space/type tokens with a pure-override dark theme, plus the shared global classes — buttons `.tk-btn` + one of `-primary`/`-secondary`/`-ghost`/`-danger` (`-sm` modifier), headings `.tk-page-title` / `.tk-section-label` / `.tk-field-label`, skeletons `.tk-skel-*`. Copy is authored in sentence case; `tests/tokens.test.ts` pins the contrast math and the call-site rules |
-| `e2e/` | Playwright specs (state-agnostic against the live dogfood — see the smoke spec's header contract) |
+| `e2e/` | Playwright specs (shared server = hermetic seeded world from `scripts/dev-world.sh`; mutating specs spawn their own — see the smoke spec's header) |
 
 ## 3. Key flows
 
@@ -406,7 +406,7 @@ All hermetic; the full battery is what CI runs (`.github/workflows/ci.yml`).
 | Lint / format | zero warnings | `cargo clippy --all-targets -- -D warnings` · `cargo fmt --check` |
 | Golden governance | markdown contract co-change | `scripts/check-goldens.sh` |
 | SPA gates | types, ~203 vitest units, real build, ≤300 KB gz | `just check-spa` |
-| Browser e2e (~39) | the served UI against the live dogfood (state-agnostic) | `cd spa && npx playwright test` |
+| Browser e2e (~39) | the served UI against hermetic seeded worlds | `just e2e` |
 | Perf budgets | hot-path ceilings on a 10k fixture | `cargo test --release perf_ -- --ignored --test-threads=1` — **serial is load-bearing** (shared fixture world) |
 | E2E loop | the whole agent loop in one shell walk (macOS + Linux) | `scripts/e2e-loop.sh` |
 | cargo-fuzz targets | `parse_ticket_md`, `parse_spec_md`, `frontmatter_yaml` | `fuzz/` (libFuzzer; the committed deterministic harness runs in `cargo test`) |

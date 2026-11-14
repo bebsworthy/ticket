@@ -222,11 +222,11 @@ here (through the journal + reviewer curation), never in someone's memory.**
   goldens pin hash ids. Deliberately legacy ids (hand-written
   `TST-0001-*` directories, aliases) are real data — spell them
   literally. The SPA e2e specs have the same helper (`spa/e2e/ids.ts`).
-- **Playwright's webServer serves the repo root** (the live dogfood). A
-  build with a new schema step would migrate the real database on start —
-  run the e2e leg against a hermetic server you start yourself on 7879
-  (exported HOME/TICKET_REGISTRY/TICKET_EMBED_MODELS_DIR, cwd in a temp
-  world, `CI` unset so `reuseExistingServer` picks it up).
+- **Playwright's webServer serves its own hermetic world** (TCK-mrnc):
+  the config seeds a temp HOME + registry via `scripts/dev-world.sh` and
+  never reuses a server already on 7879 (it may be serving real data) —
+  a busy port fails the run; stop the stray server. The runner itself
+  keeps the real HOME (browser cache); only the server gets the world.
 - **`ticket.md` carries no `modified:`/`revision:` (TCK-0129)** and its
   frontmatter is blank-line separated groups. Tests that line-edit a
   rendered file must expect the blank lines (serde_yaml line numbers
