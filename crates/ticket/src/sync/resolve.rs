@@ -593,10 +593,11 @@ fn keep_file_purged(
             )
         })?
         .to_string();
-    match mirror::import::adopt_dir(resolved, &rel_task, &dir_name, id)? {
+    let mut pass = mirror::import::AdoptionPass::new(resolved, &rel_task)?;
+    match mirror::import::adopt_dir(resolved, &rel_task, &dir_name, id, &mut pass)? {
         mirror::import::AdoptOutcome::Adopted(_, _) => Ok(note),
         mirror::import::AdoptOutcome::AdoptedPending(adopted, pending) => {
-            mirror::import::finish_adoption(resolved, &adopted, &pending)?;
+            mirror::import::finish_adoption(resolved, &adopted, &pending, &mut pass)?;
             Ok(note)
         }
         mirror::import::AdoptOutcome::Conflict(record) => Err(TicketError::new(

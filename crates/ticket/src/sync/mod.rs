@@ -1263,6 +1263,13 @@ pub(crate) fn adopt_new_dirs(
     let rel_task = mirror::relative_task_dir(resolved)?;
     let mut out = Adoptions::default();
     let mut pending_parents: Vec<(AdoptionNote, mirror::import::PendingLinks)> = Vec::new();
+    // TCK-stcf: one task-dir listing and one `_purged.log` read for the
+    // whole batch (built at the first candidate — an ordinary mutation's
+    // pre-flight with nothing to adopt pays nothing). The caller holds
+    // the mirror lock, so the listing stays valid but for the pass's own
+    // renames and creations, which the regeneration records into it.
+    let _lock = mirror::lock::acquire(resolved)?;
+    let mut pass: Option<mirror::import::AdoptionPass> = None;
     for name in names {
         let Some(id) = ticket_dir_id(name) else {
             continue;
@@ -1277,7 +1284,11 @@ pub(crate) fn adopt_new_dirs(
         {
             continue; // recorded state exists; stays extra
         }
-        match mirror::import::adopt_dir(resolved, &rel_task, name, &id)? {
+        let pass = match &mut pass {
+            Some(pass) => pass,
+            None => pass.insert(mirror::import::AdoptionPass::new(resolved, &rel_task)?),
+        };
+        match mirror::import::adopt_dir(resolved, &rel_task, name, &id, pass)? {
             mirror::import::AdoptOutcome::Adopted(note, records) => {
                 out.changed = true;
                 out.adopted.push(note);
@@ -1293,8 +1304,14 @@ pub(crate) fn adopt_new_dirs(
     // TCK-0116/TCK-0132: parent and link edges once every directory of
     // the run exists (a child may sort before its parent).
     for (note, pending) in pending_parents {
-        out.conflicts
-            .extend(mirror::import::finish_adoption(resolved, &note, &pending)?);
+        // Pending entries exist only after an adoption, so the pass does.
+        let pass = match &mut pass {
+            Some(pass) => pass,
+            None => pass.insert(mirror::import::AdoptionPass::new(resolved, &rel_task)?),
+        };
+        out.conflicts.extend(mirror::import::finish_adoption(
+            resolved, &note, &pending, pass,
+        )?);
         out.adopted.push(note);
     }
     Ok(out)

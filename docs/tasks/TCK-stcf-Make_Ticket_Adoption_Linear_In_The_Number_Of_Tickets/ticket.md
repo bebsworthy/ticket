@@ -4,9 +4,9 @@ was: TCK-0142
 
 title: Make ticket adoption linear in the number of tickets
 
-status: todo
-closed:
-status_changed: 2026-11-14T06:02:36Z
+status: done
+closed: 2026-11-14T21:29:43Z
+status_changed: 2026-11-14T21:29:43Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-23gt]
 
 parent:
 
-rank: 9764864
+rank:
 ---
 
 # Description

@@ -353,7 +353,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                 }
                 for id in &check.tickets {
                     if resolved.store.get_ticket(id)?.is_some() {
-                        report.merge(&super::regenerate_ticket_impl(resolved, id, true)?);
+                        report.merge(&super::regenerate_ticket_impl(resolved, id, true, None)?);
                     }
                 }
                 adopt(resolved, &new_dirs, &mut report)?;

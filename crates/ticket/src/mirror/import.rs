@@ -116,7 +116,7 @@
 //! records its alias in the adoption transaction.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Deserialize;
 
@@ -2108,6 +2108,29 @@ impl PendingLinks {
     }
 }
 
+/// The per-pass reads of one adoption batch (TCK-stcf): taken once by
+/// [`crate::sync::adopt_new_dirs`] under the mirror lock and shared by
+/// every [`adopt_dir`] / [`finish_adoption`] of the batch — one task-dir
+/// listing and one `_purged.log` fold instead of one per directory.
+#[derive(Debug)]
+pub(crate) struct AdoptionPass {
+    /// The task dir's directory names, kept current by the pass's own
+    /// renames and creations.
+    pub dirs: super::DirIndex,
+    /// [`super::purged::purged_ids`] at the start of the pass (adoption
+    /// never appends to `_purged.log`).
+    pub purged: HashMap<String, String>,
+}
+
+impl AdoptionPass {
+    pub(crate) fn new(resolved: &ResolvedProject, rel_task: &str) -> Result<Self, TicketError> {
+        Ok(AdoptionPass {
+            dirs: super::DirIndex::build(resolved, rel_task)?,
+            purged: super::purged::purged_ids(resolved)?,
+        })
+    }
+}
+
 /// The adoption conflict for a directory whose id another clone purged
 /// (TCK-0132, `_purged.log`): a stale branch reintroduced it. Never
 /// adopted silently.
@@ -2129,6 +2152,7 @@ pub(crate) fn adopt_dir(
     rel_task: &str,
     dir_name: &str,
     dir_id: &str,
+    pass: &mut AdoptionPass,
 ) -> Result<AdoptOutcome, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
     let rel_dir = format!("{rel_task}/{dir_name}");
@@ -2153,7 +2177,7 @@ pub(crate) fn adopt_dir(
         Err(err) => return Ok(conflict(err.message)),
     };
     // TCK-0132: an id another clone purged is never adopted silently.
-    if let Some(at) = super::purged::purged_ids(resolved)?.get(dir_id) {
+    if let Some(at) = pass.purged.get(dir_id) {
         return Ok(conflict(purged_reason(at)));
     }
     // TCK-0132: a tombstone adopts tombstoned (no resurrection).
@@ -2391,12 +2415,12 @@ pub(crate) fn adopt_dir(
     // state to consult for a just-adopted directory; overwriting the hand
     // bytes with the render of the just-adopted content IS the expected
     // one-time canonicalization).
-    let regen = super::regenerate_ticket_forced(resolved, &adopted.id)?;
+    let regen = super::regenerate_ticket_forced_in(resolved, &adopted.id, &mut pass.dirs)?;
     // TCK-0086: an adopted directory's `assets/` children (a fresh clone,
     // a hand-authored media dir) adopt as asset rows in the same pass —
     // the audit ran before this directory existed as a row, so nothing
     // else would pick them up this run.
-    super::assets::reconcile_ticket(resolved, &adopted.id)?;
+    super::assets::reconcile_ticket_in(resolved, &adopted.id, Some(&pass.dirs))?;
     Ok(AdoptOutcome::Adopted(
         AdoptionNote {
             path: rel_path,
@@ -2419,9 +2443,10 @@ pub(crate) fn finish_adoption(
     resolved: &ResolvedProject,
     note: &AdoptionNote,
     pending: &PendingLinks,
+    pass: &mut AdoptionPass,
 ) -> Result<Vec<ConflictRecord>, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
-    let purged = super::purged::purged_ids(resolved)?;
+    let purged = &pass.purged;
     let result = (|| -> Result<(), TicketError> {
         // Validate everything first (nothing applies on a bad id).
         // TCK-0128: legacy ids resolve through their aliases.
@@ -2511,8 +2536,8 @@ pub(crate) fn finish_adoption(
             _ => Err(err),
         };
     }
-    let regen = super::regenerate_ticket_forced(resolved, &note.id)?;
-    super::assets::reconcile_ticket(resolved, &note.id)?;
+    let regen = super::regenerate_ticket_forced_in(resolved, &note.id, &mut pass.dirs)?;
+    super::assets::reconcile_ticket_in(resolved, &note.id, Some(&pass.dirs))?;
     Ok(regen.conflicts)
 }
 

@@ -729,7 +729,7 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
 fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     let (_world, sb, id) = upgraded_project();
     let mut resolved = sb.resolved(); // migrates
-    assert_eq!(resolved.store.schema_version().unwrap(), 17);
+    assert_eq!(resolved.store.schema_version().unwrap(), 18);
     let comments = resolved
         .store
         .list_comments(&id, &CommentFilter::default())

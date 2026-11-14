@@ -560,3 +560,91 @@ fn dir_ticket_id_matches_the_owned_dir_prefix_shape() {
     assert_eq!(dir_ticket_id("TCK-0004-Delta", "KITE"), None);
     assert_eq!(dir_ticket_id("_board.md", "KITE"), None);
 }
+
+/// TCK-stcf: adoption serves its owned-directory scans from ONE task-dir
+/// listing per pass, which the pass keeps current as it renames. Every
+/// directory here sits under a wrong slug, so each adoption renames onto
+/// the canonical one while later-sorting ids are still to come — and the
+/// parent edge defers one ticket's regeneration to the end of the pass.
+/// The result must be exactly the source tree (same names, same bytes),
+/// and a second sync finds nothing to do.
+#[test]
+fn adopt_all_renames_onto_canonical_slugs_across_the_pass() {
+    let world = World::new();
+    let source = tempdir().unwrap();
+    world
+        .ticket(source.path())
+        .args(["init", "KITE"])
+        .assert()
+        .code(0);
+    let mut ids = Vec::new();
+    for title in ["Alpha", "Beta", "Gamma", "Delta"] {
+        ids.push(world.new_ticket(source.path(), title));
+    }
+    world
+        .ticket(source.path())
+        .args(["task", "new", "--parent", ids[0].as_str(), "Epsilon child"])
+        .assert()
+        .code(0);
+    let source_tasks = source.path().join("docs/tasks");
+    let expected = ticket_dir_snapshot(&source_tasks);
+
+    let fresh = tempdir().unwrap();
+    std::fs::create_dir_all(fresh.path().join(".ticket")).unwrap();
+    std::fs::copy(
+        source.path().join(".ticket/config.toml"),
+        fresh.path().join(".ticket/config.toml"),
+    )
+    .unwrap();
+    let fresh_tasks = fresh.path().join("docs/tasks");
+    copy_tree(&source_tasks, &fresh_tasks);
+    let mut renamed = 0;
+    for entry in std::fs::read_dir(&fresh_tasks).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(id) = dir_ticket_id(&name, "KITE") {
+            std::fs::rename(entry.path(), fresh_tasks.join(format!("{id}-wrong_slug"))).unwrap();
+            renamed += 1;
+        }
+    }
+    assert_eq!(renamed, 5);
+
+    let out = world
+        .ticket(fresh.path())
+        .args(["sync", "--json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        report["data"]["adoptions"].as_array().map(Vec::len),
+        Some(5),
+        "{report}"
+    );
+    // Ticket directories only (`_themes/` is the fresh project's own).
+    let tickets_only = |mut snapshot: BTreeMap<PathBuf, Vec<u8>>| {
+        snapshot.retain(|path, _| {
+            let top = path.components().next().unwrap().as_os_str();
+            dir_ticket_id(&top.to_string_lossy(), "KITE").is_some()
+        });
+        snapshot
+    };
+    let (got, expected) = (
+        tickets_only(ticket_dir_snapshot(&fresh_tasks)),
+        tickets_only(expected),
+    );
+    assert_eq!(expected.len(), 20, "five tickets, four files each");
+    assert!(
+        got == expected,
+        "adopted tree differs: {:?} vs {:?}",
+        got.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    world
+        .ticket(fresh.path())
+        .arg("sync")
+        .assert()
+        .code(0)
+        .stdout(contains("adopted").not());
+}

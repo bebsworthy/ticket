@@ -422,6 +422,24 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-stcf: the owner of every FTS row by rowid. `fts.ticket_id`
+            // is UNINDEXED, so deleting a ticket's rows scanned the whole
+            // index on every reindex (fresh-database adoption went
+            // quadratic). The store's FTS helpers keep the map; existing
+            // rows backfill here (OR REPLACE: a regressed database may hold
+            // stale map rows). IF NOT EXISTS keeps the schema-regression
+            // re-runs idempotent.
+            version: 18,
+            sql: "CREATE TABLE IF NOT EXISTS fts_rows (\n\
+                  \x20 fts_rowid INTEGER PRIMARY KEY,\n\
+                  \x20 ticket_id TEXT NOT NULL\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_fts_rows_ticket ON fts_rows(ticket_id);\n\
+                  INSERT OR REPLACE INTO fts_rows (fts_rowid, ticket_id) \
+                  SELECT rowid, ticket_id FROM fts;",
+            post_fn: None,
+        },
     ]
 }
 

@@ -54,7 +54,7 @@ pub use fts::{
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use mirror_lines::GeneratedLines;
-pub use mirror_state::PriorGeneration;
+pub use mirror_state::{GenerationRecord, PriorGeneration};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
 pub use plan::{DroppedClaim, PlanStreamRow, PlanStreamSpec};
 pub use questions::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};

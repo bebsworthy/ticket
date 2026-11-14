@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-stcf — fresh-database adoption is linear in the number of
+  tickets.** `ticket sync` over an empty database (a fresh clone, a
+  `TICKET_WORKTREE=local` worktree) adopts 10,000 tickets in 9.2 s
+  (release, warm cache), was 95 s. The `mirror_state` prefix queries
+  range-search the primary key, one adoption pass lists the task dir once
+  (`DirIndex`) and reads `_purged.log` once, `locate_tickets` looks each id
+  up directly, and a ticket's search-index rows are deleted by rowid through
+  the new `fts_rows` map (storage schema 18) instead of a scan of the whole
+  index. Adoption no longer rewrites a file that already holds the
+  canonical bytes, and a written file's bookkeeping rows commit together.
+  New perf budget `perf_adopt_all_under_budget` (10 s). SPEC 0.9.9.
 - **TCK-gchx — writes refuse while a fresh clone's backlog is unadopted.**
   A database never reconciled with its task dir (a fresh clone, a
   `TICKET_WORKTREE=local` worktree) now refuses every CLI and API mutation

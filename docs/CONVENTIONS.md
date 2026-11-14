@@ -132,6 +132,12 @@ discover a new gotcha, add it here under its area.
   log that drops an entry is regressed too.
 - FTS correctness rides the store helpers; `sync --reindex` repairs a
   stale index.
+- `mirror_state` prefix queries lead with a primary-key range
+  (`path >= ?1 AND path < ?2`, `prefix_upper_bound`) and keep `substr` as
+  the exactness check. `substr` alone scans the table, `LIKE` mis-matches
+  `_`. A per-ticket loop over the task dir uses one `DirIndex`
+  (`mirror/mod.rs`) for the pass, never `scan_owned_dirs` per ticket
+  (TCK-stcf: adopt-all was quadratic).
 - `--keep-db` archive names contain `:` (fine on unix, hostile on
   Windows). Nothing prunes `lost+found/`.
 

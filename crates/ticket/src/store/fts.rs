@@ -4,6 +4,15 @@
 //! keeps in sync by delete-where-ticket_id + re-insert — no triggers, because
 //! every product write already funnels through this layer in one transaction.
 //!
+//! `ticket_id` is UNINDEXED, so `DELETE FROM fts WHERE ticket_id = ?` scans
+//! the whole index — once per reindex, which made fresh-database adoption
+//! quadratic (TCK-stcf). Since schema 18 the side table `fts_rows`
+//! (fts rowid → ticket id, indexed by ticket) records the owner of every
+//! index row these helpers insert, and a ticket's rows are deleted by
+//! rowid. A row the map does not know (only a raw SQL write outside this
+//! module could make one) is left behind; `sync --reindex` clears both
+//! tables and rebuilds.
+//!
 //! **Logged design decisions** (this ticket's journal/report):
 //! - Tokenizer: `unicode61` with `-` and `_` as token characters (one
 //!   `tokenchars` per char — the bundled FTS5 rejects two arguments on a
@@ -182,7 +191,18 @@ fn rows_for_ticket(
 /// missing id — defensive) ends with no rows. Must run inside the write's
 /// own transaction; every searchable-text write path calls this.
 pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
-    conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
+    reindex_in_tx(conn, id, true)
+}
+
+/// [`reindex_ticket_in_tx`]; `mapped` = schema 18+ (`fts_rows` exists).
+/// Only the frozen v2 backfill passes `false` (it runs before the map
+/// table exists; migration 18 backfills the map from its rows).
+fn reindex_in_tx(conn: &Connection, id: &str, mapped: bool) -> Result<(), TicketError> {
+    if mapped {
+        remove_ticket_rows_in_tx(conn, id)?;
+    } else {
+        conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
+    }
     let ticket = match doc_in_tx(conn, id)? {
         Some(ticket) => ticket,
         None => return Ok(()),
@@ -195,6 +215,14 @@ pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), Ti
             "INSERT INTO fts (ticket_id, source, body) VALUES (?1, ?2, ?3)",
             params![id, source, body],
         )?;
+        if mapped {
+            // OR REPLACE: a rowid freed by a raw wipe of `fts` may be
+            // reused; the new owner is the truth.
+            conn.execute(
+                "INSERT OR REPLACE INTO fts_rows (fts_rowid, ticket_id) VALUES (?1, ?2)",
+                params![conn.last_insert_rowid(), id],
+            )?;
+        }
     }
     Ok(())
 }
@@ -202,7 +230,20 @@ pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), Ti
 /// Drop every index row of a ticket (soft delete, purge). Also used by the
 /// ticket row's own transaction.
 pub(super) fn remove_ticket_rows_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
-    conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
+    // By rowid through the `fts_rows` map (TCK-stcf): an fts5 rowid lookup
+    // instead of a scan of the whole index per call.
+    let rowids = conn
+        .prepare_cached("SELECT fts_rowid FROM fts_rows WHERE ticket_id = ?1")?
+        .query_map(params![id], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rowids.is_empty() {
+        return Ok(());
+    }
+    let mut delete = conn.prepare_cached("DELETE FROM fts WHERE rowid = ?1")?;
+    for rowid in rowids {
+        delete.execute(params![rowid])?;
+    }
+    conn.execute("DELETE FROM fts_rows WHERE ticket_id = ?1", params![id])?;
     Ok(())
 }
 
@@ -217,7 +258,7 @@ pub(crate) fn backfill_v2(conn: &Connection) -> Result<(), TicketError> {
         .query_map((), |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in &ids {
-        reindex_ticket_in_tx(conn, id)?;
+        reindex_in_tx(conn, id, false)?;
     }
     Ok(())
 }
@@ -269,6 +310,7 @@ impl Store {
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
             conn.execute("DELETE FROM fts", ())?;
+            conn.execute("DELETE FROM fts_rows", ())?;
             let mut stmt =
                 conn.prepare("SELECT id FROM tickets WHERE deleted_at IS NULL ORDER BY id")?;
             let ids = stmt

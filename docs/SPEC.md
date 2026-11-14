@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.9.8 (changelog at the end of this file)
+- **Version:** 0.9.9 (changelog at the end of this file)
 - **Date:** 2026-11-14
-- **Status:** Describes the shipped behavior (storage schema 17, markdown format 9). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
+- **Status:** Describes the shipped behavior (storage schema 18, markdown format 9). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -317,7 +317,7 @@ Tickets that change after `plan set`: **soft-deleted** — counts as closed (str
 shortcode  = "PRJ"
 name       = "Ticket"
 task_dir   = "docs/tasks"     # relative to project path; must resolve inside it
-version    = 17               # storage schema version the project was created with
+version    = 18               # storage schema version the project was created with
 created_at = "2026-08-24T16:30:00Z"
 ```
 
@@ -814,6 +814,7 @@ remain postponed (`cargo dist plan` is dry-run only).
 
 ## Changelog
 
+- **0.9.9 (2026-11-14, TCK-stcf):** §10 / storage: fresh-database adoption is linear in the number of tickets. Storage schema 18 adds `fts_rows` (FTS rowid → ticket id, indexed by ticket; existing index rows backfill on upgrade), so re-indexing a ticket deletes its search rows by rowid instead of scanning the whole index. No CLI, help, markdown-render or API change: no golden or `MD_FMT_VERSION` move. Adoption leaves a mirror file that already holds exactly the canonical render untouched (same bytes; only recorded).
 - **0.9.8 (2026-11-14, TCK-gchx):** §5.2.1 / §10: the bootstrap gate. A database never reconciled with its task dir (`mirror_meta` `bootstrap.adopted` unset — set by the mutating `ticket sync`, or lazily by a mutation that finds no unadopted directory) refuses every CLI and API mutation while unadopted ticket directories exist: `conflict`, needs attention (exit 2, HTTP 409 `ok:false`), nothing written, the message naming `ticket sync`. The TCK-0102 stderr hint and the pre-flight key on the marker instead of "the DB holds no ticket row", so a first write can no longer hide a fresh clone's backlog. A new exit-2 cause; no schema, CLI-tree, help or markdown-render change: no golden or `MD_FMT_VERSION` move.
 
 - **0.9.7 (2026-11-14, TCK-7ev9):** §8: `ticket init` (fresh and re-run) maintains a managed `# >>> ticket` … `# <<< ticket` allowlist block in `.ticket/.gitignore` (`*`, `!.gitignore`, `!config.toml`), so the database, WAL/SHM, mirror lock, `migrate ids` backups and `lost+found/` never show up in `git status`; the init output gains a `gitignore:` line and `--json` a `gitignore` field; a database already tracked by git earns a `git rm --cached` hint (stderr, exit 0). No schema change; CLI tree unchanged; init output is not golden-pinned: no golden or `MD_FMT_VERSION` move.

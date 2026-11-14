@@ -45,9 +45,104 @@ const SHOW: Duration = Duration::from_millis(50);
 const LIST: Duration = Duration::from_millis(100);
 const SEARCH: Duration = Duration::from_millis(150);
 const SYNC: Duration = Duration::from_millis(2_000);
+/// TCK-stcf: a fresh-database adopt-all (`ticket sync` on an empty
+/// database over the 10k fixture's materialized task dir — a new clone,
+/// a per-worktree database, a rebuilt DB). Quadratic before (ADR 0003:
+/// 95 s at 10k, release); the ±3× ceiling (30 s) catches that. The
+/// shared fixture is only read: the task dir is COPIED into a second
+/// project (same shortcode, its own hermetic HOME/registry).
+#[test]
+#[ignore]
+fn perf_adopt_all_under_budget() {
+    let f = fixture();
+    let (_, repair_code) = timed(&["sync", "--repair"]);
+    assert_eq!(repair_code, 0);
+    let source_task_dir = {
+        let reg = Registry::at(&f.registry_file).expect("fixture registry");
+        resolve_with(None, &f.root, &reg)
+            .expect("fixture resolve")
+            .task_dir
+            .clone()
+    };
+
+    let home = tempdir().expect("adopt home");
+    let registry = tempdir().expect("adopt registry");
+    let project = tempdir().expect("adopt project");
+    let registry_file = registry.path().join("projects.toml");
+    let root = project.path().to_path_buf();
+    let mut reg = Registry::at(&registry_file).expect("adopt registry create");
+    let root_str = root.to_string_lossy().into_owned();
+    init_with(
+        "PRF",
+        Some(root_str.as_str()),
+        None,
+        false,
+        home.path(),
+        &std::env::temp_dir(),
+        &mut reg,
+    )
+    .expect("adopt init");
+    let task_dir = resolve_with(None, &root, &reg)
+        .expect("adopt resolve")
+        .task_dir
+        .clone();
+    copy_tree(&source_task_dir, &task_dir);
+
+    let started = Instant::now();
+    let output = Command::new(BIN)
+        .env("HOME", home.path())
+        .env("TICKET_REGISTRY", &registry_file)
+        .env("TICKET_EMBED_MODELS_DIR", home.path().join("models"))
+        .env_remove("TICKET_PROJECT")
+        .current_dir(&root)
+        .args(["sync", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("adopt-all sync finished");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "adopt-all sync failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("sync --json output");
+    let adopted = report["data"]["adoptions"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default();
+    assert_eq!(adopted, TICKETS, "every fixture ticket adopts");
+    assert_budget("adopt-all", elapsed, ADOPT);
+}
+
+/// Recursive copy (files and directories only — the fixture has nothing
+/// else). Read + write, like a git checkout — NOT `fs::copy`, which on
+/// APFS clones the file and leaves its data out of the page cache, so the
+/// timed run would measure cold disk reads instead of adoption.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("copy mkdir");
+    for entry in std::fs::read_dir(from).expect("copy readdir") {
+        let entry = entry.expect("copy entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("copy file type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            let bytes = std::fs::read(entry.path()).expect("copy read");
+            std::fs::write(&target, bytes).expect("copy write");
+        }
+    }
+}
+
 /// TCK-0134: a mutation right after git HEAD moved, with zero drift — the
 /// check pass stats every mirror file once and reads none.
 const HEAD_MOVE: Duration = Duration::from_millis(300);
+/// TCK-stcf: a fresh-database adopt-all of the 10k fixture (was 95 s,
+/// quadratic — ADR 0003).
+const ADOPT: Duration = Duration::from_secs(10);
 
 // --- the fixture ----------------------------------------------------------------
 
@@ -412,6 +507,25 @@ fn perf_probe_plans() {
         println!("PLAN {sql}\n{}", String::from_utf8_lossy(&out.stdout));
     };
     explain("SELECT id FROM tickets ORDER BY created_at, id LIMIT 50");
+    // TCK-stcf: the mirror_state prefix query must SEARCH the primary-key
+    // autoindex by range, never SCAN the table (adopt-all was quadratic).
+    let prefix_sql = "SELECT path, hash, generated_at, ticket_revision FROM mirror_state \
+                      WHERE path >= 'docs/tasks/PRF-x-' AND path < 'docs/tasks/PRF-x.' \
+                      AND substr(path, 1, length('docs/tasks/PRF-x-')) = 'docs/tasks/PRF-x-' \
+                      ORDER BY path";
+    explain(prefix_sql);
+    let out = C::new("sqlite3")
+        .arg(f.root.join(".ticket/ticket.db"))
+        .arg(format!("EXPLAIN QUERY PLAN {prefix_sql};"))
+        .output()
+        .expect("sqlite3");
+    let plan = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        plan.contains("SEARCH mirror_state USING")
+            && plan.contains("sqlite_autoindex_mirror_state_1 (path>? AND path<?)")
+            && !plan.contains("SCAN mirror_state"),
+        "the prefix query must range-search the primary key:\n{plan}"
+    );
     explain(
         "SELECT id, num, title FROM tickets WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 50",
     );

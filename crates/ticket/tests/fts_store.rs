@@ -122,7 +122,7 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 #[test]
 fn fresh_database_is_schema_v9_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 17);
+    assert_eq!(store.schema_version().expect("version"), 18);
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -195,7 +195,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
     // Reopen: migration step 2 recreates the table and backfills (and the
     // v5/v6/v7/v8/v9/v10/v11 steps re-apply their additive DDL over the regressed row).
     let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 17);
+    assert_eq!(store.schema_version().expect("version"), 18);
     for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
         assert_eq!(
             ids(&store, query),
@@ -214,7 +214,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
     let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 17);
+    assert_eq!(store.schema_version().expect("version"), 18);
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"
@@ -706,4 +706,64 @@ fn search_scope_maps_to_sources() {
     assert_eq!(SearchScope::Comments.sources(), [SOURCE_COMMENT]);
     assert_eq!(SearchScope::Questions.sources(), [SOURCE_QUESTION]);
     assert!(SearchScope::All.sources().is_empty());
+}
+
+/// TCK-stcf: every index row has exactly one `fts_rows` owner entry, so a
+/// ticket's rows are deleted by rowid. Reindexing, soft delete, restore,
+/// purge and a raw wipe + rebuild keep the map and the index in step, and
+/// a reindex never leaves an earlier generation's row behind.
+#[test]
+fn the_fts_row_map_tracks_every_index_row() {
+    let (_tmp, store) = open();
+    populate(&store);
+    let consistent = |store: &Store| {
+        let unmapped: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM fts WHERE rowid NOT IN \
+                 (SELECT fts_rowid FROM fts_rows WHERE fts_rows.ticket_id = fts.ticket_id)",
+                (),
+                |row| row.get(0),
+            )
+            .expect("unmapped");
+        let dangling: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM fts_rows WHERE fts_rowid NOT IN (SELECT rowid FROM fts)",
+                (),
+                |row| row.get(0),
+            )
+            .expect("dangling");
+        assert_eq!((unmapped, dangling), (0, 0));
+        for id in [tid(1), tid(2)] {
+            let mut got: Vec<_> = dump(store).into_iter().filter(|row| row.0 == id).collect();
+            let mut want = match store.get_ticket(&id).expect("get") {
+                Some(ticket) if ticket.deleted_at.is_none() => expected_rows(store, &id),
+                _ => Vec::new(),
+            };
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "{id}");
+        }
+    };
+    consistent(&store);
+    for round in 0..3 {
+        store
+            .set_ticket_content(
+                &tid(1),
+                ContentTarget::Desc,
+                &format!("Round {round} paragraph.\n\nAnother {round}.\n"),
+            )
+            .expect("desc");
+        consistent(&store);
+    }
+    store.soft_delete_ticket(&tid(2)).expect("delete");
+    consistent(&store);
+    store.restore_ticket(&tid(2)).expect("restore");
+    consistent(&store);
+    store.conn().execute("DELETE FROM fts", ()).expect("wipe");
+    store.rebuild_fts().expect("rebuild");
+    consistent(&store);
+    store.purge_ticket(&tid(2)).expect("purge");
+    consistent(&store);
 }

@@ -109,7 +109,7 @@ pub mod merge;
 pub mod purged;
 pub mod themes;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -318,6 +318,16 @@ pub struct TicketMirror {
 /// (TCK-0103) — this locator alone never decides between two directories
 /// carrying one id.
 pub fn locate_ticket(resolved: &ResolvedProject, id: &str) -> Result<TicketMirror, TicketError> {
+    locate_ticket_in(resolved, id, None)
+}
+
+/// [`locate_ticket`] with the filesystem fallback served from a pass's
+/// [`DirIndex`] (TCK-stcf) instead of a fresh task-dir listing.
+pub(crate) fn locate_ticket_in(
+    resolved: &ResolvedProject,
+    id: &str,
+    index: Option<&DirIndex>,
+) -> Result<TicketMirror, TicketError> {
     let rel_task = relative_task_dir(resolved)?;
     let owned_prefix = format!("{rel_task}/{id}-");
     let states = resolved.store.mirror_states_with_prefix(&owned_prefix)?;
@@ -326,10 +336,16 @@ pub fn locate_ticket(resolved: &ResolvedProject, id: &str) -> Result<TicketMirro
         .map(|dir| dir.to_string_lossy().into_owned());
     let rel_dir = match rel_dir {
         Some(dir) => Some(dir),
-        None => scan_owned_dirs(resolved, &rel_task, id)?
-            .into_iter()
-            .next()
-            .map(|name| format!("{rel_task}/{name}")),
+        None => {
+            let found = match index {
+                Some(index) => index.owned(id),
+                None => scan_owned_dirs(resolved, &rel_task, id)?,
+            };
+            found
+                .into_iter()
+                .next()
+                .map(|name| format!("{rel_task}/{name}"))
+        }
     };
     Ok(TicketMirror {
         rel_task,
@@ -346,7 +362,11 @@ pub fn locate_ticket(resolved: &ResolvedProject, id: &str) -> Result<TicketMirro
 /// quadratic in the minutes. Per-ticket semantics are byte-identical to
 /// [`locate_ticket`] (same prefix match on the directory name, same
 /// path ordering, same disk-existence check and filesystem-scan
-/// fallback).
+/// fallback). TCK-stcf: the groups are keyed by directory NAME in a
+/// sorted map, so each id finds its `<ID>-*` groups by one range lookup
+/// (was: every id filtered every group, O(tickets × dirs)), and the
+/// fallback lists the task dir at most once ([`DirIndex`]) instead of
+/// once per miss.
 pub fn locate_tickets(
     resolved: &ResolvedProject,
     ids: &[String],
@@ -357,25 +377,25 @@ pub fn locate_tickets(
     // the task dir, NOT the file's parent: asset rows
     // (`<dir>/assets/<name>`) must land in their owner's group or the
     // batch path (audit, sync reconcile) would never see them.
-    let mut by_dir: HashMap<String, Vec<MirrorState>> = HashMap::new();
+    let mut by_dir: BTreeMap<String, Vec<MirrorState>> = BTreeMap::new();
     for state in resolved.store.mirror_states()? {
         if let Some(rest) = state.path.strip_prefix(&task_prefix) {
             if let Some(top) = rest.split('/').next() {
-                by_dir
-                    .entry(format!("{task_prefix}{top}"))
-                    .or_default()
-                    .push(state);
+                let top = top.to_string();
+                by_dir.entry(top).or_default().push(state);
             }
         }
     }
+    let mut index: Option<DirIndex> = None;
     let mut located = HashMap::with_capacity(ids.len());
     for id in ids {
         let owned = format!("{id}-");
         let mut states: Vec<MirrorState> = by_dir
-            .iter()
-            .filter(|(dir, _)| {
-                dir.starts_with(&task_prefix) && dir[task_prefix.len()..].starts_with(&owned)
-            })
+            .range::<str, _>((
+                std::ops::Bound::Included(owned.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(name, _)| name.starts_with(&owned))
             .flat_map(|(_, rows)| rows.iter().cloned())
             .collect();
         states.sort_by(|a, b| a.path.cmp(&b.path));
@@ -384,10 +404,15 @@ pub fn locate_tickets(
             .map(|dir| dir.to_string_lossy().into_owned());
         let rel_dir = match rel_dir {
             Some(dir) => Some(dir),
-            None => scan_owned_dirs(resolved, &rel_task, id)?
-                .into_iter()
-                .next()
-                .map(|name| format!("{rel_task}/{name}")),
+            None => {
+                if index.is_none() {
+                    index = Some(DirIndex::build(resolved, &rel_task)?);
+                }
+                index
+                    .as_ref()
+                    .and_then(|index| index.owned(id).into_iter().next())
+                    .map(|name| format!("{rel_task}/{name}"))
+            }
         };
         located.insert(
             id.clone(),
@@ -1127,7 +1152,7 @@ fn decimal_shape(bytes: &[u8]) -> bool {
 /// under its final path.
 pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
     let _lock = lock::acquire(resolved)?;
-    regenerate_ticket_impl(resolved, id, true)
+    regenerate_ticket_impl(resolved, id, true, None)
 }
 
 /// The single-op import pass (TCK-0017 wiring, SPEC §5.2.1 step 2): run at
@@ -1179,7 +1204,7 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
         );
         if importable {
             // While paused, the guard inside holds the drift as conflicts.
-            report.merge(&regenerate_ticket_impl(resolved, id, true)?);
+            report.merge(&regenerate_ticket_impl(resolved, id, true, None)?);
             if !paused {
                 // TCK-0086: the early return still owes the asset
                 // reconcile — hand edits and asset drift can coexist.
@@ -1208,7 +1233,20 @@ pub(crate) fn regenerate_ticket_forced(
     id: &str,
 ) -> Result<RegenReport, TicketError> {
     let _lock = lock::acquire(resolved)?;
-    regenerate_ticket_impl(resolved, id, false)
+    regenerate_ticket_impl(resolved, id, false, None)
+}
+
+/// [`regenerate_ticket_forced`] inside an adoption pass (TCK-stcf): the
+/// owned-directory scan is served from the pass's [`DirIndex`], which the
+/// regeneration keeps current when it renames or creates the ticket's
+/// directory.
+pub(crate) fn regenerate_ticket_forced_in(
+    resolved: &ResolvedProject,
+    id: &str,
+    index: &mut DirIndex,
+) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
+    regenerate_ticket_impl(resolved, id, false, Some(index))
 }
 
 /// The conflict-resolution landing seam (TCK-0018): regenerate exactly ONE
@@ -1288,6 +1326,7 @@ fn regenerate_ticket_impl(
     resolved: &ResolvedProject,
     id: &str,
     guard: bool,
+    mut index: Option<&mut DirIndex>,
 ) -> Result<RegenReport, TicketError> {
     let mut ticket = resolved.store.get_ticket(id)?.ok_or_else(|| {
         TicketError::new(
@@ -1312,7 +1351,11 @@ fn regenerate_ticket_impl(
     // is renamed, written or recorded; each directory is reported as a
     // conflict (the mutation's exit-2 channel) until a human moves one to
     // a free id. Forced mode (adoption) refuses the same way.
-    let found = scan_owned_dirs(resolved, &rel_task, id)?;
+    // TCK-stcf: an adoption pass serves the scan from its one listing.
+    let found = match index.as_deref() {
+        Some(index) => index.owned(id),
+        None => scan_owned_dirs(resolved, &rel_task, id)?,
+    };
     if let Some(duplicate) = duplicates::from_owned_dirs(resolved, &rel_task, id, found.clone())? {
         return Ok(RegenReport {
             conflicts: duplicate.records(resolved, &ticket.revision),
@@ -1637,6 +1680,9 @@ fn regenerate_ticket_impl(
     if let Some(current_dir) = &current {
         if current_dir != &target_rel {
             rename_dir(resolved, current_dir, &target_rel)?;
+            if let Some(index) = index.as_deref_mut() {
+                index.remove_path(current_dir);
+            }
             // The report paths follow their files to the final location.
             let (from, to) = (
                 current_dir.to_string_lossy().into_owned(),
@@ -1708,6 +1754,11 @@ fn regenerate_ticket_impl(
             ),
         )
     })?;
+    // TCK-stcf: the pass's listing follows the rename / creation (only
+    // this ticket's own entry moves — every adopted id is distinct).
+    if let Some(index) = index.as_deref_mut() {
+        index.insert_path(&target_rel);
+    }
 
     let rel_dir = target_dir;
     // TCK-0130: the log lands right after ticket.md (the two move
@@ -1750,14 +1801,33 @@ fn regenerate_ticket_impl(
         if blocked.contains(name) {
             continue;
         }
-        write_mirror_file(
-            resolved,
-            &rel_dir,
-            name,
-            content.as_bytes(),
-            &ticket.revision,
-            &generated_at,
-        )?;
+        // TCK-stcf: an adoption pass (a fresh clone's canonical files)
+        // leaves a file that already holds exactly the render untouched —
+        // the same bytes on disk either way — and only records it. A
+        // fresh-database adopt-all was dominated by rewriting identical
+        // files (temp file + rename per file).
+        let unchanged = index.is_some()
+            && std::fs::read(resolved.root.join(&rel_path))
+                .is_ok_and(|disk| disk == content.as_bytes());
+        if unchanged {
+            record_mirror_file(
+                resolved,
+                &rel_dir,
+                name,
+                content.as_bytes(),
+                &ticket.revision,
+                &generated_at,
+            )?;
+        } else {
+            write_mirror_file(
+                resolved,
+                &rel_dir,
+                name,
+                content.as_bytes(),
+                &ticket.revision,
+                &generated_at,
+            )?;
+        }
         report.written.push(rel_path);
     }
     // TCK-0131: the log last — the database events it lacks are appended
@@ -1773,7 +1843,12 @@ fn regenerate_ticket_impl(
     // ticket finds it clean.
     for other in touched {
         if other != id && resolved.store.get_ticket(&other)?.is_some() {
-            report.merge(&regenerate_ticket_impl(resolved, &other, true)?);
+            report.merge(&regenerate_ticket_impl(
+                resolved,
+                &other,
+                true,
+                index.as_deref_mut(),
+            )?);
         }
     }
     Ok(report)
@@ -2113,6 +2188,81 @@ fn scan_owned_dirs(
     Ok(names)
 }
 
+/// One listing of the task dir's directory names (TCK-stcf), taken under
+/// the mirror lock for a whole batch pass (adoption, the `locate_tickets`
+/// fallback). [`DirIndex::owned`] answers exactly what [`scan_owned_dirs`]
+/// would — the sorted `<ID>-*` directory names — by a range lookup instead
+/// of a fresh `read_dir`, which made adopt-all quadratic (ADR 0003). The
+/// pass keeps it current for the directories it renames or creates
+/// itself.
+#[derive(Debug, Default)]
+pub(crate) struct DirIndex {
+    names: BTreeSet<String>,
+}
+
+impl DirIndex {
+    /// List the task dir once (a missing task dir is an empty index).
+    pub(crate) fn build(resolved: &ResolvedProject, rel_task: &str) -> Result<Self, TicketError> {
+        let task_abs = resolved.root.join(rel_task);
+        let mut names = BTreeSet::new();
+        match std::fs::read_dir(&task_abs) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    // `scan_owned_dirs`' `is_dir` (follows symlinks), with
+                    // the dirent type as the cheap common case.
+                    let is_dir = match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => true,
+                        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+                        Ok(_) => false,
+                        Err(_) => entry.path().is_dir(),
+                    };
+                    if is_dir {
+                        names.insert(entry.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(TicketError::new(
+                    ErrorKind::Io,
+                    format!(
+                        "cannot list the task directory {}: {err}",
+                        task_abs.display()
+                    ),
+                ));
+            }
+        }
+        Ok(DirIndex { names })
+    }
+
+    /// The directory names starting with `<id>-`, sorted.
+    pub(crate) fn owned(&self, id: &str) -> Vec<String> {
+        let prefix = format!("{id}-");
+        self.names
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+
+    /// Forget the directory at `rel_dir` (project-root relative).
+    fn remove_path(&mut self, rel_dir: &Path) {
+        if let Some(name) = rel_dir.file_name() {
+            self.names.remove(name.to_string_lossy().as_ref());
+        }
+    }
+
+    /// Record the directory at `rel_dir` (project-root relative).
+    fn insert_path(&mut self, rel_dir: &Path) {
+        if let Some(name) = rel_dir.file_name() {
+            self.names.insert(name.to_string_lossy().into_owned());
+        }
+    }
+}
+
 // --- fresh-DB safety (TCK-0102) ----------------------------------------------------
 
 /// The ticket id a task-dir entry name claims for this project —
@@ -2173,35 +2323,59 @@ pub(crate) fn write_mirror_file(
     generated_at: &str,
 ) -> Result<(), TicketError> {
     write_mirror_file_unrecorded(resolved, rel_dir, name, bytes)?;
+    record_mirror_file(
+        resolved,
+        rel_dir,
+        name,
+        bytes,
+        ticket_revision,
+        generated_at,
+    )
+}
+
+/// The bookkeeping half of [`write_mirror_file`]: record `bytes` as the
+/// generation now at `<rel_dir>/<name>` (the caller guarantees the file
+/// holds exactly these bytes).
+fn record_mirror_file(
+    resolved: &ResolvedProject,
+    rel_dir: &str,
+    name: &str,
+    bytes: &[u8],
+    ticket_revision: &str,
+    generated_at: &str,
+) -> Result<(), TicketError> {
     let rel_path = format!("{rel_dir}/{name}");
     let hash = file_hash(bytes);
-    resolved
-        .store
-        .mirror_record(&rel_path, &hash, generated_at, ticket_revision)?;
     let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
     let owner = dir_ticket_id(dir, &resolved.shortcode);
-    // TCK-0134: every generation of an importable file is remembered, so
-    // a checkout/stash/reset that puts our OWN older bytes back is told
-    // apart from a hand edit (the R1 "regressed" rule).
-    if let (Some(id), true) = (owner, REGRESSION_TRACKED.contains(&name)) {
-        resolved
-            .store
-            .mirror_history_record(id, name, &hash, generated_at)?;
-    }
     // TCK-0116: remember the `parent:` value this ticket.md carries, so a
     // later hand edit is diffed against what was GENERATED, never against
     // a DB-side parent change the file has not caught up with.
-    if name == "ticket.md" {
-        if let Some(id) = owner {
-            let parent = import::generated_parent_line(bytes);
-            resolved.store.mirror_parent_record(id, parent.as_deref())?;
+    let parent = match (name, owner) {
+        ("ticket.md", Some(_)) => import::generated_parent_line(bytes),
+        _ => None,
+    };
+    // TCK-stcf: every row below lands in ONE transaction.
+    resolved
+        .store
+        .mirror_record_generation(&crate::store::GenerationRecord {
+            path: &rel_path,
+            hash: &hash,
+            generated_at,
+            ticket_revision,
+            // TCK-0134: every generation of an importable file is
+            // remembered, so a checkout/stash/reset that puts our OWN
+            // older bytes back is told apart from a hand edit (the R1
+            // "regressed" rule).
+            history: owner
+                .filter(|_| REGRESSION_TRACKED.contains(&name))
+                .map(|id| (id, name)),
             // TCK-0132: and the `blocks:`/`related:`/`deleted:` lines (link
             // and tombstone ops never move the revision either).
-            resolved
-                .store
-                .mirror_lines_record(id, &import::generated_lines(bytes))?;
-        }
-    }
+            ticket_md: owner
+                .filter(|_| name == "ticket.md")
+                .map(|id| (id, parent.as_deref(), import::generated_lines(bytes))),
+        })?;
     Ok(())
 }
 

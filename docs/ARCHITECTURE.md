@@ -187,7 +187,12 @@ never reconciled with its task dir (no `bootstrap.adopted` in
 `mirror_meta` — a fresh clone or a local worktree) refuses every mutation
 (exit 2, nothing written) while ticket directories it does not know exist;
 `ticket sync` sets the marker, and a write that finds nothing unadopted
-sets it lazily.
+sets it lazily. Adoption (`sync::adopt_new_dirs` → `mirror::import::adopt_dir`)
+is linear in the number of tickets: one `AdoptionPass` per batch holds a
+single task-dir listing (`mirror::DirIndex`, kept current by the pass's
+own renames) and one `_purged.log` read, the `mirror_state` prefix
+lookups are primary-key range searches, and a file already holding its
+canonical render is recorded, not rewritten.
 
 **Merge driver.** `ticket init` registers `merge.ticket.driver` in the
 clone's git config and a `merge=ticket` line in `.gitattributes`. git runs
@@ -232,6 +237,9 @@ chunk cosine above a fixed floor.
 The schema and its history are `store/schema.rs`; the current version is
 `STORAGE_SCHEMA_VERSION` (`consts.rs`). The plan tables and `modified_at`
 are database-only; everything else that is shareable is in the mirror.
+The search index (`fts`, FTS5) is rebuildable cache; its side table
+`fts_rows` maps each index row to its ticket so a re-index deletes by
+rowid (`store/fts.rs` writes both — never write `fts` directly).
 
 ## 5. Contracts
 
@@ -250,7 +258,9 @@ are database-only; everything else that is shareable is in the mirror.
   `expect_revision` on writes; `claim` (one guarded UPDATE, strict);
   stream claims in the plan. Mirror work is serialized across processes by
   the mirror lock (`mirror/lock.rs`, SPEC §10).
-- **Perf budgets:** `crates/ticket/tests/perf.rs` (10k-ticket fixture).
+- **Perf budgets:** `crates/ticket/tests/perf.rs` (10k-ticket fixture):
+  show, list, search, clean sync, the HEAD-move check and a fresh-database
+  adopt-all (`perf_adopt_all_under_budget`, 10 s).
 
 ## 6. Tests
 

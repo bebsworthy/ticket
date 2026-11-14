@@ -32,7 +32,7 @@ use crate::assets::{sniff_mime, ASSET_DIR};
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::mirror::import::{ConflictRecord, ImportNote};
-use crate::mirror::{locate_ticket, RegenReport};
+use crate::mirror::{locate_ticket_in, DirIndex, RegenReport};
 use crate::project::resolution::ResolvedProject;
 
 /// Reconcile one ticket's assets with its mirror directory. A ticket with
@@ -45,8 +45,19 @@ use crate::project::resolution::ResolvedProject;
 /// (TCK-0103): [`super::import_pass`] returns before reaching here, and
 /// adoption never runs for a duplicated id.
 pub fn reconcile_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    reconcile_ticket_in(resolved, id, None)
+}
+
+/// [`reconcile_ticket`] inside an adoption pass (TCK-stcf): the ticket's
+/// directory is located through the pass's [`DirIndex`] (no task-dir
+/// listing per adopted ticket).
+pub(crate) fn reconcile_ticket_in(
+    resolved: &ResolvedProject,
+    id: &str,
+    index: Option<&DirIndex>,
+) -> Result<RegenReport, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
-    let mirror = locate_ticket(resolved, id)?;
+    let mirror = locate_ticket_in(resolved, id, index)?;
     let ticket = match resolved.store.get_ticket(id)? {
         Some(ticket) => ticket,
         None => return Ok(RegenReport::default()),
