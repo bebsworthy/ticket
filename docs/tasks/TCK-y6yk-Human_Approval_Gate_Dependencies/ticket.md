@@ -16,7 +16,7 @@ created: 2026-08-28T09:14:54Z
 
 blocks: []
 
-related: [TCK-6n4p]
+related: [TCK-6n4p, TCK-p727]
 
 parent:
 

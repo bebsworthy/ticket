@@ -4,9 +4,9 @@ was: TCK-0056
 
 title: Ready-queue view and blocked-by tooltips on the board
 
-status: idea
+status: backlog
 closed:
-status_changed: 2026-10-29T21:20:11Z
+status_changed: 2026-11-14T17:56:54Z
 
 theme: web-ui
 

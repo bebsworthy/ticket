@@ -20,7 +20,7 @@ related: [TCK-sdzx]
 
 parent:
 
-rank: 9240576
+rank: 9699328
 ---
 
 # Description
