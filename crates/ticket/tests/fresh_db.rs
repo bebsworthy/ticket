@@ -202,7 +202,14 @@ fn task_new_on_a_fresh_db_refuses_until_sync_and_renames_nothing() {
         "nothing created: {assert:?}"
     );
     assert_eq!(ticket_dir_snapshot(&task_dir), before, "nothing written");
-    assert_eq!(std::fs::read_dir(&task_dir).unwrap().count(), 3);
+    assert_eq!(
+        std::fs::read_dir(&task_dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .count(),
+        3
+    );
     assert_eq!(listed_ids(&world, fresh.path()), Vec::<String>::new());
 
     // JSON mode: the refusal is the `conflict` error envelope.

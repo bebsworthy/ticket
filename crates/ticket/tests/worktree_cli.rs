@@ -414,7 +414,12 @@ fn ticket_worktree_local_restores_the_per_worktree_database() {
         err.contains("1 ticket directory in docs/tasks is not in the database — run `ticket sync`"),
         "{err}"
     );
-    assert_eq!(std::fs::read_dir(wt.join("docs/tasks")).unwrap().count(), 1);
+    let dirs = std::fs::read_dir(wt.join("docs/tasks"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .count();
+    assert_eq!(dirs, 1, "only the seed directory (plus init's .gitignore)");
     w.run(&wt, &["sync"], &local, 0);
 
     // TCK-0102 protections still apply to the per-worktree DB: the new id

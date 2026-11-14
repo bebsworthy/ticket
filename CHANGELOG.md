@@ -5,6 +5,24 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-h33c — `questions.md` no longer conflicts in git.** The generated
+  question view is now local to each clone: `ticket init` (fresh and
+  re-run) maintains a managed block in `<task_dir>/.gitignore` listing
+  `questions.md`, and each clone renders its own view from the
+  union-merged `discussion.jsonl` — two branches that both touch a ticket's
+  questions merge with zero git conflicts. An absent view (fresh clone,
+  worktree, local delete) is never `missing`: the next mutating pass writes
+  it quietly. The TCK-0131 pulled-view special cases (render-equal views,
+  regenerate-and-archive on pull, the audit's "pulled view" record) are
+  gone. A directory git emptied around the local view (a pulled rename
+  or purge) is a leftover the next regeneration sweeps, never a duplicate
+  id. New `task-dir gitignore:` init line and `--json`
+  `task_dir_gitignore` field. **Upgrade:** re-run `ticket init`, then
+  untrack the committed views once — init prints the command when any are
+  tracked: `git rm --cached -r --quiet -- '<task_dir>/**/questions.md'`,
+  and commit. Merging a branch that still tracks and edits a
+  `questions.md` after that commit gives a one-time modify/delete conflict;
+  resolve it with `git rm`. SPEC 0.9.11.
 - **TCK-fgq3 — the SSE watcher no longer gaps on the tail of a write.**
   A tick landing inside a mirror-regenerating mutation (the domain commit,
   then each regenerated file's bookkeeping commits) attributed the domain

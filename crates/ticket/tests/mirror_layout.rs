@@ -84,6 +84,9 @@ fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
         .filter(|entry| {
             entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
         })
+        // TCK-h33c: a directory git emptied keeps the git-ignored view
+        // until the next regeneration sweeps it — not the ticket's.
+        .filter(|entry| !ticket::mirror::is_view_husk(&entry.path()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();

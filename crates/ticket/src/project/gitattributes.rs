@@ -65,7 +65,7 @@ pub fn ensure(root: &Path, task_dir: &str) -> Result<Ensured, TicketError> {
 
 /// The task-dir prefix of a pattern: forward slashes, no leading `./`, a
 /// trailing `/` (empty for a task dir at the project root).
-fn pattern_base(task_dir: &str) -> String {
+pub(crate) fn pattern_base(task_dir: &str) -> String {
     let normalized = task_dir.replace('\\', "/");
     let parts: Vec<&str> = normalized
         .split('/')

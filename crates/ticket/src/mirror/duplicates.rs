@@ -301,6 +301,9 @@ fn carriers(
     let mut dirs: Vec<String> = names
         .iter()
         .map(|name| format!("{rel_task}/{name}"))
+        // TCK-h33c: a directory left holding only the git-ignored view
+        // carries nothing (regeneration sweeps it).
+        .filter(|dir| !super::is_view_husk(&resolved.root.join(dir)))
         .filter(|dir| registered.as_deref() == Some(dir.as_str()) || has_ticket_md(resolved, dir))
         .collect();
     if dirs.len() < 2 {

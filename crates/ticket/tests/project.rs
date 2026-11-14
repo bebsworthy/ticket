@@ -298,7 +298,7 @@ fn init_writes_the_gitignore_block_and_a_rerun_is_byte_stable() {
         path.canonicalize().unwrap().to_string_lossy().as_ref()
     );
     let line = format!(
-        "\ngitignore: {} (updated)\nmerge driver: ",
+        "\ngitignore: {} (updated)\ntask-dir gitignore: ",
         out.data["gitignore"]["path"].as_str().unwrap()
     );
     assert!(out.markdown.contains(&line), "{}", out.markdown);
@@ -309,7 +309,8 @@ fn init_writes_the_gitignore_block_and_a_rerun_is_byte_stable() {
     let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
     assert_eq!(out.data["gitignore"]["status"], "present");
     assert!(
-        out.markdown.contains("gitignore: ") && out.markdown.contains("(present)\nmerge driver"),
+        out.markdown.contains("\ngitignore: ")
+            && out.markdown.contains("(present)\ntask-dir gitignore"),
         "{}",
         out.markdown
     );
@@ -367,6 +368,72 @@ fn init_keeps_foreign_gitignore_lines_and_refreshes_a_stale_block() {
     assert_eq!(fs::read_to_string(&path).unwrap(), broken);
 }
 
+// --- TCK-h33c: the managed <task_dir>/.gitignore block ------------------------------------
+
+const VIEW_BLOCK: &str = "# >>> ticket\nquestions.md\n# <<< ticket\n";
+
+#[test]
+fn init_writes_the_task_dir_gitignore_block_and_a_rerun_is_byte_stable() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    let path = proj.join("docs/tasks/.gitignore");
+    assert_eq!(fs::read_to_string(&path).unwrap(), VIEW_BLOCK);
+    assert_eq!(out.data["task_dir_gitignore"]["status"], "updated");
+    assert_eq!(
+        out.data["task_dir_gitignore"]["path"],
+        path.canonicalize().unwrap().to_string_lossy().as_ref()
+    );
+    let line = format!(
+        "\ntask-dir gitignore: {} (updated)\nmerge driver: ",
+        out.data["task_dir_gitignore"]["path"].as_str().unwrap()
+    );
+    assert!(out.markdown.contains(&line), "{}", out.markdown);
+    // After the `.ticket/.gitignore` line.
+    assert!(
+        out.markdown.find("\ngitignore: ").unwrap()
+            < out.markdown.find("\ntask-dir gitignore: ").unwrap()
+    );
+
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["task_dir_gitignore"]["status"], "present");
+    assert!(
+        out.markdown.contains("(present)\nmerge driver"),
+        "{}",
+        out.markdown
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), VIEW_BLOCK);
+}
+
+#[test]
+fn init_keeps_foreign_task_dir_gitignore_lines_and_recreates_the_task_dir() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let path = proj.join("docs/tasks/.gitignore");
+    // An existing project (pre-TCK-h33c) with its own ignore lines: the
+    // re-run appends the block after them.
+    init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    fs::write(&path, "*.bak").unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["task_dir_gitignore"]["status"], "updated");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("*.bak\n{VIEW_BLOCK}")
+    );
+    // A stale block is rewritten in place; nothing outside it moves.
+    fs::write(&path, "a\n# >>> ticket\nold\n# <<< ticket\nb\n").unwrap();
+    init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("a\n{VIEW_BLOCK}b\n")
+    );
+    // A removed task dir comes back with its block.
+    fs::remove_dir_all(proj.join("docs/tasks")).unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["task_dir_gitignore"]["status"], "updated");
+    assert_eq!(fs::read_to_string(&path).unwrap(), VIEW_BLOCK);
+}
+
 #[test]
 fn init_with_a_custom_task_dir_lands_in_the_pattern() {
     let mut env = Env::new();
@@ -382,6 +449,11 @@ fn init_with_a_custom_task_dir_lands_in_the_pattern() {
         "# >>> ticket\nwork/tickets/**/history.log merge=union\n\
          work/tickets/**/discussion.jsonl merge=union\nwork/tickets/_purged.log merge=union\n\
          work/tickets/**/ticket.md merge=ticket\n# <<< ticket\n"
+    );
+    // TCK-h33c: the view's ignore block lives in the custom task dir.
+    assert_eq!(
+        fs::read_to_string(proj.join("work/tickets/.gitignore")).unwrap(),
+        VIEW_BLOCK
     );
 }
 

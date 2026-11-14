@@ -99,7 +99,7 @@ docs/tasks/PRJ-k3v9-Ship_the_emitter/
   spec.md            the spec — hand-editable
   history.log        status history (merge=union)
   discussion.jsonl   comment + question event log (merge=union)
-  questions.md       generated view of the questions — read-only
+  questions.md       generated view of the questions — read-only, local (git-ignored)
   assets/            attached files
 docs/tasks/_themes/<slug>.toml   the theme registry, one file per theme
 ```

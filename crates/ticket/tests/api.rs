@@ -2071,6 +2071,8 @@ fn writes_over_an_unadopted_backlog_refuse_until_sync() {
     assert_eq!(
         std::fs::read_dir(server.root.join("docs/tasks"))
             .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
             .count(),
         1
     );

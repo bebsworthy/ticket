@@ -6,6 +6,11 @@
 //! writes; and a database already tracked by git earns the
 //! `git rm --cached` hint (exit 0).
 //!
+//! TCK-h33c: the `<task_dir>/.gitignore` block keeps every generated
+//! `questions.md` out of `git status` (at the root and in a subdirectory),
+//! and views a pre-TCK-h33c repository still tracks earn their own
+//! `git rm --cached` hint — whose command, run as printed, silences it.
+//!
 //! Every test skips (with a message on stderr) when `git` is not on PATH.
 //! Hermetic: HOME, registry and model cache are temp; git runs with its
 //! `GIT_*` overrides removed and no global/system config.
@@ -305,4 +310,151 @@ fn outside_git_the_file_is_written_and_no_hint_is_printed() {
         "# >>> ticket\n*\n!.gitignore\n!config.toml\n# <<< ticket\n"
     );
     assert!(!String::from_utf8_lossy(&out.stderr).contains("is tracked by git"));
+}
+
+// --- TCK-h33c: the question view is local ------------------------------------------------
+
+fn add_question(world: &World, cwd: &Path, id: &str) {
+    let out = Command::cargo_bin("ticket")
+        .unwrap()
+        .current_dir(cwd)
+        .env("HOME", &world.home)
+        .env("TICKET_REGISTRY", world.home.join("projects.toml"))
+        .env("TICKET_EMBED_MODELS_DIR", world.home.join("models"))
+        .env_remove("TICKET_PROJECT")
+        .env_remove("TICKET_WORKTREE")
+        .args(["task", id, "question", "add"])
+        .write_stdin("{\"question\":\"Which way?\"}\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn view_entries(status: &[String]) -> Vec<String> {
+    status
+        .iter()
+        .filter(|path| path.ends_with("questions.md"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn generated_question_views_never_show_up_in_git_status() {
+    require_git!();
+    let world = World::new();
+    let sub = world.repo.join("apps/web");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (cwd, code) in [(world.repo.clone(), "KITE"), (sub.clone(), "WEB")] {
+        let out = world.ticket(&cwd, &["init", code], 0);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!(
+                "task-dir gitignore: {} (updated)",
+                cwd.join("docs/tasks/.gitignore").display()
+            )),
+            "{stdout}"
+        );
+        let id = world.new_ticket(&cwd, "Asked");
+        add_question(&world, &cwd, &id);
+    }
+    let views: Vec<_> = walk(&world.repo)
+        .into_iter()
+        .filter(|path| path.ends_with("questions.md"))
+        .collect();
+    assert_eq!(views.len(), 2, "both views are generated: {views:?}");
+    let status = world.status();
+    assert!(view_entries(&status).is_empty(), "{status:?}");
+    // The ignore files themselves are committable, the logs are visible.
+    assert!(
+        status.contains(&"docs/tasks/.gitignore".to_string()),
+        "{status:?}"
+    );
+    assert!(
+        status.contains(&"apps/web/docs/tasks/.gitignore".to_string()),
+        "{status:?}"
+    );
+    assert!(
+        status
+            .iter()
+            .any(|path| path.ends_with("/discussion.jsonl")),
+        "{status:?}"
+    );
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[test]
+fn tracked_question_views_earn_the_untrack_hint_until_removed() {
+    require_git!();
+    let world = World::new();
+    world.ticket(&world.repo, &["init", "KITE"], 0);
+    let first = world.new_ticket(&world.repo, "First");
+    let second = world.new_ticket(&world.repo, "Second");
+    add_question(&world, &world.repo, &first);
+    // Nothing tracked yet: no hint.
+    let out = world.ticket(&world.repo, &["init", "KITE"], 0);
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("questions.md"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A pre-TCK-h33c repository committed its views.
+    world.git(&["add", "-A"]);
+    world.git(&["add", "-f", "docs/tasks"]);
+    world.git(&["commit", "-q", "-m", "old layout"]);
+    let tracked = world.git(&["ls-files", "--", "docs/tasks/**/questions.md"]);
+    assert_eq!(tracked.lines().count(), 2, "{tracked}");
+    let hint = "hint: 2 questions.md files are still tracked — run `git rm --cached -r --quiet \
+                -- 'docs/tasks/**/questions.md'` and commit";
+    let out = world.ticket(&world.repo, &["init", "KITE"], 0);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.lines().any(|line| line == hint), "{stderr}");
+    // JSON mode: the hint stays on stderr.
+    let out = world.ticket(&world.repo, &["--json", "init", "KITE"], 0);
+    assert!(String::from_utf8_lossy(&out.stderr).contains(hint));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(value["data"]["task_dir_gitignore"]["status"], "present");
+
+    // The hint's own command untracks them; the files stay on disk.
+    world.git(&[
+        "rm",
+        "--cached",
+        "-r",
+        "--quiet",
+        "--",
+        "docs/tasks/**/questions.md",
+    ]);
+    world.git(&["commit", "-q", "-m", "untrack the question views"]);
+    let out = world.ticket(&world.repo, &["init", "KITE"], 0);
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("questions.md"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let status = world.status();
+    assert!(view_entries(&status).is_empty(), "{status:?}");
+    // A mutation keeps the (now ignored) views current, invisibly.
+    add_question(&world, &world.repo, &second);
+    let status = world.status();
+    assert!(view_entries(&status).is_empty(), "{status:?}");
 }

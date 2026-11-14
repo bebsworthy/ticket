@@ -138,6 +138,13 @@ discover a new gotcha, add it here under its area.
   `_`. A per-ticket loop over the task dir uses one `DirIndex`
   (`mirror/mod.rs`) for the pass, never `scan_owned_dirs` per ticket
   (TCK-stcf: adopt-all was quadratic).
+- `questions.md` is local and git-ignored (TCK-h33c): absent is normal
+  (never `missing`), and git leaves it behind when it moves or deletes a
+  ticket directory. A directory holding only `questions.md` is a husk
+  (`mirror::is_view_husk`): locators, the duplicate check and the purge
+  pass skip it, the next regeneration sweeps it. Test helpers that find
+  "the" `<ID>-*` directory right after a `git merge` must skip husks.
+  Tests counting task-dir entries must allow init's `<task_dir>/.gitignore`.
 - `--keep-db` archive names contain `:` (fine on unix, hostile on
   Windows). Nothing prunes `lost+found/`.
 

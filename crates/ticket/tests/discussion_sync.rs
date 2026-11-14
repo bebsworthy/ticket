@@ -438,13 +438,10 @@ fn a_resolve_that_missed_an_answer_is_a_sync_note() {
     ticket::questions::resolve_with(&mut c.b, &c.id, &qid).expect("resolve");
     commit_all(&c.b_path, "b: resolve");
 
-    // Both sides re-rendered questions.md: git conflicts on the VIEW (the
-    // log union-merges). Commit it as git left it — the replay regenerates
-    // the view and archives the conflicted bytes.
-    assert!(pull(&c.b_path), "questions.md conflicts in git");
-    let unmerged = git(&c.b_path, &["diff", "--name-only", "--diff-filter=U"]);
-    assert!(unmerged.trim().ends_with("/questions.md"), "{unmerged}");
-    commit_all(&c.b_path, "merge (view conflicted)");
+    // Both sides re-rendered questions.md, but the view is local and
+    // git-ignored (TCK-h33c): only the union-merged log travels, so the
+    // merge is clean.
+    assert!(!pull(&c.b_path), "no git conflict on the view");
     let out = sync_with(&c.b, false, false, false).expect("b imports");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     let notes = out.data["notes"].as_array().expect("notes").clone();
@@ -456,10 +453,10 @@ fn a_resolve_that_missed_an_answer_is_a_sync_note() {
         "{notes:?}"
     );
     assert!(
-        notes
+        !notes
             .iter()
             .any(|n| n.as_str().unwrap().contains("lost+found")),
-        "{notes:?}"
+        "nothing to archive: no other clone's view arrived {notes:?}"
     );
     assert!(out.markdown.contains("note:"), "{}", out.markdown);
     let view =
@@ -474,10 +471,144 @@ fn a_resolve_that_missed_an_answer_is_a_sync_note() {
         view.question.answer_text.as_deref(),
         Some("second thoughts")
     );
-    commit_all(&c.b_path, "b: import");
+    // Nothing tracked changed (the view is local): A takes the merge.
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
     assert!(!pull(&c.a_path));
     sync_with(&c.a, false, false, false).expect("a imports");
     assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+}
+
+/// TCK-h33c's required two-clone test: both clones add and answer
+/// questions on the same ticket; the merge has no git conflict (in-process
+/// init registers no `ticket.md` driver, so this is plain git plus the
+/// committed `.gitattributes`/`.gitignore` blocks), `ticket sync` replays
+/// the events, and each clone's `questions.md` equals the render of the
+/// merged log, with a clean `git status`.
+#[test]
+fn questions_on_both_clones_merge_without_a_view_conflict() {
+    {
+        let attributes = true;
+        let mut c = clones("alpha\n", attributes);
+        let qid = question_id(&c.a, &c.id);
+        let view_path = |root: &Path| root.join(&c.rel_dir).join("questions.md");
+        // A fresh clone's view is generated locally, never committed.
+        assert!(view_path(&c.b_path).is_file(), "adoption rendered B's view");
+        assert_eq!(
+            git(&c.b_path, &["ls-files", "--", "docs/tasks/**/questions.md"]),
+            "",
+            "the view is never committed"
+        );
+        ticket::questions::add_with(&mut c.a, &c.id, "{\"question\":\"From A?\"}\n")
+            .expect("a asks");
+        ticket::questions::answer_with(&mut c.a, &c.id, &qid, "left").expect("a answers");
+        commit_all(&c.a_path, "a: questions");
+        ticket::questions::add_with(&mut c.b, &c.id, "{\"question\":\"From B?\"}\n")
+            .expect("b asks");
+        commit_all(&c.b_path, "b: question");
+
+        assert!(
+            !pull(&c.b_path),
+            "no git conflict (attributes: {attributes})"
+        );
+        let out = sync_with(&c.b, false, false, false).expect("b imports");
+        assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+        assert_eq!(out.data["counts"]["missing"], 0, "{}", out.markdown);
+        // The sync wrote nothing tracked (the view is local); A takes the
+        // merge commit as it is.
+        assert!(!git(&c.b_path, &["status", "--porcelain"]).contains("questions.md"));
+        assert!(!pull(&c.a_path), "no git conflict back on A");
+        let out = sync_with(&c.a, false, false, false).expect("a imports");
+        assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+        assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id), "identical folds");
+        for (resolved, root) in [(&c.a, &c.a_path), (&c.b, &c.b_path)] {
+            let questions = resolved
+                .store
+                .list_questions(&c.id, &QuestionFilter::default())
+                .unwrap();
+            assert_eq!(questions.len(), 3);
+            assert_eq!(
+                std::fs::read_to_string(view_path(root)).unwrap(),
+                ticket::mirror::render_questions_md(&c.id, &questions),
+                "the view is the render of the merged log"
+            );
+            let status = git(root, &["status", "--porcelain"]);
+            assert!(!status.contains("questions.md"), "{status}");
+            if attributes {
+                assert_eq!(status, "", "clean tree");
+            }
+        }
+    }
+}
+
+/// TCK-h33c: an absent view is normal — recorded row or not, it is never
+/// `missing` or a deleted-file conflict; the audit does not list it, and
+/// the mutating sync writes it back quietly (no report line).
+#[test]
+fn an_absent_view_is_regenerated_quietly_never_missing() {
+    let c = clones("alpha\n", true);
+    let path = c.b_path.join(&c.rel_dir).join("questions.md");
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let audit = audit_with(&c.b, false).expect("audit");
+    assert_eq!(audit.data["counts"]["conflicts"], 0, "{}", audit.markdown);
+    assert_eq!(audit.data["counts"]["missing"], 0, "{}", audit.markdown);
+    assert!(
+        !audit.markdown.contains("questions.md"),
+        "{}",
+        audit.markdown
+    );
+    assert!(!audit.markdown.contains("outdated"), "{}", audit.markdown);
+    let out = sync_with(&c.b, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    assert_eq!(out.data["counts"]["missing"], 0, "{}", out.markdown);
+    assert!(!out.markdown.contains("questions.md"), "{}", out.markdown);
+    assert!(out.data.get("reformatted").is_none(), "{}", out.markdown);
+    assert!(!out.needs_attention_code(), "{}", out.markdown);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+
+    // A question op on an absent view writes it too (no conflict).
+    std::fs::remove_file(&path).unwrap();
+    let mut b = c.b;
+    let out = ticket::questions::add_with(&mut b, &c.id, "{\"question\":\"Again?\"}\n")
+        .expect("question");
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Again?"));
+}
+
+/// TCK-h33c: git moves only tracked files, so a rename pulled from the
+/// other clone leaves this clone's git-ignored view behind in the old
+/// directory. That husk is never a second directory for the id; the next
+/// sync sweeps it (archiving bytes ticket never generated) and renders the
+/// view in the new directory.
+#[test]
+fn a_pulled_rename_leaves_no_view_husk_behind() {
+    let mut c = clones("alpha\n", true);
+    ticket::task::update_with(&mut c.a, &c.id, br#"{"title":"Moved"}"#.as_ref()).expect("rename");
+    commit_all(&c.a_path, "a: rename");
+    let old_view = c.b_path.join(&c.rel_dir).join("questions.md");
+    std::fs::write(&old_view, "a local scribble\n").unwrap();
+    assert!(!pull(&c.b_path), "plain rename, no conflict");
+    let old_dir = c.b_path.join(&c.rel_dir);
+    assert!(
+        ticket::mirror::is_view_husk(&old_dir),
+        "git left the view behind"
+    );
+
+    let out = sync_with(&c.b, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    assert!(!old_dir.exists(), "the husk is swept");
+    let notes = out.data["notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("lost+found")),
+        "the scribble is archived, never silently lost: {notes:?}"
+    );
+    let new_dir = log_dir(&c.b, &c.id);
+    assert!(new_dir.ends_with("-Moved"), "{new_dir}");
+    assert!(c.b_path.join(&new_dir).join("questions.md").is_file());
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
 }
 
 #[test]

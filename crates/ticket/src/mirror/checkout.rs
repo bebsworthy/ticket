@@ -489,6 +489,10 @@ fn check_pass(resolved: &ResolvedProject, generations: bool) -> Result<Check, Ti
         let abs = resolved.root.join(&row.path);
         let meta = match std::fs::metadata(&abs) {
             Ok(meta) => meta,
+            // TCK-h33c: the question view is local and git-ignored — a
+            // pull of the untrack commit removes it, and absent is always
+            // regenerable (never drift, never a pause).
+            Err(_) if name == super::QUESTIONS_MD => continue,
             Err(_) => {
                 // Gone (a checkout of a branch without it, or a renamed
                 // directory): drift the guarded import judges per file.

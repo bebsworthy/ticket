@@ -114,3 +114,8 @@ pub const GIT_INDEX_LOCK_WAIT: std::time::Duration = std::time::Duration::from_s
 /// The purge-propagation log inside the task dir (TCK-0132, SPEC §5.2):
 /// `purge <ID> <ts>` / `restore <ID> <ts>` lines, `merge=union`.
 pub const PURGED_LOG: &str = "_purged.log";
+
+/// The generated question view's file name inside each ticket directory
+/// (TCK-h33c: local to each clone — git-ignored by the task-dir block
+/// `ticket init` maintains, `project::gitignore::ensure_task_dir`).
+pub const QUESTIONS_MD: &str = "questions.md";

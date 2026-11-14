@@ -198,7 +198,9 @@ fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
     assert_eq!(git(&project, &["diff", "--cached", "--name-status"]), "");
     commit_all(&project, "rename");
     let status = git(&project, &["show", "--name-status", "--format=", "HEAD"]);
-    for name in ["ticket.md", "spec.md", "questions.md"] {
+    // TCK-h33c: the git-ignored questions.md view is never committed.
+    assert!(!status.contains("questions.md"), "{status}");
+    for name in ["ticket.md", "spec.md"] {
         let line = status
             .lines()
             .find(|line| line.ends_with(&format!("{id}-After_The_Move/{name}")))

@@ -232,7 +232,8 @@ step "golden tree"
 STRAYS=$(find docs/tasks -type f -name '.tmp*' | LC_ALL=C sort | wc -l | tr -d ' ')
 [ "$STRAYS" = "1" ] || die "expected exactly one crash-artifact temp file, got $STRAYS"
 TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
-EXPECTED="docs/tasks/$ID-Loop_Test/discussion.jsonl
+EXPECTED="docs/tasks/.gitignore
+docs/tasks/$ID-Loop_Test/discussion.jsonl
 docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md

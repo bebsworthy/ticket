@@ -583,7 +583,9 @@ fn repair_never_touches_conflicted_files() {
     let hand_edit = b"precious hand edit\n";
     let drifted_dir = owned_dir(&resolved, &drifted);
     std::fs::write(drifted_dir.join("ticket.md"), hand_edit).expect("hand edit");
-    std::fs::remove_file(drifted_dir.join("questions.md")).expect("hand delete one file");
+    // (spec.md: an absent questions.md is a local view, regenerable —
+    // TCK-h33c — never a deleted-file conflict.)
+    std::fs::remove_file(drifted_dir.join("spec.md")).expect("hand delete one file");
     let missing_dir = owned_dir(&resolved, &missing);
     std::fs::remove_dir_all(&missing_dir).expect("dir gone");
 
@@ -596,10 +598,7 @@ fn repair_never_touches_conflicted_files() {
         hand_edit,
         "repair never overwrites a hand edit"
     );
-    assert!(
-        !drifted_dir.join("questions.md").exists(),
-        "deleted ≠ missing"
-    );
+    assert!(!drifted_dir.join("spec.md").exists(), "deleted ≠ missing");
     // Still attention: the conflicted ticket keeps exit 2.
     assert_eq!(
         out.data["counts"],

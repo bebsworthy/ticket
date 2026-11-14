@@ -254,7 +254,8 @@ files, and surface any sync exit 2 for a human decision. Comments and
 questions travel between clones as each ticket's append-only
 `discussion.jsonl` event log (never hand-edit it — read comments with
 `comment list`, questions with `question list`); `questions.md` is a
-generated read-only view that is never imported. Comment and question ids
+generated read-only view that is never imported, local to each clone and
+not committed (git-ignored; it may be absent — use `question list`). Comment and question ids
 are random (`c-7k2m9xq`, `q-7k2m9xq`): take them from the command output
 (`comment add` prints the new id on its first line; `question add` lists
 the inserted ids) — never guess them. Old `c-000123`/`q-000045` ids still

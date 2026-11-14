@@ -236,7 +236,12 @@ impl Side {
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .find(|name| name.starts_with(&format!("{id}-")))
+            // TCK-h33c: skip a directory git emptied around the
+            // git-ignored view (swept by the next regeneration).
+            .find(|name| {
+                name.starts_with(&format!("{id}-"))
+                    && task_dir.join(name).join("ticket.md").is_file()
+            })
             .unwrap_or_else(|| panic!("no directory for {id}"));
         task_dir.join(name).join("ticket.md")
     }

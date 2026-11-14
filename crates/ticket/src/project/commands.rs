@@ -194,7 +194,7 @@ pub fn init_with(
             // TCK-0130/0135/7ev9: the committed merge rules for the
             // mirror's files, the `.ticket/.gitignore` block and the
             // per-clone merge driver (SPEC §8 rule 2).
-            let setup = ensure_repo_setup(&root, task_dir_rel)?;
+            let setup = ensure_repo_setup(&root, task_dir_rel, &abs_task_dir)?;
 
             let data = InitData {
                 shortcode: shortcode.to_string(),
@@ -208,6 +208,7 @@ pub fn init_with(
                 schema,
                 gitattributes: GitattributesData::from(&setup.gitattributes),
                 gitignore: GitattributesData::from(&setup.gitignore),
+                task_dir_gitignore: GitattributesData::from(&setup.task_dir_gitignore),
                 merge_driver: setup.merge_driver.status(),
             };
             let out = Output::new(
@@ -325,7 +326,7 @@ fn init_on_existing_config(
     // TCK-0130/0135/7ev9: re-running init is how an existing project (or
     // a fresh clone) gets the current `.gitattributes` block, the
     // `.ticket/.gitignore` block and the merge driver (SPEC §8 rule 3).
-    let setup = ensure_repo_setup(root, &config.task_dir)?;
+    let setup = ensure_repo_setup(root, &config.task_dir, &abs_task_dir)?;
 
     let data = InitData {
         shortcode: shortcode.to_string(),
@@ -339,6 +340,7 @@ fn init_on_existing_config(
         schema: config.version,
         gitattributes: GitattributesData::from(&setup.gitattributes),
         gitignore: GitattributesData::from(&setup.gitignore),
+        task_dir_gitignore: GitattributesData::from(&setup.task_dir_gitignore),
         merge_driver: setup.merge_driver.status(),
     };
     let registry_line = if registered {
@@ -362,58 +364,112 @@ fn init_on_existing_config(
     Ok(setup.with_hints(out))
 }
 
-/// What [`ensure_repo_setup`] did: the two managed blocks, the merge
-/// driver, and whether the database is already tracked by git.
+/// What [`ensure_repo_setup`] did: the three managed blocks, the merge
+/// driver, and what git still tracks that it should not.
 struct RepoSetup {
     gitattributes: gitattributes::Ensured,
     gitignore: gitattributes::Ensured,
+    /// TCK-h33c: the `<task_dir>/.gitignore` block (the question view).
+    task_dir_gitignore: gitattributes::Ensured,
     merge_driver: DriverOutcome,
     /// TCK-7ev9: `.ticket/ticket.db` is in the git index — an ignore rule
     /// cannot untrack it, so init prints a `git rm --cached` hint.
     db_tracked: bool,
+    /// TCK-h33c: the project-relative task dir (for the untrack hint) and
+    /// how many `questions.md` files under it git still tracks.
+    task_dir_rel: String,
+    tracked_views: usize,
 }
 
 impl RepoSetup {
     /// The trailing init output lines (`gitattributes:`, `gitignore:`,
-    /// `merge driver:`), no final newline.
+    /// `task-dir gitignore:`, `merge driver:`), no final newline.
     fn lines(&self) -> String {
         format!(
-            "gitattributes: {} ({})\ngitignore: {} ({})\n{}",
+            "gitattributes: {} ({})\ngitignore: {} ({})\ntask-dir gitignore: {} ({})\n{}",
             self.gitattributes.path.display(),
             self.gitattributes.status(),
             self.gitignore.path.display(),
             self.gitignore.status(),
+            self.task_dir_gitignore.path.display(),
+            self.task_dir_gitignore.status(),
             self.merge_driver.line()
         )
     }
 
     fn with_hints(&self, out: Output) -> Output {
+        let mut out = out;
         if self.db_tracked {
-            out.with_hint(TRACKED_DB_HINT)
-        } else {
-            out
+            out = out.with_hint(TRACKED_DB_HINT);
         }
+        if self.tracked_views > 0 {
+            out = out.with_hint(tracked_views_hint(self.tracked_views, &self.task_dir_rel));
+        }
+        out
     }
+}
+
+/// TCK-h33c: the advice when `questions.md` views are still committed —
+/// an ignore rule cannot untrack them, and ticket never touches the git
+/// index itself (TCK-0136), so the one-time untrack is the user's commit.
+pub fn tracked_views_hint(count: usize, task_dir_rel: &str) -> String {
+    let files = if count == 1 { "file is" } else { "files are" };
+    format!(
+        "{count} questions.md {files} still tracked — run `git rm --cached -r --quiet -- \
+         '{}'` and commit",
+        views_pathspec(task_dir_rel)
+    )
+}
+
+/// `<task_dir>/**/questions.md` as a git pathspec relative to the project
+/// root (no leading `./`; `**/questions.md` for a task dir at the root).
+fn views_pathspec(task_dir_rel: &str) -> String {
+    format!(
+        "{}**/{}",
+        gitattributes::pattern_base(task_dir_rel),
+        crate::consts::QUESTIONS_MD
+    )
 }
 
 /// TCK-7ev9: the advice when the database is already committed.
 pub const TRACKED_DB_HINT: &str =
     ".ticket/ticket.db is tracked by git — run git rm --cached .ticket/ticket.db*";
 
-/// Both init arms end here (TCK-0130/0135/7ev9): the managed
-/// `.gitattributes` block and the `.ticket/.gitignore` block (both written
-/// even outside git) and, inside a git work tree, the `ticket.md` merge
-/// driver in the local git config plus the tracked-database check.
-fn ensure_repo_setup(root: &Path, task_dir_rel: &str) -> Result<RepoSetup, TicketError> {
+/// Both init arms end here (TCK-0130/0135/7ev9/h33c): the managed
+/// `.gitattributes`, `.ticket/.gitignore` and `<task_dir>/.gitignore`
+/// blocks (all written even outside git) and, inside a git work tree, the
+/// `ticket.md` merge driver in the local git config plus the
+/// tracked-database and tracked-view checks.
+fn ensure_repo_setup(
+    root: &Path,
+    task_dir_rel: &str,
+    abs_task_dir: &Path,
+) -> Result<RepoSetup, TicketError> {
     let gitattributes = gitattributes::ensure(root, task_dir_rel)?;
     let gitignore = gitignore::ensure(root)?;
+    let task_dir_gitignore = gitignore::ensure_task_dir(abs_task_dir)?;
     let merge_driver = git_driver::register_merge_driver(root)?;
     Ok(RepoSetup {
         gitattributes,
         gitignore,
+        task_dir_gitignore,
         merge_driver,
         db_tracked: database_tracked(root),
+        task_dir_rel: task_dir_rel.to_string(),
+        tracked_views: tracked_views(root, task_dir_rel),
     })
+}
+
+/// How many `questions.md` files under the task dir the git index of the
+/// repository holding `root` still tracks (TCK-h33c). `0` outside a work
+/// tree, without git, or on any git error — an advisory hint never fails
+/// init.
+fn tracked_views(root: &Path, task_dir_rel: &str) -> usize {
+    let pathspec = views_pathspec(task_dir_rel);
+    match crate::mirror::git::run_at_root(root, ["ls-files", "-z", "--", pathspec.as_str()]) {
+        Ok(out) if out.success() => out.stdout.split('\0').filter(|p| !p.is_empty()).count(),
+        _ => 0,
+    }
 }
 
 /// Is `.ticket/ticket.db` in the git index of the repository holding
@@ -482,12 +538,15 @@ struct InitData {
     gitattributes: GitattributesData,
     /// TCK-7ev9: the managed `.ticket/.gitignore` block (additive field).
     gitignore: GitattributesData,
+    /// TCK-h33c: the managed `<task_dir>/.gitignore` block (additive).
+    task_dir_gitignore: GitattributesData,
     /// TCK-0135: `registered`|`updated`|`present`|`skipped` (additive).
     merge_driver: &'static str,
 }
 
-/// `{"path": …, "status": "updated"|"present"}` — the shape of both
-/// managed-block fields (`gitattributes`, `gitignore`).
+/// `{"path": …, "status": "updated"|"present"}` — the shape of every
+/// managed-block field (`gitattributes`, `gitignore`,
+/// `task_dir_gitignore`).
 #[derive(Serialize)]
 struct GitattributesData {
     path: PathBuf,

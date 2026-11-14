@@ -565,8 +565,9 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         .to_string();
     let tree_before = task_tree(&project);
     // One ticket's four files (history.log since TCK-0130); TCK-0133
-    // retired the board-order file.
-    assert_eq!(tree_before.len(), 4, "mirror generated one ticket's files");
+    // retired the board-order file; TCK-h33c: plus init's task-dir
+    // `.gitignore`.
+    assert_eq!(tree_before.len(), 5, "mirror generated one ticket's files");
 
     run(
         &registry,

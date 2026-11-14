@@ -1146,6 +1146,8 @@ fn project_level_operations_never_touch_the_task_dir() {
         let entries: Vec<_> = std::fs::read_dir(&task_dir)
             .expect("read task dir")
             .flatten()
+            // TCK-h33c: init's own task-dir `.gitignore` block.
+            .filter(|entry| entry.file_name() != ".gitignore")
             .collect();
         assert!(entries.is_empty(), "no mirror writes for project ops");
     }

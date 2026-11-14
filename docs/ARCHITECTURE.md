@@ -126,7 +126,7 @@ Rust, `crates/ticket/src/`:
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
-| `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` block); `git_driver.rs` (merge-driver registration) |
+| `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
 | `migrate/` | `ticket migrate ids`: sequential → hash ids, resumable |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
@@ -172,7 +172,9 @@ resolves it (`--keep-db` archives the file to `.ticket/lost+found/`).
 and `deleted:` import as a three-way merge against the values last
 generated (`mirror_lines`). `discussion.jsonl` is judged by its set of
 events: events only in the file are replayed, events only in the database
-are appended. `questions.md` is generated and never imported. Theme files
+are appended. `questions.md` is generated, never imported and local to
+each clone (git-ignored, never committed: absent is normal and regenerated
+quietly; only `discussion.jsonl` travels). Theme files
 merge per field; purges propagate through the union-merged `_purged.log`.
 
 **Git moves the mirror.** Each mutation's import pass starts with a
@@ -225,7 +227,9 @@ chunk cosine above a fixed floor.
 <root>/.ticket/ticket.db-mirror.lock  cross-process mirror lock; never deleted   (ignore)
 <root>/.ticket/lost+found/            files archived by --keep-db
 <task_dir>/<ID>-<Title_slug>/         ticket.md · spec.md · history.log ·
-                                      discussion.jsonl · questions.md · assets/
+                                      discussion.jsonl · assets/                 (commit)
+                                      questions.md — generated, local view       (ignore)
+<task_dir>/.gitignore                 managed block: ignore `questions.md`       (commit)
 <task_dir>/_themes/<slug>.toml        theme registry, one file per theme
 <task_dir>/_purged.log                purge propagation log
 <root>/.gitattributes                 managed `# >>> ticket` block

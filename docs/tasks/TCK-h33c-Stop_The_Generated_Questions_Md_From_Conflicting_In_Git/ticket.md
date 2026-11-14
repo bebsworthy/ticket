@@ -4,9 +4,9 @@ was: TCK-0143
 
 title: Stop the generated questions.md from conflicting in git
 
-status: todo
-closed:
-status_changed: 2026-11-14T06:02:36Z
+status: done
+closed: 2026-11-14T23:22:59Z
+status_changed: 2026-11-14T23:22:59Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-23gt]
 
 parent:
 
-rank: 9797632
+rank:
 ---
 
 # Description
