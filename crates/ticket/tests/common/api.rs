@@ -56,7 +56,13 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", registry)
         .env_remove("TICKET_PROJECT")
@@ -128,6 +134,21 @@ pub fn api_server(shortcode: &str) -> ApiServer {
 /// alive via `TempDir::into_path` — no auto-cleanup, the registry entry
 /// must stay resolvable for the server's lifetime).
 pub fn api_server_pair(shortcode: &str, other: Option<&str>) -> (ApiServer, Option<PathBuf>) {
+    api_server_full(shortcode, other, &[])
+}
+
+/// [`api_server`] with extra environment for the server process (TCK-0137:
+/// `TICKET_ACTOR`).
+#[allow(dead_code)]
+pub fn api_server_with_env(shortcode: &str, env: &[(&str, &str)]) -> ApiServer {
+    api_server_full(shortcode, None, env).0
+}
+
+fn api_server_full(
+    shortcode: &str,
+    other: Option<&str>,
+    env: &[(&str, &str)],
+) -> (ApiServer, Option<PathBuf>) {
     let registry = tempdir().expect("registry tempdir");
     let project = tempdir().expect("project tempdir");
     let spa = tempdir().expect("spa tempdir");
@@ -140,12 +161,19 @@ pub fn api_server_pair(shortcode: &str, other: Option<&str>) -> (ApiServer, Opti
         second
     });
 
-    let mut command = Command::new(BIN);
+    let mut command = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("TICKET_ACTOR");
+        c
+    };
     command
         .env("TICKET_REGISTRY", &registry_file)
         .env("TICKET_SPA_DIR", spa.path())
         .current_dir(&project)
         .args(["serve", "--port", "0", "--no-open"])
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn ticket serve");
@@ -414,6 +442,7 @@ pub fn dump_db(project_root: &Path) -> String {
                         path.ends_with("/ticket.md")
                             || path.ends_with("/questions.md")
                             || path.ends_with("/discussion.jsonl")
+                            || path.ends_with("/history.log")
                     });
             let mut cells = Vec::with_capacity(columns.len());
             for (index, column) in columns.iter().enumerate() {
@@ -422,8 +451,8 @@ pub fn dump_db(project_root: &Path) -> String {
                     ("tickets", "revision", _) | ("mirror_state", "ticket_revision", _) => {
                         Value::String("<REV>".into())
                     }
-                    // Rendered-file hashes: ticket.md/questions.md carry
-                    // dates; spec.md is pure content, keep its hash raw.
+                    // Rendered-file hashes: ticket.md/questions.md/history.log
+                    // carry dates; spec.md is pure content, keep its hash raw.
                     // Keyed on the row's `path` column — see above.
                     ("mirror_state", "hash", _) if hash_exempt => Value::String("<HASH>".into()),
                     // TCK-0134: earlier generations hash the same dated
