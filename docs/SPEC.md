@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.3.3 (changelog at the end of this file)
-- **Date:** 2026-08-25
-- **Status:** All questions resolved and integrated; the question log is empty. Everything unmarked is decided.
+- **Version:** 0.9.6 (changelog at the end of this file)
+- **Date:** 2026-11-14
+- **Status:** Describes the shipped behavior (storage schema 17, markdown format 9). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -22,7 +22,7 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 - Multi-user / teams / permissions (TCK-0137 records an *actor* per write and an optional assignee for coordinating agents; there are no accounts, no access control)
 - Sprints, epics, subtask hierarchies, roadmap management (the `release` field is a plain targeting number, not a managed entity)
 - Notifications, calendars, SLAs
-- Importers from other trackers (JSON export only in v1)
+- Importers from other trackers, and export commands (`--json` output is the programmatic surface)
 - Skill marketplace and binary distribution channels — postponed
 - Auth beyond localhost binding
 
@@ -44,7 +44,7 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 │   <project>/.ticket/ticket.db ─────────────────────────────┘       │
 │         │  mirror sync engine (generate ⇄ auto-import)            │
 │         ▼                                                          │
-│   <project>/docs/tasks/PRJ-0001-…/{ticket.md,spec.md,questions.md}│
+│   <project>/docs/tasks/PRJ-k3v9-…/{ticket.md,spec.md,…} (§5.2)     │
 │                                                                    │
 │  ~/.config/ticket/projects.toml   (multi-project registry)         │
 └────────────────────────────────────────────────────────────────────┘
@@ -59,8 +59,8 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 
 ### 2.1 Technology choices
 
-- **Language:** Rust. **CLI:** clap. **Database:** rusqlite with bundled SQLite, FTS5 enabled. **Config/registry:** serde + toml. **Hashing:** sha2. **Server:** axum + tower-http, SPA assets embedded via rust-embed. **Embeddings (M4, optional feature):** a local runner (fastembed-class); downloadable, never a hard dependency.
-- **Frontend:** React or Svelte (final call at M3 kickoff); built ahead of time, embedded into the binary.
+- **Language:** Rust. **CLI:** clap. **Database:** rusqlite with bundled SQLite, FTS5 enabled. **Config/registry:** serde + toml. **Hashing:** sha2. **Server:** axum + tower-http, SPA assets embedded via rust-embed. **Embeddings (optional `embeddings` feature):** fastembed with a pinned all-MiniLM-L6-v2 model (ADR 0002), downloaded on first use, never a hard dependency.
+- **Frontend:** Svelte 5 + TypeScript + Vite; built ahead of time into the committed `crates/ticket/spa/dist/`, embedded into release binaries.
 
 ---
 
@@ -304,7 +304,7 @@ Tickets that change after `plan set`: **soft-deleted** — counts as closed (str
   ticket.db        # SQLite (WAL mode): tickets, comments, questions, links,
                    # themes, counters, FTS index, mirror file hashes,
                    # assets (metadata only — §4.6), the work plan
-                   # (§4.7 — never mirrored), (optional, M4) embeddings
+                   # (§4.7 — never mirrored), (optional) embeddings
   ticket.db-mirror.lock  # the cross-process mirror lock (§10, TCK-0136):
                    # advisory flock; contents informational (holder pid,
                    # command, since); never deleted; covered by the same
@@ -317,7 +317,7 @@ Tickets that change after `plan set`: **soft-deleted** — counts as closed (str
 shortcode  = "PRJ"
 name       = "Ticket"
 task_dir   = "docs/tasks"     # relative to project path; must resolve inside it
-version    = 1                # storage schema version
+version    = 17               # storage schema version the project was created with
 created_at = "2026-08-24T16:30:00Z"
 ```
 
@@ -519,7 +519,7 @@ registered_at = "2026-08-24T16:30:00Z"
      - Visibility: no per-command output. `project show --json` gains an additive `resolved_from_worktree: <W>` field on a redirected resolution (absent otherwise; the markdown view is unchanged). When `W` has its own `.ticket/ticket.db` holding ticket rows that the redirect now bypasses, the CLI prints one stderr `note:` per process naming it and `TICKET_WORKTREE=local` (stdout, `--json` and the exit code unchanged). `ticket serve` started in a worktree serves `M`'s project.
   4. Nothing found → error listing the registered projects and hinting at `ticket init`.
 
-### 5.4 Embedding index (optional, M4 — TCK-0029/0074)
+### 5.4 Embedding index (optional `embeddings` feature — TCK-0029/0074)
 
 The optional `embeddings` feature adds a per-project derived index (created lazily, never by a migration; a pure cache that never touches ticket rows, the mirror, or the SSE feed).
 
@@ -545,7 +545,7 @@ Command tree (ratified):
 ticket init <shortcode> [--path DIR] [--task-dir DIR] [--force-register]
 ticket serve [--port N] [--no-open]
 
-ticket project list|show|register|unregister
+ticket project list|show|register [DIR]|unregister <code>
 
 ticket task new <title> [--status S] [--theme T] [--release N] [--parent ID] [--json]   # prints new ID
 ticket task <ID>                                              # show (desc+meta+links+comments)
@@ -554,7 +554,8 @@ ticket task <ID> edit                # $EDITOR on description (humans)
 ticket task <ID> move <status> [--top|--bottom]   # convenience for update {"status": …} — appends to the target column (TCK-0080); --top/--bottom place it (TCK-0122; the current status reorders in place; refused for closed statuses)
 ticket task <ID> claim               # TCK-0137: assignee = you + doing, atomically, only when unassigned (exit 1 when held)
 ticket task <ID> unclaim             # TCK-0137: clear your claim (no-op when unassigned; exit 1 when someone else holds it)
-ticket task <ID> delete [--purge]    # soft delete; --purge behind typed confirmation
+ticket task <ID> delete [--purge [--yes-purge]]   # soft delete; --purge hard-deletes behind a typed confirmation (--yes-purge skips it)
+ticket task <ID> restore             # clear the tombstone
 
 ticket task <ID> desc [get]          # raw description markdown
 ticket task <ID> desc set            # replace from stdin
@@ -564,11 +565,12 @@ ticket task <ID> spec set            # replace from stdin
 ticket task <ID> spec append         # append from stdin
 
 ticket task <ID> comment add --target desc|spec --from L3-C1 --to L6-C270 [--src-text <TEXT>]   # body on stdin
-ticket task <ID> comment list [--target …] [--status open|closed]
-ticket task <ID> comment close|reopen|edit|remove <cid>
+ticket task <ID> comment list [--target desc|spec] [--status open|closed|all] [--all]   # --all: include removed
+ticket task <ID> comment close|reopen|remove <cid>
+ticket task <ID> comment edit <cid> [--text TEXT]   # new text from stdin unless --text
 
 ticket task <ID> question add            # JSONL from stdin (batch)
-ticket task <ID> question list [--status open]
+ticket task <ID> question list [--status open|answered|resolved]
 ticket task <ID> question answer <qid> --text …
 ticket task <ID> question approve <qid> --suggestion N
 ticket task <ID> question resolve <qid>
@@ -582,7 +584,7 @@ ticket task <ID> asset get <aid> -o FILE     # bytes to a file; never a terminal
 ticket task <ID> asset remove <aid>          # soft delete; mirror file deleted
 ticket task <ID> brief                # paste-ready agent briefing (TCK-0064)
 
-ticket list [--status …] [--theme …] [--release N] [--open|--closed] [--limit N] [--parent ID] [--sort board|created]
+ticket list [--status …] [--theme …] [--release N] [--open|--closed|--all] [--limit N] [--parent ID] [--sort board|created]
 ticket order <status> [get|set]          # TCK-0122: read / declaratively set one open column's order (IDs on stdin)
 ticket next [--status S] [--brief] [--claim]   # TCK-0122: first unblocked, unassigned (TCK-0137) ticket of the todo (or S) column; --claim claims it
 ticket next --stream S [--brief] [--claim]     # TCK-0138: the current ticket of plan stream S, never a later one (§4.7)
@@ -592,13 +594,18 @@ ticket plan ready                        # streams in `ready` state, unclaimed f
 ticket plan claim|release <stream>       # strict stream claim / compare-and-set release
 ticket plan clear                        # delete the plan
 ticket search <query> [--scope title|desc|spec|comments|questions|assets|all]   # FTS
-ticket similar <ID>                      # M4, embedding similarity
+ticket similar <ID> [--limit N]          # embedding similarity (feature `embeddings`; hidden otherwise)
+ticket index status | build [--force]    # the embedding index (feature `embeddings`; hidden otherwise)
 
-ticket theme list|add|rename|delete <…>
+ticket theme list
+ticket theme add <name> [--slug S] [--description TEXT] [--color #rrggbb]
+ticket theme rename <slug> [--name TEXT] [--description TEXT] [--color #rrggbb]
+ticket theme delete <slug>                # blocked while tickets reference it
 
-ticket sync [--keep-file PATH] [--keep-db PATH]     # §5.2.1
+ticket sync [--all] [--repair] [--reindex] [--keep-file PATH] [--keep-db PATH]   # §5.2.1; PATH = relative path, <ID>:<basename> or <ID>:*
 ticket migrate ids [--dry-run]                       # TCK-0128: one-shot, every registered project → hash ids
-ticket skill install [--agent zcode|claude|cursor|all] [--instructions agents|claude|both|none]
+ticket skill install [--agent zcode|claude|cursor|all] [--instructions agents|claude|both|none] [--yes]
+ticket skill uninstall                   # remove the managed AGENTS.md/CLAUDE.md block
 ticket version
 ticket merge-file <O> <A> <B> [--marker-size N] [--path P]   # hidden; invoked by git as the ticket.md merge driver (TCK-0135, §5.2)
 ```
@@ -659,7 +666,7 @@ open questions: 2 (q-7k2m9xq, q-h3m8kfz) · open comments: 1
 
 ## 7. Server & web UI
 
-`ticket serve`: Rust (axum) serving the embedded SPA and a JSON API over the same SQLite DB. Binds `127.0.0.1` only (default port 7878, `--port` to change); no auth in v1. Live updates via SSE with auto-refresh fallback.
+`ticket serve`: Rust (axum) serving the embedded SPA and a JSON API over the same SQLite DB. Binds `127.0.0.1` only (default port 7878, `--port` to change); no auth. Live updates via SSE with auto-refresh fallback.
 
 - **App shell** (TCK-0100) — one header on every project page: the project switcher, the view tabs (Board · Themes · Questions · History · Plan (TCK-0138) — one tab style, links with `aria-current` on the active view; Board stays active on a ticket detail), a visible `Search ⌘K` control that opens the command palette, the `?` shortcut sheet, a System / Light / Dark theme choice (persisted; System follows `prefers-color-scheme` live; the palette's `Toggle dark mode` flips the applied scheme into an explicit mode and `Appearance: …` commands pick one), and `+ New` as the single primary button. The Questions tab's badge is the open count alone. At phone width (≤ 48rem) the header is one row — switcher · `+ New` · a menu button whose panel holds the tabs, search, help, and theme choice (navigation, Escape, or an outside press closes it).
 - **Project switcher** (from registry). TCK-0100: the served/route project is always an option, so a project served from outside the registry (an empty or moved registry) never renders a blank select; the visible "Project" label is gone (the accessible name stays).
@@ -681,7 +688,7 @@ open questions: 2 (q-7k2m9xq, q-h3m8kfz) · open comments: 1
 - **Editable title** (TCK-0077) — the detail page's title is a rename affordance (a pencil button beside it, or clicking the title): a single-line editor with the composer's keyboard contract (Enter saves, Escape cancels, blur saves) PATCHing `title` through the shared merge-patch path; board cards re-render via the SSE refetch. UI-only — CLI title semantics (non-blank single line, revision bump, mirror regen) unchanged.
 - **Parent tickets** (TCK-0116, §4.4) — wire: every `GET /api/tasks` row (one core with `ticket list --json`) gains `parent` (id|null), `children_open`, `children_total` (live children) and `suggested_status` (string|null) beside the TCK-0097 badge fields, from two pre-grouped aggregates (no per-row query) — a board load stays the two group fetches. `GET /api/tasks?parent=<ID>` keeps that parent's direct children (composes with `status`/`theme`/`release`/`q`/`limit`; unknown id → 404). `GET /api/tasks/{id}` gains `parent: {id,title,status}|null` and `children: [{id,title,status}]` (live, `(created_at, id)` order) and `links.parent`/`links.children` ids. `POST /api/tasks` accepts `parent` (id string or null; create-only — PATCH never takes it); `POST|DELETE /api/tasks/{id}/links` accept `kind: "parent"` (`{kind:"parent", other:<parent id>}` on the CHILD's route; the response's `from` is the child, `to` the parent, plus `replaced` on a replace). Mutation responses — PATCH with a status change, create, link add/remove, DELETE (soft and purge), restore — carry the §4.4 messages in `data.warnings` and the structured `data.parent_hint` (+ `data.parent_hints`); they stay HTTP 200 (only drift makes a 409). SSE: parent link ops publish `link` events for the child, the new parent and a replaced parent; the watcher's link fingerprint covers the `parents` table (a content mass over each `(child, parent)` pair, so a replace — an in-place row update — still moves all three prints), so CLI parent writes reach open browsers as id-less `link` events; no new event kind. UI (the SPA leg): **cards and list rows** — a child shows a parent chip (the parent's id; its title in the tooltip), a parent shows a progress line (`k/n` closed + a thin bar over `children_total`), and a parent whose `status != suggested_status` (with children) shows a lasting mismatch badge — it covers CLI changes and markdown hand edits, which never toast; the crowded footer gets a design pass. **Toasts** (Board, Detail) gain a second action slot: after a child move the toast renders the `data.warnings` parent text with Undo plus one action built from `parent_hint` (`kind` `match` → "Move P to S", `close` → "Close P" (moves to `suggested_status`), `reopen` / `open_children` → "Reopen P" (moves to `suggested_status`)); a bulk move appends at most one suggestion per parent to its summary toast, and none for a parent closed together with all its children in that batch. **RelationsPanel** (detail page and peek): a single Parent row (set / change / remove through the relations picker — a change is a replace), a Children group with status dots, an `n/m done` heading, the existing fold after five items and `+ New child`; a one-line mismatch banner on the parent with a one-click fix. **NewTicketComposer** gains a parent field; `+ New child` opens it with the parent filled. **CardMenu + command palette**: Set parent…, New child, Open parent. **Filter**: `parent=<ID>` in the URL (rides `?parent=`; offered as a "show children" link on the parent rather than another toolbar dropdown). Grouping the board by parent is later. Unchanged: questions page, themes, assets, SSE kinds (link/task events already refetch the lists), the bundle budget (no new dependency).
 
-Cross-process staleness (closed in M4 hardening, TCK-0031): SSE
+Cross-process staleness (TCK-0031): SSE
 announcements cover ticket/comment/question mutations directly, and the
 server's reconcile sweep additionally fingerprints the **theme registry
 and the link tables** — external CLI writes to themes and links surface
@@ -742,7 +749,7 @@ The pattern follows the configured `task_dir`. Only the lines between `# >>> tic
 
 **Merge driver (TCK-0135).** Rules 2 and 3 also register the `ticket.md` merge driver (§5.2) in the local git config of the repository containing `<path>`, when `git -C <path> rev-parse --is-inside-work-tree` succeeds: `merge.ticket.name = ticket field-level merge (TCK-0135)` and `merge.ticket.driver = <the guarded command>`, through `git config --local` (in a linked worktree that is the common config). Either value is overwritten whenever it differs (the `merge.ticket` section is ticket's). Outside a git work tree the step is skipped, never an error. Only the `ticket` binary registers itself (an in-process caller skips, reporting `skipped`). The init output gains `merge driver: registered|updated|present|skipped (not a git repository)`; `--json` gains `merge_driver: "registered"|"updated"|"present"|"skipped"`. Running `ticket init` inside a linked worktree of an already initialized checkout stops at the registry check (shortcode bound to the main checkout) — harmless: the common `.git/config` the main checkout registered covers every worktree. Note: a `merge.ticket.name` without a `merge.ticket.driver` line is fatal to git ("custom merge driver ticket lacks command line") — remove the whole `[merge "ticket"]` section to opt out, never one key.
 
-`ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--skill`, `--instructions`, `--yes`) for non-interactive use; a hint exit code surfaces "skill not installed".
+`ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--agent`, `--instructions`, `--yes`) for non-interactive use. `ticket init` prints a `hint:` line (exit 0 — advice, not a gate) when the skill is not installed. `ticket skill uninstall` removes the managed block and leaves the skill files in place.
 
 ---
 
@@ -772,12 +779,16 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 
 ---
 
-## 11. Milestones (ratified M1→M4)
+## 11. Implementation status
 
-1. **M1 — Core:** Rust skeleton (clap + rusqlite + serde), `init` (+registry, home-dir refusal), task CRUD (all fields incl. `release`), desc/spec, links, themes, ID allocation, markdown/JSON output contract, soft delete, **one-way mirror generation + drift detection (warn-only)**, local `skill install`.
-2. **M2 — Dialogue & sync:** comments with anchoring + re-anchoring, questions (full §4.3 lifecycle), FTS search, **mirror auto-import + conflict resolution** (completes the §5.2.1 policy).
-3. **M3 — Web UI:** `serve` (axum, embedded SPA, SSE), kanban DnD, ticket editors, **anchored-comment R&D spike first**, Q&A panel, themes, links.
-4. **M4 — Smarts:** similarity via optional local embeddings, polish. (Marketplace and distribution postponed.)
+Everything in this document is implemented. The original four milestones
+(M1 core CLI + storage + one-way mirror · M2 comments, questions, search,
+auto-import and conflict resolution · M3 web UI · M4 optional embeddings)
+shipped as v1; how they were built is archived in `docs/HISTORY.md` and
+`docs/plan/` (history, not reference). Later changes are listed in the
+changelog below and in `CHANGELOG.md`; open work lives in the tracker
+(`ticket list` in this repository). Marketplace and binary distribution
+remain postponed (`cargo dist plan` is dry-run only).
 
 ---
 
@@ -790,6 +801,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.9.6 (2026-11-14, TCK-c327):** Documentation pass, no behavior change. Header and §2/§2.1 describe the shipped stack (Svelte SPA, fastembed) and hash-id paths; §1 non-goal reworded (no export commands; `--json` is the programmatic surface); §5.1 `config.toml` example shows the creation schema version; §5.4 and §7 drop milestone labels; §6 tree completed against `--help` (`restore`, `delete --yes-purge`, `list --all`, `comment list --all`/`edit --text`, `theme` flags, `sync --all|--repair|--reindex`, `skill uninstall`, `project register|unregister` arguments, `similar --limit`, `index status|build`); §8 skill flags corrected (`--agent`, not `--skill`; the not-installed hint is exit 0); §11 Milestones replaced by an implementation-status note.
 
 - **0.9.5 (2026-11-14, TCK-0138):** The parallel work plan. §4.7 (new): one plan per project of **streams** (name, ordered tickets, `after` streams — never a `blocks` link, no area metadata), database only (not mirrored, not in git), advisory (never moves a ticket or changes links/rank); the markdown input format (round-trips with `ticket plan` output), `plan set` validation errors and warnings, the computed states (`done`/`active`/`ready`/`waiting`; soft-deleted counts as closed; purge cascades), current ticket and waves; strict stream claims with a compare-and-set release, kept across `plan set` by name. §5.1: the plan tables. §6: `plan`, `plan set|ready|claim|release|clear`, `next --stream S [--claim]` (exit 0 `data.id: null` for done/waiting/blocked/assigned; never skips ahead; a lost claim exits 1); markdown surfaces for each (MD_FMT_VERSION 9). §7: the Plan tab and route (read-only waves view), `GET/PUT/DELETE /api/plan`, `POST /api/plan/streams/{name}/claim|release`, `GET /api/plan/streams/{name}/next`, the SSE `plan` event. §10: plan claims. Storage schema 17 (`plan_streams`, `plan_stream_after`, `plan_items`).
 

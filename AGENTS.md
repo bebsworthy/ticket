@@ -15,7 +15,8 @@ git-friendly markdown mirror, web UI embedded in the binary). **Read
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before any non-trivial change** —
 module map, key flows, frozen contracts, test layout. Behavioral spec:
 [docs/SPEC.md](docs/SPEC.md). Conventions & gotchas:
-[docs/CONVENTIONS.md](docs/CONVENTIONS.md).
+[docs/CONVENTIONS.md](docs/CONVENTIONS.md). Dev workflow:
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Ground rules
 
@@ -45,7 +46,7 @@ module map, key flows, frozen contracts, test layout. Behavioral spec:
   with `just spa`, never hand-edit. Release embeds it, debug reads disk;
   initial-JS budget ≤ 300 KB gzip.
 - No `unwrap`/`expect` on CLI paths; errors flow through `TicketError`.
-  Toolchain floor is current stable (`rust-version` in Cargo.toml, TCK-0046);
+  Toolchain floor is current stable (`rust-version` in Cargo.toml);
   dependency pins must respect it — no back-compat promise below it.
 - Keep disk lean: no `cargo clean` once `target/` is ~10 GB.
 
@@ -64,16 +65,16 @@ just e2e                            # browser e2e (hermetic: serves its own seed
 ## Where things are
 
 - `docs/ARCHITECTURE.md` — system map, flows, invariants, testing layout (**start here**)
-- `docs/SPEC.md` — behavioral contract (§5 storage/mirror, §6 CLI, §7 server)
-- `docs/CONVENTIONS.md` — engineering conventions + every discovered gotcha
-- `docs/build.md` — SPA ↔ rust-embed ↔ CI choreography
-- `docs/adr/` — decisions of record (anchored-comment editor, embedding model)
-- `docs/plan/` + `docs/HISTORY.md` — the v1 build process archive (history, not reference)
-- `CHANGELOG.md` · `docs/QUESTIONS.md` — what changed; human-decision inbox
+- `docs/SPEC.md` — behavioral contract (§4 data model, §5 storage/mirror, §6 CLI, §7 server, §10 concurrency)
+- `docs/CONVENTIONS.md` — engineering rules + every discovered gotcha
+- `docs/DEVELOPMENT.md` — dev world, SPA loop, gates · `docs/build.md` — SPA ↔ rust-embed ↔ CI
+- `docs/adr/` — decisions of record · `CHANGELOG.md` — what changed
+- Open work and human decisions: the tracker itself (`ticket list`, `ticket task <ID> question …`)
+- History only (not reference): `docs/HISTORY.md`, `docs/plan/`, `docs/history/`, `research/`
 
 ## Definition of done
 
 `just check` green (incl. SPA gates); `cargo test --features embeddings` green;
 perf leg green when touching hot paths; Playwright green when touching the SPA; `scripts/e2e-loop.sh` green
 when touching sync/mirror behavior. SPEC.md changes ride in the same commit
-with a CHANGELOG line. Commit per ticket: `feat(TCK-NNNN): <title>`.
+with a CHANGELOG line. Commit per ticket: `feat(TCK-xxxx): <title>`.

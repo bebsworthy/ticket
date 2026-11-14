@@ -1,0 +1,3 @@
+{"v":1,"eid":"3ed915fc6a208fb3","at":"2026-11-14T17:10:03Z","n":0,"op":"question.add","id":"q-q73spv2","by":"Boyd","text":"Approve the doc set and outline in the spec (README/ARCHITECTURE/CONVENTIONS rewrite, SPEC accuracy pass keeping section numbers, retire QUESTIONS.md / ux-review / tasks README)?","suggestions":["Approve as proposed","Approve, but fold DEVELOPMENT.md into build.md","Approve, but also strip inline TCK/q provenance from SPEC"]}
+{"v":1,"eid":"a75177360ff570c7","at":"2026-11-14T17:11:02Z","n":0,"op":"question.approve","id":"q-q73spv2","by":"Boyd","suggestion":1}
+{"v":1,"eid":"c3332faa2c8eb6e9","at":"2026-11-14T17:11:02Z","n":1,"op":"question.resolve","id":"q-q73spv2","by":"Boyd","basis":"a75177360ff570c7"}

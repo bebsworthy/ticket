@@ -4,106 +4,153 @@ This paragraph is the only thing written by a human; this project secondary purp
 
 # Ticket
 
-A deliberately simple task tracker for personal, single-user projects, optimized
-as the primary tracking interface for LLM coding agents: one binary, one embedded
-SQLite database per project, and a git-friendly markdown mirror.
-Full specification: [docs/SPEC.md](docs/SPEC.md). Architecture map (modules,
-flows, contracts, tests): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Status: **v1 shipped**
-(all four milestones — core CLI + storage + mirror sync engine, comments,
-questions, full-text search, the web UI served from the single binary, and the
-optional local-embedding `similar` search behind `--features embeddings`).
-Build notes (SPA ↔ binary choreography): [docs/build.md](docs/build.md).
+A deliberately simple task tracker for personal projects, built to be the
+primary tracking interface for LLM coding agents. One binary, one embedded
+SQLite database per project, a git-friendly markdown mirror, and a web UI
+served from the same binary.
 
-## Build / install (from source, Rust 1.95+)
+- **Agents** drive it from the CLI: markdown output by default, `--json` on
+  every command, bulky payloads on stdin.
+- **Humans** review and answer in the web UI (`ticket serve`) or the CLI.
+- **Git** carries the shared state: every ticket is a directory of plain
+  files under `docs/tasks/`, designed to merge cleanly across clones and
+  branches.
+
+Docs: [SPEC.md](docs/SPEC.md) (behavioral contract) ·
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) (how it is built) ·
+[DEVELOPMENT.md](docs/DEVELOPMENT.md) (working on it) ·
+[CHANGELOG.md](CHANGELOG.md).
+
+## Install (from source)
+
+Requires current stable Rust (the `rust-version` in `Cargo.toml`). Node is
+not needed: the web UI ships pre-built in the repository.
 
 ```sh
-cargo build --release        # binary: target/release/ticket
-cargo install --path crates/ticket
+cargo install --path crates/ticket --locked
+# optional: local-embedding similarity search (`ticket similar`)
+cargo install --path crates/ticket --locked --features embeddings
 ```
+
+`just install` does the same with a fresh SPA build and the `embeddings`
+feature on.
 
 ## Quickstart
 
 ```sh
-cd my-project && git init    # optional: commit the markdown mirror with git
-ticket init PRJ              # .ticket/{config.toml,ticket.db} + registry
-ticket skill install         # agent skill + AGENTS.md usage block (idempotent)
+cd my-project                # a git repo is recommended, not required
+ticket init PRJ              # .ticket/ (config + database), docs/tasks/, registry,
+                             #  .gitattributes merge rules, git merge driver
+ticket skill install         # agent skill + AGENTS.md/CLAUDE.md usage block
 
-ticket task new "Ship the emitter" --theme cli --release 1   # prints PRJ-0001
-ticket task PRJ-0001 desc set  <<< 'Why this matters…'        # stdin = payload
-ticket task PRJ-0001 spec set  <<< '# Plan…'
-ticket task PRJ-0001 move doing
-ticket task PRJ-0001 link add blocks PRJ-0002                # links + cycle check
-ticket list --status open        # filters: --status/--theme/--release/--all
-ticket task PRJ-0001             # full show: meta + desc + links + spec summary
-ticket theme add "Tech debt"                                  # registry-guarded
-
-ticket task PRJ-0001 comment add --target desc --from L2-C1 --to L2-C10 \
-                                                <<< 'Anchored remark (stdin)'
-ticket task PRJ-0001 question add <<< '{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}'
-
-# the question loop (agents ask, humans answer in `ticket serve` or the CLI):
-ticket task PRJ-0001 question approve q-000001 --suggestion 1   # or a free answer:
-ticket task PRJ-0001 question answer  q-000001 --text "Do A first."
-ticket task PRJ-0001 question list --status answered            # the agent's inbox
-ticket task PRJ-0001 question resolve q-000001                  # acted on it — loop closed
-
-ticket search emitter             # FTS5: title/desc/spec/comments/questions
+ticket task new "Ship the emitter" --theme cli     # prints the new id, e.g. PRJ-k3v9
+ticket task PRJ-k3v9 desc set <<< 'Why this matters…'
+ticket task PRJ-k3v9 spec set < plan.md
+ticket task PRJ-k3v9                               # show: meta, description, links, counts
+ticket list                                        # open tickets in board order
+ticket search emitter                              # full-text search
 ```
 
-Every mutation prints the updated ticket (or a `field: old -> new` diff), so
-agents verify writes from the output alone. Exit codes: `0` ok · `1` error ·
-`2` needs attention (e.g. mirror drift). Every command takes `--json`
-(envelope `{"ok":true,"data":…}` / `{"ok":false,"error":…}`) — the escape
-hatch when markdown does not parse cleanly for you.
+Ticket ids are short random hashes (`PRJ-k3v9`), so clones and branches
+never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
+`done`, `canceled` (closed).
 
-## The markdown mirror
-
-Every write projects to `docs/tasks/PRJ-0001-Ship_the_emitter/` as
-`ticket.md` + `spec.md` (+ generated `questions.md` view). Read them freely —
-commit them — hand-edits are detected and **never destroyed**:
-
-- **Only the file changed** → the next mutating command (or `ticket sync`)
-  auto-imports the edit into the database (`imported: <path>`), then proceeds.
-- **Both sides changed — or the file will not parse** → a conflict:
-  `ticket sync` exits 2 and prints the two resolution commands.
+## The agent loop
 
 ```sh
-ticket sync                                            # audit + auto-import + conflict list
-ticket sync --keep-file docs/tasks/PRJ-0001-…/ticket.md  # the hand edit wins
-ticket sync --keep-db  PRJ-0001:ticket.md                # the database wins (hand edit
-                                                          #  archived to .ticket/lost+found/)
-ticket sync --repair    # recreate ONLY missing files/dirs
+ticket next --claim                  # first unblocked, unassigned todo → yours, doing
+ticket task PRJ-k3v9 brief           # paste-ready briefing: meta, desc, spec, questions, links
+ticket task PRJ-k3v9 question add <<< '{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}'
+ticket task PRJ-k3v9 question list --status answered   # the human answered in the UI
+ticket task PRJ-k3v9 question resolve q-7k2m9xq        # acted on it — loop closed
+ticket task PRJ-k3v9 move done
 ```
+
+More of the surface (`ticket --help` and every subcommand's `--help` are
+complete):
+
+- **Links:** `task <ID> link add blocks|blocked-by|related|parent <OTHER>`;
+  parent tickets group a feature's implementation tickets.
+- **Board order is priority:** `ticket order todo set` (ids on stdin),
+  `move <status> --top|--bottom`.
+- **Coordination:** `task <ID> claim|unclaim`, `TICKET_ACTOR` (else
+  `git config user.name`) records who did what; `update` takes an
+  `expect_revision` precondition.
+- **Work plan:** `ticket plan set` (markdown streams on stdin), `plan`,
+  `plan claim <stream>`, `next --stream <S>` — sequencing for several
+  parallel implementers, advisory and database-only.
+- **Comments** anchored to a span of the description or spec, and
+  **assets** (files attached to a ticket).
+- **Themes:** a managed registry (`ticket theme add "Tech debt"`).
+
+Every mutation prints the updated ticket (or a `field: old -> new` diff),
+so agents verify writes from the output alone. Exit codes: `0` ok ·
+`1` error · `2` needs attention (mirror drift, unresolved sync). `--json`
+wraps everything in `{"ok":true,"data":…}` / `{"ok":false,"error":…}`.
+
+## The markdown mirror and git
+
+The database is authoritative; `docs/tasks/` is its projection, one
+directory per ticket:
+
+```
+docs/tasks/PRJ-k3v9-Ship_the_emitter/
+  ticket.md          frontmatter (fields, links, rank) + description — hand-editable
+  spec.md            the spec — hand-editable
+  history.log        status history (merge=union)
+  discussion.jsonl   comment + question event log (merge=union)
+  questions.md       generated view of the questions — read-only
+  assets/            attached files
+docs/tasks/_themes/<slug>.toml   the theme registry, one file per theme
+```
+
+Commit `docs/tasks/` and `.ticket/config.toml`; the database
+(`.ticket/ticket.db*`) is local and should be git-ignored. A fresh clone
+runs `ticket init <CODE>` once to register itself and the merge driver,
+then `ticket sync` to build its database from the files.
+
+Hand edits are never destroyed. When only the file changed, the next
+mutating command (or `ticket sync`) imports it. When both sides changed, or
+the file does not parse, it is a conflict: `ticket sync` exits 2 and prints
+the two resolution commands.
+
+```sh
+ticket sync                                   # audit + auto-import + conflict list
+ticket sync --keep-file PRJ-k3v9:ticket.md    # the hand edit wins
+ticket sync --keep-db   PRJ-k3v9:ticket.md    # the database wins (edit archived
+                                              #  to .ticket/lost+found/)
+ticket sync --repair                          # recreate missing files only
+```
+
+`ticket.md` is laid out in blank-line separated field groups and a
+field-level merge driver (installed by `ticket init`) settles most
+concurrent edits; the event logs merge as unions. Branch switches and
+pulls are detected: drift is imported, and anything ambiguous pauses
+mutations until `ticket sync`. Linked git worktrees share their main
+checkout's project (`TICKET_WORKTREE=local` opts out).
 
 ## Web UI
 
 ```sh
-ticket serve                  # http://localhost:7878 (embedded SPA, no node needed)
+ticket serve            # http://127.0.0.1:7878 — opens the browser; --no-open, --port N
 ```
 
-One binary serves everything: a Kanban board (drag or keyboard-move between
-columns), a detail/editor view with live canonical preview, anchored
-commenting on the rendered document, the Q&A panel (approve agent questions,
-answer, and the agent reads the answer from the CLI), and the theme manager
-(rename-safe slugs, reference-guarded deletes). All views update live across
-tabs via SSE. The same HTTP surface is a JSON API under `/api/*` — the SPA
-and any script share it; responses use the same `{"ok":…}` envelope as
-`--json` (needs-attention conflicts arrive as 409 with the resolution
-commands in the payload). `ticket serve` is read-only for the repo: it
-mutates only the project's own database.
+Board (drag or keyboard between and within columns), ticket detail with
+markdown editing, anchored comments on the rendered document, a questions
+inbox for answering agents, themes, a status-history timeline, the work
+plan, and a ⌘K command palette. Every view updates live over SSE, including
+after CLI writes and `git pull`. The same server exposes a JSON API under
+`/api/*` with the CLI's envelope. It binds loopback only and has no auth.
 
-## Skill install
+## Agent skill
 
-`ticket skill install` writes an agent-facing SKILL.md (zcode
-`~/.agents/skills/`, claude `.claude/skills/`, cursor `.cursor/skills/`) and
-appends a delimited usage block to `AGENTS.md`/`CLAUDE.md`. TTY prompts,
-non-TTY detection defaults, `--agent/--instructions/--yes` for scripts,
-`ticket skill uninstall` strips the block.
+`ticket skill install` writes a `SKILL.md` for the detected agent
+(`--agent zcode|claude|cursor|all`) and appends a delimited usage block to
+`AGENTS.md` and/or `CLAUDE.md` (`--instructions …`). Idempotent; prompts
+only on a TTY (`--yes` for scripts). `ticket skill uninstall` removes the
+block.
 
-- Gates: `just check` — `cargo test` · `cargo clippy --all-targets -- -D warnings`
-  · `cargo fmt --check` · `just check-goldens` **+ `just check-spa`** (tsc,
-  vitest, the real SPA build, bundle budget; Playwright e2e in CI — the full §10
-  gate list, same commands in `.github/workflows/ci.yml`). Optional feature:
-  `cargo build --features embeddings` for `ticket index build` / `ticket similar`
-  (local embedding model, ~24 MB, downloaded on first build).
+## Development
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the hermetic dev world
+(`just dev`), the gates (`just check`), and the test layout.

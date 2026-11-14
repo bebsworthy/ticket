@@ -1,0 +1,99 @@
+# Development
+
+Working on `ticket` itself. Read [ARCHITECTURE.md](ARCHITECTURE.md) for the
+system map and [CONVENTIONS.md](CONVENTIONS.md) for the rules and gotchas.
+How the SPA gets into the binary and what CI runs: [build.md](build.md).
+
+## Setup
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"               # cargo is not on the non-interactive PATH
+source ~/.nvm/nvm.sh && nvm use default --silent   # node via nvm — SPA work only
+```
+
+Rust: current stable (the `rust-version` in `Cargo.toml`). Node: only for
+`spa/` work; `cargo build` uses the committed SPA build.
+
+## The repo root is live data
+
+The repository dogfoods itself: `.ticket/` and `docs/tasks/` are the real
+`TCK` project. Use the `ticket` CLI to track work there, but never run
+tests, probes or experimental mutations against it, and never register test
+projects in the real registry (`~/.config/ticket/projects.toml`).
+
+## The hermetic dev world
+
+```sh
+just dev                     # build, seed target/dev-world/, serve KITE on :7878
+eval "$(just dev-env)"       # this shell now lives in the world (HOME, registry,
+                             #  models dir, PATH → target/debug/ticket, cwd = kite/)
+just dev-reset               # delete the world; the next `just dev` re-seeds it
+```
+
+`scripts/dev-world.sh` builds the world: its own `HOME`, registry and
+models dir under `target/dev-world/`, and one seeded project, `KITE`, with
+themes, tickets in several statuses, a parent ticket with children,
+`blocks` and `related` links, and an open question. Open `http://127.0.0.1:7878/KITE`. The real
+`~/.config/ticket`, `~/.cache/ticket` and the dogfood project are never
+touched. `just dev 7890` picks another port.
+
+For a one-off script outside the dev world, export **before the first
+binary invocation**:
+
+```sh
+export HOME=<tmp>/home TICKET_REGISTRY=<tmp>/registry TICKET_EMBED_MODELS_DIR=<tmp>/models
+mkdir -p "$HOME"
+cd <tmp>                     # never inside the repo
+```
+
+## SPA loop
+
+- `just spa` rebuilds `crates/ticket/spa/dist/`. A debug binary reads dist
+  from disk, so refresh the browser; no Rust rebuild needed.
+- `npm run dev` in `spa/` runs Vite with hot reload and proxies `/api` to
+  `127.0.0.1:7878` — run `just dev` alongside it.
+- Commit the rebuilt dist with the source change.
+
+## Gates
+
+```sh
+just check                                   # cargo test · clippy · fmt · goldens · SPA gates
+cargo test --features embeddings             # the feature-on leg
+cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is required
+just e2e                                     # Playwright, against its own hermetic world
+scripts/e2e-loop.sh <ticket-binary> <workdir>   # the whole agent loop in one shell walk
+```
+
+`just check-spa` alone runs `npm ci`, `npm run check` (tsc + svelte-check,
+warnings fail), `npm test` (vitest), the build and the bundle budget.
+`just e2e` rebuilds the SPA and the binary, then runs Playwright; its
+config seeds a temp world and serves it on port 7879 (`just e2e
+smoke.spec.ts` runs one spec).
+
+**Definition of done:** `just check` green; `cargo test --features
+embeddings` green; the perf leg when touching hot paths; `just e2e` when
+touching the SPA; `scripts/e2e-loop.sh` when touching sync or the mirror.
+
+## Contracts you can break by accident
+
+- **CLI tree, help text, markdown output** are frozen (SPEC §6, golden files
+  in `crates/ticket/tests/golden/`). A golden change needs a
+  `MD_FMT_VERSION` bump in the same diff; `scripts/check-goldens.sh`
+  enforces it. The frozen help cites SPEC section numbers, so SPEC keeps its
+  numbering.
+- **Schema:** append-only migrations in `store/schema.rs`; bump
+  `STORAGE_SCHEMA_VERSION`.
+- **SPEC changes** ride with a CHANGELOG line in the same commit.
+- **Committed dist** must match a fresh `just spa`.
+
+## Other recipes
+
+| Recipe | Does |
+|---|---|
+| `just build` | SPA build, then `cargo build --all-targets` |
+| `just install` | `build`, then `cargo install --path crates/ticket --locked --force --features embeddings` |
+| `just test` / `clippy` / `fmt` / `check-goldens` | the individual gates |
+
+`scripts/seed-history-from-git.py` is a one-off tool: it writes a
+`history.log` for tickets that have none, rebuilt from the git history of
+their `ticket.md`.

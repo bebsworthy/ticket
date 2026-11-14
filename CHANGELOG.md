@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-c327 — docs describe the app as it is today.** README,
+  `docs/ARCHITECTURE.md`, `docs/CONVENTIONS.md` and `docs/build.md`
+  rewritten for the current app (hash ids, the git integration, the plan,
+  the dev world); new `docs/DEVELOPMENT.md`; SPEC 0.9.6 brings §1/§2/§5.1/
+  §6/§8/§11 in line with the code (docs only — no CLI, help, golden or
+  behavior change). `docs/QUESTIONS.md` retired (human decisions live in
+  ticket questions); the early UX review moved to `docs/history/`.
 - **TCK-mrnc — hermetic dev world.** `just dev` serves a throwaway world
   (`target/dev-world/`: its own HOME and registry, a seeded fake project
   KITE) on :7878; `just dev-env` / `just dev-reset` shell into or wipe

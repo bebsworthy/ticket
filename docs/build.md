@@ -1,121 +1,70 @@
 # Building `ticket`
 
-The Rust workspace builds with `cargo` alone — **node/npm is never
-required for `cargo build`** (any profile). How the web UI fits in:
+How the web UI gets into the binary, and how CI builds it. Day-to-day
+workflow (dev world, gates) is in [DEVELOPMENT.md](DEVELOPMENT.md).
+
+`cargo build` (any profile) never needs node.
 
 ## The committed SPA build
 
-`ticket serve` serves the SPA from the `rust-embed` folder
-`crates/ticket/spa/dist/`. rust-embed requires that folder to **exist at
-compile time**, which is why it once held a checked-in placeholder
-("SPA lands in TCK-0023"). Since TCK-0023 the folder holds the **real,
-committed build output** of the `spa/` vite project:
+`ticket serve` serves the SPA from the rust-embed folder
+`crates/ticket/spa/dist/`, which must exist at compile time. It holds the
+**committed build output** of the `spa/` Vite project:
 
-- `spa/` (repo root) is a workspace-external npm project (Svelte 5 +
-  vite + TS strict; node via nvm per CONVENTIONS).
-- `npm run build` in `spa/` writes **directly into
-  `crates/ticket/spa/dist`** (`emptyOutDir` clears the old tree first),
-  and the output is committed — that is what keeps every cargo profile
-  node-free: `cargo build`, `cargo test`, and all gates run against the
-  checked-in bytes. Rebuild + commit when SPA sources change.
-- The bundle budget (initial JS ≤ 300 KB gzip, the "local tool feels
-  instant" requirement) is enforced by `spa/scripts/check-bundle-budget.mjs`
-  (`npm run check:bundle`), part of `just check-spa` and CI.
-- `tests/spa_serve.rs` smoke-serves the committed dist through the real
-  binary (index, deep-link fallback, immutable hashed assets), so a
-  stale or clobbered dist fails the rust suite, not the user.
+- `spa/` (repo root) is a Svelte 5 + TypeScript (strict) + Vite project,
+  outside the cargo workspace.
+- `npm run build` in `spa/` writes straight into `crates/ticket/spa/dist/`
+  (clearing it first). The output is committed, so cargo builds, tests and
+  gates run against checked-in bytes. Rebuild and commit when SPA sources
+  change: `just spa`.
+- The initial-JS budget is **≤ 300 KB gzip**, enforced by
+  `spa/scripts/check-bundle-budget.mjs` (`npm run check:bundle`).
+- `tests/spa_serve.rs` serves the committed dist through the real binary
+  (index, deep-link fallback, immutable hashed assets), so a stale or
+  clobbered dist fails the Rust suite.
 
-Embedding behavior (rust-embed defaults):
+Embedding (rust-embed defaults):
 
-- **Release** builds embed the folder's bytes into the binary — the
-  released `ticket` is fully self-contained.
-- **Debug** builds read `crates/ticket/spa/dist/` **from disk at
-  runtime** (so SPA edits do not need a binary rebuild). Hermetic tests
-  therefore inject `$TICKET_SPA_DIR` instead of trusting the source tree
-  (the TCK-0019 suite; the TCK-0023 smoke deliberately points
-  `$TICKET_SPA_DIR` at the repo dist — that artifact is the thing under
-  test).
+- **Release** builds embed the bytes; the binary is self-contained.
+- **Debug** builds read `crates/ticket/spa/dist/` from disk at runtime, so
+  an SPA rebuild needs no Rust rebuild.
+- `TICKET_SPA_DIR=<dir> ticket serve` serves assets from `<dir>` on any
+  profile (path-traversal guarded). Hermetic tests use it instead of
+  trusting the source tree.
 
-## Dev mode: serving from disk
+## Byte-deterministic rebuilds
 
-```
-TICKET_SPA_DIR=/path/to/spa/dist ticket serve
-```
+`npm run build` on unchanged sources reproduces the committed dist byte for
+byte (`git status` stays clean after `just spa`). That lets reviewers diff a
+dist change back to its source change. A rebuild that changes hashes for
+unchanged sources is a build bug, not churn.
 
-serves assets straight from that directory on any profile (the M3 dev
-loop: rebuild the SPA, refresh the browser, never rebuild Rust). Disk
-reads are traversal-guarded (normal path components only). The `spa/`
-dev loop itself is `npm run dev` inside `spa/` — vite proxies `/api` to
-`ticket serve` on 127.0.0.1:7878 for hot-reload against the real API.
+## Known caching seam
 
-## Byte-deterministic dist rebuilds
+`/` serves `index.html` with `max-age=300` (deep routes are `no-cache`),
+while a rebuild that rehashes asset names deletes the old files. A browser
+holding a cached `/` from before a redeploy can request a deleted
+`assets/index-<oldhash>.js` and get a 404 for up to five minutes; a hard
+refresh fixes it. Accepted for a local tool. If it ever matters: serve `/`
+with `no-cache`, or keep the previous asset generation for one cache window.
 
-A fresh `npm run build` on an unchanged `spa/` source tree reproduces the
-committed `crates/ticket/spa/dist/` **byte-identically** (verified at
-every milestone gate since TCK-0023: `git status` shows no dist entries
-after a rebuild). This is what makes the committed dist trustworthy: the
-rust gates always run against bytes that a CI rebuild can confirm, and a
-reviewer can diff a dist change back to the SPA-source change that
-caused it. If a rebuild ever produces a different hash for the same
-sources, treat it as a build bug, not churn.
+## CI
 
-## The stale-index redeploy seam (known, accepted)
+`.github/workflows/ci.yml`:
 
-The one caching seam in the serve design (TCK-0019 finding, carried on
-record through TCK-0023/GATE-3, named here by TCK-0031): **the exact `/`
-route serves `index.html` with `max-age=300`** (deep routes are
-`no-cache`), while vite's `emptyOutDir` **wipes the old hashed assets
-when a rebuild rehashes their filenames**. A browser holding a ≤300 s
-old `/` can therefore request a just-wiped `assets/index-<oldhash>.js`
-after a redeploy and 404 until the index cache expires (a hard refresh
-heals immediately). Blast radius is one local tool for at most five
-minutes after a redeploy of a debug-build `$TICKET_SPA_DIR` or a
-release-binary swap; v1 accepts it. If it ever matters, the fix is one
-of: serve `/` with `no-cache` (deep routes already do), or keep the
-previous asset generation alongside the new one for one cache window —
-both one-line-ish, deliberately not spent now (Q-031 spirit: nothing
-ships here that is not needed).
+| Job | What it runs |
+|---|---|
+| `gate` | `cargo test` · `cargo clippy --all-targets -- -D warnings` · `cargo fmt --check` · `scripts/check-goldens.sh` (pure cargo; the committed dist serves it) |
+| `embeddings` | `cargo test --features embeddings` · clippy with the feature |
+| `spa` | `npm ci` · `npm run check` (tsc + svelte-check, warnings fail) · `npm test` (vitest) · `npm run build` · `npm run check:bundle` · `cargo build --bin ticket` · Playwright (`npm run test:e2e`) |
+| `perf` | `cargo test --release perf_ -- --ignored --test-threads=1` |
+| `dist-dry-run` | `cargo dist plan` against `[workspace.metadata.dist]` — manifest only, nothing is published |
 
-## CI / release choreography
+`audit.yml` runs `cargo audit` (RustSec) and `npm audit --omit=dev` for the SPA.
 
-The `spa` CI job (TCK-0023) mirrors `just check-spa` plus the browser
-smoke:
+Playwright needs no seeding step: `spa/playwright.config.ts` builds a
+hermetic world at load (temp HOME + registry, project `KITE` seeded by
+`scripts/dev-world.sh`) and serves it on port 7879.
 
-1. `npm ci` in `spa/` (lockfile-pinned; node 24 via setup-node),
-2. `npm run check` (tsc strict, then svelte-check over the `.svelte` files — warnings fail) and `npm test` (vitest + jsdom),
-3. `npm run build` — rebuilds the embed folder fresh,
-4. `npm run check:bundle` — the ≤ 300 KB gzip budget,
-5. `cargo build --bin ticket`, then the Playwright suite
-   (`npx playwright install --with-deps chromium` + `npm run test:e2e`).
-   No seeding step (TCK-mrnc): `playwright.config.ts` builds a hermetic
-   world at config load (temp HOME + registry, KITE seeded by
-   `scripts/dev-world.sh`) and serves it — the runner's checkout and
-   registry are never read.
-
-The rust `gate` job stays pure cargo (the committed dist serves it), and
-the release flow is the same ordering: build the SPA into the embed
-folder, then `cargo build --release` embeds those bytes.
-
-Also in CI (TCK-0031): the `perf` job runs
-`cargo test --release perf_ -- --ignored --test-threads=1`
-(budgets over a generated 10k-ticket fixture — guardrails, not tuning;
-serial is REQUIRED: the perf tests share one fixture world, and parallel
-test threads let the budget runs overlap the sibling 30k-file
-`sync --repair` tests), and the `dist-dry-run` job runs
-`cargo dist plan` against the committed
-`[workspace.metadata.dist]` config — manifest only, **no publishing**
-(Q-031: distribution postponed; the config rots visibly instead of in
-someone's memory).
-
-## Local gates
-
-`just check` = cargo test / clippy / fmt / goldens **+ `just check-spa`**
-(npm ci, tsc, vitest, build, bundle budget). `just check-spa` sources nvm
-(node is not on the default PATH — CONVENTIONS). The Playwright e2e is
-`just e2e` (SPA build + `cargo build` + the suite; CI runs it; it is not
-part of `just check` to keep the gate browser-free). Manual probing:
-`just dev` (hermetic KITE world on :7878). The perf
-budgets are `cargo test --release perf_ -- --ignored --test-threads=1`
-(CI's `perf` job; locally on-demand — the 10k fixture takes a couple of
-minutes to generate; the serial flag is load-bearing for the same reason
-as in CI — the tests share one fixture world).
+A release build follows the same order: build the SPA into the embed
+folder, then `cargo build --release`.
