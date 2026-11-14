@@ -1,6 +1,6 @@
 # Claude Task Master (`task-master-ai`) — research report
 
-- **Status line**: https://github.com/eyaltoledano/claude-task-master (now branded "Taskmaster" by Hamster, tryhamster.com) · MIT with Commons Clause (NOASSERTION on GitHub; "you may not sell this software or offer it as a service" — `bin/task-master.js` header, `docs/licensing.md`) · TypeScript/Node monorepo (npm package `task-master-ai`, v0.43.1) · 28,029 stars, 2,630 forks, 212 open issues as of Aug 2026; **last push 2026-04-28 — ~4 months quiet** · install: `npm i -g task-master-ai`, or run as MCP server via `npx -y task-master-ai`; ~82.6k npm downloads/month.
+- **Status line**: https://github.com/eyaltoledano/claude-task-master (now branded "Taskmaster" by Hamster, tryhamster.com) · MIT with Commons Clause (NOASSERTION on GitHub; "you may not sell this software or offer it as a service" — `bin/task-master.js` header, `docs/licensing.md`) · TypeScript/Node monorepo (npm package `task-master-ai`, latest still v0.43.1 of 2026-03-31; an orphaned `rc` dist-tag `1.0.0-rc.1` from 2026-02-18 was never promoted) · **28,358 stars, 2,618 forks, 215 open issues+PRs (GitHub counter; ~159 issues + ~52 PRs) as of 2026-11-14** (Aug 2026: 28,029 / 2,630 / 212) · **last push still 2026-04-28 — ~6.5 months dormant; no maintainer merge or reply since May 2026** · install: `npm i -g task-master-ai`, or run as MCP server via `npx -y task-master-ai`; 58.9k npm downloads in the 30 days to 2026-11-13 (Jul 15–Aug 13: 83.5k, i.e. −29%). Verified 2026-11-14 via GitHub API + npm registry.
 
 ## What it is
 
@@ -8,7 +8,7 @@ Task Master is an **AI-orchestration task system**, not a team tracker. You writ
 
 Positioning shift visible in the repo (README + `apps/cli`): the project is now part of **Hamster** — there is a cloud API storage backend ("briefs" = tags via API, `AuthManager`, `login`/`logout`/`export` CLI commands in `apps/cli/src/commands/`), an **autopilot** TDD state machine (branch-per-task, iterate-with-retry), and a `loop` command that drives Claude Code headless, **one task per iteration**. So it has grown from "Cursor helper" into an agent-execution harness.
 
-Notably, **it is not git-native and not markdown-native**: the source of truth is `.taskmaster/tasks/tasks.json` (one JSON file), with optional generated per-task text files for human/agent reading. Commit activity stopped in late April 2026 while backlog.md and similar tools kept shipping — momentum has moved to the Hamster product line.
+Notably, **it is not git-native and not markdown-native**: the source of truth is `.taskmaster/tasks/tasks.json` (one JSON file), with optional generated per-task text files for human/agent reading. Commit activity stopped in late April 2026 while backlog.md and similar tools kept shipping — momentum has moved to the Hamster product line. *(Nov 2026: the "quieting" call is confirmed and upgraded to "dormant"; see below. tryhamster.com no longer mentions Taskmaster by name at all.)*
 
 ## Data model & core concepts
 
@@ -60,6 +60,55 @@ Other integration surfaces: `task-master rules` installs instruction files for 1
 - Tests: jest (unit/integration) + vitest + custom e2e runner (`tests/e2e/run_e2e.sh`).
 - License nuance matters for benchmarking: Commons Clause forbids selling Task Master itself as a service.
 
+## Changes since Aug 2026 (refreshed 2026-11-14)
+
+**Headline: no product changes at all. The project is dormant, not just quiet.**
+
+- **Releases**: none. `gh release list` still tops out at `task-master-ai@0.43.1` (2026-03-31). npm `latest` = 0.43.1; `rc` dist-tag `1.0.0-rc.1` (2026-02-18) still sits unpromoted, so the "1.0" rewrite never shipped. ([releases](https://github.com/eyaltoledano/claude-task-master/releases), `npm view task-master-ai time`)
+- **Commits**: `main` HEAD is still `c0c98d3` (2026-04-23, "replace retired task-master.dev URLs"); `pushed_at` still 2026-04-28. No new features, no deprecations announced.
+- **Issue/PR flow** (from a full `GET /repos/.../issues?state=all` dump, 1,525 items, 2026-11-14): since 2026-08-28 there has been **1 new issue** (#1731, an empty "Title" issue that was closed seconds later) and **3 new PRs** (#1730 branch-name fix, #1732 new provider, #1733 "restore CLI fallback and Node 20.0 compatibility"), none merged or reviewed. The last closed PR was #1703 (2026-05-22, closed **unmerged**). New issues per month fell from 16 (Jan 2026) to 1 (Aug) and 1 (Oct).
+- **Unanswered bugs and security reports keep piling up**: path traversal via unsanitized tag in tm-core paths ([#1711](https://github.com/eyaltoledano/claude-task-master/issues/1711), with fix PR #1712 unmerged), `projectRoot` bypass that lets the MCP server write outside the session root ([#1714](https://github.com/eyaltoledano/claude-task-master/issues/1714)), arbitrary file read through an absolute `prdPath` ([#1715](https://github.com/eyaltoledano/claude-task-master/issues/1715)), `tasks.json` schema corruption on every `set-status` write ([#1708](https://github.com/eyaltoledano/claude-task-master/issues/1708)), bare `task-master` crashing in the TUI stub ([#1725](https://github.com/eyaltoledano/claude-task-master/issues/1725)), and `expand` ignoring `recommendedSubtasks: 0` ([#1728](https://github.com/eyaltoledano/claude-task-master/issues/1728)). None has a maintainer reply. (I did not verify the security claims technically; they are reporter assertions.)
+- **Discussions** (188 total) are mostly drive-by now; the newest (#1726, 2026-08-02, "Comparing with other tools") has 1 comment.
+- **Adoption is decaying but still large**: −29% monthly npm downloads Aug→Nov, forks −12, stars still +329 (stars lag real usage).
+- **Hamster**: tryhamster.com now pitches a "planning and delivery workspace" (Goals → Discovery → Briefs/Plans → coding agents) and does not mention Taskmaster except as a `sameAs` GitHub link in page metadata. I found no official announcement that Taskmaster is sunset; that status is **unverified, inferred from activity**.
+
+**Corrections to the August text**: "~4 months quiet" is now ~6.5 months dormant. The `loadTUI()` "coming soon" stub is now an open crash bug (#1725). The npm-download figure above replaces the old 82.6k/month.
+
+### Implications for ticket (delta)
+
+- Task Master's ~59k monthly downloaders are now running unmaintained software with open file-escape and data-corruption reports. That is a real **migration pool**. A cheap `ticket import task-master <tasks.json>` (tags → projects or labels, `details`/`testStrategy` → body sections, deps preserved) would be a strong on-ramp. [moderate]
+- Their top historical ask was **"pure MCP for $0"** (#366) and "use my existing agent CLI as the model" (#705, #894, #865, #1089): users don't want the tracker to call LLMs with its own API keys. `ticket` already doesn't, so make that explicit in positioning: the agent is the brain, `ticket` is the state.
+- The corruption and path-traversal reports are a reminder to keep `ticket`'s project-root confinement and write validation under test. The single `tasks.json` read-modify-write design is what produces whole-file corruption; per-project SQLite plus per-task mirror files avoids that class of bug.
+- "Ideas worth stealing" below still stands (the `next` resolver, MCP tool-count control, `testStrategy` split), and nothing new needs adding: the competitor shipped nothing.
+
+## Most-requested features (GitHub issues)
+
+Method: full dump of all 1,525 issues+PRs via the REST API (search API was rate-limited), filtered to issues and sorted by 👍. All counts as of 2026-11-14. Discussions are enabled but low-signal: the top sampled discussion has 9 upvotes (#189, "replace Anthropic endpoint, it is always overloaded").
+
+| # | Issue | 👍 | Comments | Ask | Status |
+|---|---|---|---|---|---|
+| 1 | [#79](https://github.com/eyaltoledano/claude-task-master/issues/79) | 36 | 21 | Better AI model management (multi-provider, per-role models) | Closed, completed (2025-05) |
+| 2 | [#366](https://github.com/eyaltoledano/claude-task-master/issues/366) | 35 | 11 | "Pure MCP for $0": let the host agent do the LLM work, no API keys | Closed, completed (2025-07) |
+| 3 | [#78](https://github.com/eyaltoledano/claude-task-master/issues/78) | 34 | 7 | Intelligent `scan` command: infer tasks/PRD from an existing codebase | **Open** (since 2025-04) |
+| 4 | [#275](https://github.com/eyaltoledano/claude-task-master/issues/275) | 33 | 8 | Put everything in one `.taskmaster/` directory | Closed, completed (2025-06) |
+| 5 | [#865](https://github.com/eyaltoledano/claude-task-master/issues/865) | 14 | 17 | Cursor as an AI provider (like the Claude Code CLI provider) | **Open** |
+| 6 | [#637](https://github.com/eyaltoledano/claude-task-master/issues/637) | 14 | 6 | Official Zed editor support | Closed, completed |
+| 7 | [#740](https://github.com/eyaltoledano/claude-task-master/issues/740) | 13 | 4 | Web dashboard for tasks | Closed, completed (2025-09; delivered as the VS Code kanban, not a standalone web UI, **unverified**) |
+| 8 | [#287](https://github.com/eyaltoledano/claude-task-master/issues/287) | 12 | 4 | Configurable base URL per provider | Closed, completed |
+| 9 | [#894](https://github.com/eyaltoledano/claude-task-master/issues/894) | 11 | 30 | Gemini CLI as a provider | Closed, completed |
+| 10 | [#1089](https://github.com/eyaltoledano/claude-task-master/issues/1089) | 10 | 3 | Qwen CLI as a provider | **Open** |
+
+Notable open asks below the top 10: Context7-aware rules ([#906](https://github.com/eyaltoledano/claude-task-master/issues/906), 8 👍), global config across projects ([#1031](https://github.com/eyaltoledano/claude-task-master/issues/1031), 7 👍), pnpm support ([#229](https://github.com/eyaltoledano/claude-task-master/issues/229), 7 👍), pagination for `get_tasks`/`list` on big projects ([#1137](https://github.com/eyaltoledano/claude-task-master/issues/1137), 3 👍, 11 comments), the 301-second timeout on large PRD parsing ([#1497](https://github.com/eyaltoledano/claude-task-master/issues/1497), 16 comments), and GitHub Issues integration ([#11](https://github.com/eyaltoledano/claude-task-master/issues/11), 5 👍).
+
+**Themes**
+1. **"Bring your own brain" / zero-cost inference** (#79, #366, #865, #894, #1089, #287, #705): by far the biggest cluster. Users want the tracker to reuse the agent CLI or subscription they already pay for.
+2. **Codebase awareness** (#78 scan, #906 Context7): generate or ground tasks from the existing repo, not only from a PRD.
+3. **Editor and surface reach** (#637 Zed, #740 dashboard, discussions #124 Windsurf and #155 VS Code): a visual board is a top-10 ask.
+4. **Scale and robustness** (#1137 pagination, #1497 timeouts, #1708 corruption): large task lists break the single-JSON design.
+5. **Config ergonomics** (#275 single dir, #1031 global config, #229 pnpm).
+
+Most of the top requests were closed in 2025, while the project was active. What is still open has had no movement since the project went dormant.
+
 ## Ideas worth stealing for `ticket` (ranked 1–10 each; what + why for a local-first single-binary tracker with embedded web UI)
 
 1. **First-class "next task" resolver** — `next` returns the single highest-priority task whose deps are satisfied, preferring subtasks of in-progress parents, optionally weighted by complexity. Expose as CLI command + MCP tool + web-UI banner ("work on this next"). This is Task Master's single stickiest idea: it turns a task list into an execution queue for an agent. `ticket`'s embedded web UI could show a "now" card. **[moderate]**
@@ -86,3 +135,4 @@ Other integration surfaces: `task-master rules` installs instruction files for 1
 - `packages/tm-core/src/modules/storage/adapters/file-storage/{format-handler,path-resolver}.ts` (formats), `packages/tm-core/src/modules/storage/adapters/api-storage.ts` (cloud)
 - `apps/extension/README.md` (kanban), `apps/cli/src/commands/loop.command.ts`, `apps/cli/src/commands/briefs.command.ts` (loop/briefs)
 - `src/ai-providers/` (provider list), `bin/task-master.js` (license header)
+- Nov 2026 refresh: `gh api repos/eyaltoledano/claude-task-master` (stars/forks/open count/pushed_at), `gh release list`, full issue dump `repos/.../issues?state=all` (1,525 items), GraphQL discussions query, `npm view task-master-ai time dist-tags`, https://api.npmjs.org/downloads/point/last-month/task-master-ai and `.../2026-07-15:2026-08-13/task-master-ai`, https://tryhamster.com/ (fetched 2026-11-14)

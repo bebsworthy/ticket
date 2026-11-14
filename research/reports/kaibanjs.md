@@ -1,6 +1,6 @@
 # KaibanJS — research report
 
-- **Status line**: https://github.com/kaiban-ai/KaibanJS · MIT (© 2024 AI Champions) · TypeScript/JavaScript library (framework-agnostic; React/Vue/Angular/Next/Node) · 1,473 stars / 157 forks / 77 open issues, last push 2026-05-15, v0.24.2 (≈3.5 months without a commit as of Aug 2026 — active development has cooled) · install: `npm i kaibanjs` or `npx kaibanjs@latest init`
+- **Status line** (verified 2026-11-14 via GitHub API + npm): https://github.com/kaiban-ai/KaibanJS · MIT (© 2024 AI Champions) · TypeScript/JavaScript library (framework-agnostic; React/Vue/Angular/Next/Node) · **1,486 stars (was 1,473) / 160 forks (was 157) / 68 open issues + 11 open PRs** (GitHub's combined count is 79, vs 77 in Aug) · last push/commit still **2026-05-15** (npm `kaibanjs@0.24.2`; the latest GitHub Release object is v0.24.1, 2026-05-01) · **about 6 months without a commit: dormant, not archived.** · install: `npm i kaibanjs` or `npx kaibanjs@latest init`
 
 ## What it is
 
@@ -44,7 +44,7 @@ devTeam.start();
 - Pure library: `npm i kaibanjs`, ESM + CJS + UMD bundles via rollup; browser and Node compatible. Tests: Jest with mocked-LLM-apis mode (`TEST_ENV=mocked-llm-apis`) so CI runs without API keys.
 - Monorepo packages: `kaibanjs` (core), `@kaibanjs/tools`, `@kaibanjs/workflow`, `@kaibanjs/opentelemetry`, `openclaw-plugin`; `xscripts/` holds the `kaibanjs` CLI (project init).
 - State: in-memory Zustand stores per team — **no persistence layer of its own**; durable history is the app's job. Telemetry: PostHog usage telemetry in core (`src/utils/telemetry.ts`).
-- No server/database: it's embedded in *your* app; contrast with Cline Kanban's standalone local server. Health note: core untouched since 2026-05-15 (v0.24.2); the workflow/opentelemetry packages are the recent energy.
+- No server/database: it's embedded in *your* app; contrast with Cline Kanban's standalone local server. Health note: core untouched since 2026-05-15 (v0.24.2). *Correction (Nov 2026):* the workflow and opentelemetry packages are not "recent energy" either. npm shows `@kaibanjs/workflow@0.1.7` last modified 2025-12-11, `@kaibanjs/opentelemetry@0.1.1` 2025-10-24 and `@kaibanjs/tools@0.8.0` 2025-07-03. The newest code in the repo is the Codex external-coding-agent backend (#285, 2026-05-15).
 
 ## Ideas worth stealing for `ticket` (ranked 1–8)
 
@@ -56,6 +56,34 @@ devTeam.start();
 6. **Store-subscription observability model**: one log stream (`workflowLogs`) that both the UI and external exporters consume. Why: `ticket`'s embedded web UI could subscribe to the same event feed its CLI emits — one source of truth for board, logs, and audits. [moderate]
 7. **OTLP export of task-execution spans** (task span + nested agent spans, `kaiban.llm.*`-style attributes). Why: orgs running many `ticket` instances could pipe task timelines into existing observability stacks; fits a single binary via an optional exporter. [hard]
 8. **Code-as-DSL workflow definition** (typed Team/Agent/Task objects, Zod-validated step I/O): `ticket` won't embed a JS engine, but a declarative project file (TOML/markdown templates defining task archetypes with dependencies and validation gates) captures the same "workflow as reviewed artifact" idea git-friendly. [hard]
+
+## Changes since Aug 2026 (refreshed 2026-11-14)
+
+- **No code, releases or npm publishes since 2026-05-15.** The default branch's last commits are `0.24.2` and `External coding codex (#285)`, both on 2026-05-15. `gh release list` still shows v0.24.1 as the latest GitHub Release.
+- **Inbound activity only.** One new issue ([#289](https://github.com/kaiban-ai/KaibanJS/issues/289), 2026-09-01, an MCP research example) and two unreviewed third-party PRs: [#291](https://github.com/kaiban-ai/KaibanJS/pull/291) (an "Agent Guild" endpoint/passport tool, 2026-09-12) and [#292](https://github.com/kaiban-ai/KaibanJS/pull/292) (LinkupSearch tool, 2026-09-28). Neither has been merged.
+- **Numbers:** stars +13, forks +3, open issues+PRs 77→79.
+- **Web:** a search found no 2026 announcements, blog posts or release notes, only directory listings (e.g. https://creati.ai/ai-tools/kaibanjs/). **Unverified:** whether the hosted kaibanjs.com board/playground is still maintained.
+- **Health verdict:** stalled. Treat it as a reference design, not a moving competitor.
+
+## Most-requested features (GitHub issues)
+
+Engagement is low: only 20 issues have any reactions, and the maximum is 4 👍. The top asks, all from 2024 to early 2025:
+
+| # | 👍 | Ask | Status |
+|---|---|---|---|
+| [#34](https://github.com/kaiban-ai/KaibanJS/issues/34) | 4 | Sophisticated memory system for agents | open |
+| [#154](https://github.com/kaiban-ai/KaibanJS/issues/154) | 3 | "Manager" agent that evaluates tasks and gives feedback | open |
+| [#204](https://github.com/kaiban-ai/KaibanJS/issues/204) | 3 | Clarify and improve the task execution model and docs | open |
+| [#153](https://github.com/kaiban-ai/KaibanJS/issues/153) | 2 | Task chaining + multi-agent conversations with shared memory | open |
+| [#164](https://github.com/kaiban-ai/KaibanJS/issues/164) | 2 | A tool that lets agents create tasks and manage the board | open |
+| [#128](https://github.com/kaiban-ai/KaibanJS/issues/128) | 0 (5 comments) | Persistence layer for agent orchestration | open |
+
+Also notable: [#155](https://github.com/kaiban-ai/KaibanJS/issues/155) (5 comments, view/download final results in multiple formats, open) and [#138](https://github.com/kaiban-ai/KaibanJS/issues/138) (TypeScript migration, 4 👍, closed/done). The two persistent themes are **memory/persistence** and **agents managing the board themselves**. ticket already ships both: durable SQLite, and a CLI that agents drive.
+
+## Implications for ticket (Nov 2026 delta)
+
+- KaibanJS has dropped out as an active competitor. Its ideas (validation gate, per-task cost, `{taskResult}` chaining, external-coding-agent budget caps) are still worth stealing, but there is no need to track it closely. Consider re-checking only when a release appears.
+- Its top user asks (#128 persistence, #34 memory, #164 agents managing the board) are things ticket gets from its architecture. That is a useful positioning line: "the durable board KaibanJS users asked for".
 
 ## Sources (URLs + local cloned file paths verified)
 
@@ -69,3 +97,4 @@ devTeam.start();
   - `src/agents/externalCodingAgent.ts` + `playground/external-coding-agents/README.md` (Claude Code/OpenCode/Codex delegation, budget/sandbox options, `{taskResult:taskN}` chaining)
   - `packages/opentelemetry/README.md` (OTel span mapping, exporters) · `packages/workflow/README.md` (type-safe workflow engine)
 - GitHub API: `api.github.com/repos/kaiban-ai/KaibanJS` (1473 stars, MIT, pushed 2026-05-15)
+- Refresh 2026-11-14: GitHub API (`repos/kaiban-ai/KaibanJS`, commits, releases, search/issues sorted by reactions and comments), npm registry (`kaibanjs`, `@kaibanjs/workflow`, `@kaibanjs/opentelemetry`, `@kaibanjs/tools`), WebSearch "KaibanJS 2026" (no news found)

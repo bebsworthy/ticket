@@ -1,6 +1,6 @@
 # PlanDB — research report
 
-- **Status line**: https://github.com/Agent-Field/plandb · Apache-2.0 · Rust (clap, rusqlite/bundled SQLite, axum, tokio, ULID) · created 2026-03-04, last push 2026-05-05 (v0.2.1; ~3.5 months quiet as of Aug 2026), 101 stars · install: `curl -fsSL https://agentfield.ai/plandb/install | bash` or `cargo install --path .` — VERIFIED (cloned, README + docs/ARCHITECTURE.md read)
+- **Status line** (verified 2026-11-14 via GitHub API + fresh shallow clone): https://github.com/Agent-Field/plandb · Apache-2.0 · Rust (clap, rusqlite/bundled SQLite, axum, tokio, ULID) · created 2026-03-04 · **112 stars (was 101), 11 forks, 6 open issues, 0 open PRs** · latest release still **v0.2.1 (2026-05-05)**; last commit/push **2026-09-24** (one bug-fix commit since Aug: atomic task splits, #15) · health: **low-activity maintenance**. A single maintainer files bugs found in dogfooding and fixes very few; not archived · install: `curl -fsSL https://agentfield.ai/plandb/install | bash` or `cargo install --path .` — VERIFIED (cloned, README + docs/ARCHITECTURE.md read)
 
 ## What it is
 A local-first, single-binary, SQLite-backed "coordination primitive" for AI coding agents — pitched as "Linear/Jira for your agents." The `.plandb.db` file *is* the entire coordination layer: task graph, dependency engine, work queue, handoff protocol, audit log. No daemon, no config, no network. Part of the AgentField ecosystem (task-planning layer for agentfield; SWE-AF uses it internally). Its stated bet: "most agent workloads don't need a service. They need a file."
@@ -8,7 +8,7 @@ A local-first, single-binary, SQLite-backed "coordination primitive" for AI codi
 ## Data model & core concepts
 - **Compound graph** — two orthogonal structures: a *place graph* (containment: tasks contain subtasks recursively, like folders/filesystem) and a *link graph* (dependencies: DAG edges between any tasks at any depth, freely crossing containment boundaries, like a Makefile). ARCHITECTURE.md argues a hierarchical DAG that forces deps to follow the tree can't model "frontend component depends on backend API."
 - **Task state machine**: `pending → ready → claimed → running → done/failed`, with `pause` back to ready, `retry`, and "lenient done" (auto-transitions from ready/claimed/running — added after observing agents wasting "83% of session time fighting the state machine").
-- **Dependency kinds**: `feeds_into` (result data flows downstream), `blocks` (ordering only), `suggests` (soft, non-blocking).
+- **Dependency kinds**: `feeds_into` (result data flows downstream), `blocks` (ordering only), `suggests` (soft, non-blocking). *Caveat (Nov 2026):* open issue [#17](https://github.com/Agent-Field/plandb/issues/17) reports that `blocks` edges do **not** actually gate readiness in practice; only `feeds_into` does.
 - **Readiness as SQL VIEW**: `task_readiness` VIEW computes unmet deps; `promote_ready_tasks()` bulk-promotes in one UPDATE. "The graph structure *is* the scheduling algorithm." Deliberately no triggers (batch efficiency, predictable timing, no trigger storms).
 - **Handoff protocol**: `plandb done t-x --result '{...}'` stores untyped JSON on the task; when another agent claims a downstream `feeds_into` task via `go`, upstream results are auto-included in the payload — agents receive predecessor output "without knowing Agent A exists."
 - Other tables: projects, artifacts, events, task_tags, task_notes, task_files, `learnings` (+ FTS5 virtual table, learning_tags), plandb_meta.
@@ -48,6 +48,34 @@ This is the product's entire center of gravity:
 5. **Heartbeat + stale-claim sweeper** — timestamps on in-progress claims plus a background requeue after timeout, making multi-agent (or multi-terminal) use safe without a server. Small schema addition (append-only migration) + sweeper loop. [moderate]
 6. **Critical-path / bottleneck reports** — two pure-graph read-only commands (`critical-path`, `bottlenecks`) over the dependency table; cheap, high-signal planning views for the CLI *and* the embedded web UI. [moderate]
 
+## Changes since Aug 2026 (refreshed 2026-11-14)
+
+- **No new release** (v0.2.1 is still latest) and no new features. One commit landed on `main`: `fix: commit task splits atomically (#15)` (2026-09-24). It wraps the parent transition, child creation, dependency edges, events and readiness promotion in one immediate SQLite transaction. https://github.com/Agent-Field/plandb/pull/15
+- **A burst of self-filed correctness bugs (2026-09-14 → 09-24)**, apparently from the maintainer's "miniplan" runs:
+  - [#17](https://github.com/Agent-Field/plandb/issues/17): `blocks` deps don't gate ready.
+  - [#16](https://github.com/Agent-Field/plandb/issues/16): split children bypass unmet ancestor deps.
+  - [#18](https://github.com/Agent-Field/plandb/issues/18): `init_db` drops and recreates the `task_readiness` VIEW on every connection, so concurrent CLI starts race.
+  - [#14](https://github.com/Agent-Field/plandb/issues/14): note/context writes emit no events.
+  - [#12](https://github.com/Agent-Field/plandb/issues/12): malformed JSON in `split` silently becomes literal task titles.
+  - [#11](https://github.com/Agent-Field/plandb/issues/11): `task start` rejects `--agent`.
+
+  Only #13 (fixed by #15) is closed.
+- **Numbers:** stars 101→112. No outside contributors this period.
+- **Correction to the Aug report:** the "readiness as a SQL VIEW" design (idea #3) has a concrete operational flaw, recreating the view on connect (#18). If ticket adopts it, it should create the view once in an append-only migration.
+
+## Most-requested features (GitHub issues)
+
+The repo has **only 18 issue/PR numbers in total, and none has a 👍** (search `reactions:>0` = 0). Every open issue was filed by a maintainer (santoshkumarradha, AbirAbbas) and is a bug, not a feature request. There is no community demand signal to rank. The open set is #11, #12, #14, #16, #17 and #18 (listed above), all 0 👍 and 0 comments. The only historical community-style ask is [#1](https://github.com/Agent-Field/plandb/issues/1), "directory walk-up for .plandb.db + auto-select single project" (closed, shipped).
+
+## Implications for ticket (Nov 2026 delta)
+
+- PlanDB is the closest *architectural* twin (Rust + SQLite + CLI/MCP/HTTP), and it has gone quiet. Its open bugs are a free checklist of failure modes for any dependency-graph feature in ticket:
+  - every edge kind must gate readiness consistently;
+  - split/decompose must be one transaction;
+  - schema objects must not be recreated per connection;
+  - every write path (including notes) must emit events/FTS updates. That last point matches ticket's own "all SQL in `store/`" rule.
+- Nothing new to steal. Ideas #1 (what-if), #2 (agent aliases) and #6 (critical path) above still stand.
+
 ## Sources (URLs + local cloned file paths you verified)
 - https://github.com/Agent-Field/plandb (repo metadata via GitHub API: 101 stars, Apache-2.0, Rust, pushed 2026-05-05)
 - /Users/boyd/wip/ticket/research/plandb/README.md
@@ -58,3 +86,4 @@ This is the product's entire center of gravity:
 - /Users/boyd/wip/ticket/research/plandb/Cargo.toml
 - GitHub releases API (v0.2.1, 2026-05-05)
 - Secondary (not verified in depth): https://hysenlabs.com/en/projects/agent-field-plandb
+- Refresh 2026-11-14: GitHub API (`repos/Agent-Field/plandb`, commits since 2026-05-05, releases, issues #11–#18, PR #15, search/issues `reactions:>0`); fresh shallow clone at /Users/boyd/wip/ticket/research/plandb

@@ -1,6 +1,6 @@
 # KanBots — research report
 
-- **Status line**: https://github.com/leodavinci1/kanbots · MIT (LICENSE verified in clone) · TypeScript pnpm monorepo: Electron desktop shell, React 19 + Vite 6 UI, better-sqlite3, tsup; packaged per-platform with electron-builder; npx launcher · 599 stars, 53 forks, 6 open issues; created 2026-04-25, last commit 2026-05-25, release v1.2.0 on 2026-05-25 — **development has stalled for ~3 months** (last push coincides with the v1.2.0 release and a commit titled "Fix/cloud only rail quietness (#23)", suggesting work moved to the private cloud product) · install: `npx kanbots` (auto-downloads ~80 MB platform binary from GitHub Releases), unsigned .dmg/AppImage/NSIS installers, or `pnpm desktop` from source. **VERIFIED**, with one nuance: the "collaborative cloud view" in the brief is NOT part of this OSS repo — it is KanBots Cloud, a separate hosted per-seat product ($19/seat/month) announced on kanbots.dev; the repo contains only stubs for it (`@kanbots/cloud-client`, empty `sync_state`/`cloud_account` tables "for the future cloud edition").
+- **Status line** (verified 2026-11-14 via GitHub API + npm): https://github.com/leodavinci1/kanbots · MIT (LICENSE verified in clone) · TypeScript pnpm monorepo: Electron desktop shell, React 19 + Vite 6 UI, better-sqlite3, tsup; packaged per-platform with electron-builder; npx launcher (in repo, never published to npm) · **622 stars (599 on 2026-08-28), 57 forks (53), 8 open issues+PRs (5 issues / 3 PRs; was 6)**; created 2026-04-25, last commit **still** 2026-05-25, latest release still v1.2.0 (2026-05-25). **Development has been stalled for ~6 months; dormant/abandoned in practice.** The maintainer last commented in May, and community PRs from June (#26 "Ready to go" auto-dispatch, #27 "Auto review" pipeline) were closed unmerged on 2026-06-24, and two Nov 2026 fix PRs (#29, #30) sit unreviewed (last push coincides with the v1.2.0 release and a commit titled "Fix/cloud only rail quietness (#23)", suggesting work moved to the private cloud product) · install: ~~`npx kanbots`~~ **broken — the `kanbots` package does not exist on npm** (`npm view kanbots` → 404, 2026-11-14; issue #24 "npm package missing", unanswered since 2026-05-25), so in practice it is GitHub Releases download, unsigned .dmg/AppImage/NSIS installers, or `pnpm desktop` from source. **VERIFIED**, with one nuance: the "collaborative cloud view" in the brief is NOT part of this OSS repo — it is KanBots Cloud, a separate hosted per-seat product ($19/seat/month) announced on kanbots.dev; the repo contains only stubs for it (`@kanbots/cloud-client`, empty `sync_state`/`cloud_account` tables "for the future cloud edition").
 
 ## What it is
 
@@ -36,7 +36,7 @@ Everything lives in `.kanbots/db.sqlite` (better-sqlite3, 19 numbered idempotent
 - **Autopilot**: `feature-dev` (persona roster round-robined across up to 4 parallel slots, backlog evolves as agents file subtasks) and `qa` (runs typecheck/tests/lint/build/e2e, optionally watches a live dev server, dispatches fix runs on failures). Session history is browsable; one button stops the whole tree.
 - **Sentry import**: auto-pulls error groups onto the board as triage cards; one click hands one to an agent.
 - **Drag-and-drop board** (@dnd-kit), rate-limit cooldown banners that queue dispatches, standalone chat conversations, built-in + custom personas (named system-prompt snippets: PM, Senior Engineer, UX Designer, Growth Lead, Reliability Engineer…), a recipe library, zero telemetry.
-- Rough edges, honestly noted: macOS/Windows builds are unsigned (Gatekeeper/SmartScreen warnings; a curl|bash installer works around quarantine), and the project appears dormant since May 2026.
+- Rough edges, honestly noted: macOS/Windows builds are unsigned (Gatekeeper/SmartScreen warnings; a curl|bash installer works around quarantine; the maintainer said the fix would need a $99 Apple Developer account, #6), the npx launcher was never published to npm (#24), and the project has been dormant since May 2026 (still true 2026-11-14).
 
 ## Agent / AI integration
 
@@ -56,6 +56,40 @@ Everything lives in `.kanbots/db.sqlite` (better-sqlite3, 19 numbered idempotent
 - **State management**: no Redux/Zustand — component-local hooks; anything persistent goes through IPC into SQLite.
 - **Activity caveat**: repo created April 2026, fast start to 599 stars, then silent since 2026-05-25; roadmap risk for anyone adopting it now (the cloud product is being built outside this repo).
 
+## Changes since Aug 2026 (refreshed 2026-11-14)
+
+- **Nothing shipped.** No commits, releases or tags since 2026-05-25 (`gh api repos/leodavinci1/kanbots` pushed_at 2026-05-25; `gh release list` latest v1.2.0). No forks, no successors: the 7 forks pushed after June all have 0 stars (`dragon4chen`, `tvanroo`, `felipetruman`, …). `dragon4chen` sent its fixes upstream as PRs #29/#30 (2026-11-08), which are unreviewed.
+- **Community work rejected or ignored.** `viz-A-viz` contributed "Ready to go" (auto-dispatch todo cards up to a concurrency limit, PR #26) and "Auto review" (reviewer + fix agent pipeline, PR #27). Both were closed unmerged on 2026-06-24 without public comment. PR #25 (codex: chat rail/CLI provider fixes) has been open since 2026-05-25.
+- **Install path is broken.** `npx kanbots` 404s on npm (#24, confirmed by a second user 2026-06-03; `npm view kanbots` → 404 on 2026-11-14). The macOS "damaged" Gatekeeper error (#6) is still open. Its workaround is `xattr`, or the `curl … | bash` script on kanbots.dev.
+- **The Cloud product looks stalled too.** #28 (2026-07-02) reports the website's Clerk sign-up is broken, which "keeps me from being able to sign up to a paid plan". It is unanswered. kanbots.dev (fetched 2026-11-14) still advertises Cloud at $19/seat/month ($190/yr) and shows "v1.0" in the footer, with no dated news. Whether Cloud is operational is **unverified**.
+- **Numbers**: stars 599 → 622 (+23 in ~11 weeks), forks 53 → 57. The repo still describes itself as "each task is either a Claude Code or Codex agent", which is narrower than the README's 11-CLI claim.
+
+## Most-requested features (GitHub issues)
+
+Only 10 issues exist in total (5 open, 5 closed), Discussions are disabled, and only one issue has any 👍 (`gh issue list -R leodavinci1/kanbots --state all`, 2026-11-14). That is too little signal for real rankings. Below are all user-filed asks, plus the community PRs that are the clearest feature signal.
+
+| # | 👍 | Comments | Ask | Status |
+|---|---|---|---|---|
+| [#6](https://github.com/leodavinci1/kanbots/issues/6) | 10 | 1 | macOS: app is "damaged and can't be opened" (signed/notarized builds) | Open, workaround only |
+| [#7](https://github.com/leodavinci1/kanbots/issues/7) | 0 | 3 | Use the local Claude Code install/settings with a custom endpoint (GLM/Z.ai) instead of requiring Claude Pro/Max | Open; maintainer asked for details 2026-05-23, then silence |
+| [#24](https://github.com/leodavinci1/kanbots/issues/24) | 0 | 1 | `npx kanbots` doesn't exist on npm | Open |
+| [#18](https://github.com/leodavinci1/kanbots/issues/18) | 0 | 2 | `spawn claude ENOENT` (CLI discovery/PATH) | Open |
+| [#28](https://github.com/leodavinci1/kanbots/issues/28) | 0 | 0 | Website sign-up (Clerk) broken, so you can't buy Cloud | Open |
+| [#4](https://github.com/leodavinci1/kanbots/issues/4) / [#3](https://github.com/leodavinci1/kanbots/issues/3) | 0 | 1 | How to configure the AI provider (API keys, multi-provider, empty state) | Closed |
+| [PR #26](https://github.com/leodavinci1/kanbots/pull/26) | – | – | "Ready to go": auto-dispatch `status:todo` cards on a timer up to N concurrent | Closed unmerged 2026-06-24 |
+| [PR #27](https://github.com/leodavinci1/kanbots/pull/27) | – | – | "Auto review": reviewer agent + fix agent for cards in Review | Closed unmerged 2026-06-24 |
+
+**Themes**
+1. **Install/distribution friction** (#6, #24, #5). Unsigned Electron plus a missing npm package is the top complaint.
+2. **Bring-your-own model/CLI config** (#7, #18, #3, #4).
+3. **Hands-off pipelines** (PRs #26/#27: auto-dispatch with a concurrency cap, auto-review).
+
+## Implications for ticket (delta, 2026-11-14)
+
+- **Treat KanBots as a dead competitor and a pattern library.** Its decision-prompt UX (idea #1) is still the best human-in-the-loop design in this set, and nobody is shipping it now. That makes `ticket`'s questions loop more distinctive, not less.
+- **Distribution is a feature.** KanBots' top-voted issue is "can't open the app", and its one-command install was never published. `ticket`'s single static binary with no Electron, no signing dance and no npm launcher already avoids the failure that hurt KanBots most. Keep install friction-free and test it on every release (a checksummed binary plus a tap/cargo install path).
+- **Concurrency-capped auto-dispatch and auto-review** (PRs #26/#27) are what users built for themselves. For `ticket`, the tracker-side equivalent is a `ready` query plus a WIP limit, so an external agent runner can pull work without the tracker running agents.
+
 ## Ideas worth stealing for `ticket` (ranked 1–8 each; effort for a local-first single-binary Rust tracker with embedded web UI)
 
 1. **Decision prompts that pause the run and surface numbered options as a card.** The single best human-in-the-loop pattern found in this benchmark: the agent stops, the question + options become durable board state, one click resumes the run. For ticket's server this maps to a task state (`awaiting_input`) plus a decision payload the web UI renders and a stdin/CLI channel to answer through. [moderate]
@@ -72,6 +106,7 @@ Everything lives in `.kanbots/db.sqlite` (better-sqlite3, 19 numbered idempotent
 ## Sources (URLs + local cloned file paths you verified)
 
 - https://github.com/leodavinci1/kanbots (repo; GitHub API: 599 stars, MIT, TypeScript, created 2026-04-25, pushed 2026-05-25, release v1.2.0 2026-05-25)
+- Refresh 2026-11-14: `gh api repos/leodavinci1/kanbots` (622 stars, 57 forks, 8 open issues+PRs, pushed 2026-05-25); `gh issue list/pr list --state all`; https://github.com/leodavinci1/kanbots/issues/6, /issues/7, /issues/24, /issues/28, /pull/26, /pull/27, /pull/29, /pull/30; `npm view kanbots` (404); https://www.kanbots.dev/ re-fetched 2026-11-14 (Cloud $19/seat/mo or $190/yr, footer v1.0, no dated news)
 - https://www.kanbots.dev/ (official site — fetched 2026-08-28: OSS vs Cloud split, $19/seat cloud feature list, 11 CLIs, "0 telemetry", Hacker News badge)
 - https://ai-tldr.dev/releases/leodavinci1-kanbots/ (third-party release summary, corroborating desktop-app framing)
 - /Users/boyd/wip/ticket/research/kanbots/README.md — product pitch, 11 agent table, install, `.kanbots/` layout, autopilot overview, package table
