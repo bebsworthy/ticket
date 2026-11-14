@@ -94,6 +94,7 @@ fn conflict(path: &str, reason: &str) -> ConflictRecord {
         db_rev: "cd".to_string(),
         reason: reason.to_string(),
         duplicate: None,
+        regressed: None,
     }
 }
 

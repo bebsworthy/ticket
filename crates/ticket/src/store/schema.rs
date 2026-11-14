@@ -354,6 +354,30 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-0134: branch checkouts and pulls. `mirror_meta` is a tiny
+            // key/value table for mirror-wide state (`git.reconciled`,
+            // `git.checked`, `git.pause`, `task_dir.mtime_ns`);
+            // `mirror_history` keeps the newest `MIRROR_HISTORY_KEEP`
+            // generations of each ticket's `ticket.md`/`spec.md`/
+            // `history.log` (hash + generation time), so a checkout that
+            // restores our own older output is recognized as a REGRESSED
+            // file instead of a hand edit. No backfill: generations recorded
+            // from here on.
+            version: 15,
+            sql: "CREATE TABLE IF NOT EXISTS mirror_meta (\n\
+                  \x20 key TEXT PRIMARY KEY,\n\
+                  \x20 value TEXT NOT NULL\n\
+                  );\n\
+                  CREATE TABLE IF NOT EXISTS mirror_history (\n\
+                  \x20 ticket TEXT NOT NULL,\n\
+                  \x20 name TEXT NOT NULL,\n\
+                  \x20 hash TEXT NOT NULL,\n\
+                  \x20 generated_at TEXT NOT NULL,\n\
+                  \x20 PRIMARY KEY (ticket, name, hash)\n\
+                  );",
+            post_fn: None,
+        },
     ]
 }
 

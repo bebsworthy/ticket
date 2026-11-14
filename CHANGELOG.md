@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0134 — branch checkouts and pulls.** Checking out an older branch
+  (or `git stash`, `reset --hard`) used to make its older files look like
+  hand edits, and the next command imported them over newer database
+  state. Now a file that is an earlier generation of ours, or whose status
+  history lost entries, is *regressed*: never imported, never overwritten,
+  reported as a conflict (`ticket sync --keep-file <path>` rolls back on
+  purpose). When git `HEAD` switched branches with changed files (or a
+  pull touched more than 25 tickets), mutations stop auto-importing and
+  exit 2 with one warning until `ticket sync` (or a checkout back); read
+  commands stay silent. A smaller pull's edits and new ticket directories
+  now import and adopt on the next mutation — no `ticket sync` needed —
+  and `ticket serve` notices pulls on its own. HEAD is read from `.git`
+  files (worktrees, packed refs), never a git subprocess. Upgrading
+  migrates the database on first use (schema 15).
+
 - **TCK-0132 — links, themes and tombstones travel through git.** Three
   things used to stay behind in one clone's database. `blocks:` and
   `related:` in `ticket.md` now import like `parent:` — edit them by hand

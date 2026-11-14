@@ -97,6 +97,17 @@ test.describe("history (spawned server, hermetic temp project)", () => {
     setHistory(r("HST-0001"), [["idea", 20], ["todo", 12], ["doing", 8], ["done", 3]]);
     setHistory(r("HST-0002"), [["todo", 15], ["doing", 12], ["done", 9], ["todo", 6], ["doing", 2]]);
     setHistory(r("HST-0004"), [["todo", 10], ["canceled", 5]]);
+    // TCK-0134: a rewritten history that drops the database's own entry
+    // has DIVERGED (a conflict, never auto-imported) — the fixture takes
+    // the file side deliberately, ticket by ticket (exit 2 while others
+    // remain), then converges.
+    for (const id of ["HST-0001", "HST-0002", "HST-0004"]) {
+      try {
+        cliRaw(["sync", "--keep-file", `${r(id)}:*`]);
+      } catch (err) {
+        if ((err as { status?: number }).status !== 2) throw err;
+      }
+    }
     cli(["sync"]);
 
     server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {

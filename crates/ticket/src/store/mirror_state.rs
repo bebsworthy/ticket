@@ -15,8 +15,11 @@
 //! paths contain `_` (slug words), which is a single-character wildcard
 //! in `LIKE` patterns — a `LIKE '…TCK_0001…'` would false-positive.
 
-use rusqlite::params;
+use std::collections::HashMap;
 
+use rusqlite::{params, OptionalExtension};
+
+use crate::consts::MIRROR_HISTORY_KEEP;
 use crate::error::TicketError;
 use crate::model::MirrorState;
 
@@ -130,6 +133,143 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+}
+
+/// One earlier generation of a mirror file (TCK-0134, `mirror_history`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorGeneration {
+    pub hash: String,
+    pub generated_at: String,
+}
+
+impl Store {
+    /// Every `mirror_meta` key/value (TCK-0134) — a handful of rows, read
+    /// in one query by the mutation pre-flight.
+    pub fn mirror_meta_all(&self) -> Result<HashMap<String, String>, TicketError> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM mirror_meta")?;
+        let rows = stmt
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        Ok(rows)
+    }
+
+    /// One `mirror_meta` value.
+    pub fn mirror_meta_get(&self, key: &str) -> Result<Option<String>, TicketError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM mirror_meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Set several `mirror_meta` keys (a `None` value deletes the key) in
+    /// one transaction.
+    pub fn mirror_meta_set_many(
+        &self,
+        entries: &[(&str, Option<&str>)],
+    ) -> Result<(), TicketError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key, value) in entries {
+            match value {
+                Some(value) => tx.execute(
+                    "INSERT OR REPLACE INTO mirror_meta (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )?,
+                None => tx.execute("DELETE FROM mirror_meta WHERE key = ?1", params![key])?,
+            };
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Set one `mirror_meta` key.
+    pub fn mirror_meta_set(&self, key: &str, value: &str) -> Result<(), TicketError> {
+        self.mirror_meta_set_many(&[(key, Some(value))])
+    }
+
+    /// Delete one `mirror_meta` key (absent is fine).
+    pub fn mirror_meta_delete(&self, key: &str) -> Result<(), TicketError> {
+        self.mirror_meta_set_many(&[(key, None)])
+    }
+
+    /// Record one generation of `ticket`'s mirror file `name` (upsert —
+    /// a repeated hash becomes the newest), then keep only the newest
+    /// [`MIRROR_HISTORY_KEEP`] per `(ticket, name)`. Recency is the rowid:
+    /// `INSERT OR REPLACE` re-inserts, so the latest write has the highest.
+    pub fn mirror_history_record(
+        &self,
+        ticket: &str,
+        name: &str,
+        hash: &str,
+        generated_at: &str,
+    ) -> Result<(), TicketError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO mirror_history (ticket, name, hash, generated_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![ticket, name, hash, generated_at],
+        )?;
+        tx.execute(
+            "DELETE FROM mirror_history WHERE ticket = ?1 AND name = ?2 AND rowid NOT IN \
+             (SELECT rowid FROM mirror_history WHERE ticket = ?1 AND name = ?2 \
+              ORDER BY rowid DESC LIMIT ?3)",
+            params![ticket, name, MIRROR_HISTORY_KEEP as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The recorded generations of `ticket`'s `name`, newest first.
+    pub fn mirror_history_prior(
+        &self,
+        ticket: &str,
+        name: &str,
+    ) -> Result<Vec<PriorGeneration>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT hash, generated_at FROM mirror_history WHERE ticket = ?1 AND name = ?2 \
+             ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![ticket, name], |row| {
+                Ok(PriorGeneration {
+                    hash: row.get(0)?,
+                    generated_at: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The generation time of `hash` for `ticket`'s `name`, if recorded
+    /// (one primary-key lookup — the pre-flight check pass's probe).
+    pub fn mirror_history_find(
+        &self,
+        ticket: &str,
+        name: &str,
+        hash: &str,
+    ) -> Result<Option<String>, TicketError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT generated_at FROM mirror_history \
+                 WHERE ticket = ?1 AND name = ?2 AND hash = ?3",
+                params![ticket, name, hash],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Forget every recorded generation of `ticket` (purge).
+    pub fn mirror_history_delete_ticket(&self, ticket: &str) -> Result<(), TicketError> {
+        self.conn.execute(
+            "DELETE FROM mirror_history WHERE ticket = ?1",
+            params![ticket],
+        )?;
+        Ok(())
     }
 }
 

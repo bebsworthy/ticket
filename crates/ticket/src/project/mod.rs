@@ -16,6 +16,7 @@
 
 pub mod commands;
 pub mod config;
+pub mod git_state;
 pub mod gitattributes;
 pub mod registry;
 pub mod resolution;

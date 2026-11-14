@@ -125,7 +125,7 @@ use crate::hashes::{canonicalize_document, file_hash};
 use crate::model::{MirrorState, StatusEntry, Ticket, TicketStatus};
 use crate::project::resolution::ResolvedProject;
 use crate::render::canonical_line_count;
-use crate::store::{AdoptTicket, ContentTarget, TicketPatch};
+use crate::store::{AdoptTicket, ContentTarget, PriorGeneration, TicketPatch};
 
 // --- reports -----------------------------------------------------------------------
 
@@ -249,7 +249,63 @@ pub struct ConflictRecord {
     /// directory sharing its id with another, and the resolution is the
     /// manual move to a free id (never `--keep-file`/`--keep-db`).
     pub duplicate: Option<super::duplicates::DuplicateId>,
+    /// TCK-0134: set when the file is REGRESSED — an earlier state of the
+    /// ticket came back (a checkout, stash or reset), not a hand edit. It
+    /// never auto-imports and is never overwritten; `--keep-file` is the
+    /// deliberate rollback, `--keep-db` restores the newer state.
+    pub regressed: Option<Regressed>,
 }
+
+/// Why a drifted file is REGRESSED (TCK-0134, SPEC §5.2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Regressed {
+    /// R1: the bytes are an earlier generation of ours (`mirror_history`),
+    /// generated at this time.
+    Generation { generated_at: String },
+    /// R2: the file's status history is a strict subset of the database's
+    /// — these entries are missing and nothing is new.
+    History { missing: Vec<String> },
+}
+
+impl Regressed {
+    /// The additive `--json` object (`regressed: {rule, generated_at|missing}`).
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Regressed::Generation { generated_at } => {
+                serde_json::json!({ "rule": "generation", "generated_at": generated_at })
+            }
+            Regressed::History { missing } => {
+                serde_json::json!({ "rule": "history", "missing": missing })
+            }
+        }
+    }
+
+    /// The conflict reason (starts `regressed:`, names both flags).
+    pub fn reason(&self, path: &str) -> String {
+        let what = match self {
+            Regressed::Generation { generated_at } => format!(
+                "this is an earlier generation of the file (generated {generated_at}) put back \
+                 by a checkout, stash or reset"
+            ),
+            Regressed::History { missing } => format!(
+                "the file's status history lacks {} the database has ({}) and adds nothing",
+                if missing.len() == 1 {
+                    "an entry"
+                } else {
+                    "entries"
+                },
+                missing.join(", ")
+            ),
+        };
+        format!(
+            "regressed: {what} — the database is newer; `ticket sync --keep-file {path}` rolls \
+             back to the file, `ticket sync --keep-db {path}` keeps the database"
+        )
+    }
+}
+
+/// The prefix of a conflict reason the git pause produced (TCK-0134).
+pub const PAUSED_PREFIX: &str = "paused:";
 
 impl ConflictRecord {
     /// The `--json` object of this record.
@@ -263,7 +319,16 @@ impl ConflictRecord {
         if let Some(duplicate) = &self.duplicate {
             value["duplicate"] = duplicate.json();
         }
+        if let Some(regressed) = &self.regressed {
+            value["regressed"] = regressed.json();
+        }
         value
+    }
+
+    /// TCK-0134: the record holds its ticket's files as they are — a
+    /// regressed file, or drift the git pause kept from auto-importing.
+    pub fn holds(&self) -> bool {
+        self.regressed.is_some() || self.reason.starts_with(PAUSED_PREFIX)
     }
 }
 
@@ -859,6 +924,7 @@ pub(crate) enum DriftDecision {
 ///    conflict the second file — it can never re-record state while
 ///    blocked). A single-shot caller (the audit) passes the ticket's
 ///    current revision.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_drifted_file(
     ticket: &Ticket,
     states: &[MirrorState],
@@ -866,6 +932,7 @@ pub(crate) fn decide_drifted_file(
     name: &str,
     bytes: &[u8],
     base_revision: &str,
+    prior: &[PriorGeneration],
 ) -> Result<DriftDecision, TicketError> {
     let rel_path = format!("{rel_dir}/{name}");
     let hash_now = file_hash(bytes);
@@ -876,6 +943,7 @@ pub(crate) fn decide_drifted_file(
             db_rev: ticket.revision.clone(),
             reason,
             duplicate: None,
+            regressed: None,
         })
     };
     if name != "spec.md" {
@@ -894,6 +962,17 @@ pub(crate) fn decide_drifted_file(
         Ok(spec) => spec,
         Err(err) => return Ok(record(err.message)),
     };
+    // TCK-0134 R1: our own earlier output came back — regressed.
+    if let Some(regressed) = regressed_generation(&rows, prior, &hash_now) {
+        return Ok(DriftDecision::Conflict(ConflictRecord {
+            path: rel_path.clone(),
+            file_hash: hash_now.clone(),
+            db_rev: ticket.revision.clone(),
+            reason: regressed.reason(&rel_path),
+            duplicate: None,
+            regressed: Some(regressed),
+        }));
+    }
     if rows.is_empty() {
         return Ok(record(
             "no recorded generation state for this file — nothing to compare against".to_string(),
@@ -906,6 +985,99 @@ pub(crate) fn decide_drifted_file(
         )));
     }
     Ok(DriftDecision::ImportSpecMd(new_spec))
+}
+
+/// R1 (TCK-0134): `hash` is one of the file's recorded earlier
+/// generations and none of its current rows — a checkout, stash or reset
+/// put our own older output back.
+pub(crate) fn regressed_generation(
+    rows: &[&MirrorState],
+    prior: &[PriorGeneration],
+    hash: &str,
+) -> Option<Regressed> {
+    if rows.iter().any(|row| row.hash == hash) {
+        return None;
+    }
+    prior
+        .iter()
+        .find(|generation| generation.hash == hash)
+        .map(|generation| Regressed::Generation {
+            generated_at: generation.generated_at.clone(),
+        })
+}
+
+/// R2 (TCK-0134): compare a file's status history with the database's.
+pub(crate) enum HistoryVerdict {
+    /// Equal, or the file only adds entries (news — the import rules apply).
+    Fine,
+    /// A strict subset: these database entries are missing.
+    Regressed(Vec<String>),
+    /// Entries both missing and new — a checkout of a branch where the
+    /// ticket moved differently (a union-merged log only ever grows).
+    Diverged {
+        missing: Vec<String>,
+        new: Vec<String>,
+    },
+}
+
+pub(crate) fn history_verdict(file: &[StatusEntry], db: &[StatusEntry]) -> HistoryVerdict {
+    let file: BTreeSet<String> = file.iter().map(StatusEntry::token).collect();
+    let db: BTreeSet<String> = db.iter().map(StatusEntry::token).collect();
+    let missing: Vec<String> = db.difference(&file).cloned().collect();
+    let new: Vec<String> = file.difference(&db).cloned().collect();
+    match (missing.is_empty(), new.is_empty()) {
+        (true, _) => HistoryVerdict::Fine,
+        (false, true) => HistoryVerdict::Regressed(missing),
+        (false, false) => HistoryVerdict::Diverged { missing, new },
+    }
+}
+
+/// The recorded earlier generations of a ticket unit's DRIFTED files
+/// (TCK-0134; loaded only for drifted files — a clean pass pays nothing).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UnitPriors {
+    pub ticket_md: Vec<PriorGeneration>,
+    pub log: Vec<PriorGeneration>,
+}
+
+impl UnitPriors {
+    /// Load the priors `unit` needs from the store.
+    pub(crate) fn load(
+        resolved: &ResolvedProject,
+        ticket: &Ticket,
+        unit: &TicketUnit,
+    ) -> Result<UnitPriors, TicketError> {
+        let mut priors = UnitPriors::default();
+        if unit.ticket_md_drifted {
+            priors.ticket_md = prior_generations(resolved, ticket, "ticket.md")?;
+        }
+        if unit.log_drifted.is_some() {
+            priors.log = prior_generations(resolved, ticket, super::HISTORY_LOG)?;
+        }
+        Ok(priors)
+    }
+}
+
+/// The recorded earlier generations of `ticket`'s `name` that describe a
+/// state OTHER than the database's current one: a generation whose bytes
+/// equal today's render is the same content (another clone's identical
+/// output, a layout catch-up undone by git) — never a regression. Empty
+/// while git `HEAD` has advanced un-reconciled (a pull: see
+/// [`super::checkout::generations_apply`]).
+pub(crate) fn prior_generations(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    name: &str,
+) -> Result<Vec<PriorGeneration>, TicketError> {
+    let mut prior = resolved.store.mirror_history_prior(&ticket.id, name)?;
+    if prior.is_empty() || !super::checkout::generations_apply(resolved)? {
+        return Ok(Vec::new());
+    }
+    if let Some(current) = super::current_render(resolved, ticket, name)? {
+        let current = file_hash(current.as_bytes());
+        prior.retain(|generation| generation.hash != current);
+    }
+    Ok(prior)
 }
 
 /// One ticket's `ticket.md` + `history.log` as the import sees them
@@ -944,6 +1116,7 @@ impl TicketUnit<'_> {
                 db_rev: ticket.revision.clone(),
                 reason: reason.to_string(),
                 duplicate: None,
+                regressed: None,
             });
         }
         if let Some(bytes) = self.log_drifted {
@@ -959,6 +1132,7 @@ impl TicketUnit<'_> {
             db_rev: ticket.revision.clone(),
             reason: reason.to_string(),
             duplicate: None,
+            regressed: None,
         }
     }
 
@@ -1037,6 +1211,7 @@ pub(crate) fn decide_ticket_unit(
     states: &[MirrorState],
     unit: &TicketUnit,
     base_revision: &str,
+    priors: &UnitPriors,
 ) -> Result<UnitDecision, TicketError> {
     let parsed = match parse_unit(ticket, unit) {
         Ok(parsed) => parsed,
@@ -1070,6 +1245,52 @@ pub(crate) fn decide_ticket_unit(
     };
     let md_rows = rows_of("ticket.md");
     let log_rows = rows_of(super::HISTORY_LOG);
+    // TCK-0134 R1: either drifted file is an earlier generation of ours.
+    let md_hash = file_hash(unit.ticket_md);
+    let regressed = if unit.ticket_md_drifted {
+        regressed_generation(&md_rows, &priors.ticket_md, &md_hash)
+    } else {
+        None
+    }
+    .or_else(|| {
+        unit.log_drifted
+            .and_then(|bytes| regressed_generation(&log_rows, &priors.log, &file_hash(bytes)))
+    })
+    // TCK-0134 R2: the file's history is a strict subset of the database's.
+    .or_else(|| match &parsed.history {
+        Some(history) => match history_verdict(history, &ticket.status_history) {
+            HistoryVerdict::Regressed(missing) => Some(Regressed::History { missing }),
+            _ => None,
+        },
+        None => None,
+    });
+    if let Some(regressed) = regressed {
+        let records = unit
+            .records(ticket, "")
+            .into_iter()
+            .map(|mut record| {
+                record.reason = regressed.reason(&record.path);
+                record.regressed = Some(regressed.clone());
+                record
+            })
+            .collect();
+        return Ok(UnitDecision::Conflict(records));
+    }
+    if let Some(history) = &parsed.history {
+        if let HistoryVerdict::Diverged { missing, new } =
+            history_verdict(history, &ticket.status_history)
+        {
+            return Ok(UnitDecision::Conflict(unit.records(
+                ticket,
+                &format!(
+                    "history diverged from the database (missing {}; new {}) — a checkout of a \
+                     branch where the ticket moved differently",
+                    missing.join(", "),
+                    new.join(", ")
+                ),
+            )));
+        }
+    }
     let mut checks: Vec<&Vec<&MirrorState>> = Vec::new();
     if unit.ticket_md_drifted || unit.log_drifted.is_none() {
         checks.push(&md_rows);
@@ -1116,9 +1337,15 @@ pub(crate) fn import_ticket_unit(
     states: &[MirrorState],
     unit: &TicketUnit,
     base_revision: &str,
+    hold: Option<&str>,
 ) -> Result<UnitOutcome, TicketError> {
-    match decide_ticket_unit(ticket, states, unit, base_revision)? {
+    let priors = UnitPriors::load(resolved, ticket, unit)?;
+    match decide_ticket_unit(ticket, states, unit, base_revision, &priors)? {
         UnitDecision::Conflict(records) => Ok(UnitOutcome::Conflict(records)),
+        // TCK-0134: the git pause holds an importable edit as a conflict.
+        UnitDecision::Import(_) if hold.is_some() => Ok(UnitOutcome::Conflict(
+            unit.records(ticket, hold.unwrap_or("paused")),
+        )),
         UnitDecision::Import(parsed) => {
             let path = unit.note_path();
             match apply_ticket_md(resolved, ticket, *parsed, &path, String::new(), false)? {
@@ -1136,6 +1363,7 @@ pub(crate) fn import_ticket_unit(
 /// shared decision ([`decide_drifted_file`], steps 1-3 above) and, when it
 /// clears the edit, apply the diff through the normal mutation helpers
 /// (step 4).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn import_drifted_file(
     resolved: &ResolvedProject,
     ticket: &Ticket,
@@ -1143,6 +1371,7 @@ pub(crate) fn import_drifted_file(
     rel_dir: &str,
     name: &str,
     base_revision: &str,
+    hold: Option<&str>,
 ) -> Result<ImportOutcome, TicketError> {
     let rel_path = format!("{rel_dir}/{name}");
     let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
@@ -1152,8 +1381,20 @@ pub(crate) fn import_drifted_file(
         )
     })?;
     let hash_now = file_hash(&bytes);
-    match decide_drifted_file(ticket, states, rel_dir, name, &bytes, base_revision)? {
+    let prior = prior_generations(resolved, ticket, name)?;
+    match decide_drifted_file(ticket, states, rel_dir, name, &bytes, base_revision, &prior)? {
         DriftDecision::Conflict(record) => Ok(ImportOutcome::Conflict(record)),
+        // TCK-0134: the git pause holds an importable edit as a conflict.
+        DriftDecision::ImportSpecMd(_) if hold.is_some() => {
+            Ok(ImportOutcome::Conflict(ConflictRecord {
+                path: rel_path,
+                file_hash: hash_now,
+                db_rev: ticket.revision.clone(),
+                reason: hold.unwrap_or("paused").to_string(),
+                duplicate: None,
+                regressed: None,
+            }))
+        }
         DriftDecision::ImportSpecMd(new_spec) => {
             apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
         }
@@ -1287,6 +1528,7 @@ fn apply_ticket_md(
             db_rev: ticket.revision.clone(),
             reason,
             duplicate: None,
+            regressed: None,
         })
     };
 
@@ -1671,6 +1913,7 @@ fn apply_spec_md(
             db_rev: ticket.revision.clone(),
             reason,
             duplicate: None,
+            regressed: None,
         })
     };
     let mut note = ImportNote {
@@ -1756,6 +1999,7 @@ pub(crate) fn static_conflicts(
                          --keep-db regenerates it"
                     .to_string(),
                 duplicate: None,
+                regressed: None,
             });
             continue;
         }
@@ -1778,6 +2022,7 @@ pub(crate) fn static_conflicts(
             reason: "questions.md is a generated read-only view — edits are never imported (Q-034)"
                 .to_string(),
             duplicate: None,
+            regressed: None,
         });
     }
     Ok(records)
@@ -1863,6 +2108,7 @@ pub(crate) fn adopt_dir(
             db_rev: String::new(),
             reason,
             duplicate: None,
+            regressed: None,
         })
     };
 
@@ -1999,6 +2245,7 @@ pub(crate) fn adopt_dir(
                     db_rev: String::new(),
                     reason,
                     duplicate: None,
+                    regressed: None,
                 })
             };
             let log_text = match utf8_or_conflict(&log_bytes, super::HISTORY_LOG) {
@@ -2218,6 +2465,7 @@ pub(crate) fn finish_adoption(
                         db_rev,
                         reason: err.message,
                         duplicate: None,
+                        regressed: None,
                     },
                 );
                 Ok(records)
@@ -2261,4 +2509,217 @@ fn adopted_modified_at(
 /// sorts downstream lean on it.
 fn is_canonical_timestamp(value: &str) -> bool {
     chrono::NaiveDateTime::parse_from_str(value, crate::clock::TS_FORMAT).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    //! TCK-0134: the R1/R2 regression rules of the store-free decisions.
+    use super::*;
+    use crate::store::{NewTicket, Store};
+
+    fn ticket() -> (tempfile::TempDir, Ticket) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "Regressions".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .unwrap();
+        (tmp, ticket)
+    }
+
+    fn row(ticket: &Ticket, name: &str, bytes: &[u8]) -> MirrorState {
+        MirrorState {
+            path: format!("docs/tasks/{}-Regressions/{name}", ticket.id),
+            hash: file_hash(bytes),
+            generated_at: "2026-11-14T00:00:00Z".into(),
+            ticket_revision: ticket.revision.clone(),
+        }
+    }
+
+    fn prior(bytes: &[u8], at: &str) -> PriorGeneration {
+        PriorGeneration {
+            hash: file_hash(bytes),
+            generated_at: at.into(),
+        }
+    }
+
+    #[test]
+    fn r1_an_earlier_spec_generation_is_regressed() {
+        let (_tmp, ticket) = ticket();
+        let current = b"current spec\n";
+        let older = b"older spec\n";
+        let states = vec![row(&ticket, "spec.md", current)];
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        let decision = decide_drifted_file(
+            &ticket,
+            &states,
+            &rel_dir,
+            "spec.md",
+            older,
+            &ticket.revision,
+            &[
+                prior(current, "2026-11-14T00:00:02Z"),
+                prior(older, "2026-11-13T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+        let DriftDecision::Conflict(record) = decision else {
+            panic!("expected a regressed conflict");
+        };
+        assert_eq!(
+            record.regressed,
+            Some(Regressed::Generation {
+                generated_at: "2026-11-13T00:00:00Z".into()
+            })
+        );
+        assert!(record.reason.starts_with("regressed:"), "{}", record.reason);
+        assert!(record.reason.contains("--keep-file"), "{}", record.reason);
+        assert!(record.reason.contains("--keep-db"), "{}", record.reason);
+        assert_eq!(record.json()["regressed"]["rule"], "generation");
+
+        // A hand edit (bytes we never generated) imports as before.
+        let decision = decide_drifted_file(
+            &ticket,
+            &states,
+            &rel_dir,
+            "spec.md",
+            b"a hand edit\n",
+            &ticket.revision,
+            &[prior(older, "2026-11-13T00:00:00Z")],
+        )
+        .unwrap();
+        assert!(matches!(decision, DriftDecision::ImportSpecMd(_)));
+    }
+
+    #[test]
+    fn r1_never_counts_a_current_row_hash() {
+        let (_tmp, ticket) = ticket();
+        let current = b"current\n";
+        let states = [row(&ticket, "spec.md", current)];
+        let rows: Vec<&MirrorState> = states.iter().collect();
+        let prior = [prior(current, "2026-11-14T00:00:00Z")];
+        assert_eq!(
+            regressed_generation(&rows, &prior, &file_hash(current)),
+            None
+        );
+        assert!(regressed_generation(&[], &prior, &file_hash(current)).is_some());
+    }
+
+    fn unit_decision(ticket: &Ticket, log: &str) -> UnitDecision {
+        let md = super::super::render_ticket_md(ticket, &[], &[]);
+        let states = vec![
+            row(ticket, "ticket.md", md.as_bytes()),
+            row(ticket, super::super::HISTORY_LOG, b"unused\n"),
+        ];
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        let unit = TicketUnit {
+            rel_dir: &rel_dir,
+            ticket_md: md.as_bytes(),
+            ticket_md_drifted: false,
+            log_drifted: Some(log.as_bytes()),
+            log_clean: false,
+        };
+        decide_ticket_unit(
+            ticket,
+            &states,
+            &unit,
+            &ticket.revision,
+            &UnitPriors::default(),
+        )
+        .unwrap()
+    }
+
+    fn with_history(mut ticket: Ticket, tokens: &[&str]) -> Ticket {
+        ticket.status_history = tokens
+            .iter()
+            .map(|token| {
+                let (status, at) = token.split_once('@').unwrap();
+                StatusEntry {
+                    status: status.into(),
+                    at: at.into(),
+                }
+            })
+            .collect();
+        ticket.status = ticket.status_history.last().unwrap().status.clone();
+        ticket
+    }
+
+    #[test]
+    fn r2_a_history_subset_is_regressed_a_divergence_conflicts_a_superset_imports() {
+        let (_tmp, ticket) = ticket();
+        let ticket = with_history(
+            ticket,
+            &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-02T09:00:00Z"],
+        );
+        // Subset: the newer move is missing, nothing is new.
+        let UnitDecision::Conflict(records) =
+            unit_decision(&ticket, "backlog@2026-08-01T09:00:00Z\n")
+        else {
+            panic!("expected a regressed conflict");
+        };
+        assert_eq!(
+            records[0].regressed,
+            Some(Regressed::History {
+                missing: vec!["todo@2026-08-02T09:00:00Z".into()]
+            })
+        );
+        assert_eq!(records[0].json()["regressed"]["rule"], "history");
+        // Diverged: missing AND new entries.
+        let UnitDecision::Conflict(records) = unit_decision(
+            &ticket,
+            "backlog@2026-08-01T09:00:00Z\ntodo@2026-08-03T09:00:00Z\n",
+        ) else {
+            panic!("expected a divergence conflict");
+        };
+        assert_eq!(records[0].regressed, None);
+        assert!(
+            records[0].reason.contains("history diverged"),
+            "{}",
+            records[0].reason
+        );
+        // Superset: news — imports.
+        assert!(matches!(
+            unit_decision(
+                &ticket,
+                "backlog@2026-08-01T09:00:00Z\ntodo@2026-08-02T09:00:00Z\n\
+                 doing@2026-08-04T09:00:00Z\ntodo@2026-08-05T09:00:00Z\n",
+            ),
+            UnitDecision::Import(_)
+        ));
+    }
+
+    #[test]
+    fn r1_on_the_unit_names_both_drifted_files() {
+        let (_tmp, ticket) = ticket();
+        let md = super::super::render_ticket_md(&ticket, &[], &[]);
+        let older = md.replace("title: Regressions", "title: Older title");
+        let states = vec![row(&ticket, "ticket.md", md.as_bytes())];
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        let unit = TicketUnit {
+            rel_dir: &rel_dir,
+            ticket_md: older.as_bytes(),
+            ticket_md_drifted: true,
+            log_drifted: None,
+            log_clean: true,
+        };
+        let priors = UnitPriors {
+            ticket_md: vec![prior(older.as_bytes(), "2026-11-01T00:00:00Z")],
+            log: Vec::new(),
+        };
+        let UnitDecision::Conflict(records) =
+            decide_ticket_unit(&ticket, &states, &unit, &ticket.revision, &priors).unwrap()
+        else {
+            panic!("expected a regressed conflict");
+        };
+        assert_eq!(records.len(), 1);
+        assert!(records[0].path.ends_with("/ticket.md"));
+        assert!(records[0].holds());
+    }
 }

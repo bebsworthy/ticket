@@ -430,6 +430,16 @@ impl Store {
             .query_row("SELECT EXISTS(SELECT 1 FROM tickets)", (), |row| row.get(0))?)
     }
 
+    /// Every ticket id, tombstones included (TCK-0134: the pre-flight's
+    /// "is this task-dir directory unknown?" set — one narrow scan).
+    pub fn ticket_id_set(&self) -> Result<std::collections::HashSet<String>, TicketError> {
+        let mut stmt = self.conn.prepare("SELECT id FROM tickets")?;
+        let ids = stmt
+            .query_map((), |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?;
+        Ok(ids)
+    }
+
     /// Adopt a ticket from a hand-authored mirror directory (TCK-0017):
     /// same transactional shape as [`Store::create_ticket`] — validation,
     /// hash computation, INSERT and FTS indexing in one `BEGIN IMMEDIATE` —

@@ -45,6 +45,9 @@ const SHOW: Duration = Duration::from_millis(50);
 const LIST: Duration = Duration::from_millis(100);
 const SEARCH: Duration = Duration::from_millis(150);
 const SYNC: Duration = Duration::from_millis(2_000);
+/// TCK-0134: a mutation right after git HEAD moved, with zero drift — the
+/// check pass stats every mirror file once and reads none.
+const HEAD_MOVE: Duration = Duration::from_millis(300);
 
 // --- the fixture ----------------------------------------------------------------
 
@@ -360,6 +363,37 @@ fn perf_sync_clean_audit_under_budget() {
     let (elapsed, code) = timed(&["sync"]);
     assert_eq!(code, 0, "the audit must be clean for the budget run");
     assert_budget("sync clean-audit", elapsed, SYNC);
+}
+
+/// TCK-0134: the mutation pre-flight after a HEAD move over the 10k
+/// fixture (~40k mirror rows): one stat per file, no reads (nothing
+/// drifted), then the mutation itself.
+#[test]
+#[ignore]
+fn perf_head_move_check_under_budget() {
+    let f = fixture();
+    let (_, repair_code) = timed(&["sync", "--repair"]);
+    assert_eq!(repair_code, 0);
+    let git = f.root.join(".git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let head = |sha: char| {
+        std::fs::write(
+            git.join("refs/heads/main"),
+            format!("{}\n", sha.to_string().repeat(40)),
+        )
+        .unwrap();
+    };
+    head('1');
+    let id = f.mid_id.clone();
+    // First sight records the fingerprint.
+    let (_, code) = timed(&["task", &id, "move", "doing"]);
+    assert_eq!(code, 0);
+    head('2');
+    let (elapsed, code) = timed(&["task", &id, "move", "todo"]);
+    assert_eq!(code, 0, "a zero-drift HEAD move must not pause");
+    std::fs::remove_dir_all(&git).unwrap();
+    assert_budget("head-move check + mutation", elapsed, HEAD_MOVE);
 }
 
 /// Diagnostic (not a budget): EXPLAIN the hot plans on the fixture so a

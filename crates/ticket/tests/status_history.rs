@@ -404,11 +404,10 @@ fn a_history_only_hand_edit_imports() {
     let id = new_ticket(&mut resolved, "Backdated");
     let dir = owned_dir(&resolved, &id);
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
-    // The human records that it sat in the backlog before todo.
-    write_log(
-        &dir,
-        &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
-    );
+    // The human records that it sat in the backlog before todo (TCK-0134:
+    // adding entries is news; dropping one is a regression or divergence).
+    let todo = history(&resolved, &id)[0].token();
+    write_log(&dir, &["backlog@2026-08-01T09:00:00Z", &todo]);
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     assert!(
@@ -419,7 +418,10 @@ fn a_history_only_hand_edit_imports() {
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(statuses(&resolved, &id), ["backlog", "todo"]);
     assert_eq!(ticket.status, "todo");
-    assert_eq!(ticket.status_changed_at, "2026-08-05T09:00:00Z");
+    assert_eq!(
+        Some(ticket.status_changed_at.clone()),
+        todo.split('@').nth(1).map(str::to_string)
+    );
     // A record of past moves is not an edit of the ticket: `modified`
     // stays (the git seed must not read as "everything updated now").
     assert_eq!(ticket.modified_at, modified_before);
@@ -436,10 +438,8 @@ fn a_history_edit_beside_another_field_still_bumps_modified() {
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
     let dir = owned_dir(&resolved, &id);
     edit_ticket_md(&dir, &[("title", "Both edited")], None);
-    write_log(
-        &dir,
-        &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
-    );
+    let todo = history(&resolved, &id)[0].token();
+    write_log(&dir, &["backlog@2026-08-01T09:00:00Z", &todo]);
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -459,9 +459,11 @@ fn every_validation_rule_conflicts_and_preserves_the_file() {
         (&[], &["todo"], "status@timestamp"),
         (&[], &["shipped@2026-08-01T09:00:00Z"], "shipped"),
         (&[], &["todo@yesterday"], "canonical format"),
+        // `DB` is the database's own entry (TCK-0134: a log that drops it
+        // is a regression/divergence, not this rule).
         (
             &[("status", "doing")],
-            &["backlog@2026-08-01T09:00:00Z", "todo@2026-08-05T09:00:00Z"],
+            &["backlog@2026-08-01T09:00:00Z", "DB"],
             "does not match status: doing",
         ),
     ];
@@ -472,7 +474,18 @@ fn every_validation_rule_conflicts_and_preserves_the_file() {
         let before = history(&resolved, &id);
         let dir = owned_dir(&resolved, &id);
         edit_ticket_md(&dir, fields, None);
-        write_log(&dir, items);
+        let db_token = before[0].token();
+        let items: Vec<&str> = items
+            .iter()
+            .map(|item| {
+                if *item == "DB" {
+                    db_token.as_str()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        write_log(&dir, &items);
         let hand_log = std::fs::read(dir.join("history.log")).unwrap();
         let hand_md = std::fs::read(dir.join("ticket.md")).unwrap();
         let out = sync_with(&resolved, false, false, false).expect("sync");

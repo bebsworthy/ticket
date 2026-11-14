@@ -426,6 +426,12 @@ pub fn dump_db(project_root: &Path) -> String {
                     // dates; spec.md is pure content, keep its hash raw.
                     // Keyed on the row's `path` column — see above.
                     ("mirror_state", "hash", _) if hash_exempt => Value::String("<HASH>".into()),
+                    // TCK-0134: earlier generations hash the same dated
+                    // renders; the meta values are a fingerprint and an
+                    // mtime — environment, not engine state.
+                    ("mirror_history", "hash", _) | ("mirror_meta", "value", _) => {
+                        Value::String("<HASH>".into())
+                    }
                     (_, _, Value::String(text)) => Value::String(normalize_timestamps(text)),
                     (_, _, other) => other.clone(),
                 };

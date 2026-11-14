@@ -284,4 +284,50 @@ out=$(t 0 "$BIN" migrate ids --dry-run)
 assert_in "$out" "| E2E |"
 assert_in "$out" "already"
 
+# --- TCK-0134: a checkout of an older commit pauses auto-import ----------------------
+# A separate project (the tree above stays golden). Skipped without git.
+if command -v git >/dev/null 2>&1; then
+    G() {
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+            GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid \
+            GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.invalid \
+            git "$@" >> "$LOG" 2>&1 || die "git $*"
+    }
+    GPROJ="$WORK/gitproj"
+    mkdir -p "$GPROJ"
+    cd "$GPROJ" || die "cannot enter $GPROJ"
+    step "git leg: a committed project"
+    G init -q
+    t 0 "$BIN" init G2E >/dev/null
+    printf '/.ticket/\n' > .gitignore
+    GA=$(t 0 "$BIN" task new "Edited later" | head -1)
+    GB=$(t 0 "$BIN" task new "Bystander" | head -1)
+    t 0 "$BIN" sync >/dev/null
+    G add -A
+    G commit -q -m seed
+    G tag old
+    # Git writes mtime = now; the check pass reads files touched more than
+    # 2 s after their generation — let the clock move between the two.
+    sleep 3
+    printf '{"release": 2}' | t 0 "$BIN" task "$GA" update >/dev/null
+    G add -A
+    G commit -q -m edit
+    sleep 3
+    step "git leg: checkout the earlier commit → the mutation pauses"
+    G checkout -q old
+    out=$(printf '{"release": 5}' | t 2 "$BIN" task "$GB" update)
+    assert_in "$out" "git HEAD moved since the last"
+    assert_in "$out" "auto-import is paused"
+    out=$(t 0 "$BIN" --json task "$GA")
+    assert_in "$out" '"release":2'
+    step "git leg: checkout back → clean"
+    G checkout -q -
+    out=$(printf '{"release": 6}' | t 0 "$BIN" task "$GB" update)
+    case "$out" in *"auto-import is paused"*) die "still paused: $out" ;; esac
+    t 0 "$BIN" sync >/dev/null
+    cd "$PROJ" || die "cannot re-enter $PROJ"
+else
+    echo "git leg skipped: git not on PATH" | tee -a "$LOG"
+fi
+
 echo "E2E LOOP OK ($STEP steps)" | tee -a "$LOG"

@@ -330,7 +330,10 @@ fn a_one_sided_related_edit_lands_on_both_endpoints_without_ping_pong() {
     );
 
     // Removing it on the OTHER side removes the edge; both files follow.
+    // (TCK-0134: with a title edit — `related: []` alone would be the
+    // byte-exact earlier generation of Beta's file, a regressed revert.)
     set_line(&r, &b, "related", "[]");
+    set_line(&r, &b, "title", "Beta again");
     assert_clean(&sync(&r));
     assert!(r.store.ticket_links(&a).unwrap().related.is_empty());
     assert!(read_md(&r, &a).contains("related: []"));

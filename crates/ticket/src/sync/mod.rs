@@ -325,11 +325,15 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         if present_drift(0) || present_drift(3) {
             let unit = mirror::load_ticket_unit(resolved, &entry.ticket, dir)?;
             let view = unit.view(dir);
+            // TCK-0134: the earlier generations of the drifted files only
+            // (an indexed lookup — a clean audit pays nothing).
+            let priors = mirror::import::UnitPriors::load(resolved, &entry.ticket, &view)?;
             match mirror::import::decide_ticket_unit(
                 &entry.ticket,
                 &mirror.states,
                 &view,
                 &entry.ticket.revision,
+                &priors,
             )? {
                 UnitDecision::Conflict(records) => conflicts.extend(records),
                 UnitDecision::Import(_) => {
@@ -367,6 +371,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                     db_rev: entry.ticket.revision.clone(),
                     reason: reason.clone(),
                     duplicate: None,
+                    regressed: None,
                 });
             }
             _ => {}
@@ -381,6 +386,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
             })?;
             // base_revision is the ticket's CURRENT revision: the audit is
             // a single-shot pass, so nothing can have moved since its start.
+            let prior = mirror::import::prior_generations(resolved, &entry.ticket, "spec.md")?;
             match decide_drifted_file(
                 &entry.ticket,
                 &mirror.states,
@@ -388,6 +394,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                 "spec.md",
                 &bytes,
                 &entry.ticket.revision,
+                &prior,
             )? {
                 DriftDecision::Conflict(record) => conflicts.push(record),
                 DriftDecision::ImportSpecMd(_) => {
@@ -412,6 +419,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                  /api/sync) purges it here"
             ),
             duplicate: None,
+            regressed: None,
         });
     }
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
@@ -460,6 +468,9 @@ pub fn sync_full(
     // TCK-0136: the whole run (flags included) holds the cross-process
     // mirror lock; the TTY picker releases it around each human prompt.
     let mut lock = mirror::lock::acquire(resolved)?;
+    // TCK-0134: sync IS the deliberate import — the git pause never holds
+    // it, and the mutation pre-flight does not run inside it.
+    let _deliberate = mirror::checkout::deliberate();
     let reindexed = if reindex {
         Some(resolved.store.rebuild_fts()?)
     } else {
@@ -627,6 +638,19 @@ pub fn sync_full(
         }
     }
 
+    // TCK-0134: the deliberate import ran — the current git fingerprint
+    // and task dir are reconciled (whatever conflicts remain are explicit
+    // records now) and the pause lifts.
+    if let Some(pause) = mirror::checkout::record_reconciled(resolved)? {
+        notes.push(format!(
+            "git HEAD moved since the last `ticket sync` ({}: {} → {}) — this sync imported \
+             deliberately; auto-import resumes",
+            pause.class,
+            crate::project::git_state::short_sha(&pause.from),
+            crate::project::git_state::short_sha(&pause.to)
+        ));
+    }
+
     // The run's summary event (TCK-0021): imports and adoptions above
     // went through the store helpers directly, so their rows surface as
     // watcher synthetics; this event announces the pass itself.
@@ -695,6 +719,7 @@ fn build_report(
                 reason: "file changed on disk with no matching import attempt in this pass"
                     .to_string(),
                 duplicate: None,
+                regressed: None,
             });
         }
     }
@@ -1060,6 +1085,7 @@ fn run_purge_pass(
                         db_rev: db_rev.clone(),
                         reason: mirror::import::purged_reason(&at),
                         duplicate: None,
+                        regressed: None,
                     });
                 } else if name != mirror::DISCUSSION_LOG
                     && mirror::classify_mirror_file(resolved, &located, name)? == FileAudit::Drifted
@@ -1070,6 +1096,7 @@ fn run_purge_pass(
                         db_rev: db_rev.clone(),
                         reason: mirror::import::purged_reason(&at),
                         duplicate: None,
+                        regressed: None,
                     });
                 }
             }
@@ -1195,16 +1222,52 @@ fn run_imports_and_adoptions(
     // one with a ticket.md and no mirror_state rows is adopted; anything
     // else stays extra (reported by the audit), and a failed adoption
     // adds its conflict record on top.
+    let names: Vec<String> = audit
+        .extra
+        .iter()
+        .filter_map(|dir| dir.rsplit_once('/').map(|(_, name)| name.to_string()))
+        .collect();
+    let adoptions = adopt_new_dirs(resolved, &names)?;
+    changed |= adoptions.changed;
+    adopted.extend(adoptions.adopted);
+    conflicts.extend(adoptions.conflicts);
+    // TCK-0132: theme removals last — a pull that retargets tickets and
+    // deletes their theme lands in this one pass.
+    let removals = mirror::themes::pass(resolved, mirror::themes::Phase::Removals)?;
+    changed |= removals.changed();
+    imported.extend(removals.imported);
+    conflicts.extend(removals.conflicts);
+    Ok((conflicts, changed))
+}
+
+/// What [`adopt_new_dirs`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Adoptions {
+    pub adopted: Vec<AdoptionNote>,
+    pub conflicts: Vec<ConflictRecord>,
+    /// Anything was adopted (the world changed).
+    pub changed: bool,
+}
+
+/// Adopt the task-dir directories `names` (TCK-0017; extracted by
+/// TCK-0134 so the mutation pre-flight adopts a pull's new directories
+/// with exactly the sync rules): each adoption-shaped one (`<ID>-slug`
+/// with a `ticket.md`) with no `mirror_state` rows is adopted; anything
+/// else is skipped (it stays extra). Parent and link edges land once
+/// every directory of the batch exists (a child may sort before its
+/// parent).
+pub(crate) fn adopt_new_dirs(
+    resolved: &ResolvedProject,
+    names: &[String],
+) -> Result<Adoptions, TicketError> {
     let rel_task = mirror::relative_task_dir(resolved)?;
+    let mut out = Adoptions::default();
     let mut pending_parents: Vec<(AdoptionNote, mirror::import::PendingLinks)> = Vec::new();
-    for dir in &audit.extra {
-        let Some(name) = dir.rsplit_once('/').map(|(_, name)| name.to_string()) else {
+    for name in names {
+        let Some(id) = ticket_dir_id(name) else {
             continue;
         };
-        let Some(id) = ticket_dir_id(&name) else {
-            continue;
-        };
-        if !resolved.task_dir.join(&name).join("ticket.md").is_file() {
+        if !resolved.task_dir.join(name).join("ticket.md").is_file() {
             continue; // not adoption-shaped; stays extra
         }
         if !resolved
@@ -1214,32 +1277,27 @@ fn run_imports_and_adoptions(
         {
             continue; // recorded state exists; stays extra
         }
-        match mirror::import::adopt_dir(resolved, &rel_task, &name, &id)? {
+        match mirror::import::adopt_dir(resolved, &rel_task, name, &id)? {
             mirror::import::AdoptOutcome::Adopted(note, records) => {
-                changed = true;
-                adopted.push(note);
-                conflicts.extend(records);
+                out.changed = true;
+                out.adopted.push(note);
+                out.conflicts.extend(records);
             }
             mirror::import::AdoptOutcome::AdoptedPending(note, pending) => {
-                changed = true;
+                out.changed = true;
                 pending_parents.push((note, pending));
             }
-            mirror::import::AdoptOutcome::Conflict(record) => conflicts.push(record),
+            mirror::import::AdoptOutcome::Conflict(record) => out.conflicts.push(record),
         }
     }
     // TCK-0116/TCK-0132: parent and link edges once every directory of
     // the run exists (a child may sort before its parent).
     for (note, pending) in pending_parents {
-        conflicts.extend(mirror::import::finish_adoption(resolved, &note, &pending)?);
-        adopted.push(note);
+        out.conflicts
+            .extend(mirror::import::finish_adoption(resolved, &note, &pending)?);
+        out.adopted.push(note);
     }
-    // TCK-0132: theme removals last — a pull that retargets tickets and
-    // deletes their theme lands in this one pass.
-    let removals = mirror::themes::pass(resolved, mirror::themes::Phase::Removals)?;
-    changed |= removals.changed();
-    imported.extend(removals.imported);
-    conflicts.extend(removals.conflicts);
-    Ok((conflicts, changed))
+    Ok(out)
 }
 
 /// The audit pass itself: classify every ticket in scope, then detect
@@ -1453,6 +1511,7 @@ fn not_imported_yet(path: String, bytes: &[u8], ticket: &Ticket) -> ConflictReco
                  imports it"
             .to_string(),
         duplicate: None,
+        regressed: None,
     }
 }
 
@@ -1806,7 +1865,8 @@ fn resolve_keep_spec(resolved: &ResolvedProject, spec: &str) -> Result<String, T
 /// over a task dir that already holds adoption-shaped directories
 /// (`<SHORTCODE>-<id>-<slug>` with a `ticket.md`, either id shape — what this module's
 /// adoption scan would take). Those tickets are invisible until
-/// `ticket sync` adopts them; nothing adopts automatically. Cheap: one
+/// `ticket sync` adopts them; nothing adopts automatically into an empty
+/// database (TCK-0134's pre-mutation adoption waits for a first ticket). Cheap: one
 /// `EXISTS` query, and the readdir only runs when the database has no
 /// ticket row at all. `None` = nothing to say. The CLI's
 /// [`crate::project::resolution::resolve`] prints it on stderr.

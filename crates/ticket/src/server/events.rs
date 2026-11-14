@@ -484,7 +484,7 @@ pub(crate) fn emit(resolved: &ResolvedProject, change: Change) {
 /// Requires [`install_registry`] (the server's boot) — the CLI never
 /// reaches this, and a server that somehow skipped the boot step gets a
 /// house 500, never a panic.
-fn ensure_hub(root: &Path) -> Result<Arc<EventHub>, TicketError> {
+fn ensure_hub(root: &Path, project: Option<MirrorWatch>) -> Result<Arc<EventHub>, TicketError> {
     let empty = Mutex::new(HashMap::new());
     let registry = HUBS.get().unwrap_or(&empty);
     let mut map = registry
@@ -493,7 +493,9 @@ fn ensure_hub(root: &Path) -> Result<Arc<EventHub>, TicketError> {
     if let Some(hub) = map.get(root) {
         return Ok(Arc::clone(hub));
     }
-    let hub = Arc::new(EventHub::new(root)?);
+    let mut hub = EventHub::new(root)?;
+    hub.mirror = project;
+    let hub = Arc::new(hub);
     map.insert(root.to_path_buf(), Arc::clone(&hub));
     spawn_watcher(Arc::clone(&hub));
     Ok(hub)
@@ -509,6 +511,39 @@ fn ensure_hub(root: &Path) -> Result<Arc<EventHub>, TicketError> {
 pub(crate) struct EventHub {
     sender: broadcast::Sender<SequencedChange>,
     inner: Mutex<HubInner>,
+    /// TCK-0134: the project's mirror probe — `None` in unit tests that
+    /// build a bare hub.
+    mirror: Option<MirrorWatch>,
+}
+
+/// The watcher's view of the mirror on disk (TCK-0134): a pull or a
+/// checkout changes files without touching the database, so
+/// `data_version` alone never sees it. Each tick compares the repository
+/// fingerprint and the task dir mtime (a handful of syscalls) with the
+/// last values; on a change it runs the mutation pre-flight under the
+/// project mutex and the mirror lock — both TRY-acquired, so a busy
+/// project simply retries next tick. Imports bump `data_version` and the
+/// ordinary reconcile announces them; a paused or conflicted outcome is
+/// announced as the existing `sync` change.
+pub(crate) struct MirrorWatch {
+    project: Arc<Mutex<ResolvedProject>>,
+    /// The last probe (fingerprint, task-dir mtime) acted upon.
+    last: Mutex<(Option<String>, Option<String>)>,
+}
+
+impl MirrorWatch {
+    /// Watch `project`, starting from its current probe (a hub's birth is
+    /// the feed's world: nothing is announced for older moves — the next
+    /// mutation's pre-flight handles them).
+    pub(crate) fn new(
+        project: Arc<Mutex<ResolvedProject>>,
+        start: (Option<String>, Option<String>),
+    ) -> Self {
+        MirrorWatch {
+            project,
+            last: Mutex::new(start),
+        }
+    }
 }
 
 struct HubInner {
@@ -631,6 +666,7 @@ impl EventHub {
             .unwrap_or(0);
         let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
         Ok(EventHub {
+            mirror: None,
             sender,
             inner: Mutex::new(HubInner {
                 conn,
@@ -762,6 +798,9 @@ impl EventHub {
     /// when another process (or the server's own shared connection —
     /// also "another" connection from here) committed.
     fn poll_external_changes(&self) {
+        // TCK-0134: the mirror probe first — its imports commit before the
+        // data_version read below, so this same tick announces them.
+        let mirror_ran = self.watch_mirror();
         let mut inner = self
             .inner
             .lock()
@@ -786,9 +825,63 @@ impl EventHub {
         // gap instead of silently absorbing the write. The forced
         // reconnect sweep (`reconcile_now`) deliberately does NOT do
         // this — finding nothing missed is the normal reconnect case.
-        if !self.reconcile() {
+        // The probe's own bookkeeping commit (the recorded fingerprint or
+        // task-dir mtime) is not an external change worth a refetch.
+        if !self.reconcile() && !mirror_ran {
             self.emit(Change::unattributed_external_change());
         }
+    }
+
+    /// The mirror probe (see [`MirrorWatch`]): `true` when the pre-flight
+    /// ran this tick.
+    fn watch_mirror(&self) -> bool {
+        let Some(watch) = &self.mirror else {
+            return false;
+        };
+        let resolved = match watch.project.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        let now = crate::mirror::checkout::probe(&resolved);
+        {
+            let last = watch
+                .last
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *last == now {
+                return false;
+            }
+        }
+        let outcome = crate::mirror::lock::with_wait_limit(Duration::ZERO, || {
+            crate::mirror::checkout::watch_tick(&resolved)
+                .and_then(|report| Ok((report, crate::mirror::checkout::active_pause(&resolved)?)))
+        });
+        let (report, pause) = match outcome {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                // A busy mirror lock (or a failed pass): retry next tick.
+                tracing::debug!("mirror probe deferred: {err}");
+                return false;
+            }
+        };
+        *watch
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            crate::mirror::checkout::probe(&resolved);
+        drop(resolved);
+        if pause.is_some() || !report.conflicts.is_empty() {
+            let (drifted, new_dirs) = pause
+                .as_ref()
+                .map_or((0, 0), |pause| (pause.drifted, pause.new_dirs));
+            self.emit(Change::sync(
+                report.conflicts.len().max(drifted),
+                0,
+                new_dirs,
+            ));
+        }
+        true
     }
 
     /// A forced reconcile (the `Last-Event-ID` reconnect sweep).
@@ -1915,13 +2008,17 @@ pub(super) async fn events_endpoint(State(state): State<AppState>, headers: Head
         Ok(project) => project,
         Err(err) => return super::api::error_response(err),
     };
-    let (root, shortcode) = {
+    let (root, shortcode, start) = {
         let resolved = project
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (resolved.root.clone(), resolved.shortcode.clone())
+        (
+            resolved.root.clone(),
+            resolved.shortcode.clone(),
+            crate::mirror::checkout::probe(&resolved),
+        )
     };
-    let hub = match ensure_hub(&root) {
+    let hub = match ensure_hub(&root, Some(MirrorWatch::new(Arc::clone(&project), start))) {
         Ok(hub) => hub,
         Err(err) => return super::api::error_response(err),
     };

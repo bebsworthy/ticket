@@ -198,6 +198,7 @@ pub(crate) fn import(
         db_rev: ticket.revision.clone(),
         reason,
         duplicate: None,
+        regressed: None,
     };
     let parsed = match parse_log(&bytes) {
         Ok(parsed) => parsed,
@@ -437,6 +438,7 @@ pub(crate) fn write_checked(
                 db_rev: ticket.revision.clone(),
                 reason,
                 duplicate: None,
+                regressed: None,
             });
             return Ok(report);
         }

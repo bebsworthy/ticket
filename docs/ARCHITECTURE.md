@@ -149,13 +149,14 @@ purpose and ticket provenance:
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
-| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
+| `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104, and `git_dirs` (gitdir/commondir); `git_state.rs`: the HEAD/ORIG_HEAD fingerprint from files + move classes, TCK-0134; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
 | `mirror/discussion.rs` | `discussion.jsonl` on disk (TCK-0131): the set-based verdict (`LogState`), replay of file-only events, the grow-only append, `--keep-db`/`--keep-file` landings |
 | `mirror/board.rs` | the one-time retirement of the TCK-0080 `_board.md` (TCK-0133; the order lives in each `ticket.md` `rank:`) |
 | `mirror/themes.rs` | the theme registry mirror `_themes/<slug>.toml` (TCK-0132): render/strict parse, the per-slug plan (per-field 3-way against `mirror_themes`, the deletion policy), the two-phase pass, theme-op landings, `--keep-file`/`--keep-db` |
 | `mirror/purged.rs` | `_purged.log` (TCK-0132): the order-independent fold (latest wins, restore wins ties), the append; the sync purge pass and the shared purge core (`task::purge_core`) consume it |
+| `mirror/checkout.rs` | branch checkouts and pulls (TCK-0134): the mutation pre-flight (fingerprint vs `mirror_meta`, the check pass, the pause, pre-mutation adoption via `sync::adopt_new_dirs`), the deliberate-sync scope, the SSE watcher's tick |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
 | `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` (TCK-0132: + the idempotent import ops) `themes` `fts` `mirror_state` `mirror_lines` (TCK-0132: the link/tombstone/theme generation baselines) `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
@@ -220,7 +221,18 @@ endpoint; the theme registry mirrors to `_themes/<slug>.toml` (per-field
 3-way against `mirror_themes`); purges propagate through the union-merged
 `_purged.log`. A sync pass runs purge log → theme adds/updates → tickets
 (imports, adoptions) → theme removals, over tombstones too (`--all` only
-scopes the report). Kill-point tests (`tests/kill_points.rs`,
+scopes the report). Git moving the mirror (TCK-0134,
+`mirror/checkout.rs`): every mutation's import pass starts with a
+pre-flight that compares the repository fingerprint (HEAD/ORIG_HEAD read
+from `.git` files) and the task-dir mtime with `mirror_meta`; a HEAD move
+runs the check pass (stat every recorded file, hash only the touched
+ones) and either auto-imports the drift and adopts new directories, or
+PAUSES (a branch switch with drift, a regressed file, > 25 tickets) — the
+guarded regeneration then holds drift as `paused:` conflicts and every
+mutation exits 2 until `ticket sync` (the deliberate import) reconciles.
+A REGRESSED file (R1: one of our earlier generations, `mirror_history`;
+R2: a status history that lost entries) is never imported or overwritten,
+and its ticket's mirror is left untouched. Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 
@@ -229,7 +241,10 @@ on `spawn_blocking`. Every write publishes to the per-project EventHub; a
 watcher additionally reconciles cheap fingerprints (per-ticket revision;
 theme count + FNV mass over slug/name/description/color; per-ticket link
 count + max rowid) and emits id-less `theme`/`link` synthetic events, so
-external CLI writes reach already-open browsers. Events carry `delta_kinds`
+external CLI writes reach already-open browsers. Since TCK-0134 each
+tick also probes the mirror (fingerprint + task-dir mtime) and, on a
+change, runs the mutation pre-flight with the project mutex and the
+mirror lock try-acquired, so a `git pull` reaches open browsers too. Events carry `delta_kinds`
 and a monotonically floored `synthetic_seq` for ordering. The SPA turns
 events into cache invalidations by kind.
 
@@ -293,7 +308,10 @@ entered (TCK-0118; mirrored as `history:`, since TCK-0130 as `history.log`; no b
 backfill of every legacy row (TCK-0131) · v14 `mirror_lines` (the
 `blocks`/`related`/`deleted` lines last generated per ticket.md) +
 `mirror_themes` (the fields last generated per theme file), no backfill
-(TCK-0132). Mirror
+(TCK-0132) · v15 `mirror_meta` (key/value: the git fingerprint
+reconciled/checked, the pause, the task-dir mtime) + `mirror_history`
+(the newest 32 generations per ticket × `ticket.md`/`spec.md`/
+`history.log`), no backfill (TCK-0134). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.

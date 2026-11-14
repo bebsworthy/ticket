@@ -172,6 +172,7 @@ impl DuplicateId {
                 db_rev: db_rev.to_string(),
                 reason: self.reason(),
                 duplicate: Some(self.clone()),
+                regressed: None,
             })
             .collect()
     }

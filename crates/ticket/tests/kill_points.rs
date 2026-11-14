@@ -26,6 +26,7 @@
 //! | 5 | regen temp-write ↔ rename | old file intact + `.tmp` stray, retry lands, sync exit 0 |
 //! | 6 | lost+found write ↔ overwrite | archive on disk BEFORE the overwrite (order proven), retry converges, both archives kept |
 //! | 7 | asset file+state row ↔ metadata row (TCK-0086) | add aborts after the file lands → orphan adopted by the next pass, sync exit 0 (test: `assets.rs::spawned_poison_orphan_is_adopted_by_the_next_pass`) |
+//! | 8 | pre-flight imports ↔ fingerprint record (TCK-0134) | a pulled edit imported, the HEAD move not recorded → the next run re-checks, imports nothing new, sync exit 0 |
 //!
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
@@ -669,4 +670,88 @@ fn discussion_log_crash_window_heals_on_the_next_sync() {
     assert_eq!(healed.lines().count(), 2, "{healed}");
     let report = sync_clean(&w);
     assert!(!report.contains("reformatted"), "converged: {report}");
+}
+
+// --- row 8: the mutation pre-flight (TCK-0134) --------------------------------------
+
+/// A fabricated repository at the world's root (HEAD on `main` at `sha`).
+fn fabricate_head(w: &World, sha: &str) {
+    let git = w.root.join(".git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(git.join("refs/heads/main"), format!("{sha}\n")).unwrap();
+}
+
+#[test]
+fn row8_preflight_imports_vs_fingerprint_record_heals_clean() {
+    let w = world("TCK");
+    for title in ["Pulled", "Bystander"] {
+        let out = run(&w, &[], &["task", "new", title]);
+        assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    }
+    fabricate_head(&w, "1111111111111111111111111111111111111111");
+    // First sight: the fingerprint is recorded.
+    let out = run(&w, &[], &["task", "TCK-0002", "move", "doing"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+
+    // "The pull": X's title changes on disk (mtime well past its
+    // generation, as git writes it) and HEAD advances.
+    let md = first_ticket_md(&w);
+    let text = std::fs::read_to_string(&md).unwrap();
+    let pulled_md = if text.contains("title: Pulled\n") {
+        md.clone()
+    } else {
+        // `first_ticket_md` sorts by id: find the "Pulled" one.
+        std::fs::read_dir(w.root.join("docs/tasks"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().join("ticket.md"))
+            .find(|path| {
+                std::fs::read_to_string(path).is_ok_and(|text| text.contains("title: Pulled\n"))
+            })
+            .expect("the Pulled ticket.md")
+    };
+    let text = std::fs::read_to_string(&pulled_md).unwrap();
+    std::fs::write(
+        &pulled_md,
+        text.replace("title: Pulled\n", "title: Pulled edit\n"),
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&pulled_md)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(30))
+        .unwrap();
+    fabricate_head(&w, "2222222222222222222222222222222222222222");
+
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_PREFLIGHT", "1")],
+        &["task", "TCK-0002", "move", "todo"],
+    );
+    assert_aborted(&out, "the pre-flight after its imports");
+    assert_lock_free(&w);
+    let title: String = db(&w)
+        .query_row(
+            "SELECT title FROM tickets WHERE title LIKE 'Pulled%'",
+            (),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        title, "Pulled edit",
+        "the import committed before the crash"
+    );
+
+    // The next run re-checks (HEAD still unrecorded), finds the imported
+    // file clean, imports nothing new, and records the move.
+    let out = run(&w, &[], &["task", "TCK-0002", "move", "todo"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("imported:"),
+        "{}",
+        both(&out)
+    );
+    sync_clean(&w);
 }

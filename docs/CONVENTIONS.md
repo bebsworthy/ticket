@@ -296,3 +296,25 @@ here (through the journal + reviewer curation), never in someone's memory.**
   to `_purged.log`; a directory of that id coming back (a stash-and-return
   test, a stale branch) is a conflict until `--keep-file` (restore line +
   adoption) or `--keep-db` (archive + remove).
+- **Git moves the mirror under the database (TCK-0134).** Read HEAD from
+  files only (`project/git_state.rs`, `worktree::git_dirs`) — never a git
+  subprocess on a hot path. The mutation pre-flight
+  (`mirror::checkout::preflight`) runs inside `import_pass`; a new
+  mutation core that skips `import_pass` calls it explicitly (as `task
+  new` does). `ticket sync` runs inside `checkout::deliberate()` (the
+  pause never holds it) and ends with `record_reconciled` — write
+  `mirror_meta` only when a value changed, or the SSE watcher announces a
+  bookkeeping-only commit as a `gap`. Real-git tests must SLEEP ~3 s
+  between generating a file and git rewriting it: the check pass only
+  reads files whose mtime is more than 2 s past their `generated_at`
+  (`tests/checkout.rs` `settle()`); fabricated-HEAD tests set the mtime
+  forward instead (`File::set_modified`). Two-clone tests that expect a
+  pull to stay invisible until `sync` no longer hold: the next mutation
+  imports and adopts it.
+- **Byte-identical reverts are regressed (TCK-0134 R1).** A test that
+  hand-edits a file back to bytes the engine generated earlier (clearing
+  a field it set, removing a link it added) gets a `regressed:` conflict,
+  not an import — change a second field, or resolve with `--keep-file`.
+  Pulled reverts are exempt while HEAD has advanced un-reconciled. A
+  history log that drops an entry is regressed or diverged (R2): tests
+  that backdate history must keep the database's entries.

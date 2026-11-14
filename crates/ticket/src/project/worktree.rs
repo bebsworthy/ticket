@@ -46,30 +46,13 @@ pub struct LinkedWorktree {
 /// `.git`, a `.git` directory, a submodule's `.git` file, a bare common
 /// dir, or anything unreadable or malformed.
 pub fn detect_linked_worktree(dir: &Path) -> Option<LinkedWorktree> {
-    let dot_git = dir.join(".git");
-    // One stat per walk-up level; the common case (no `.git`, or a `.git`
-    // directory) stops here.
-    let meta = fs::metadata(&dot_git).ok()?;
-    if !meta.is_file() || meta.len() > POINTER_FILE_MAX_BYTES {
+    let dirs = git_dirs(dir)?;
+    // A `.git` directory is a main worktree; a submodule's gitdir has no
+    // `commondir`: neither is a linked worktree.
+    if !dirs.linked {
         return None;
     }
-    let pointer = fs::read_to_string(&dot_git).ok()?;
-    let gitdir = absolute_against(dir, Path::new(parse_gitdir_line(&pointer)?));
-
-    // A submodule's gitdir has no `commondir`: not a linked worktree.
-    let commondir_file = gitdir.join("commondir");
-    let meta = fs::metadata(&commondir_file).ok()?;
-    if !meta.is_file() || meta.len() > POINTER_FILE_MAX_BYTES {
-        return None;
-    }
-    let common = fs::read_to_string(&commondir_file).ok()?;
-    let common = trim_line_end(&common);
-    if common.is_empty() {
-        return None;
-    }
-    let common = absolute_against(&gitdir, Path::new(common))
-        .canonicalize()
-        .ok()?;
+    let common = dirs.commondir.canonicalize().ok()?;
     // Non-bare: the common dir is `<main worktree>/.git`. A bare common
     // dir has no main worktree to redirect to.
     if common.file_name()? != ".git" {
@@ -82,25 +65,68 @@ pub fn detect_linked_worktree(dir: &Path) -> Option<LinkedWorktree> {
     })
 }
 
-/// The git directory of the checkout rooted at `root` (TCK-0136): `.git`
-/// itself when it is a directory, the `gitdir:` target of a `.git` file
-/// (a linked worktree's per-worktree gitdir, where its `index` and
-/// `index.lock` live), `None` when there is no readable `.git`. File reads
-/// only — no `git` subprocess.
-pub fn git_dir(root: &Path) -> Option<PathBuf> {
-    let dot_git = root.join(".git");
+/// The git directories of the checkout rooted at `dir` (TCK-0134: shared
+/// by worktree detection, the mirror's `index.lock` probe and the HEAD
+/// fingerprint of [`super::git_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitDirs {
+    /// The per-checkout git directory: `.git` itself, or a `.git` file's
+    /// `gitdir:` target (where `HEAD`, `ORIG_HEAD`, `index` live).
+    pub gitdir: PathBuf,
+    /// The common directory (refs, `packed-refs`, objects): the gitdir
+    /// itself unless `<gitdir>/commondir` points elsewhere.
+    pub commondir: PathBuf,
+    /// `.git` is a file AND its gitdir holds a `commondir` file — the
+    /// linked-worktree shape (a submodule's `.git` file has none).
+    pub linked: bool,
+}
+
+/// `Some` when `dir` holds a readable `.git` entry: a directory gives
+/// gitdir = commondir = `.git`; a file gives the gitdir of its `gitdir:`
+/// line (relative paths against `dir`) and the commondir from
+/// `<gitdir>/commondir` (relative paths against the gitdir), or the
+/// gitdir itself when there is none. File reads only, never canonical —
+/// one `stat` when there is no `.git`. `None` for no `.git`, an oversized
+/// or malformed pointer file, or an unreadable/empty `commondir`.
+pub(crate) fn git_dirs(dir: &Path) -> Option<GitDirs> {
+    let dot_git = dir.join(".git");
+    // One stat per walk-up level; the common case (no `.git`) stops here.
     let meta = fs::metadata(&dot_git).ok()?;
     if meta.is_dir() {
-        return Some(dot_git);
+        return Some(GitDirs {
+            gitdir: dot_git.clone(),
+            commondir: dot_git,
+            linked: false,
+        });
     }
     if !meta.is_file() || meta.len() > POINTER_FILE_MAX_BYTES {
         return None;
     }
     let pointer = fs::read_to_string(&dot_git).ok()?;
-    Some(absolute_against(
-        root,
-        Path::new(parse_gitdir_line(&pointer)?),
-    ))
+    let gitdir = absolute_against(dir, Path::new(parse_gitdir_line(&pointer)?));
+    let commondir_file = gitdir.join("commondir");
+    let Ok(meta) = fs::metadata(&commondir_file) else {
+        // A submodule's gitdir: its own common dir.
+        return Some(GitDirs {
+            commondir: gitdir.clone(),
+            gitdir,
+            linked: false,
+        });
+    };
+    if !meta.is_file() || meta.len() > POINTER_FILE_MAX_BYTES {
+        return None;
+    }
+    let common = fs::read_to_string(&commondir_file).ok()?;
+    let common = trim_line_end(&common);
+    if common.is_empty() {
+        return None;
+    }
+    let commondir = absolute_against(&gitdir, Path::new(common));
+    Some(GitDirs {
+        gitdir,
+        commondir,
+        linked: true,
+    })
 }
 
 /// The path of a `.git` file's `gitdir: <path>` line (git's own reader
@@ -241,6 +267,36 @@ mod tests {
         fs::write(gitdir.join("commondir"), "../missing/.git\n").unwrap();
         fs::write(base.join(".git"), "gitdir: g\n").unwrap();
         assert_eq!(detect_linked_worktree(&base), None, "dangling commondir");
+    }
+
+    #[test]
+    fn git_dirs_split_gitdir_and_commondir() {
+        let (_tmp, base) = fabricate(true, true);
+        let dirs = git_dirs(&base.join("wt")).expect("linked dirs");
+        assert!(dirs.linked);
+        assert_eq!(dirs.gitdir, base.join("wt/../main/.git/worktrees/wt"));
+        assert_eq!(
+            dirs.commondir.canonicalize().unwrap(),
+            base.join("main/.git")
+        );
+        let main = git_dirs(&base.join("main")).expect("main dirs");
+        assert!(!main.linked);
+        assert_eq!(main.gitdir, base.join("main/.git"));
+        assert_eq!(main.commondir, main.gitdir);
+        assert_eq!(git_dirs(&base), None, "no .git");
+    }
+
+    #[test]
+    fn git_dirs_of_a_submodule_is_its_own_common_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("super/.git/modules/sub")).unwrap();
+        let sub = base.join("super/sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        let dirs = git_dirs(&sub).expect("submodule dirs");
+        assert!(!dirs.linked);
+        assert_eq!(dirs.commondir, dirs.gitdir);
     }
 
     #[test]

@@ -127,7 +127,7 @@ pub(crate) fn run_in(
 
 /// `<gitdir>/index.lock` of the checkout at `root` (`None` outside git).
 fn index_lock_path(root: &Path) -> Option<PathBuf> {
-    worktree::git_dir(root).map(|dir| dir.join("index.lock"))
+    worktree::git_dirs(root).map(|dirs| dirs.gitdir.join("index.lock"))
 }
 
 #[cfg(test)]

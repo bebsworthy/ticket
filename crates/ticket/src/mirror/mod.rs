@@ -22,7 +22,12 @@
 //! Drift remains *stateless*: no new table — the verdict recomputes from
 //! disk bytes vs the recorded hashes on every pass; the in-flight
 //! [`RegenReport`] (now carrying imports and conflict records) is the only
-//! record, and `ticket sync` prints the batch view.
+//! record, and `ticket sync` prints the batch view. TCK-0134 adds two
+//! inputs, never a stored verdict: `mirror_history` (earlier generations —
+//! a file equal to one is REGRESSED, never imported or overwritten) and
+//! the git pause in `mirror_meta` ([`checkout`]: after a branch switch
+//! with drift, the guard holds drifted files as conflicts until `ticket
+//! sync`).
 //!
 //! ## Format contract
 //!
@@ -93,6 +98,7 @@
 
 pub mod assets;
 pub mod board;
+pub mod checkout;
 pub mod discussion;
 pub mod duplicates;
 pub mod git;
@@ -135,6 +141,11 @@ pub const HISTORY_LOG: &str = "history.log";
 /// hash while the ticket's history is empty (a legacy ticket) is normal,
 /// never "missing" ([`history_log_expected`]).
 pub const MIRROR_FILES: [&str; 4] = ["ticket.md", "spec.md", "questions.md", HISTORY_LOG];
+
+/// The mirror files whose generations `mirror_history` remembers
+/// (TCK-0134): the importable ones. `questions.md` is a generated view
+/// (never imported) and `discussion.jsonl` is judged by its event set.
+pub const REGRESSION_TRACKED: [&str; 3] = ["ticket.md", "spec.md", HISTORY_LOG];
 
 /// Is `name` a file this ticket's mirror carries? Everything but
 /// `history.log` always; the log only while the history is non-empty
@@ -220,6 +231,25 @@ pub(crate) fn load_ticket_unit(
     })
 }
 
+/// What the database renders right now for one of `ticket`'s
+/// regression-tracked files ([`REGRESSION_TRACKED`]); `None` for another
+/// name, or a `history.log` an empty history does not carry (TCK-0134).
+pub(crate) fn current_render(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    name: &str,
+) -> Result<Option<String>, TicketError> {
+    Ok(match name {
+        "ticket.md" => {
+            let links = resolved.store.ticket_links(&ticket.id)?;
+            Some(render_ticket_md_links(ticket, &links))
+        }
+        "spec.md" => Some(render_spec_md(ticket)),
+        HISTORY_LOG if history_log_expected(ticket) => Some(render_history_log(ticket)),
+        _ => None,
+    })
+}
+
 // --- guard report (TCK-0011 → TCK-0017) --------------------------------------------
 
 /// What one regeneration pass did: which mirror files were written, which
@@ -239,12 +269,16 @@ pub struct RegenReport {
     /// Informational lines (TCK-0131: a replayed resolve the fold ignored)
     /// — exit-neutral, the notes channel.
     pub notes: Vec<String>,
+    /// Needs-attention lines that are not about one file (TCK-0134: the
+    /// git pause) — the conflict channel, exit 2; deduplicated by the
+    /// command's warning fold.
+    pub warnings: Vec<String>,
 }
 
 impl RegenReport {
     /// Nothing needs attention (imports are successes, not warnings).
     pub fn is_clean(&self) -> bool {
-        self.conflicts.is_empty()
+        self.conflicts.is_empty() && self.warnings.is_empty()
     }
 
     /// Fold another pass into this one (link ops regenerate two endpoints;
@@ -254,6 +288,11 @@ impl RegenReport {
         self.imported.extend(other.imported.iter().cloned());
         self.conflicts.extend(other.conflicts.iter().cloned());
         self.notes.extend(other.notes.iter().cloned());
+        for warning in &other.warnings {
+            if !self.warnings.contains(warning) {
+                self.warnings.push(warning.clone());
+            }
+        }
     }
 }
 
@@ -949,7 +988,10 @@ pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenRe
 /// import). Returns the report for the command's notes/warnings channels.
 pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
     let _lock = lock::acquire(resolved)?;
-    let mut report = RegenReport::default();
+    // TCK-0134: git moved the mirror under the database (a checkout, a
+    // pull)? The pre-flight imports and adopts — or pauses auto-import.
+    let mut report = checkout::preflight(resolved)?;
+    let paused = checkout::active_pause(resolved)?.is_some();
     // TCK-0103: two directories carrying this id are two tickets the
     // engine cannot tell apart — import from neither, reconcile neither's
     // assets; the duplicate records ride the command's conflict channel.
@@ -959,7 +1001,9 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             .get_ticket(id)?
             .map(|ticket| ticket.revision)
             .unwrap_or_default();
-        report.conflicts = duplicate.records(resolved, &db_rev);
+        report
+            .conflicts
+            .extend(duplicate.records(resolved, &db_rev));
         return Ok(report);
     }
     let mirror = locate_ticket(resolved, id)?;
@@ -975,17 +1019,23 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             discussion::LogState::Ahead | discussion::LogState::Conflict(_)
         );
         if importable {
+            // While paused, the guard inside holds the drift as conflicts.
             report.merge(&regenerate_ticket_impl(resolved, id, true)?);
-            // TCK-0086: the early return still owes the asset reconcile —
-            // hand edits and asset drift can coexist on one ticket.
-            report.merge(&assets::reconcile_ticket(resolved, id)?);
+            if !paused {
+                // TCK-0086: the early return still owes the asset
+                // reconcile — hand edits and asset drift can coexist.
+                report.merge(&assets::reconcile_ticket(resolved, id)?);
+            }
             return Ok(report);
         }
     }
     // TCK-0086: the asset reconcile — adopt orphan files, import byte
     // drift, finish removal crash windows, and raise missing-file
     // conflicts. Bookkeeping writes only (no `modified_at` bumps).
-    report.merge(&assets::reconcile_ticket(resolved, id)?);
+    // TCK-0134: not while the git pause holds auto-import.
+    if !paused {
+        report.merge(&assets::reconcile_ticket(resolved, id)?);
+    }
     Ok(report)
 }
 
@@ -1172,6 +1222,19 @@ fn regenerate_ticket_impl(
     let mut blocked: Vec<&'static str> = Vec::new();
     let mut questions_pulled: Option<Vec<u8>> = None;
     let mut touched: Vec<String> = Vec::new();
+    // TCK-0134: the git pause — every guarded regeneration carries its
+    // warning, and its import arms hold drift as `paused:` conflicts.
+    let pause = if guard {
+        checkout::active_pause(resolved)?
+    } else {
+        None
+    };
+    let hold_reason = pause.as_ref().map(checkout::Pause::conflict_reason);
+    if let Some(pause) = &pause {
+        report.warnings.push(pause.warning());
+    }
+    // The files this pass imported (a held ticket writes only these).
+    let mut imported_names: Vec<&'static str> = Vec::new();
     if let (true, Some(current_dir)) = (guard, &current) {
         let current_rel = current_dir.to_string_lossy().into_owned();
         let base_revision = ticket.revision.clone();
@@ -1207,6 +1270,7 @@ fn regenerate_ticket_impl(
                              --keep-db regenerates it"
                         .to_string(),
                     duplicate: None,
+                    regressed: None,
                 });
                 blocked.push(name);
                 continue;
@@ -1225,6 +1289,18 @@ fn regenerate_ticket_impl(
                     if bytes == questions_md_now(resolved, &ticket)?.as_bytes() {
                         continue;
                     }
+                    if let Some(reason) = &hold_reason {
+                        report.conflicts.push(ConflictRecord {
+                            path: rel_path,
+                            file_hash: file_hash(&bytes),
+                            db_rev: ticket.revision.clone(),
+                            reason: reason.clone(),
+                            duplicate: None,
+                            regressed: None,
+                        });
+                        blocked.push(name);
+                        continue;
+                    }
                     if log_pending {
                         questions_pulled = Some(bytes);
                         continue;
@@ -1237,6 +1313,7 @@ fn regenerate_ticket_impl(
                                  imported (Q-034)"
                             .to_string(),
                         duplicate: None,
+                        regressed: None,
                     });
                     blocked.push(name);
                 }
@@ -1247,8 +1324,16 @@ fn regenerate_ticket_impl(
         if unit_drift {
             let unit = load_ticket_unit(resolved, &ticket, &current_rel)?;
             let view = unit.view(&current_rel);
-            match import::import_ticket_unit(resolved, &ticket, &states, &view, &base_revision)? {
+            match import::import_ticket_unit(
+                resolved,
+                &ticket,
+                &states,
+                &view,
+                &base_revision,
+                hold_reason.as_deref(),
+            )? {
                 import::UnitOutcome::Imported(mut note) => {
+                    imported_names.extend(["ticket.md", HISTORY_LOG]);
                     // TCK-0132: a changed `related` edge renders on the other
                     // endpoint too — regenerated after this ticket's writes.
                     touched.append(&mut note.touched);
@@ -1282,8 +1367,10 @@ fn regenerate_ticket_impl(
                 &current_rel,
                 "spec.md",
                 &base_revision,
+                hold_reason.as_deref(),
             )? {
                 import::ImportOutcome::Imported(note) => {
+                    imported_names.push("spec.md");
                     report.imported.push(note);
                     ticket = resolved
                         .store
@@ -1305,8 +1392,14 @@ fn regenerate_ticket_impl(
     // the renders (questions.md must show replayed questions). Forced mode
     // (adoption) replays too — a fresh clone's discussion arrives here. A
     // log that does not parse (or collides) is a conflict: never written.
-    let mut log_blocked = false;
-    if let Some(current_dir) = &current {
+    // TCK-0134: a regressed file (or drift the pause holds) keeps its
+    // whole ticket as it is — no directory rename, no stale-row cleanup,
+    // no discussion replay or append, no rewrite of any file this pass did
+    // not import — so a checkout of an older branch is never dirtied and
+    // checking the newer branch back out finds every file clean.
+    let hold = report.conflicts.iter().any(ConflictRecord::holds);
+    let mut log_blocked = hold || pause.is_some();
+    if let (false, Some(current_dir)) = (log_blocked, &current) {
         let current_rel = current_dir.to_string_lossy().into_owned();
         match discussion::import(resolved, &ticket, &current_rel)? {
             discussion::LogImport::Nothing => {}
@@ -1372,7 +1465,10 @@ fn regenerate_ticket_impl(
             target_name = format!("{desired_name}-{n}");
         }
     }
-    let target_rel = PathBuf::from(format!("{rel_task}/{target_name}"));
+    let mut target_rel = PathBuf::from(format!("{rel_task}/{target_name}"));
+    if let (true, Some(current_dir)) = (hold, &current) {
+        target_rel = current_dir.clone();
+    }
 
     // Move the directory first, then write the renders into their final
     // paths (writing before the move would make the move fail:
@@ -1434,7 +1530,7 @@ fn regenerate_ticket_impl(
     let mut stale_dirs: Vec<String> = states
         .iter()
         .map(|state| top_dir_of(&state.path))
-        .filter(|dir| dir != &target_dir)
+        .filter(|dir| dir != &target_dir && !hold)
         .collect();
     stale_dirs.sort_unstable();
     stale_dirs.dedup();
@@ -1470,7 +1566,10 @@ fn regenerate_ticket_impl(
     // not a blocked conflict) is ours to drop — clean bytes we generated
     // before the history was emptied, or a hand edit this pass already
     // folded (to nothing) — so the audit never sees it as stale forever.
-    if !history_log_expected(&ticket) && !blocked.contains(&HISTORY_LOG) {
+    if hold {
+        files.retain(|(name, _)| imported_names.contains(name));
+    }
+    if !history_log_expected(&ticket) && !blocked.contains(&HISTORY_LOG) && !hold {
         let rel_path = format!("{rel_dir}/{HISTORY_LOG}");
         match std::fs::remove_file(resolved.root.join(&rel_path)) {
             Ok(()) => {}
@@ -1636,6 +1735,7 @@ pub fn regenerate_questions(
                 db_rev: ticket.revision.clone(),
                 reason,
                 duplicate: None,
+                regressed: None,
             }],
             ..RegenReport::default()
         });
@@ -1799,6 +1899,8 @@ pub fn purge_ticket(resolved: &ResolvedProject, id: &str) -> Result<(), TicketEr
         })?;
     }
     resolved.store.mirror_delete_prefix(&owned_prefix)?;
+    // TCK-0134: a purged id's earlier generations mean nothing any more.
+    resolved.store.mirror_history_delete_ticket(id)?;
     Ok(())
 }
 
@@ -1913,15 +2015,25 @@ pub(crate) fn write_mirror_file(
 ) -> Result<(), TicketError> {
     write_mirror_file_unrecorded(resolved, rel_dir, name, bytes)?;
     let rel_path = format!("{rel_dir}/{name}");
+    let hash = file_hash(bytes);
     resolved
         .store
-        .mirror_record(&rel_path, &file_hash(bytes), generated_at, ticket_revision)?;
+        .mirror_record(&rel_path, &hash, generated_at, ticket_revision)?;
+    let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
+    let owner = dir_ticket_id(dir, &resolved.shortcode);
+    // TCK-0134: every generation of an importable file is remembered, so
+    // a checkout/stash/reset that puts our OWN older bytes back is told
+    // apart from a hand edit (the R1 "regressed" rule).
+    if let (Some(id), true) = (owner, REGRESSION_TRACKED.contains(&name)) {
+        resolved
+            .store
+            .mirror_history_record(id, name, &hash, generated_at)?;
+    }
     // TCK-0116: remember the `parent:` value this ticket.md carries, so a
     // later hand edit is diffed against what was GENERATED, never against
     // a DB-side parent change the file has not caught up with.
     if name == "ticket.md" {
-        let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
-        if let Some(id) = dir_ticket_id(dir, &resolved.shortcode) {
+        if let Some(id) = owner {
             let parent = import::generated_parent_line(bytes);
             resolved.store.mirror_parent_record(id, parent.as_deref())?;
             // TCK-0132: and the `blocks:`/`related:`/`deleted:` lines (link

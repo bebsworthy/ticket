@@ -245,6 +245,7 @@ fn plan(resolved: &ResolvedProject) -> Result<Vec<Action>, TicketError> {
                 db_rev: String::new(),
                 reason,
                 duplicate: None,
+                regressed: None,
             })
         };
         let base = baselines.get(&slug);
@@ -479,6 +480,7 @@ fn apply(resolved: &ResolvedProject, action: Action) -> Result<ThemePass, Ticket
                             referrers_of(&err)
                         ),
                         duplicate: None,
+                        regressed: None,
                     });
                 }
                 Err(err) if err.kind == ErrorKind::NotFound => {
@@ -518,6 +520,7 @@ fn file_conflict(resolved: &ResolvedProject, path: &str, reason: String) -> Conf
         db_rev: String::new(),
         reason,
         duplicate: None,
+        regressed: None,
     }
 }
 

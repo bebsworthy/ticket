@@ -24,9 +24,29 @@
 /// `discussion_events` log, `discussion_aliases`, the comment/question
 /// creation-order columns + the legacy-id backfill); `14` since TCK-0132
 /// (`mirror_lines` + `mirror_themes`, the link/tombstone/theme mirror
-/// baselines); migrations are
-/// append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 14;
+/// baselines); `15` since TCK-0134 (`mirror_meta` + `mirror_history`, the
+/// recorded git state and the earlier generations of each mirror file);
+/// migrations are append-only, so this only ever grows.
+pub const STORAGE_SCHEMA_VERSION: u32 = 15;
+
+/// Earlier generations kept per `(ticket, mirror file)` in
+/// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and
+/// none of the current rows) is a REGRESSED file — our own older output
+/// put back by a checkout, stash or reset — and never auto-imports.
+pub const MIRROR_HISTORY_KEEP: usize = 32;
+
+/// The most drifted tickets plus new ticket directories a mutation's
+/// pre-flight imports after git `HEAD` moved (TCK-0134, SPEC §5.2.1):
+/// beyond it auto-import pauses and the bulk belongs to an explicit
+/// `ticket sync` (the cap also bounds a mutation's latency). A constant,
+/// not a knob.
+pub const MOVE_AUTO_IMPORT_MAX: usize = 25;
+
+/// A mirror file whose mtime is more than this past its row's
+/// `generated_at` is a check-pass candidate after git `HEAD` moved
+/// (TCK-0134): git writes mtime = now, our own writes land within the
+/// generation second. Only candidates are read and hashed.
+pub const MOVE_MTIME_SLACK_SECS: i64 = 2;
 
 /// The birthday budget of hash ticket ids (TCK-0128, SPEC §4.1): a project
 /// about to hold its `n`-th ticket draws suffixes of the smallest length

@@ -105,10 +105,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 14);
+    assert_eq!(first.schema_version().unwrap(), 15);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 14);
+        assert_eq!(second.schema_version().unwrap(), 15);
     }
     // Seeds ran once, not per open: exactly 4 counters at 0, 9 themes
     // (v1 seeds ticket/comment/question; the v6 step adds asset).
@@ -140,10 +140,10 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        14,
-        "version must bump 0 → 14 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
+        15,
+        "version must bump 0 → 15 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
          v6 assets, v7 question revised_at, v8 status_changed_at, v9 parents, v10 mirror_parents, \
-         v11 status_history, v12 ticket_aliases, v13 discussion log, v14 mirror baselines)"
+         v11 status_history, v12 ticket_aliases, v13 discussion log, v14 mirror baselines, v15 mirror meta + history)"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -159,7 +159,7 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 14);
+    assert_eq!(STORAGE_SCHEMA_VERSION, 15);
 }
 
 /// TCK-0116: a pre-release v9 shipped `parents` without `mirror_parents`;
@@ -182,7 +182,7 @@ fn v9_without_mirror_parents_gains_it_at_v10() {
             .unwrap();
         }
         let store = Store::open(tmp.path()).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14, "had_table={had_table}");
+        assert_eq!(store.schema_version().unwrap(), 15, "had_table={had_table}");
         assert_eq!(count(&store, "mirror_parents"), 0, "had_table={had_table}");
     }
 }
@@ -371,7 +371,7 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14, "round {round}");
+        assert_eq!(store.schema_version().unwrap(), 15, "round {round}");
         assert_eq!(store.list_counters().unwrap().len(), 4, "round {round}");
     }
 }
@@ -575,4 +575,78 @@ fn every_model_struct_serializes_with_its_spec_fields() {
     let v = serde_json::to_value(&counter).unwrap();
     assert_eq!(v["value"], 42);
     // Theme serialization is covered by get_theme round-trips above.
+}
+
+/// TCK-0134: `mirror_history` keeps the newest generations per file (a
+/// repeated hash becomes the newest) and `mirror_meta` round-trips.
+#[test]
+fn mirror_history_prunes_and_mirror_meta_round_trips() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let keep = ticket::consts::MIRROR_HISTORY_KEEP;
+    for n in 0..keep + 5 {
+        store
+            .mirror_history_record(
+                "TCK-ab12",
+                "ticket.md",
+                &format!("h{n}"),
+                "2026-11-14T00:00:00Z",
+            )
+            .unwrap();
+    }
+    store
+        .mirror_history_record("TCK-ab12", "spec.md", "s0", "2026-11-14T00:00:00Z")
+        .unwrap();
+    let prior = store.mirror_history_prior("TCK-ab12", "ticket.md").unwrap();
+    assert_eq!(prior.len(), keep);
+    assert_eq!(prior[0].hash, format!("h{}", keep + 4), "newest first");
+    assert!(store
+        .mirror_history_find("TCK-ab12", "ticket.md", "h0")
+        .unwrap()
+        .is_none());
+    assert!(store
+        .mirror_history_find("TCK-ab12", "ticket.md", "h10")
+        .unwrap()
+        .is_some());
+    // Re-recording an old hash makes it the newest (and keeps it).
+    store
+        .mirror_history_record("TCK-ab12", "ticket.md", "h10", "2026-11-15T00:00:00Z")
+        .unwrap();
+    let prior = store.mirror_history_prior("TCK-ab12", "ticket.md").unwrap();
+    assert_eq!(prior.len(), keep);
+    assert_eq!(prior[0].hash, "h10");
+    assert_eq!(prior[0].generated_at, "2026-11-15T00:00:00Z");
+    assert_eq!(
+        store
+            .mirror_history_prior("TCK-ab12", "spec.md")
+            .unwrap()
+            .len(),
+        1
+    );
+    store.mirror_history_delete_ticket("TCK-ab12").unwrap();
+    assert!(store
+        .mirror_history_prior("TCK-ab12", "ticket.md")
+        .unwrap()
+        .is_empty());
+
+    assert_eq!(store.mirror_meta_get("git.reconciled").unwrap(), None);
+    store.mirror_meta_set("git.reconciled", "fp-1").unwrap();
+    store
+        .mirror_meta_set_many(&[
+            ("git.checked", Some("fp-2")),
+            ("task_dir.mtime_ns", Some("7")),
+        ])
+        .unwrap();
+    assert_eq!(
+        store.mirror_meta_get("git.reconciled").unwrap().as_deref(),
+        Some("fp-1")
+    );
+    let all = store.mirror_meta_all().unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all["git.checked"], "fp-2");
+    store.mirror_meta_delete("git.checked").unwrap();
+    store
+        .mirror_meta_set_many(&[("task_dir.mtime_ns", None)])
+        .unwrap();
+    assert_eq!(store.mirror_meta_all().unwrap().len(), 1);
 }

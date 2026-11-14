@@ -75,7 +75,15 @@ pub(crate) fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
             None => ordered.push(record),
         }
     }
-    ordered.into_iter().map(mirror::conflict_warning).collect()
+    // TCK-0134: report-level lines (the git pause) first, once each.
+    let mut lines: Vec<String> = Vec::new();
+    for warning in reports.iter().flat_map(|report| report.warnings.iter()) {
+        if !lines.contains(warning) {
+            lines.push(warning.clone());
+        }
+    }
+    lines.extend(ordered.into_iter().map(mirror::conflict_warning));
+    lines
 }
 
 /// `<task dir>/<ID>-<slug>/<file>` → `(<ID>, <file>)`: the stable identity
@@ -152,6 +160,9 @@ pub fn new_with_parent(
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0134: the mutation pre-flight (git moved the mirror? new
+    // directories pulled?) — `task new` skips the per-ticket import pass.
+    let pre = mirror::checkout::preflight(resolved)?;
     // TCK-0128: `--parent` accepts a legacy id (resolved through its alias).
     let parent = match parent {
         Some(parent) => Some(resolved.store.resolve_ticket_id(parent)?),
@@ -195,7 +206,8 @@ pub fn new_with_parent(
         events::emit(resolved, events::Change::link(parent_id));
         hints = parent::child_hints(resolved, &ticket.id, parent::ChildEvent::Created, &before)?;
     }
-    let report = mirror::regenerate_ticket(resolved, &ticket.id)?;
+    let mut report = pre;
+    report.merge(&mirror::regenerate_ticket(resolved, &ticket.id)?);
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
     // A brand-new ticket cannot have comments — no query needed (the render

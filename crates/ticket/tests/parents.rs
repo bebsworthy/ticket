@@ -677,9 +677,23 @@ fn mirror_round_trips_the_parent_line_and_imports_hand_edits() {
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(out.data["imports"][0]["fields"], json!(["parent"]));
     assert_eq!(resolved.store.parent_of(&c).unwrap(), Some(q.clone()));
-    // Hand edit: clear it.
+    // Hand edit: clear it. TCK-0134: the cleared file is byte-identical
+    // to the generation before `set_parent` — an earlier generation of
+    // ours, so it is REGRESSED (never auto-imported); `--keep-file` is the
+    // deliberate rollback.
     edit_parent_line(&resolved, &c, "parent:");
-    sync_with(&resolved, false, false, false).unwrap();
+    let out = sync_with(&resolved, false, false, false).unwrap();
+    assert_eq!(out.data["counts"]["conflicts"], 1, "{}", out.markdown);
+    assert_eq!(
+        out.data["conflicts"][0]["regressed"]["rule"], "generation",
+        "{}",
+        out.markdown
+    );
+    assert_eq!(resolved.store.parent_of(&c).unwrap(), Some(q.clone()));
+    let spec = format!("{c}:ticket.md");
+    let out =
+        ticket::sync::sync_full(&resolved, Some(&spec), None, false, false, false, false).unwrap();
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(resolved.store.parent_of(&c).unwrap(), None);
 
     // A bad id is a conflict — the file keeps its bytes, nothing applies.
@@ -700,6 +714,23 @@ fn mirror_round_trips_the_parent_line_and_imports_hand_edits() {
     resolved.store.parent_set(&p, &c).unwrap();
     regenerate(&resolved, &p);
     edit_parent_line(&resolved, &c, &format!("parent: {p}"));
+    // (TCK-0134: plus a title edit, so the bytes are not the earlier
+    // generation that carried `parent: {p}` — that would be regressed.)
+    let path = resolved
+        .root
+        .join(
+            ticket::mirror::locate_ticket(&resolved, &c)
+                .unwrap()
+                .rel_dir
+                .unwrap(),
+        )
+        .join("ticket.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("title: Slice\n", "title: Slice again\n"),
+    )
+    .unwrap();
     let out = sync_with(&resolved, false, false, false).unwrap();
     assert_eq!(out.data["counts"]["conflicts"], 1, "{}", out.markdown);
     assert!(out.markdown.contains("parent cycle"), "{}", out.markdown);

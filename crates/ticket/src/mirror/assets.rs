@@ -135,6 +135,7 @@ pub fn reconcile_one(
                         row.id, rel_path, row.id
                     ),
                     duplicate: None,
+                    regressed: None,
                 });
             }
             // Tombstoned row, file still on disk: the removal's crash
@@ -162,6 +163,7 @@ pub fn reconcile_one(
                                  archived)"
                             .to_string(),
                         duplicate: None,
+                        regressed: None,
                     });
                 }
             }
