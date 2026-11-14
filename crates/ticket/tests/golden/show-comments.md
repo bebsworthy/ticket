@@ -24,7 +24,7 @@ Anchors pin the document hash, not the line numbers.  · open · 2026-08-22 10:0
 
 Line numbers are hints; this one no longer matches.  · open · 2026-08-22 10:05
 
-closed comments on description: 1 (c-000005)
+closed comments on description: 1 (c-z4pqry9)
 
 ## Comments on spec
 
@@ -32,4 +32,4 @@ closed comments on description: 1 (c-000005)
 
 The registry is the multi-project index.  · open · 2026-08-22 10:15
 
-closed comments on spec: 1 (c-000007)
+closed comments on spec: 1 (c-frvzzyc)

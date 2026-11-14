@@ -432,25 +432,39 @@ fn comment_ops_preserve_hashes_revision_and_mirror_and_bump_modified_at() {
 // --- lifecycle -----------------------------------------------------------------
 
 #[test]
-fn ids_are_sequential_and_never_reused() {
+fn ids_are_random_hash_ids_and_never_reused() {
     let (_tmp, store) = project();
     let id = ticket_with_desc(&store, DOC);
     let a = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
     let b = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
     let c = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
-    assert_eq!(
-        (a.id.as_str(), b.id.as_str(), c.id.as_str()),
-        ("c-000001", "c-000002", "c-000003"),
-        "c-%06d, sequential from 1"
-    );
-    // Remove the newest, add again: the number is NOT reused.
+    // TCK-0131: `c-` + ≥ 7 Crockford characters, never all digits.
+    for comment in [&a, &b, &c] {
+        assert!(
+            ticket::discussion::is_hash_id(&comment.id),
+            "{}",
+            comment.id
+        );
+        assert_eq!(comment.id.len(), "c-".len() + 7);
+    }
+    assert!(a.id != b.id && b.id != c.id && a.id != c.id);
+    // Remove the newest, add again: the id is NOT reused.
     store.remove_comment(&id, &c.id).unwrap();
     let d = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
-    assert_eq!(d.id, "c-000004");
-    // A failed add (validation) never consumed a number.
+    assert!(![&a.id, &b.id, &c.id].contains(&&d.id));
+    // A failed add (validation) writes nothing — no row, no event.
+    let events = store.discussion_events(&id).unwrap().len();
     assert!(add(&store, &id, anchor(9, 9), anchor(9, 9)).is_err());
+    assert_eq!(store.discussion_events(&id).unwrap().len(), events);
+    // Creation order, not id order.
     let e = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
-    assert_eq!(e.id, "c-000005");
+    let listed: Vec<String> = store
+        .list_comments(&id, &CommentFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|comment| comment.id)
+        .collect();
+    assert_eq!(listed, vec![a.id, b.id, d.id, e.id]);
 }
 
 #[test]
@@ -525,9 +539,8 @@ fn list_filters_target_status_and_deleted() {
     store
         .set_ticket_content(&id, ContentTarget::Spec, "spec body\n")
         .unwrap();
-    // Layout: c-000001 = desc open, c-000002 = spec closed, c-000003 =
-    // desc removed.
-    add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap();
+    // Layout: a = desc open, b = spec closed, c = desc removed.
+    let a = add(&store, &id, anchor(1, 1), anchor(1, 2)).unwrap().0;
     let b = store
         .add_comment(
             &id,
@@ -551,11 +564,10 @@ fn list_filters_target_status_and_deleted() {
             .map(|comment| comment.id)
             .collect::<Vec<_>>()
     };
-    // Layout: c-000001 = desc open, c-000002 = spec closed, c-000003 =
-    // desc removed.
+    let (a, b, c) = (a.id.as_str(), b.id.as_str(), c.id.as_str());
     assert_eq!(
         ids(&CommentFilter::default()),
-        vec!["c-000001", "c-000002"],
+        vec![a, b],
         "default: removed hidden, both statuses shown"
     );
     assert_eq!(
@@ -563,21 +575,21 @@ fn list_filters_target_status_and_deleted() {
             status: Some("open"),
             ..CommentFilter::default()
         }),
-        vec!["c-000001"]
+        vec![a]
     );
     assert_eq!(
         ids(&CommentFilter {
             status: Some("closed"),
             ..CommentFilter::default()
         }),
-        vec!["c-000002"]
+        vec![b]
     );
     assert_eq!(
         ids(&CommentFilter {
             target: Some(ContentTarget::Desc),
             ..CommentFilter::default()
         }),
-        vec!["c-000001"]
+        vec![a]
     );
     assert_eq!(
         ids(&CommentFilter {
@@ -585,15 +597,15 @@ fn list_filters_target_status_and_deleted() {
             include_deleted: true,
             ..CommentFilter::default()
         }),
-        vec!["c-000002"]
+        vec![b]
     );
     assert_eq!(
         ids(&CommentFilter {
             include_deleted: true,
             ..CommentFilter::default()
         }),
-        vec!["c-000001", "c-000002", "c-000003"],
-        "id-ascending, tombstone included under --all"
+        vec![a, b, c],
+        "creation order, tombstone included under --all"
     );
 }
 

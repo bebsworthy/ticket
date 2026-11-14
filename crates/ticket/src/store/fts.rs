@@ -127,7 +127,8 @@ fn rows_for_ticket(
         rows.push((SOURCE_SPEC, body));
     }
     let mut stmt = conn.prepare(
-        "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL ORDER BY id",
+        "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL \
+         ORDER BY created_at, created_n, id",
     )?;
     let comments = stmt
         .query_map(params![ticket.id], |row| row.get::<_, String>(0))?
@@ -135,8 +136,10 @@ fn rows_for_ticket(
     for body in comments {
         rows.push((SOURCE_COMMENT, body));
     }
-    let mut stmt =
-        conn.prepare("SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT question, answer_text FROM questions WHERE ticket = ?1 \
+         ORDER BY date, created_n, id",
+    )?;
     let question_bodies = stmt
         .query_map(params![ticket.id], |row| {
             let question: String = row.get(0)?;

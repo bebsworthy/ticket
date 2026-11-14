@@ -2804,10 +2804,14 @@ mod tests {
 
         // (a)+(b) The insert batch from empty (the store is another
         // connection — the external write source).
+        let mut first_comment = String::new();
         for text in ["first note", "second note"] {
-            store
+            let (comment, _) = store
                 .add_comment(&ticket.id, ContentTarget::Desc, from, to, None, text)
                 .expect("comment");
+            if first_comment.is_empty() {
+                first_comment = comment.id;
+            }
         }
         let questions = store
             .add_questions(
@@ -2844,8 +2848,8 @@ mod tests {
             ],
             "the batch announces exactly the four inserts"
         );
-        assert_eq!(events[0].change.id, "c-000001");
-        assert_eq!(events[2].change.id, "q-000001");
+        assert_eq!(events[0].change.id, first_comment);
+        assert_eq!(events[2].change.id, questions[0].question.id);
 
         // (b) A forced re-scan with no further writes: silence.
         before = hub.latest_seq();
@@ -2860,7 +2864,7 @@ mod tests {
         // swallowed window): exactly one `closed` synthetic.
         before = hub.latest_seq();
         store
-            .set_comment_status(&ticket.id, "c-000001", false)
+            .set_comment_status(&ticket.id, &first_comment, false)
             .expect("close");
         hub.reconcile_now();
         let events = hub.ring_after(before);

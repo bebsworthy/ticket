@@ -19,7 +19,7 @@ mod common;
 
 use std::path::Path;
 
-use common::api::{api_server, cli_project, dump_db, dump_mirror_tree, Reply};
+use common::api::{api_server, cli_project, dump_db, dump_mirror_tree, mask_discussion, Reply};
 use common::ids::Ids;
 use serde_json::Value;
 
@@ -54,6 +54,13 @@ fn request(
             });
         }
     }
+    let path_only = path.split('?').next().unwrap_or(path);
+    if method == "POST"
+        && (path_only.ends_with("/comments") || path_only.ends_with("/questions"))
+        && reply.status == 200
+    {
+        API_IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
+    }
     reply
 }
 
@@ -83,6 +90,13 @@ where
         CLI_IDS.with(|ids| {
             ids.learn_output(&String::from_utf8_lossy(&out.stdout));
         });
+    }
+    // TCK-0131: comment/question ids are random — learn them on add.
+    let adds = args
+        .windows(2)
+        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    if adds && out.status.success() {
+        CLI_IDS.with(|ids| ids.learn_new_ids(&String::from_utf8_lossy(&out.stdout)));
     }
     out
 }
@@ -203,14 +217,16 @@ fn canonical_tree(dump: &str) -> String {
 
 /// The parity assertion (TCK-0128 form of `common::api::assert_worlds_equal`).
 fn assert_worlds_equal(cli_root: &Path, api_root: &Path, api_task_dir: &Path) {
-    let cli_dump = canonical_dump(&cli_fake(&dump_db(cli_root)));
-    let api_dump = canonical_dump(&api_fake(&dump_db(api_root)));
+    let cli_dump = canonical_dump(&mask_discussion(&cli_fake(&dump_db(cli_root))));
+    let api_dump = canonical_dump(&mask_discussion(&api_fake(&dump_db(api_root))));
     assert_eq!(
         cli_dump, api_dump,
         "sqlite dumps differ (modulo timestamps and ids)"
     );
-    let cli_tree = canonical_tree(&cli_fake(&dump_mirror_tree(&cli_root.join("docs/tasks"))));
-    let api_tree = canonical_tree(&api_fake(&dump_mirror_tree(api_task_dir)));
+    let cli_tree = canonical_tree(&mask_discussion(&cli_fake(&dump_mirror_tree(
+        &cli_root.join("docs/tasks"),
+    ))));
+    let api_tree = canonical_tree(&mask_discussion(&api_fake(&dump_mirror_tree(api_task_dir))));
     assert_eq!(
         cli_tree, api_tree,
         "mirror trees differ (modulo timestamps and ids)"

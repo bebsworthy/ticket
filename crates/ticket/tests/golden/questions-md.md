@@ -2,18 +2,18 @@
 
 # Questions · TCK-pca9
 
-## q-000001 · open
+## q-vyvtrye · open
 
 Group words or plain values for --status?
 
 - [ ] Group words (open|closed)
 - [ ] Plain values only
 
-## q-000002 · open
+## q-e8znthp · open
 
 Truncate link titles at 40 chars?
 
-## q-000003 · answered
+## q-rw5n2gz · answered
 
 Show the spec hash?
 
@@ -24,5 +24,5 @@ Show the spec hash?
 
 ## Resolved
 
-- q-000004
+- q-09x2c57
 

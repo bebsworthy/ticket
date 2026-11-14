@@ -361,8 +361,24 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         )
     };
     let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
-    if !MIRROR_FILES.contains(&name) {
+    if !MIRROR_FILES.contains(&name) && name != mirror::DISCUSSION_LOG {
         return Err(invalid_path());
+    }
+    if name == mirror::DISCUSSION_LOG {
+        // TCK-0131: the file side of a log is its events — replayed once
+        // the file parses again (a still-broken file is a hard error), then
+        // the database's own events are appended.
+        let ticket = resolved.store.get_ticket(&id)?.ok_or_else(invalid_path)?;
+        mirror::ensure_unique_dir(resolved, &id)?;
+        let Some(rel_dir) = locate_ticket(resolved, &id)?.rel_dir else {
+            return Err(TicketError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "ticket {id} has no mirror directory on disk — cannot import {name} from it"
+                ),
+            ));
+        };
+        return mirror::discussion::force_import(resolved, &ticket, &rel_dir);
     }
     if !resolved.root.join(path).exists() {
         return Err(TicketError::new(
@@ -466,7 +482,7 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
         )
     };
     let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
-    if !MIRROR_FILES.contains(&name) {
+    if !MIRROR_FILES.contains(&name) && name != mirror::DISCUSSION_LOG {
         return Err(invalid_path());
     }
     let archived = if resolved.root.join(path).is_file() {
@@ -496,7 +512,7 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
 /// takes a `-2`, `-3`, … suffix rather than overwriting — lost+found is
 /// never pruned and never loses bytes. Returns the project-root-relative
 /// archive path.
-fn archive_hand_edit(
+pub(crate) fn archive_hand_edit(
     resolved: &ResolvedProject,
     id: &str,
     rel_path: &str,
@@ -572,6 +588,10 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
         },
         "spec.md" => mirror::render_spec_md(&ticket),
         mirror::HISTORY_LOG => mirror::render_history_log(&ticket),
+        mirror::DISCUSSION_LOG => match resolved.store.discussion_events(&id) {
+            Ok(events) => mirror::discussion::render_log(&events),
+            Err(_) => return format!("(cannot render the database side of {})", record.path),
+        },
         "questions.md" => match resolved
             .store
             .list_questions(&id, &QuestionFilter::default())

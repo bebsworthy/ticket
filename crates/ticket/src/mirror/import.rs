@@ -1549,7 +1549,9 @@ pub(crate) fn recorded_hash(mirror: &super::TicketMirror, name: &str) -> String 
 /// What attempting one no-row directory produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AdoptOutcome {
-    Adopted(AdoptionNote),
+    /// Adopted; the records are the forced regeneration's conflicts
+    /// (TCK-0131: a `discussion.jsonl` that does not parse).
+    Adopted(AdoptionNote, Vec<ConflictRecord>),
     /// TCK-0116: adopted, but the file names a `parent:` — the parent may
     /// be another directory of the same adoption run, so the edge, the
     /// forced regeneration and the asset reconcile wait for
@@ -1807,16 +1809,19 @@ pub(crate) fn adopt_dir(
     // state to consult for a just-adopted directory; overwriting the hand
     // bytes with the render of the just-adopted content IS the expected
     // one-time canonicalization).
-    super::regenerate_ticket_forced(resolved, &adopted.id)?;
+    let regen = super::regenerate_ticket_forced(resolved, &adopted.id)?;
     // TCK-0086: an adopted directory's `assets/` children (a fresh clone,
     // a hand-authored media dir) adopt as asset rows in the same pass —
     // the audit ran before this directory existed as a row, so nothing
     // else would pick them up this run.
     super::assets::reconcile_ticket(resolved, &adopted.id)?;
-    Ok(AdoptOutcome::Adopted(AdoptionNote {
-        path: rel_path,
-        id: adopted.id,
-    }))
+    Ok(AdoptOutcome::Adopted(
+        AdoptionNote {
+            path: rel_path,
+            id: adopted.id,
+        },
+        regen.conflicts,
+    ))
 }
 
 /// Finish an [`AdoptOutcome::AdoptedPendingParent`] (TCK-0116), once
@@ -1830,7 +1835,7 @@ pub(crate) fn finish_adoption(
     resolved: &ResolvedProject,
     note: &AdoptionNote,
     parent: &str,
-) -> Result<Option<ConflictRecord>, TicketError> {
+) -> Result<Vec<ConflictRecord>, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
     // TCK-0128: a legacy parent id resolves through its alias.
     let parent = &resolved.store.resolve_ticket_id(parent)?;
@@ -1851,21 +1856,28 @@ pub(crate) fn finish_adoption(
                 for name in ["spec.md", "questions.md", super::HISTORY_LOG] {
                     super::regenerate_file_forced(resolved, &note.id, name)?;
                 }
+                // TCK-0131: the adopted log replays and lands like on a
+                // clean adoption.
+                let mut records = super::regenerate_discussion(resolved, &note.id)?.conflicts;
                 super::assets::reconcile_ticket(resolved, &note.id)?;
-                Ok(Some(ConflictRecord {
-                    path: note.path.clone(),
-                    file_hash: file_hash(&bytes),
-                    db_rev,
-                    reason: format!("parent: {parent} cannot be imported: {}", err.message),
-                    duplicate: None,
-                }))
+                records.insert(
+                    0,
+                    ConflictRecord {
+                        path: note.path.clone(),
+                        file_hash: file_hash(&bytes),
+                        db_rev,
+                        reason: format!("parent: {parent} cannot be imported: {}", err.message),
+                        duplicate: None,
+                    },
+                );
+                Ok(records)
             }
             _ => Err(err),
         };
     }
-    super::regenerate_ticket_forced(resolved, &note.id)?;
+    let regen = super::regenerate_ticket_forced(resolved, &note.id)?;
     super::assets::reconcile_ticket(resolved, &note.id)?;
-    Ok(None)
+    Ok(regen.conflicts)
 }
 
 /// The adoption `modified_at` rule (TCK-0129, SPEC §5.2.1): the latest of

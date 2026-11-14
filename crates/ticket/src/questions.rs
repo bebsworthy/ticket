@@ -13,10 +13,14 @@
 //!   keeps 0-based `idx` and converts at the store edge).
 //! - **Invariance (this ticket's spec, MUST hold): question ops never touch
 //!   `desc_hash`/`spec_hash`/`revision` and never write mirror files other
-//!   than `questions.md`** — the one regeneration runs through the
-//!   established mirror write path with the TCK-0011 drift guard (a
-//!   hand-edited `questions.md` warns, is skipped, and exits 2 while the
-//!   DB change stays committed). The ticket's `modified_at` DOES bump
+//!   than `questions.md` and `discussion.jsonl`** (TCK-0131: the op's
+//!   event is appended to the log, which travels through git;
+//!   `questions.md` stays a generated, never-imported view). Each core
+//!   holds the mirror lock, runs the import pass first (pulled events
+//!   replay before the op is validated), then regenerates both files
+//!   through the established write path with the drift guard (a
+//!   hand-edited `questions.md` warns, is skipped, and exits 2 while the DB
+//!   change stays committed). The ticket's `modified_at` DOES bump
 //!   (human-relevant activity). Pinned by tests.
 
 use std::io::Read;
@@ -112,7 +116,15 @@ pub fn add_with(
     let batch = parse_batch(stdin)?;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let inserted = resolved.store.add_questions(id, &batch)?;
+    // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
+    // commit↦emit grace then covers the whole batch).
+    let reports = [
+        pre,
+        mirror::regenerate_questions(resolved, id)?,
+        mirror::regenerate_discussion(resolved, id)?,
+    ];
     for view in &inserted {
         events::emit(
             resolved,
@@ -128,7 +140,6 @@ pub fn add_with(
         if added == 1 { "" } else { "s" },
         id,
     );
-    let report = mirror::regenerate_questions(resolved, id)?;
     Ok(Output::new(
         markdown,
         json!({
@@ -138,7 +149,8 @@ pub fn add_with(
             "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
         }),
     )
-    .with_warnings(drift_warnings(&[report])))
+    .with_warnings(drift_warnings(&reports))
+    .with_notes(crate::task::import_notes(&reports)))
 }
 
 /// The `question list` core (default `--status open` — the agent's
@@ -241,12 +253,14 @@ pub fn answer_with(
     let text = text.trim_end_matches(['\n', '\r']);
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.answer_question(id, qid, text)?;
+    let reports = file_side(resolved, id, pre)?;
     events::emit(
         resolved,
         events::Change::question("answered", &updated.question.id, &updated.question.ticket),
     );
-    mutation_output(resolved, id, updated)
+    Ok(mutation_output(updated, &reports))
 }
 
 /// `question approve` core: prints the updated question block.
@@ -262,12 +276,14 @@ pub fn approve_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.approve_suggestion(id, qid, suggestion)?;
+    let reports = file_side(resolved, id, pre)?;
     events::emit(
         resolved,
         events::Change::question("approved", &updated.question.id, &updated.question.ticket),
     );
-    mutation_output(resolved, id, updated)
+    Ok(mutation_output(updated, &reports))
 }
 
 /// `question resolve` core: prints the updated question block.
@@ -282,12 +298,14 @@ pub fn resolve_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.resolve_question(id, qid)?;
+    let reports = file_side(resolved, id, pre)?;
     events::emit(
         resolved,
         events::Change::question("resolved", &updated.question.id, &updated.question.ticket),
     );
-    mutation_output(resolved, id, updated)
+    Ok(mutation_output(updated, &reports))
 }
 
 /// `question reopen` core (TCK-0106): resolved → answered (or open when
@@ -304,28 +322,39 @@ pub fn reopen_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let updated = resolved.store.reopen_question(id, qid)?;
+    let reports = file_side(resolved, id, pre)?;
     events::emit(
         resolved,
         events::Change::question("reopened", &updated.question.id, &updated.question.ticket),
     );
-    mutation_output(resolved, id, updated)
+    Ok(mutation_output(updated, &reports))
 }
 
 /// The shared mutation output: the updated question object as a markdown
 /// block ([`render::question_block`]) plus the SPEC §4.3 JSON view, with
 /// the questions.md regeneration warnings riding the needs-attention
 /// channel (the DB write is already committed in every case).
-fn mutation_output(
+fn mutation_output(updated: QuestionView, reports: &[mirror::RegenReport]) -> Output {
+    Output::new(render::question_block(&updated), question_json(&updated))
+        .with_warnings(drift_warnings(reports))
+        .with_notes(crate::task::import_notes(reports))
+}
+
+/// The file side of a question op (TCK-0131): the pre-op import pass, then
+/// `questions.md` and the `discussion.jsonl` append — run BEFORE the emit,
+/// so the SSE watcher's commit↦emit grace covers the whole batch.
+fn file_side(
     resolved: &mut ResolvedProject,
     id: &str,
-    updated: QuestionView,
-) -> Result<Output, TicketError> {
-    let report = mirror::regenerate_questions(resolved, id)?;
-    Ok(
-        Output::new(render::question_block(&updated), question_json(&updated))
-            .with_warnings(drift_warnings(&[report])),
-    )
+    pre: mirror::RegenReport,
+) -> Result<[mirror::RegenReport; 3], TicketError> {
+    Ok([
+        pre,
+        mirror::regenerate_questions(resolved, id)?,
+        mirror::regenerate_discussion(resolved, id)?,
+    ])
 }
 
 // --- batch parsing ----------------------------------------------------------------
@@ -402,7 +431,7 @@ fn batch_line_error(number: usize, message: &str) -> TicketError {
 /// `{date, text}` or `null`, `revised` the last reopen date or `null`
 /// (TCK-0106, additive).
 pub fn question_json(view: &QuestionView) -> Value {
-    json!({
+    let mut value = json!({
         "id": view.question.id,
         "date": view.question.date,
         "status": view.question.status,
@@ -419,7 +448,13 @@ pub fn question_json(view: &QuestionView) -> Value {
             _ => Value::Null,
         },
         "revised": view.question.revised_at,
-    })
+    });
+    // TCK-0131: a backfilled question names its legacy id (the SPA's
+    // `focus=` deep links written before the migration resolve through it).
+    if let Some(was) = &view.question.was {
+        value["was"] = json!(was);
+    }
+    value
 }
 
 /// One inbox row's JSON: [`question_json`] plus the join fields `ticket`

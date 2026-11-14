@@ -104,8 +104,11 @@ assert_in "$out" "desc"
 step "question add"
 out=$(printf '{"question":"Approve the loop?","suggestions":[{"text":"yes"},{"text":"no"}]}\n{"question":"Free-form answer?"}\n' \
     | t 0 "$BIN" task "$ID" question add)
-assert_in "$out" "q-000001"
-assert_in "$out" "q-000002"
+# TCK-0131: question ids are random (`q-` + 7+ Crockford chars) — capture
+# them from the inserted table, in batch order.
+Q1=$(printf '%s\n' "$out" | grep -o 'q-[0-9a-z]\{7,\}' | sed -n 1p)
+Q2=$(printf '%s\n' "$out" | grep -o 'q-[0-9a-z]\{7,\}' | sed -n 2p)
+[ -n "$Q1" ] && [ -n "$Q2" ] && [ "$Q1" != "$Q2" ] || die "question ids not printed: $out"
 
 # --- 6. the human side: spawn serve, approve + answer over the API ---------------------
 step "spawn serve"
@@ -133,11 +136,11 @@ api() {
     grep -q '"ok":true' "$WORK/api.body" || die "$method $path not ok: $(cat "$WORK/api.body")"
 }
 
-step "human approves q-000001"
-api POST "/api/tasks/$ID/questions/q-000001/approve" '{"suggestion":1}'
+step "human approves $Q1"
+api POST "/api/tasks/$ID/questions/$Q1/approve" '{"suggestion":1}'
 
-step "human answers q-000002"
-api POST "/api/tasks/$ID/questions/q-000002/answer" '{"text":"Blue, obviously."}'
+step "human answers $Q2"
+api POST "/api/tasks/$ID/questions/$Q2/answer" '{"text":"Blue, obviously."}'
 
 # The server may go away now; the walk is CLI-side from here.
 kill "$SERVE_PID" 2>/dev/null
@@ -147,16 +150,16 @@ SERVE_PID=
 # --- 7. the agent reads the answers -----------------------------------------------------
 step "question list --status answered"
 out=$(t 0 "$BIN" task "$ID" question list --status answered)
-assert_in "$out" "q-000001"
-assert_in "$out" "q-000002"
+assert_in "$out" "$Q1"
+assert_in "$out" "$Q2"
 # The markdown table is identity-only; the answer text rides --json.
 out=$(t 0 "$BIN" task "$ID" question list --status answered --json)
 assert_in "$out" "Blue, obviously."
 
 # --- 8. resolve both (the agent acted on the answers) ------------------------------------
 step "resolve both"
-t 0 "$BIN" task "$ID" question resolve q-000001 > /dev/null
-t 0 "$BIN" task "$ID" question resolve q-000002 > /dev/null
+t 0 "$BIN" task "$ID" question resolve "$Q1" > /dev/null
+t 0 "$BIN" task "$ID" question resolve "$Q2" > /dev/null
 
 # --- 9. move done (acceptance holds) --------------------------------------------------------
 step "move done"
@@ -229,7 +232,8 @@ step "golden tree"
 STRAYS=$(find docs/tasks -type f -name '.tmp*' | LC_ALL=C sort | wc -l | tr -d ' ')
 [ "$STRAYS" = "1" ] || die "expected exactly one crash-artifact temp file, got $STRAYS"
 TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
-EXPECTED="docs/tasks/$ID-Loop_Test/history.log
+EXPECTED="docs/tasks/$ID-Loop_Test/discussion.jsonl
+docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
 docs/tasks/$ID-Loop_Test/ticket.md"
@@ -255,8 +259,13 @@ assert_in "$HLOG" "done@"
 case "$FINAL" in *"history:"*) die "ticket.md still carries a history: block" ;; esac
 QMD=$(cat "$DIR/questions.md")
 assert_in "$QMD" "## Resolved"
-assert_in "$QMD" "q-000001"
-assert_in "$QMD" "q-000002"
+assert_in "$QMD" "$Q1"
+assert_in "$QMD" "$Q2"
+# TCK-0131: the discussion travels as an append-only event log — one line
+# per op (2 adds, approve, answer, 2 resolves), the questions.md source.
+DLOG=$(cat "$DIR/discussion.jsonl")
+[ "$(printf '%s\n' "$DLOG" | wc -l | tr -d ' ')" = "6" ] || die "expected 6 events: $DLOG"
+assert_in "$DLOG" '"op":"question.resolve"'
 
 # --- TCK-0128: a hash-id project is already migrated -------------------------------
 step "migrate ids --dry-run reports the project as already migrated"

@@ -85,9 +85,14 @@ fn show_with_full_relations_is_pinned() {
     let fx = Fixture::new();
     let mut resolved = fx.resolved();
     let out = show_with(&mut resolved, &fx.ids.real("TCK-0006")).expect("show");
-    assert!(out
-        .markdown
-        .contains("open questions: 2 (q-000001, q-000002) · open comments: 1"));
+    // TCK-0131: the fixture's legacy ids are aliases of content-derived ids.
+    let t6 = fx.ids.real("TCK-0006");
+    let q = |legacy: &str| resolved.store.resolve_question_id(&t6, legacy).unwrap();
+    assert!(out.markdown.contains(&format!(
+        "open questions: 2 ({}, {}) · open comments: 1",
+        q("q-000001"),
+        q("q-000002")
+    )));
     // TCK-0013: the ticket's comments now render (additive sections — every
     // pre-TCK-0013 line above is byte-identical; the file only grew).
     assert!(out.markdown.contains("## Comments on description"));
@@ -102,20 +107,23 @@ fn show_with_comment_mix_is_pinned() {
     let fx = Fixture::new();
     let mut resolved = fx.resolved();
     let out = show_with(&mut resolved, &fx.ids.real("TCK-0002")).expect("show");
+    let t2 = fx.ids.real("TCK-0002");
+    let c = |legacy: &str| resolved.store.resolve_comment_id(&t2, legacy).unwrap();
     assert!(out.markdown.contains("open comments: 3 ·"));
     assert!(out.markdown.contains("## Comments on description"));
     assert!(out.markdown.contains("## Comments on spec"));
     // Drifted open comment: no quote, no range — `(drifted · @a1b2)`.
     assert!(out.markdown.contains("(drifted · @a1b2)"));
     // Closed collapse, one line per target.
+    assert!(out.markdown.contains(&format!(
+        "closed comments on description: 1 ({})",
+        c("c-000005")
+    )));
     assert!(out
         .markdown
-        .contains("closed comments on description: 1 (c-000005)"));
-    assert!(out
-        .markdown
-        .contains("closed comments on spec: 1 (c-000007)"));
+        .contains(&format!("closed comments on spec: 1 ({})", c("c-000007"))));
     // The removed comment is nowhere in the render.
-    assert!(!out.markdown.contains("c-000008"));
+    assert!(!out.markdown.contains(&c("c-000008")));
     assert!(!out.markdown.contains("hidden after removal"));
     check_or_bless("show-comments.md", &out.markdown);
 }
@@ -183,7 +191,19 @@ fn show_json_carries_the_full_comments_array() {
         .filter(|comment| comment.get("drifted") == Some(&serde_json::json!(true)))
         .map(|comment| comment.get("id").unwrap().as_str().unwrap())
         .collect();
-    assert_eq!(drifted_ids, vec!["c-000004", "c-000007"]);
+    let mut expected: Vec<String> = ["c-000004", "c-000007"]
+        .iter()
+        .map(|legacy| {
+            resolved
+                .store
+                .resolve_comment_id(&fx.ids.real("TCK-0002"), legacy)
+                .unwrap()
+        })
+        .collect();
+    let mut drifted_ids: Vec<String> = drifted_ids.into_iter().map(str::to_string).collect();
+    expected.sort();
+    drifted_ids.sort();
+    assert_eq!(drifted_ids, expected);
     for comment in comments {
         assert!(comment.get("from").is_some() && comment.get("to").is_some());
         assert!(comment.get("from_lc").is_none(), "SPEC §4.2 view spellings");
@@ -324,7 +344,7 @@ fn reopened_question_block_is_pinned() {
     use ticket::model::{Question, Suggestion};
     let view = ticket::store::QuestionView {
         question: Question {
-            id: "q-000066".into(),
+            id: "q-m2x7k3a".into(),
             ticket: "TCK-m2x7".into(),
             date: "2026-08-22T09:00:00Z".into(),
             status: "answered".into(),
@@ -332,12 +352,13 @@ fn reopened_question_block_is_pinned() {
             answer_date: Some("2026-08-22T11:00:00Z".into()),
             answer_text: Some("Build it with id_token.".into()),
             revised_at: Some("2026-08-23T08:30:00Z".into()),
+            was: None,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
             .enumerate()
             .map(|(idx, text)| Suggestion {
-                question: "q-000066".into(),
+                question: "q-m2x7k3a".into(),
                 idx: idx as i64,
                 text: text.to_string(),
                 approved: false,
@@ -345,7 +366,7 @@ fn reopened_question_block_is_pinned() {
             .collect(),
     };
     let rendered = render::question_block(&view);
-    assert!(rendered.starts_with("## q-000066 · answered · revised 2026-08-23 08:30\n"));
+    assert!(rendered.starts_with("## q-m2x7k3a · answered · revised 2026-08-23 08:30\n"));
     check_or_bless("question-revised.md", &rendered);
 }
 

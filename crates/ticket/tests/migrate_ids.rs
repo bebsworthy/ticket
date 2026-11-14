@@ -256,7 +256,10 @@ fn migrates_a_legacy_project_and_a_rerun_is_a_no_op() {
     for id in [&a, &b, &c] {
         assert!(ticket::ids::is_hash_id("TST", id), "{id}");
     }
-    assert!(row["mentions"].as_u64().unwrap() >= 6, "{row}");
+    // TCK-0131: discussion texts (comment, question, suggestion) are log
+    // content shared with every clone — never rewritten; the title, the
+    // documents and the anchor quotes are.
+    assert!(row["mentions"].as_u64().unwrap() >= 4, "{row}");
     assert!(row["backup"]
         .as_str()
         .unwrap()
@@ -339,7 +342,7 @@ fn migrates_a_legacy_project_and_a_rerun_is_a_no_op() {
         .unwrap();
     assert_eq!(src, b);
     assert_eq!(drifted, 0);
-    assert_eq!(text, format!("why {b}?"));
+    assert_eq!(text, "why TST-0002?", "discussion text is never rewritten");
     let (question, suggestion): (String, String) = conn
         .query_row(
             "SELECT q.question, s.text FROM questions q JOIN suggestions s ON s.question = q.id",
@@ -347,8 +350,8 @@ fn migrates_a_legacy_project_and_a_rerun_is_a_no_op() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(question, format!("Split {a}?"));
-    assert_eq!(suggestion, format!("Keep {a}"));
+    assert_eq!(question, "Split TST-0001?");
+    assert_eq!(suggestion, "Keep TST-0001");
     let modified_after: Vec<(String, String)> = {
         let mut stmt = conn
             .prepare("SELECT title, modified_at FROM tickets ORDER BY title")

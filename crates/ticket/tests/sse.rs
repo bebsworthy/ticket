@@ -70,6 +70,14 @@ fn request(
             });
         }
     }
+    // TCK-0131: comment/question ids are random — learn them on add.
+    let path_only = path.split('?').next().unwrap_or(path);
+    if method == "POST"
+        && (path_only.ends_with("/comments") || path_only.ends_with("/questions"))
+        && reply.status == 200
+    {
+        IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
+    }
     reply
 }
 
@@ -90,6 +98,12 @@ where
         IDS.with(|ids| {
             ids.learn_output(&String::from_utf8_lossy(&out.stdout));
         });
+    }
+    let adds = args
+        .windows(2)
+        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    if adds && out.status.success() {
+        IDS.with(|ids| ids.learn_new_ids(&String::from_utf8_lossy(&out.stdout)));
     }
     out
 }
@@ -720,7 +734,7 @@ fn hello_contract_and_api_write_events() {
     let data = frame.data_json();
     assert_eq!(data["kind"], "created");
     assert_eq!(data["ticket"], id.as_str());
-    assert_eq!(data["id"], "c-000001");
+    assert_eq!(data["id"], r("c-000001"));
     assert!(
         client.next_frame(Duration::from_millis(800)).is_none(),
         "no synthetic task event may follow an in-process comment"
@@ -737,7 +751,7 @@ fn hello_contract_and_api_write_events() {
         .next_named("question", Duration::from_secs(2))
         .expect("question created event");
     assert_eq!(frame.data_json()["kind"], "created");
-    assert_eq!(frame.data_json()["id"], "q-000001");
+    assert_eq!(frame.data_json()["id"], r("q-000001"));
     assert!(
         client.next_frame(Duration::from_millis(800)).is_none(),
         "no synthetic task event may follow an in-process question"
@@ -978,11 +992,13 @@ fn api_child_mutations_stay_single_events() {
         .expect("direct comment updated event");
     let data = frame.data_json();
     assert_eq!(data["kind"], "updated");
-    assert_eq!(data["id"], "c-000001");
+    assert_eq!(data["id"], r("c-000001"));
     assert_eq!(data["ticket"], id.as_str());
+    let extra = client.next_frame(Duration::from_millis(800));
     assert!(
-        client.next_frame(Duration::from_millis(800)).is_none(),
-        "the watcher must not add a synthetic twin for an in-process edit"
+        extra.is_none(),
+        "the watcher must not add a synthetic twin for an in-process edit: {:?}",
+        extra.map(|frame| frame.data_json())
     );
 
     api(
@@ -1011,7 +1027,7 @@ fn api_child_mutations_stay_single_events() {
         .expect("direct question answered event");
     let data = frame.data_json();
     assert_eq!(data["kind"], "answered");
-    assert_eq!(data["id"], "q-000001");
+    assert_eq!(data["id"], r("q-000001"));
     assert!(
         client.next_frame(Duration::from_millis(800)).is_none(),
         "no synthetic twin after an in-process answer"
@@ -1081,7 +1097,7 @@ fn first_question_flip_after_insert_batch_is_announced() {
             .unwrap_or_else(|| panic!("no created frame for {id}"));
         let data = frame.data_json();
         assert_eq!(data["kind"], "created", "{data}");
-        assert_eq!(data["id"], id, "{data}");
+        assert_eq!(data["id"], r(id), "{data}");
     }
 
     // THE probe: answer the first question → exactly ONE event (the
@@ -1157,7 +1173,7 @@ fn first_comment_flip_after_insert_batch_is_announced() {
             .unwrap_or_else(|| panic!("no created frame for {id}"));
         let data = frame.data_json();
         assert_eq!(data["kind"], "created", "{data}");
-        assert_eq!(data["id"], id, "{data}");
+        assert_eq!(data["id"], r(id), "{data}");
     }
 
     let started = Instant::now();
@@ -2164,5 +2180,98 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
     assert!(
         client.next_frame(Duration::from_millis(700)).is_none(),
         "no synthetic duplicates after the in-process link twins"
+    );
+}
+
+/// TCK-0131: a replayed `discussion.jsonl` (events pulled from another
+/// clone, imported by an external `ticket sync`) reaches open browsers
+/// through the watcher like any external write — a `created` frame for the
+/// new comment and a `closed` flip for an existing one — and replaying
+/// the same file again (an idempotent re-sync) announces nothing.
+#[test]
+fn replayed_discussion_events_announce_and_an_idempotent_replay_is_silent() {
+    let server = spawn_server(&[]);
+    let id = seed_child_rows(&server);
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    // The "pulled" events: a new comment + a close of the seeded one,
+    // appended to the log the way a union merge would.
+    let dir = std::fs::read_dir(server.root.join("docs/tasks"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{id}-"))
+        })
+        .expect("ticket dir")
+        .path();
+    let log = dir.join("discussion.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    let ticket = ticket::store::Store::open(&server.root)
+        .unwrap()
+        .get_ticket(&id)
+        .unwrap()
+        .unwrap();
+    let pulled_add = ticket::discussion::Event::new(
+        "2031-01-01T00:00:00Z",
+        0,
+        "c-p0zz3dk",
+        None,
+        ticket::discussion::Op::CommentAdd {
+            target: "desc".into(),
+            rev: ticket.desc_hash.clone(),
+            from: "L1-C1".into(),
+            to: "L1-C5".into(),
+            src: "hello".into(),
+            text: "from another clone".into(),
+            was: None,
+        },
+    );
+    let pulled_close = ticket::discussion::Event::new(
+        "2031-01-01T00:00:00Z",
+        1,
+        &r("c-000001"),
+        None,
+        ticket::discussion::Op::CommentClose,
+    );
+    text.push_str(&pulled_add.line());
+    text.push_str(&pulled_close.line());
+    std::fs::write(&log, &text).unwrap();
+
+    cli(&server, &["sync"], None);
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && seen.len() < 2 {
+        let Some(frame) = client.next_named("comment", Duration::from_millis(500)) else {
+            continue;
+        };
+        let data = frame.data_json();
+        seen.push((
+            data["kind"].as_str().unwrap_or_default().to_string(),
+            data["id"].as_str().unwrap_or_default().to_string(),
+        ));
+    }
+    assert!(
+        seen.iter()
+            .any(|(kind, cid)| kind == "created" && cid == "c-p0zz3dk"),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|(kind, _)| kind == "closed"), "{seen:?}");
+
+    // Idempotent replay: the same bytes again — nothing new to announce.
+    while client.next_frame(Duration::from_millis(400)).is_some() {}
+    cli(&server, &["sync"], None);
+    let mut extra = Vec::new();
+    while let Some(frame) = client.next_frame(Duration::from_millis(800)) {
+        if !frame.comment {
+            extra.push(frame.data_json());
+        }
+    }
+    assert!(
+        extra.is_empty(),
+        "no churn on an idempotent replay: {extra:?}"
     );
 }

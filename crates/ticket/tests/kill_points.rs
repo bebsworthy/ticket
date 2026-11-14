@@ -602,3 +602,71 @@ fn history_log_crash_window_heals_on_the_next_sync() {
     let report = sync_clean(&w);
     assert!(!report.contains("reformatted"), "converged: {report}");
 }
+
+/// TCK-0131 — kill between a question op's database commit and its
+/// `discussion.jsonl` append (`TICKET_TEST_POISON_MIRROR=discussion.jsonl`,
+/// a half-written temp file abandoned): the log keeps its previous whole
+/// bytes (behind the database — never a conflict). The next `ticket sync`
+/// appends the missing event itself (the quiet catch-up), and a second
+/// sync is a no-op.
+#[test]
+fn discussion_log_crash_window_heals_on_the_next_sync() {
+    let w = world("KP8");
+    let out = run(&w, &[], &["task", "new", "Crash probe discussion"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let file = first_ticket_md(&w);
+    let log = file.with_file_name("discussion.jsonl");
+    let ask = |extra_env: &[(&str, &str)], question: &str| -> Output {
+        let mut command = Command::new(BIN);
+        command
+            .env("HOME", w._home.path())
+            .env("TICKET_REGISTRY", &w.registry_file)
+            .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
+            .env_remove("TICKET_PROJECT")
+            .current_dir(&w.root)
+            .args(["task", &w.ids.real("KP8-0001"), "question", "add"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("spawn");
+        {
+            use std::io::Write as _;
+            let mut stdin = child.stdin.take().expect("stdin");
+            writeln!(stdin, "{{\"question\":\"{question}\"}}").expect("write stdin");
+        }
+        child.wait_with_output().expect("ticket run finished")
+    };
+    let out = ask(&[], "First?");
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let log_before = std::fs::read_to_string(&log).expect("log");
+    assert_eq!(log_before.lines().count(), 1);
+
+    let out = ask(
+        &[("TICKET_TEST_POISON_MIRROR", "discussion.jsonl")],
+        "Second?",
+    );
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        log_before,
+        "previous whole bytes"
+    );
+    let events: i64 = db(&w)
+        .query_row("SELECT COUNT(*) FROM discussion_events", (), |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(events, 2, "the database committed the second event");
+
+    let report = sync_clean(&w);
+    assert!(report.contains("reformatted: 1"), "{report}");
+    let healed = std::fs::read_to_string(&log).unwrap();
+    assert!(healed.starts_with(&log_before), "appended, not rewritten");
+    assert_eq!(healed.lines().count(), 2, "{healed}");
+    let report = sync_clean(&w);
+    assert!(!report.contains("reformatted"), "converged: {report}");
+}

@@ -186,7 +186,7 @@ fn questions_view_terminates_once() {
         .unwrap()
         .to_string();
     let a = a.as_str();
-    resolved
+    let added_a = resolved
         .store
         .add_questions(
             a,
@@ -204,7 +204,7 @@ fn questions_view_terminates_once() {
         .expect("questions A");
     resolved
         .store
-        .answer_question(a, "q-000002", "Yes.")
+        .answer_question(a, &added_a[1].question.id, "Yes.")
         .expect("answer");
     regenerate_ticket(&resolved, a).expect("regenerate A");
     let questions_a = sb.read(a, "questions.md");
@@ -219,7 +219,7 @@ fn questions_view_terminates_once() {
         .unwrap()
         .to_string();
     let b = b.as_str();
-    resolved
+    let added_b = resolved
         .store
         .add_questions(
             b,
@@ -231,14 +231,16 @@ fn questions_view_terminates_once() {
         .expect("questions B");
     resolved
         .store
-        .answer_question(b, "q-000003", "Also yes.")
+        .answer_question(b, &added_b[0].question.id, "Also yes.")
         .expect("answer B");
     resolved
         .store
-        .resolve_question(b, "q-000003")
+        .resolve_question(b, &added_b[0].question.id)
         .expect("resolve");
     regenerate_ticket(&resolved, b).expect("regenerate B");
-    assert!(sb.read(b, "questions.md").ends_with(b"- q-000003\n"));
+    assert!(sb
+        .read(b, "questions.md")
+        .ends_with(format!("- {}\n", added_b[0].question.id).as_bytes()));
     assert_mirror_clean(&sb, b);
 }
 

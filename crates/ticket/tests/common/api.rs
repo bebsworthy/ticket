@@ -411,7 +411,9 @@ pub fn dump_db(project_root: &Path) -> String {
                     .and_then(|index| raw.get(index))
                     .and_then(Value::as_str)
                     .is_some_and(|path| {
-                        path.ends_with("/ticket.md") || path.ends_with("/questions.md")
+                        path.ends_with("/ticket.md")
+                            || path.ends_with("/questions.md")
+                            || path.ends_with("/discussion.jsonl")
                     });
             let mut cells = Vec::with_capacity(columns.len());
             for (index, column) in columns.iter().enumerate() {
@@ -434,6 +436,46 @@ pub fn dump_db(project_root: &Path) -> String {
         }
     }
     dump
+}
+
+/// TCK-0131: mask the timing-dependent parts of the discussion log — the
+/// content-addressed `eid`s (and `basis` references), the hybrid-clock
+/// `n`, and the rows' `created_n` — wherever they appear (dump cells,
+/// escaped JSON lines, raw log bytes). Two twins running one scenario at
+/// different wall-clock seconds stamp different `n` values and therefore
+/// different eids; the events themselves must still agree.
+pub fn mask_discussion(text: &str) -> String {
+    let mut out = text.to_string();
+    for prefix in [
+        "eid=\"",
+        "\\\"eid\\\":\\\"",
+        "\\\"basis\\\":\\\"",
+        "\"eid\":\"",
+        "\"basis\":\"",
+    ] {
+        out = mask_after(&out, prefix, |b| b.is_ascii_hexdigit(), "<EID>");
+    }
+    for prefix in ["\\\"n\\\":", "\"n\":", " n=", "created_n="] {
+        out = mask_after(&out, prefix, |b| b.is_ascii_digit(), "<N>");
+    }
+    out
+}
+
+fn mask_after(text: &str, prefix: &str, keep: impl Fn(u8) -> bool, mask: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(prefix) {
+        let start = pos + prefix.len();
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let len = tail.bytes().take_while(|b| keep(*b)).count();
+        if len > 0 {
+            out.push_str(mask);
+        }
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn json_number(value: f64) -> Value {

@@ -5,6 +5,22 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0131 — comments and questions travel through git.** They used to
+  live only in each clone's database, so an agent's question asked on one
+  machine never reached the human on another. Each ticket now carries a
+  `discussion.jsonl` beside `ticket.md` — an append-only log, one event
+  per line, merged by git's `merge=union` — and every comment/question op
+  appends one line to it; `ticket sync` (and every mutating command)
+  replays the events another clone pushed. Two clones answering and
+  commenting at once merge cleanly; a resolve that missed a newer answer
+  is ignored with a `note:` line. Comment and question ids are now random
+  (`c-7k2m9xq`, `q-7k2m9xq`) — take them from the output (`comment add`
+  prints the id first); old `c-000123`/`q-000045` ids keep working.
+  Upgrading migrates the database on first use; then per project run
+  `ticket init <CODE>` (adds the `.gitattributes` line), `ticket sync`
+  (writes the logs, re-renders `questions.md` with the new ids), and
+  commit. `ticket migrate ids` no longer rewrites comment/question text.
+
 - **TCK-0133 — board drags no longer conflict on merge.** The column
   order moves from the shared `docs/tasks/_board.md` (rewritten by every
   drag, so nearly every merge conflicted there and one side's order was

@@ -585,10 +585,36 @@ fn two_clones_editing_different_field_groups_merge_with_plain_git() {
     .expect("title");
     commit_all(&a_path, "a: title");
     move_with(&mut b, &id, TicketStatus::Doing).expect("move");
-    // A comment on B changes no file at all.
+    // TCK-0131: a comment on B appends to discussion.jsonl — its FIRST
+    // event creates the file inside the directory A renamed, which git
+    // reports as `CONFLICT (file location)` while already moving the file
+    // into the renamed directory: `git add` + commit is the whole fix.
     comments::add_with(&mut b, &id, "spec", "L3-C1", "L3-C5", None, "note").expect("comment");
     commit_all(&b_path, "b: status");
-    pull(&b_path); // B merges A: must not conflict
+    git(&b_path, &["fetch", "-q", "origin"]);
+    let merge = std::process::Command::new("git")
+        .current_dir(&b_path)
+        .args(["merge", "-q", "--no-edit", "origin/main"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .expect("git");
+    let report = String::from_utf8_lossy(&merge.stdout);
+    assert!(
+        merge.status.success() || report.contains("CONFLICT (file location)"),
+        "{report}"
+    );
+    if !merge.status.success() {
+        commit_all(&b_path, "merge");
+    }
+    assert!(
+        owned_dir(&b, &id).join("discussion.jsonl").is_file(),
+        "moved along"
+    );
     let merged = std::fs::read_to_string(owned_dir(&b, &id).join("ticket.md")).unwrap();
     assert!(
         merged.contains("title: Shared ticket renamed\n"),

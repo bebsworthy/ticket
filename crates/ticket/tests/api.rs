@@ -54,6 +54,15 @@ fn request(
             learn(id);
         }
     }
+    // TCK-0131: comment/question ids are random — a successful add learns
+    // them as `c-00000N`/`q-00000N` placeholders.
+    let path_only = path.split('?').next().unwrap_or(path);
+    if method == "POST"
+        && (path_only.ends_with("/comments") || path_only.ends_with("/questions"))
+        && reply.status == 200
+    {
+        IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
+    }
     reply
 }
 
@@ -79,6 +88,12 @@ where
         IDS.with(|ids| {
             ids.learn_output(&String::from_utf8_lossy(&out.stdout));
         });
+    }
+    let adds = args
+        .windows(2)
+        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    if adds && out.status.success() {
+        IDS.with(|ids| ids.learn_new_ids(&String::from_utf8_lossy(&out.stdout)));
     }
     out
 }
@@ -221,7 +236,7 @@ fn comments_and_questions_lifecycles() {
         &r("/api/tasks/TCK-0001/comments"),
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first word"}"#),
     );
-    assert_eq!(comment["id"], json!("c-000001"));
+    assert_eq!(comment["id"], json!(r("c-000001")));
     assert_eq!(comment["from"], json!("L1-C1"));
     let listed = ok(
         port,
@@ -264,7 +279,7 @@ fn comments_and_questions_lifecycles() {
         &r("/api/tasks/TCK-0001/questions"),
         Some(r#"{"question":"Proceed?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
     );
-    assert_eq!(question["rows"][0]["id"], json!("q-000001"));
+    assert_eq!(question["rows"][0]["id"], json!(r("q-000001")));
     ok(
         port,
         "POST",
@@ -358,7 +373,7 @@ fn questions_inbox_project_wide_join() {
     // Absent status = the CLI default `open`.
     let open = ok(port, "GET", "/api/questions", None);
     assert_eq!(open["total"], json!(1));
-    assert_eq!(open["rows"][0]["id"], json!("q-000002"));
+    assert_eq!(open["rows"][0]["id"], json!(r("q-000002")));
 
     // TCK-0100: the join also carries the owning ticket's status + theme.
     ok(
@@ -378,11 +393,11 @@ fn questions_inbox_project_wide_join() {
     );
     assert_eq!(both["total"], json!(2));
     assert_eq!(both["shown"], json!(2));
-    assert_eq!(both["rows"][0]["id"], json!("q-000001"));
+    assert_eq!(both["rows"][0]["id"], json!(r("q-000001")));
     assert_eq!(both["rows"][0]["ticket"], json!(&r("TCK-0001")));
     assert_eq!(both["rows"][0]["ticket_title"], json!("Alpha ticket"));
     assert_eq!(both["rows"][0]["suggestions"][0]["approved"], json!(true));
-    assert_eq!(both["rows"][1]["id"], json!("q-000002"));
+    assert_eq!(both["rows"][1]["id"], json!(r("q-000002")));
     assert_eq!(both["rows"][1]["ticket"], json!(&r("TCK-0002")));
     assert_eq!(both["rows"][1]["ticket_title"], json!("Beta ticket"));
     // The soft-delete flag rides every row (Run 2 F3), false until a
@@ -397,7 +412,7 @@ fn questions_inbox_project_wide_join() {
     // Single-status and the resolved corner.
     let answered = ok(port, "GET", "/api/questions?status=answered", None);
     assert_eq!(answered["total"], json!(1));
-    assert_eq!(answered["rows"][0]["id"], json!("q-000001"));
+    assert_eq!(answered["rows"][0]["id"], json!(r("q-000001")));
     let resolved = ok(port, "GET", "/api/questions?status=resolved", None);
     assert_eq!(resolved["total"], json!(1));
     assert_eq!(
@@ -430,7 +445,7 @@ fn questions_inbox_project_wide_join() {
     ok(port, "DELETE", &r("/api/tasks/TCK-0002"), None);
     let after = ok(port, "GET", "/api/questions", None);
     assert_eq!(after["total"], json!(1));
-    assert_eq!(after["rows"][0]["id"], json!("q-000002"));
+    assert_eq!(after["rows"][0]["id"], json!(r("q-000002")));
     assert_eq!(after["rows"][0]["ticket_deleted"], json!(true));
 }
 
@@ -1482,7 +1497,7 @@ fn brief_route_returns_the_rendered_brief() {
         "{text}"
     );
     assert!(text.contains("Do the thing, carefully."));
-    assert!(text.contains("q-000001"));
+    assert!(text.contains(&r("q-000001")));
     assert!(text.contains("## Reporting back"));
     // Soft-deleted and unknown ids share the not-found envelope.
     ok(port, "DELETE", &r("/api/tasks/TCK-0002"), None);
@@ -1730,7 +1745,7 @@ fn legacy_ids_resolve_on_every_per_ticket_route() {
         &format!("/api/tasks/{legacy}/comments"),
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C3","text":"first"}"#),
     );
-    assert_eq!(comment["id"], json!("c-000001"), "{comment}");
+    assert_eq!(comment["id"], json!(r("c-000001")), "{comment}");
     let listed = ok(port, "GET", &format!("/api/tasks/{legacy}/comments"), None);
     assert_eq!(listed["total"], json!(1));
     ok(
@@ -1771,7 +1786,11 @@ fn legacy_ids_resolve_on_every_per_ticket_route() {
         &format!("/api/tasks/{legacy}/questions?status=resolved"),
         None,
     );
-    assert_eq!(questions["rows"][0]["id"], json!("q-000001"), "{questions}");
+    assert_eq!(
+        questions["rows"][0]["id"],
+        json!(r("q-000001")),
+        "{questions}"
+    );
 
     // Links: the legacy id as the path id AND as the other end.
     let link = ok(
@@ -1831,4 +1850,88 @@ fn legacy_ids_resolve_on_every_per_ticket_route() {
         .as_str()
         .expect("message")
         .contains("TCK-0043"));
+}
+
+/// TCK-0131: legacy comment/question ids (`c-000007`, `q-000003` — rows a
+/// pre-v13 database carried, backfilled to random ids) resolve through the
+/// per-ticket aliases on every comment/question route, any case; the
+/// question view names its legacy id as `was`.
+#[test]
+fn legacy_discussion_ids_resolve_on_the_api_routes() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let created = create(port, "Legacy discussion");
+    let id = created["ticket"]["id"].as_str().unwrap().to_string();
+    ok(
+        port,
+        "PUT",
+        &format!("/api/tasks/{id}/desc"),
+        Some(r#"{"content":"alpha beta\n"}"#),
+    );
+    {
+        // The rows a pre-v13 database held, then the v13 backfill.
+        let store = ticket::store::Store::open(&server.root).unwrap();
+        let ticket = store.get_ticket(&id).unwrap().unwrap();
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+             src_text, text, status) VALUES ('c-000007', ?1, '2026-08-22T10:00:00Z', 'desc', ?2, \
+             'L1-C1', 'L1-C6', 'alpha', 'legacy note', 'open')",
+            rusqlite::params![id, ticket.desc_hash],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000003', ?1, '2026-08-22T09:00:00Z', 'open', 'Legacy?')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        store.backfill_discussion().unwrap();
+    }
+    let closed = ok(
+        port,
+        "PATCH",
+        &format!("/api/tasks/{id}/comments/C-000007"),
+        Some(r#"{"status":"closed"}"#),
+    );
+    let cid = closed["id"].as_str().unwrap().to_string();
+    assert!(ticket::discussion::is_hash_id(&cid), "{closed}");
+    assert_eq!(closed["status"], json!("closed"));
+    let answered = ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{id}/questions/q-000003/answer"),
+        Some(r#"{"text":"yes"}"#),
+    );
+    assert!(
+        ticket::discussion::is_hash_id(answered["id"].as_str().unwrap()),
+        "{answered}"
+    );
+    assert_eq!(answered["was"], json!("q-000003"));
+    ok(
+        port,
+        "POST",
+        &format!("/api/tasks/{id}/questions/q-000003/resolve"),
+        None,
+    );
+    let listed = ok(
+        port,
+        "GET",
+        &format!("/api/tasks/{id}/questions?status=resolved"),
+        None,
+    );
+    assert_eq!(listed["rows"][0]["was"], json!("q-000003"));
+    let (code, body) = status(
+        port,
+        "DELETE",
+        &format!("/api/tasks/{id}/comments/c-000008"),
+        None,
+    );
+    assert_eq!(code, 404, "{body}");
+    ok(
+        port,
+        "DELETE",
+        &format!("/api/tasks/{id}/comments/c-000007"),
+        None,
+    );
 }

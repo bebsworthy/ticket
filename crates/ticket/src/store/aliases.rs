@@ -6,8 +6,10 @@
 //! The migration's database half lives here too
 //! ([`Store::migrate_ticket_ids`]): ONE transaction that re-keys every
 //! id-keyed table, records the aliases, rewrites id mentions in every
-//! text column, re-anchors comments, recomputes hashes and reindexes FTS —
-//! all through the store, so nothing goes unindexed.
+//! text column but the discussion log's (TCK-0131: comment, question and
+//! suggestion texts are shared log content), re-anchors comments,
+//! recomputes hashes and reindexes FTS — all through the store, so
+//! nothing goes unindexed.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -150,7 +152,8 @@ impl Store {
     /// `map`, re-normalize `related` (`a < b`), move `mirror_state` paths
     /// from `<rel_task>/<old>-` to `<rel_task>/<new>-`, record the aliases,
     /// then rewrite id mentions in every text column of every ticket
-    /// (tombstones included) with `rewrite` — comments re-anchor against
+    /// (tombstones included; TCK-0131: not the discussion texts, which are
+    /// log content) with `rewrite` — comments re-anchor against
     /// the rewritten documents — and finally recompute every hash and
     /// reindex FTS. `modified_at` is kept. COMMIT checks the FKs. With
     /// `dry_run` the transaction runs for its report and is rolled back.
@@ -243,6 +246,10 @@ fn migrate_tx(
             "UPDATE comments SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE questions SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE assets SET ticket = ?2 WHERE ticket = ?1",
+            // TCK-0131: the discussion log is keyed by ticket (its lines
+            // name no ticket id, so they move verbatim).
+            "UPDATE discussion_events SET ticket = ?2 WHERE ticket = ?1",
+            "UPDATE discussion_aliases SET ticket = ?2 WHERE ticket = ?1",
         ] {
             run_rekey(conn, sql, old, new)?;
         }
@@ -344,34 +351,13 @@ fn rewrite_mentions_tx(
         Ok(())
     };
     text_columns("tickets", "id", "title")?;
-    text_columns("comments", "id", "text")?;
+    // TCK-0131: comment/question/answer/suggestion texts are discussion
+    // log content — append-only and shared with every clone, so they are
+    // NOT rewritten (a legacy mention keeps resolving through the ticket
+    // alias). `src_text` is anchor cache, never logged: it is rewritten so
+    // the re-anchoring below still finds each quote.
     text_columns("comments", "id", "src_text")?;
-    text_columns("questions", "id", "question")?;
-    text_columns("questions", "id", "answer_text")?;
     text_columns("assets", "id", "caption")?;
-    // suggestions are keyed (question, idx).
-    {
-        let mut stmt = conn.prepare("SELECT question, idx, text FROM suggestions")?;
-        let rows = stmt
-            .query_map((), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (question, idx, text) in rows {
-            let (next, count) = rewrite(&text);
-            if count > 0 {
-                total += count;
-                conn.execute(
-                    "UPDATE suggestions SET text = ?1 WHERE question = ?2 AND idx = ?3",
-                    params![next, question, idx],
-                )?;
-            }
-        }
-    }
     // Documents: rewrite, then re-anchor that document's comments.
     let mut stmt = conn.prepare("SELECT id, description, spec FROM tickets ORDER BY id")?;
     let rows = stmt

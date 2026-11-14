@@ -25,6 +25,7 @@ import {
   isApprovable,
   openQuestionCount,
   parseQuestionsParams,
+  resolveFocusQid,
   shouldConfirmAnswerOverwrite,
 } from "../src/lib/questions.ts";
 
@@ -202,6 +203,18 @@ describe("deep-link params", () => {
     });
     expect(parseQuestionsParams("?tab=desc")).toEqual({ tab: null, focus: null });
     expect(parseQuestionsParams("")).toEqual({ tab: null, focus: null });
+  });
+
+  it("resolveFocusQid follows a legacy id to the migrated question (TCK-0131)", () => {
+    const rows = [
+      { id: "q-7k2m9xq", was: "q-000045" },
+      { id: "q-h3m8kfz" },
+    ];
+    expect(resolveFocusQid("q-000045", rows)).toBe("q-7k2m9xq");
+    expect(resolveFocusQid("q-h3m8kfz", rows)).toBe("q-h3m8kfz");
+    // Unknown ids (not loaded yet, or a typo) pass through unchanged.
+    expect(resolveFocusQid("q-000046", rows)).toBe("q-000046");
+    expect(resolveFocusQid(null, rows)).toBeNull();
   });
 
   it("detailFocusLink targets the tab with the pulse anchor", () => {

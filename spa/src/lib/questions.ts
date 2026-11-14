@@ -184,6 +184,19 @@ export function parseQuestionsParams(search: string): QuestionsDeepLink {
   };
 }
 
+/** TCK-0131: question ids are random now; a `focus=` link written before
+ * the migration names the legacy id (`q-000045`), which the question
+ * payload carries as `was`. Resolve it to the live id (an unknown id — or
+ * a current one — comes back unchanged). */
+export function resolveFocusQid(
+  focus: string | null,
+  questions: ReadonlyArray<{ id: string; was?: string }>,
+): string | null {
+  if (focus === null) return null;
+  if (questions.some((q) => q.id === focus)) return focus;
+  return questions.find((q) => q.was === focus)?.id ?? focus;
+}
+
 /** The inbox row's deep link into the ticket's Questions tab with the
  * focus pulse anchor. */
 export function detailFocusLink(code: string, ticket: string, qid: string): string {

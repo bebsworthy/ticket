@@ -36,6 +36,21 @@ export class Ids {
     return this.learn(text.split("\n")[0]!);
   }
 
+  /** TCK-0131: comment/question ids are random too (`q-7k2m9xq`) — learn
+   * every one `stdout` names (a `question add` table, a `comment add`
+   * block), in order, as the six-digit legacy-looking placeholders
+   * (`q-000001` = the first question learned). */
+  learnDiscussion(stdout: string): void {
+    for (const match of stdout.matchAll(/(?<![A-Za-z0-9-])([cq])-([0-9a-z]{7,})(?![0-9a-z])/g)) {
+      const id = match[0];
+      if (/^[0-9]+$/.test(match[2]!)) continue;
+      if (this.pairs.some(([, real]) => real === id)) continue;
+      const code = match[1]!;
+      const n = this.pairs.filter(([p]) => p.startsWith(`${code}-`)).length + 1;
+      this.pairs.push([`${code}-${String(n).padStart(6, "0")}`, id]);
+    }
+  }
+
   /** The real id behind one placeholder. */
   id(placeholder: string): string {
     const hit = this.pairs.find(([p]) => p === placeholder);
@@ -57,6 +72,13 @@ export class Ids {
   args(args: string[]): string[] {
     return args.map((arg) => this.real(arg));
   }
+}
+
+/** Is `args` a `comment add` / `question add` invocation (TCK-0131)? */
+export function isDiscussionAdd(args: string[]): boolean {
+  return args.some(
+    (arg, index) => (arg === "comment" || arg === "question") && args[index + 1] === "add",
+  );
 }
 
 /** Is `args` a `task new` invocation (whose stdout line 1 is the id)? */

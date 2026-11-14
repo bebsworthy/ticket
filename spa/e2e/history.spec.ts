@@ -77,6 +77,12 @@ test.describe("history (spawned server, hermetic temp project)", () => {
       .replace(/^status_changed: .*$/m, `status_changed: ${lastAt}`)
       .replace(/^history:\n(?:- .*\n)*/m, `history:\n${tokens.map(([s, at]) => `- ${s}@${at}\n`).join("")}`);
     writeFileSync(path, text);
+    // TCK-0130 moved the history out of the frontmatter: the pulled moves
+    // arrive in history.log (imported with ticket.md as one unit).
+    writeFileSync(
+      join(taskDir, dir, "history.log"),
+      tokens.map(([s, at]) => `${s}@${at}\n`).join(""),
+    );
   }
 
   test.beforeAll(async () => {

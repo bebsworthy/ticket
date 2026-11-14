@@ -275,7 +275,7 @@ pub struct Theme {
 /// A comment row (SPEC §4.2 / schema v1 `comments`). Author-blind by design.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Comment {
-    /// `c-000123`.
+    /// `c-7k2m9xq` (TCK-0131: random; legacy `c-000123` is an alias).
     pub id: String,
     /// Owning ticket id.
     pub ticket: String,
@@ -301,7 +301,7 @@ pub struct Comment {
 /// A question row (SPEC §4.3 / schema v1 `questions`). Author-blind by design.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Question {
-    /// `q-000045`.
+    /// `q-7k2m9xq` (TCK-0131: random; legacy `q-000045` is an alias).
     pub id: String,
     /// Owning ticket id.
     pub ticket: String,
@@ -314,6 +314,9 @@ pub struct Question {
     /// When the question was last reopened (TCK-0106) — the decision was
     /// revised after it was resolved. `None` until the first reopen.
     pub revised_at: Option<String>,
+    /// TCK-0131: the legacy sequential id (`q-000045`) a backfilled
+    /// question carried — `discussion_aliases`; `None` for new questions.
+    pub was: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1

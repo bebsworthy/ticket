@@ -1,16 +1,18 @@
 ---
 id: TCK-0131
 title: Mirror comments and questions as an append-only event log
-status: backlog
+status: done
 theme: comments-questions
 release:
 created: 2026-11-13T07:28:26Z
-modified: 2026-11-13T16:17:52Z
-closed:
-status_changed: 2026-11-13T07:28:26Z
+modified: 2026-11-14T00:56:50Z
+closed: 2026-11-14T00:56:50Z
+status_changed: 2026-11-14T00:56:50Z
 history:
 - backlog@2026-11-13T07:28:26Z
-revision: c94278cc33110267
+- doing@2026-11-13T23:33:18Z
+- done@2026-11-14T00:56:50Z
+revision: ebcc97db7abc84fe
 blocks: [TCK-0134, TCK-0137]
 related: []
 parent: TCK-0127

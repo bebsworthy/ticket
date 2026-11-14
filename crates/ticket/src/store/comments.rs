@@ -1,14 +1,15 @@
-//! Comment storage (TCK-0013, SPEC §4.2): CRUD over the schema-v1
-//! `comments` table, comment-id allocation, the lifecycle toggles, and the
-//! in-transaction re-anchoring write (TCK-0014).
+//! Comment storage (TCK-0013, SPEC §4.2): CRUD over the `comments` table,
+//! the lifecycle toggles, and the in-transaction re-anchoring write
+//! (TCK-0014).
 //!
-//! **ID allocation** follows the TCK-0002/TCK-0004 pattern (journal:
-//! mandatory for this ticket): the counter read-increment and the comment
-//! INSERT run inside **one `BEGIN IMMEDIATE` transaction** — never the
-//! committing `next_id` helper followed by a separate insert. A rolled-back
-//! number was never assigned; the next add takes it (no gap on failure, no
-//! reuse of a live id — gaps arise only from `purge`). Ids render as
-//! `c-%06d` (`c-000123`, SPEC §4.2's spelling: six digits).
+//! **The log is the source of truth (TCK-0131).** Every op appends ONE
+//! event to the ticket's discussion log and re-applies the fold
+//! (`store/discussion.rs`) inside the same `BEGIN IMMEDIATE` — the row a
+//! local op writes is, by construction, the row a replay of the same event
+//! on another clone writes. Ids are random (`c-7k2m9xq`, TCK-0128's
+//! generator, drawn and collision-checked inside the transaction); a legacy
+//! `c-000123` resolves through `discussion_aliases`. Rows order by their
+//! add stamp `(created_at, created_n, id)`.
 //!
 //! **Anchor validation runs inside the write transaction**, against the
 //! document row the same transaction reads — the anchors name the CURRENT
@@ -23,16 +24,17 @@
 //! `drifted = 0`; unresolved rows get `drifted = 1` and keep their
 //! positions and hash (archaeology); `src_text` is never rewritten.
 //! Removed (soft-deleted) comments are NOT re-anchored — they are hidden
-//! rows whose anchors are history.
+//! rows whose anchors are history. Anchors are local cache: they are never
+//! logged, and replay never touches them on an existing row.
 //!
 //! **Invariance (TCK-0013 spec, MUST hold):** every comment op — add, close,
 //! reopen, edit, remove — bumps the ticket's `modified_at` (strictly
 //! monotonic, the TCK-0004 rule) and touches NOTHING else on the ticket row:
 //! `desc_hash`/`spec_hash`/`revision` are never recomputed or rewritten
-//! (revision excludes comments, TCK-0005), and no `mirror_state` row or file
-//! is ever written (comments are DB-only, Q-034; counts and sections render
-//! at read time). Soft-deleted tickets refuse comment ops (restore first);
-//! `list` works on them.
+//! (revision excludes comments, TCK-0005). The command layer appends the
+//! event's line to `discussion.jsonl` after the commit (TCK-0131 — the
+//! only mirror file a comment op writes). Soft-deleted tickets refuse
+//! comment ops (restore first); `list` works on them.
 
 use rusqlite::{params, Connection, Row};
 
@@ -43,6 +45,9 @@ use crate::comments::{
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Comment;
 
+use crate::discussion::Op;
+
+use super::discussion::{append_local_tx, backfill_ticket_tx, draw_id_tx, resolve_id_tx};
 use super::tickets::{deleted_mutation_error, finish_tx, require_ticket};
 use super::{ContentTarget, Store};
 
@@ -56,12 +61,6 @@ pub struct CommentFilter {
     pub status: Option<&'static str>,
     /// Include soft-deleted comments (the `--all` visibility flag).
     pub include_deleted: bool,
-}
-
-/// `c-%06d` — six zero-padded digits (SPEC §4.2's `c-000123`; padding is a
-/// render concern, the counter stays a plain number).
-pub fn format_comment_id(num: i64) -> String {
-    format!("c-{:0>6}", num)
 }
 
 impl Store {
@@ -97,62 +96,35 @@ impl Store {
             let extracted = extract_anchor_text(&doc, from, to);
             let mismatch = src_hint.is_some_and(|hint| hint != extracted);
 
-            // TCK-0002/TCK-0004 allocation pattern: ensure-seed, then
-            // read-increment via RETURNING, then INSERT — all inside this
-            // one transaction.
-            conn.execute(
-                "INSERT INTO counters(name, value) VALUES ('comment', 0) \
-                 ON CONFLICT DO NOTHING",
-                (),
-            )?;
-            let num: i64 = conn.query_row(
-                "UPDATE counters SET value = value + 1 WHERE name = 'comment' \
-                 RETURNING value",
-                (),
-                |row| row.get(0),
-            )?;
-            let id = format_comment_id(num);
-            let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM comments WHERE id = ?1)",
-                params![id],
-                |row| row.get(0),
-            )?;
-            if exists {
-                return Err(TicketError::new(
-                    ErrorKind::Conflict,
-                    format!(
-                        "comment id {id} already exists (the comment counter is behind the \
-                         data — never reuse ids; fix the counters table manually)"
-                    ),
-                ));
-            }
+            // TCK-0131: a random id drawn inside this transaction, and the
+            // `comment.add` event whose fold inserts the row (its `rev` is
+            // the current document hash, so it lands verbatim).
+            backfill_ticket_tx(conn, ticket_id)?;
+            let id = draw_id_tx(conn, "c", &|| self.draw_discussion_bits())?;
             let now = now_utc();
-            conn.execute(
-                "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, \
-                 to_lc, src_text, text, status, drifted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
-                 ?8, ?9, 'open', 0)",
-                params![
-                    id,
-                    ticket_id,
-                    now,
-                    target.as_str(),
-                    content_hash(target, &ticket),
-                    from.to_string(),
-                    to.to_string(),
-                    extracted,
-                    text,
-                ],
+            append_local_tx(
+                conn,
+                &ticket,
+                &id,
+                "",
+                Op::CommentAdd {
+                    target: target.as_str().to_string(),
+                    rev: content_hash(target, &ticket).to_string(),
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    src: extracted,
+                    text: text.to_string(),
+                    was: None,
+                },
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
-            // TCK-0016: the new comment's text enters the index in this same
-            // transaction.
-            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_comment(conn, ticket_id, &id).map(|comment| (comment, mismatch))
         })();
         finish_tx(conn, result)
     }
 
-    /// List a ticket's comments (id-ascending), optionally filtered.
+    /// List a ticket's comments (creation order: `created_at, created_n,
+    /// id`), optionally filtered.
     pub fn list_comments(
         &self,
         ticket_id: &str,
@@ -173,7 +145,8 @@ impl Store {
         }
         let sql = format!(
             "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
-             text, status, drifted, deleted_at FROM comments WHERE {} ORDER BY id",
+             text, status, drifted, deleted_at FROM comments WHERE {} \
+             ORDER BY created_at, created_n, id",
             clauses.join(" AND ")
         );
         let conn = &self.conn;
@@ -214,6 +187,8 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let cid = &resolve_id_tx(conn, ticket_id, cid, "comments")?;
             let comment = require_comment(conn, ticket_id, cid)?;
             if comment.status == want {
                 return Err(TicketError::new(
@@ -222,15 +197,17 @@ impl Store {
                 ));
             }
             let now = now_utc();
-            conn.execute(
-                "UPDATE comments SET status = ?1 WHERE id = ?2",
-                params![want, cid],
-            )?;
+            let op = if reopen {
+                Op::CommentReopen
+            } else {
+                Op::CommentClose
+            };
+            append_local_tx(conn, &ticket, cid, "", op)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // TCK-0016: close/reopen changes no searchable text (closed
             // comments stay searchable — they still render as the collapsed
             // summary line's ids and their text remains ticket content), so
-            // no reindex runs. Logged decision.
+            // the fold apply reindexes nothing. Logged decision.
             require_comment(conn, ticket_id, cid)
         })();
         finish_tx(conn, result)
@@ -253,15 +230,23 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let cid = &resolve_id_tx(conn, ticket_id, cid, "comments")?;
             let comment = require_comment(conn, ticket_id, cid)?;
-            let date = monotonic_after(&comment.date, &now_utc());
-            conn.execute(
-                "UPDATE comments SET text = ?1, date = ?2 WHERE id = ?3",
-                params![text, date, cid],
+            // The edit date is strictly after the comment's last touch.
+            let floor = monotonic_after(&comment.date, &now_utc());
+            append_local_tx(
+                conn,
+                &ticket,
+                cid,
+                &floor,
+                Op::CommentEdit {
+                    text: text.to_string(),
+                },
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
-            // TCK-0016: the edited text replaces the old tokens.
-            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
+            // TCK-0016: the edited text replaces the old tokens (the fold
+            // apply reindexed).
             require_comment(conn, ticket_id, cid)
         })();
         finish_tx(conn, result)
@@ -278,17 +263,15 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let cid = &resolve_id_tx(conn, ticket_id, cid, "comments")?;
             // NotFound (or already-removed) when the row is not visible.
             require_comment(conn, ticket_id, cid)?;
             let now = now_utc();
-            conn.execute(
-                "UPDATE comments SET deleted_at = ?1 WHERE id = ?2",
-                params![now, cid],
-            )?;
+            append_local_tx(conn, &ticket, cid, "", Op::CommentRemove)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // TCK-0016: the removed comment must stop matching immediately —
-            // reindex drops its row.
-            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
+            // the fold apply reindexed (its row drops out).
             // Re-read including the tombstone we just wrote (the visible-only
             // lookup would hide the row this op exists to produce).
             comment_row_including_removed(conn, ticket_id, cid)
@@ -342,7 +325,7 @@ pub(super) fn reanchor_in_tx(
     Ok(report)
 }
 
-/// The target document's visible comments (id-ascending) inside the
+/// The target document's visible comments (creation order) inside the
 /// content-write transaction — the re-anchoring input set. Soft-deleted
 /// rows are excluded (hidden history), drifted rows included (drift is not
 /// terminal).
@@ -354,7 +337,8 @@ fn target_comments_in_tx(
     let mut stmt = conn.prepare(
         "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
          text, status, drifted, deleted_at FROM comments \
-         WHERE ticket = ?1 AND target = ?2 AND deleted_at IS NULL ORDER BY id",
+         WHERE ticket = ?1 AND target = ?2 AND deleted_at IS NULL \
+         ORDER BY created_at, created_n, id",
     )?;
     let comments = stmt
         .query_map(params![ticket_id, target.as_str()], map_comment)?

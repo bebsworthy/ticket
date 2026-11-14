@@ -114,8 +114,20 @@ fn mirror_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
     dirs.remove(0)
 }
 
+/// `question add` on the ticket behind `placeholder`, learning the ids.
+fn add_to(resolved: &mut ResolvedProject, placeholder: &str, stdin: &str) -> Output {
+    let out = add_with(resolved, &r(placeholder), stdin).unwrap();
+    IDS.with(|ids| ids.learn_discussion(&out.data));
+    out
+}
+
 fn add(resolved: &mut ResolvedProject, stdin: &str) -> Result<Output, TicketError> {
-    add_with(resolved, &r("TCK-0001"), stdin)
+    let out = add_with(resolved, &r("TCK-0001"), stdin);
+    // TCK-0131: question ids are random — learn them as `q-00000N`.
+    if let Ok(out) = &out {
+        IDS.with(|ids| ids.learn_discussion(&out.data));
+    }
+    out
 }
 
 const MIX: &str =
@@ -155,7 +167,7 @@ fn add_singular_summary_and_60_char_preview() {
     let out = add(&mut resolved, &format!("{{\"question\":\"{long}\"}}\n")).unwrap();
     assert!(out
         .markdown
-        .contains(&format!("| q-000001 | {}… |", "x".repeat(60))));
+        .contains(&r(&format!("| q-000001 | {}… |", "x".repeat(60)))));
     assert!(out
         .markdown
         .contains(&r("\n1 question added → TCK-0001 has 1 open")));
@@ -197,7 +209,7 @@ fn invalid_line_3_of_4_aborts_the_whole_batch_before_any_write() {
     assert_eq!(after.modified_at, before.modified_at);
     // And the next batch starts from q-000001.
     let out = add(&mut resolved, "{\"question\":\"clean\"}\n").unwrap();
-    assert!(out.markdown.contains("| q-000001 | clean |"));
+    assert!(out.markdown.contains(&r("| q-000001 | clean |")));
 }
 
 #[test]
@@ -272,7 +284,7 @@ fn list_defaults_to_open_with_the_checklist_shape() {
         "{\"question\":\"Settled?\",\"suggestions\":[{\"text\":\"yes\"},{\"text\":\"no\"}]}\n",
     )
     .unwrap();
-    approve_with(&mut resolved, &r("TCK-0001"), "q-000003", 1).unwrap();
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000003"), 1).unwrap();
 
     let out = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
     assert_eq!(
@@ -291,17 +303,17 @@ fn list_defaults_to_open_with_the_checklist_shape() {
         .starts_with(&r("## Answered questions · TCK-0001")));
     assert!(answered
         .markdown
-        .contains("| q-000003 | Settled? | 2 (1 approved) |"));
+        .contains(&r("| q-000003 | Settled? | 2 (1 approved) |")));
     assert_eq!(answered.data["total"], 1);
 
-    resolve_question(&mut resolved, "q-000003");
+    resolve_question(&mut resolved, &r("q-000003"));
     let resolved_list = list_with(&mut resolved, &r("TCK-0001"), Some("resolved")).unwrap();
     assert!(resolved_list
         .markdown
         .starts_with(&r("## Resolved questions · TCK-0001")));
     assert!(resolved_list
         .markdown
-        .contains("| q-000003 | Settled? | 2 (1 approved) |"));
+        .contains(&r("| q-000003 | Settled? | 2 (1 approved) |")));
 
     let err = list_with(&mut resolved, &r("TCK-0001"), Some("bogus")).unwrap_err();
     assert!(
@@ -313,13 +325,13 @@ fn list_defaults_to_open_with_the_checklist_shape() {
 
     // An empty result keeps the heading and says so.
     add(&mut resolved, "{\"question\":\"only\"}\n").unwrap();
-    approve_with(&mut resolved, &r("TCK-0001"), "q-000004", 1).unwrap_err(); // no suggestions
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000004", "done").unwrap();
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000004"), 1).unwrap_err(); // no suggestions
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000004"), "done").unwrap();
     let answered = list_with(&mut resolved, &r("TCK-0001"), Some("answered")).unwrap();
     assert!(answered
         .markdown
         .contains(&r("## Answered questions · TCK-0001")));
-    assert!(answered.markdown.contains("| q-000004 | only | 0 |"));
+    assert!(answered.markdown.contains(&r("| q-000004 | only | 0 |")));
     let open = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
     assert_eq!(
         open.markdown,
@@ -339,10 +351,10 @@ fn list_defaults_to_open_with_the_checklist_shape() {
 fn list_json_carries_the_spec_443_object_shape() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
     add(&mut resolved, MIX).unwrap();
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Do A.").unwrap();
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Do A.").unwrap();
     let out = list_with(&mut resolved, &r("TCK-0001"), Some("answered")).unwrap();
     let row = &out.data["rows"][0];
-    assert_eq!(row["id"], "q-000001");
+    assert_eq!(row["id"], r("q-000001"));
     assert_eq!(row["status"], "answered");
     assert_eq!(row["question"], "You want A or B?");
     assert_eq!(
@@ -372,21 +384,21 @@ fn mutations_print_the_updated_question_block() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
     add(&mut resolved, MIX).unwrap();
 
-    let out = approve_with(&mut resolved, &r("TCK-0001"), "q-000001", 2).unwrap();
+    let out = approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 2).unwrap();
     assert_eq!(
         out.markdown,
-        "## q-000001 · answered\n\n\
+        r("## q-000001 · answered\n\n\
          You want A or B?\n\n\
          - [ ] A\n\
-         - [x] B"
+         - [x] B")
     );
     assert_eq!(out.data["status"], "answered");
     assert_eq!(out.data["suggestions"][1]["approved"], true);
 
-    let out = answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "B, please.").unwrap();
+    let out = answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "B, please.").unwrap();
     assert!(out
         .markdown
-        .starts_with("## q-000001 · answered\n\nYou want A or B?\n\n"));
+        .starts_with(&r("## q-000001 · answered\n\nYou want A or B?\n\n")));
     assert!(
         out.markdown.contains("> **Answer** ("),
         "the blockquote with the datetime form: {}",
@@ -395,8 +407,8 @@ fn mutations_print_the_updated_question_block() {
     assert!(out.markdown.ends_with("): B, please."));
     assert_eq!(out.data["answer"]["text"], "B, please.");
 
-    let out = resolve_with(&mut resolved, &r("TCK-0001"), "q-000001").unwrap();
-    assert!(out.markdown.starts_with("## q-000001 · resolved\n"));
+    let out = resolve_with(&mut resolved, &r("TCK-0001"), &r("q-000001")).unwrap();
+    assert!(out.markdown.starts_with(&r("## q-000001 · resolved\n")));
     assert_eq!(out.data["status"], "resolved");
 }
 
@@ -405,7 +417,7 @@ fn answer_guards_and_overwrite() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
     add(&mut resolved, MIX).unwrap();
     for text in ["", "  \n "] {
-        let err = answer_with(&mut resolved, &r("TCK-0001"), "q-000001", text).unwrap_err();
+        let err = answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), text).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Invalid);
         assert!(
             err.message.contains("empty answer text"),
@@ -418,7 +430,7 @@ fn answer_guards_and_overwrite() {
     let out = answer_with(
         &mut resolved,
         &r("TCK-0001"),
-        "q-000001",
+        &r("q-000001"),
         "line one\nline two\n",
     )
     .unwrap();
@@ -449,7 +461,7 @@ fn question_ops_regenerate_only_questions_md() {
         .collect();
 
     add(&mut resolved, MIX).unwrap();
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Do A.").unwrap();
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Do A.").unwrap();
 
     let questions_md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
     assert!(
@@ -460,10 +472,10 @@ fn question_ops_regenerate_only_questions_md() {
     );
     // open section first, then answered; the spec's order.
     let open_at = questions_md
-        .find("## q-000002 · open")
+        .find(&r("## q-000002 · open"))
         .expect("open section");
     let answered_at = questions_md
-        .find("## q-000001 · answered")
+        .find(&r("## q-000001 · answered"))
         .expect("answered");
     assert!(open_at < answered_at);
     assert!(questions_md.contains("- [ ] A\n- [ ] B"));
@@ -471,11 +483,11 @@ fn question_ops_regenerate_only_questions_md() {
 
     // The resolved collapse: id list at the bottom, no section body.
     add(&mut resolved, "{\"question\":\"resolved one\"}\n").unwrap();
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000003", "done").unwrap();
-    resolve_with(&mut resolved, &r("TCK-0001"), "q-000003").unwrap();
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000003"), "done").unwrap();
+    resolve_with(&mut resolved, &r("TCK-0001"), &r("q-000003")).unwrap();
     let questions_md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
-    assert!(questions_md.ends_with("## Resolved\n\n- q-000003\n"));
-    assert!(!questions_md.contains("## q-000003 ·"));
+    assert!(questions_md.ends_with(&r("## Resolved\n\n- q-000003\n")));
+    assert!(!questions_md.contains(&r("## q-000003 ·")));
 
     // ticket.md/spec.md still equal a fresh render of the (hash-frozen) DB
     // row, byte for byte, and their mirror_state rows never moved.
@@ -499,7 +511,10 @@ fn question_ops_regenerate_only_questions_md() {
         .mirror_states()
         .unwrap()
         .into_iter()
-        .filter(|row| !row.path.ends_with("questions.md"))
+        // TCK-0131: question ops also append to discussion.jsonl.
+        .filter(|row| {
+            !row.path.ends_with("questions.md") && !row.path.ends_with("discussion.jsonl")
+        })
         .collect();
     assert_eq!(
         rows_before, rows_after,
@@ -542,7 +557,7 @@ fn hand_edited_questions_md_warns_skips_and_exits_2_but_db_commits() {
     let hand_edited = "<!-- hand-edited -->\n\n# My questions\n";
     std::fs::write(dir.join("questions.md"), hand_edited).unwrap();
 
-    let out = answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Do A.").unwrap();
+    let out = answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Do A.").unwrap();
     assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     let rel = format!(
         "{}/questions.md",
@@ -569,7 +584,7 @@ fn hand_edited_questions_md_warns_skips_and_exits_2_but_db_commits() {
     );
     // And the drift persists across later question ops (exit 2 again) while
     // the DB keeps moving.
-    let err = approve_with(&mut resolved, &r("TCK-0001"), "q-000002", 1).unwrap_err();
+    let err = approve_with(&mut resolved, &r("TCK-0001"), &r("q-000002"), 1).unwrap_err();
     // q-000002 has no suggestions — Invalid before the mirror seam.
     assert_eq!(err.kind, ErrorKind::Invalid);
     add(&mut resolved, "{\"question\":\"another\"}\n").unwrap();
@@ -587,20 +602,20 @@ fn show_open_question_count_reflects_live_rows() {
 
     add(&mut resolved, MIX).unwrap();
     let show = show_with(&mut resolved, &r("TCK-0001")).unwrap();
-    assert!(show
-        .markdown
-        .contains("open questions: 2 (q-000001, q-000002) · open comments: 0"));
+    assert!(show.markdown.contains(&r(
+        "open questions: 2 (q-000001, q-000002) · open comments: 0"
+    )));
     assert_eq!(show.data["open_questions"], 2);
     assert_eq!(
         show.data["open_question_ids"],
-        serde_json::json!(["q-000001", "q-000002"])
+        serde_json::json!([r("q-000001"), r("q-000002")])
     );
 
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Do A.").unwrap();
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Do A.").unwrap();
     let show = show_with(&mut resolved, &r("TCK-0001")).unwrap();
     assert!(show
         .markdown
-        .contains("open questions: 1 (q-000002) · open comments: 0"));
+        .contains(&r("open questions: 1 (q-000002) · open comments: 0")));
 }
 
 // --- reopen (TCK-0106) -------------------------------------------------------------
@@ -610,16 +625,16 @@ fn reopen_revises_a_resolved_decision_and_regenerates_questions_md() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Questions");
     let dir = mirror_dir(&resolved, &r("TCK-0001"));
     add(&mut resolved, MIX).unwrap();
-    approve_with(&mut resolved, &r("TCK-0001"), "q-000001", 1).unwrap();
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Build it.").unwrap();
-    resolve_question(&mut resolved, "q-000001");
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 1).unwrap();
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Build it.").unwrap();
+    resolve_question(&mut resolved, &r("q-000001"));
     let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
-    assert!(md.contains("## Resolved\n\n- q-000001"), "{md}");
+    assert!(md.contains(&r("## Resolved\n\n- q-000001")), "{md}");
 
-    let out = reopen_with(&mut resolved, &r("TCK-0001"), "q-000001").unwrap();
+    let out = reopen_with(&mut resolved, &r("TCK-0001"), &r("q-000001")).unwrap();
     assert!(
         out.markdown
-            .starts_with("## q-000001 · answered · revised "),
+            .starts_with(&r("## q-000001 · answered · revised ")),
         "{}",
         out.markdown
     );
@@ -632,10 +647,10 @@ fn reopen_revises_a_resolved_decision_and_regenerates_questions_md() {
     assert!(out.data["revised"].is_string());
     assert_eq!(out.data["answer"]["text"], "Build it.");
     let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
-    assert!(md.contains("## q-000001 · answered · revised "), "{md}");
+    assert!(md.contains(&r("## q-000001 · answered · revised ")), "{md}");
 
-    answer_with(&mut resolved, &r("TCK-0001"), "q-000001", "Skip it.").unwrap();
-    let done = resolve_question(&mut resolved, "q-000001");
+    answer_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), "Skip it.").unwrap();
+    let done = resolve_question(&mut resolved, &r("q-000001"));
     assert_eq!(done.data["answer"]["text"], "Skip it.");
     assert_eq!(done.data["revised"], out.data["revised"]);
 
@@ -643,7 +658,7 @@ fn reopen_revises_a_resolved_decision_and_regenerates_questions_md() {
     let open = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
     assert_eq!(open.data["rows"][0]["revised"], serde_json::Value::Null);
 
-    let err = reopen_with(&mut resolved, &r("TCK-0001"), "q-000002").unwrap_err();
+    let err = reopen_with(&mut resolved, &r("TCK-0001"), &r("q-000002")).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(err
         .message
@@ -662,19 +677,13 @@ fn resolve_question(resolved: &mut ResolvedProject, qid: &str) -> Output {
 fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
     let (_sb, mut resolved) = Sandbox::with_ticket("Host one");
     create(&mut resolved, "Host two");
-    add_with(
+    add_to(
         &mut resolved,
-        &r("TCK-0001"),
+        "TCK-0001",
         "{\"question\":\"You want A or B?\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"}]}\n",
-    )
-    .unwrap();
-    add_with(
-        &mut resolved,
-        &r("TCK-0002"),
-        "{\"question\":\"Settled?\"}\n",
-    )
-    .unwrap();
-    answer_with(&mut resolved, &r("TCK-0002"), "q-000002", "later").unwrap();
+    );
+    add_to(&mut resolved, "TCK-0002", "{\"question\":\"Settled?\"}\n");
+    answer_with(&mut resolved, &r("TCK-0002"), &r("q-000002"), "later").unwrap();
 
     // Default (EMPTY statuses) = the CLI default `open`: only q-000001,
     // its row carrying the join fields alongside the SPEC §4.3 view.
@@ -682,10 +691,10 @@ fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
     assert!(out.markdown.starts_with("## Open questions · TCK\n\n"));
     assert!(out
         .markdown
-        .contains("| q-000001 | You want A or B? | 2 (0 approved) |"));
+        .contains(&r("| q-000001 | You want A or B? | 2 (0 approved) |")));
     assert_eq!(out.data["total"], 1);
     let row = &out.data["rows"][0];
-    assert_eq!(row["id"], "q-000001");
+    assert_eq!(row["id"], r("q-000001"));
     assert_eq!(row["ticket"], r("TCK-0001").as_str());
     assert_eq!(row["ticket_title"], "Host one");
     assert_eq!(row["suggestions"][1]["text"], "B");
@@ -702,7 +711,7 @@ fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
         .iter()
         .map(|row| row["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, vec!["q-000001", "q-000002"]);
+    assert_eq!(ids, vec![r("q-000001"), r("q-000002")]);
     assert_eq!(both.data["rows"][1]["ticket_title"], "Host two");
     assert_eq!(both.data["rows"][1]["answer"]["text"], "later");
 
@@ -740,10 +749,7 @@ fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
         .collect();
     assert_eq!(
         flagged,
-        vec![
-            ("q-000001".to_string(), false),
-            ("q-000002".to_string(), true),
-        ],
+        vec![(r("q-000001"), false), (r("q-000002"), true),],
         "the deleted ticket's row carries ticket_deleted=true"
     );
 }

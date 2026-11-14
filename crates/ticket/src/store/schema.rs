@@ -291,6 +291,43 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets(created_at, id);",
             post_fn: None,
         },
+        Migration {
+            // TCK-0131: the discussion event log. `discussion_events` is the
+            // per-ticket event SET mirrored as `discussion.jsonl` (the
+            // canonical line kept verbatim, `entity` = the comment/question
+            // id it acts on); the comment/question rows become a cache of
+            // its fold. `discussion_aliases` maps the legacy sequential ids
+            // (`c-000123`, `q-000045`) to the random ones. `created_at` +
+            // `created_n` carry each row's add stamp (the creation order
+            // `ORDER BY id` used to give) — added by the post hook only when
+            // absent, so a re-run (the v1-regression test, a partial-state
+            // crash) stays idempotent like the IF NOT EXISTS DDL. The post
+            // hook then re-keys every
+            // legacy row and synthesizes the minimal events that fold back
+            // to it (`store::discussion::backfill_tx`).
+            version: 13,
+            sql: "CREATE TABLE IF NOT EXISTS discussion_events (\n\
+                  \x20 ticket TEXT NOT NULL,\n\
+                  \x20 eid TEXT NOT NULL,\n\
+                  \x20 entity TEXT NOT NULL,\n\
+                  \x20 at TEXT NOT NULL,\n\
+                  \x20 n INTEGER NOT NULL,\n\
+                  \x20 op TEXT NOT NULL,\n\
+                  \x20 line TEXT NOT NULL,\n\
+                  \x20 PRIMARY KEY (ticket, eid)\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_discussion_events_order \
+                  ON discussion_events(ticket, at, n, eid);\n\
+                  CREATE INDEX IF NOT EXISTS idx_discussion_events_entity \
+                  ON discussion_events(ticket, entity);\n\
+                  CREATE TABLE IF NOT EXISTS discussion_aliases (\n\
+                  \x20 ticket TEXT NOT NULL,\n\
+                  \x20 old TEXT NOT NULL,\n\
+                  \x20 new TEXT NOT NULL,\n\
+                  \x20 PRIMARY KEY (ticket, old)\n\
+                  );",
+            post_fn: Some(super::discussion::backfill_v13),
+        },
     ]
 }
 

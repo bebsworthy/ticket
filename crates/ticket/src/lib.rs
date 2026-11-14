@@ -26,6 +26,7 @@ pub mod cli;
 pub mod clock;
 pub mod comments;
 pub mod consts;
+pub mod discussion;
 #[cfg(feature = "embeddings")]
 pub mod embed;
 pub mod envelope;

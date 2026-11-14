@@ -96,8 +96,14 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     reports
         .iter()
-        .flat_map(|report| report.imported.iter())
-        .map(|note| note.markdown_line())
+        .flat_map(|report| {
+            report
+                .imported
+                .iter()
+                .map(|note| note.markdown_line())
+                // TCK-0131: informational replay notes ride the same channel.
+                .chain(report.notes.iter().cloned())
+        })
         .filter(|line| seen.insert(line.clone()))
         .collect()
 }

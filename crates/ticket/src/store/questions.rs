@@ -2,13 +2,15 @@
 //! lifecycle transitions over the schema-v1 `questions`/`suggestions`
 //! tables.
 //!
-//! **ID allocation** follows the TCK-0002/TCK-0004 pattern (the comments
-//! module is the direct precedent): the counter read-increment and EVERY
-//! question INSERT of the batch run inside **one `BEGIN IMMEDIATE`
-//! transaction** — a whole batch allocates its id range with a single
-//! `value = value + N … RETURNING`. A rolled-back number was never
-//! assigned; the next add takes it (no gap on failure, no reuse of a live
-//! id). Ids render as `q-%06d` (`q-000045`, SPEC §4.3's spelling).
+//! **The log is the source of truth (TCK-0131)**, as for comments: every
+//! op appends its event(s) to the ticket's discussion log and re-applies
+//! the fold inside the same `BEGIN IMMEDIATE` (`store/discussion.rs`). Ids
+//! are random (`q-7k2m9xq`), drawn inside the transaction; a legacy
+//! `q-000045` resolves through `discussion_aliases`. A batch's events share
+//! one stamp with consecutive `n`, so the batch order survives; rows order
+//! by `(date, created_n, id)`. `resolve` records the eid of the last
+//! decision it saw (`basis`) — the fold ignores a resolve that missed a
+//! later decision from another clone.
 //!
 //! **Batch atomicity is parse-before-write**: the command layer pre-parses
 //! ALL stdin lines and hands this module only fully valid input, so the
@@ -41,7 +43,12 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Question, Suggestion};
 
+use crate::discussion::Op;
+
 use super::comments::bump_modified_at;
+use super::discussion::{
+    append_batch_tx, append_local_tx, backfill_ticket_tx, draw_id_tx, fold_tx, resolve_id_tx,
+};
 use super::tickets::{deleted_mutation_error, finish_tx, require_ticket};
 use super::Store;
 
@@ -87,12 +94,6 @@ pub struct ProjectQuestion {
     pub ticket_theme: Option<String>,
 }
 
-/// `q-%06d` — six zero-padded digits (SPEC §4.3's `q-000045`; padding is a
-/// render concern, the counter stays a plain number).
-pub fn format_question_id(num: i64) -> String {
-    format!("q-{:0>6}", num)
-}
-
 impl Store {
     /// Insert a (pre-validated) batch of questions in ONE `BEGIN IMMEDIATE`
     /// transaction: the id range allocation, every question row, every
@@ -112,59 +113,36 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
-            // TCK-0002/TCK-0004 allocation pattern, batch form: ensure-seed,
-            // then one read-increment of the WHOLE range via RETURNING — all
-            // inside this one transaction.
-            conn.execute(
-                "INSERT INTO counters(name, value) VALUES ('question', 0) \
-                 ON CONFLICT DO NOTHING",
-                (),
-            )?;
-            let count = batch.len() as i64;
-            let last: i64 = conn.query_row(
-                "UPDATE counters SET value = value + ?1 WHERE name = 'question' \
-                 RETURNING value",
-                params![count],
-                |row| row.get(0),
-            )?;
-            let ids: Vec<String> = ((last - count + 1)..=last)
-                .map(format_question_id)
-                .collect();
-            for id in &ids {
-                let exists: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM questions WHERE id = ?1)",
-                    params![id],
-                    |row| row.get(0),
-                )?;
-                if exists {
-                    return Err(TicketError::new(
-                        ErrorKind::Conflict,
-                        format!(
-                            "question id {id} already exists (the question counter is behind \
-                             the data — never reuse ids; fix the counters table manually)"
-                        ),
-                    ));
+            // TCK-0131: random ids drawn inside this transaction, then the
+            // batch's `question.add` events (one stamp, consecutive `n`)
+            // whose fold inserts the rows.
+            backfill_ticket_tx(conn, ticket_id)?;
+            let mut ids: Vec<String> = Vec::with_capacity(batch.len());
+            while ids.len() < batch.len() {
+                let id = draw_id_tx(conn, "q", &|| self.draw_discussion_bits())?;
+                if !ids.contains(&id) {
+                    ids.push(id);
                 }
             }
             let now = now_utc();
-            for (input, id) in batch.iter().zip(&ids) {
-                conn.execute(
-                    "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
-                     answer_text) VALUES (?1, ?2, ?3, 'open', ?4, NULL, NULL)",
-                    params![id, ticket_id, now, input.question],
-                )?;
-                for (idx, text) in input.suggestions.iter().enumerate() {
-                    conn.execute(
-                        "INSERT INTO suggestions (question, idx, text, approved) \
-                         VALUES (?1, ?2, ?3, 0)",
-                        params![id, idx as i64, text],
-                    )?;
-                }
-            }
+            let ops = batch
+                .iter()
+                .zip(&ids)
+                .map(|(input, id)| {
+                    (
+                        id.clone(),
+                        Op::QuestionAdd {
+                            text: input.question.clone(),
+                            suggestions: input.suggestions.clone(),
+                            was: None,
+                        },
+                    )
+                })
+                .collect();
+            append_batch_tx(conn, &ticket, "", ops)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
-            // TCK-0016: the whole batch's question texts enter the index in
-            // this same transaction (one reindex covers all inserted rows).
-            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
+            // TCK-0016: the whole batch's question texts entered the index
+            // in this same transaction (the fold apply reindexed).
             let mut views = Vec::with_capacity(batch.len());
             for id in &ids {
                 views.push(require_question(conn, ticket_id, id)?);
@@ -174,7 +152,8 @@ impl Store {
         finish_tx(conn, result)
     }
 
-    /// List a ticket's questions (id-ascending), optionally filtered by
+    /// List a ticket's questions (creation order: `date, created_n, id`),
+    /// optionally filtered by
     /// status, each joined with its suggestions.
     pub fn list_questions(
         &self,
@@ -185,8 +164,9 @@ impl Store {
         let mut questions: Vec<Question> = match filter.status {
             Some(status) => {
                 let mut stmt = conn.prepare(
-                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
-                     FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY id",
+                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
+                     FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
                 )?;
                 let rows = stmt
                     .query_map(params![ticket_id, status], map_question)?
@@ -195,8 +175,9 @@ impl Store {
             }
             None => {
                 let mut stmt = conn.prepare(
-                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
-                     FROM questions WHERE ticket = ?1 ORDER BY id",
+                    "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
+                     FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
                 )?;
                 let rows = stmt
                     .query_map(params![ticket_id], map_question)?
@@ -222,8 +203,9 @@ impl Store {
 
     /// List questions across EVERY ticket (the project-wide inbox mode,
     /// TCK-0027's `GET /api/questions`): optionally filtered to a status
-    /// set (empty slice = every status), `id`-ascending — id allocation is
-    /// monotonic, so id order is age order (the inbox's oldest-first) —
+    /// set (empty slice = every status), oldest first (`date`, then the
+    /// local insertion order — TCK-0131: ids are random, and `created_n`
+    /// only orders within one ticket's log) —
     /// each row joined with its ticket's CURRENT title. Like the
     /// ticket-scoped `list`, soft-deleted tickets are not hidden: their
     /// questions stay listed (mutations refuse until restore).
@@ -234,10 +216,11 @@ impl Store {
         let conn = &self.conn;
         let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
                     q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
-                    t.status AS ticket_status, t.theme AS ticket_theme \
+                    t.status AS ticket_status, t.theme AS ticket_theme, \
+                    (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
-            let mut stmt = conn.prepare(&format!("{base} ORDER BY q.id"))?;
+            let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
             let rows = stmt
                 .query_map((), map_question_with_title)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -247,7 +230,7 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut stmt = conn.prepare(&format!(
-                "{base} WHERE q.status IN ({placeholders}) ORDER BY q.id"
+                "{base} WHERE q.status IN ({placeholders}) ORDER BY q.date, q.rowid"
             ))?;
             let rows = stmt
                 .query_map(
@@ -298,6 +281,8 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
             let view = require_question(conn, ticket_id, qid)?;
             if view.question.status == "resolved" {
                 return Err(resolved_terminal_error(qid, "approve a suggestion of"));
@@ -336,14 +321,8 @@ impl Store {
                     ),
                 ));
             }
-            conn.execute(
-                "UPDATE suggestions SET approved = 1 WHERE question = ?1 AND idx = ?2",
-                params![qid, picked.idx],
-            )?;
-            conn.execute(
-                "UPDATE questions SET status = 'answered' WHERE id = ?1",
-                params![qid],
-            )?;
+            let suggestion = picked.idx + 1;
+            append_local_tx(conn, &ticket, qid, "", Op::QuestionApprove { suggestion })?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // TCK-0016: approve only flips flags/status — no searchable text
             // changes (suggestions are not in the index), so no reindex.
@@ -371,20 +350,25 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
             let view = require_question(conn, ticket_id, qid)?;
             if view.question.status == "resolved" {
                 return Err(resolved_terminal_error(qid, "answer"));
             }
-            let date = monotonic_after(latest_question_date(&view), &now_utc());
-            conn.execute(
-                "UPDATE questions SET answer_date = ?1, answer_text = ?2, status = 'answered' \
-                 WHERE id = ?3",
-                params![date, text, qid],
+            let floor = monotonic_after(latest_question_date(&view), &now_utc());
+            append_local_tx(
+                conn,
+                &ticket,
+                qid,
+                &floor,
+                Op::QuestionAnswer {
+                    text: text.to_string(),
+                },
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // TCK-0016: the answer text is searchable (it rides the
-            // question's single index row).
-            super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
+            // question's single index row — the fold apply reindexed).
             require_question(conn, ticket_id, qid)
         })();
         finish_tx(conn, result)
@@ -407,6 +391,8 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
             let view = require_question(conn, ticket_id, qid)?;
             match view.question.status.as_str() {
                 "open" => Err(TicketError::new(
@@ -422,10 +408,12 @@ impl Store {
                     format!("question {qid} is already resolved"),
                 )),
                 _ => {
-                    conn.execute(
-                        "UPDATE questions SET status = 'resolved' WHERE id = ?1",
-                        params![qid],
-                    )?;
+                    // The basis: the last decision this clone folded.
+                    let basis = fold_tx(conn, ticket_id)?
+                        .question(qid)
+                        .map(|q| q.last_decision.clone())
+                        .unwrap_or_default();
+                    append_local_tx(conn, &ticket, qid, "", Op::QuestionResolve { basis })?;
                     bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
                     // TCK-0016: resolve changes no searchable text — no
                     // reindex. Logged decision.
@@ -451,6 +439,8 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
             let view = require_question(conn, ticket_id, qid)?;
             if view.question.status != "resolved" {
                 return Err(TicketError::new(
@@ -463,20 +453,10 @@ impl Store {
                     ),
                 ));
             }
-            let status = if view.question.answer_text.is_some() {
-                "answered"
-            } else {
-                "open"
-            };
-            let revised = monotonic_after(latest_question_date(&view), &now_utc());
-            conn.execute(
-                "UPDATE suggestions SET approved = 0 WHERE question = ?1",
-                params![qid],
-            )?;
-            conn.execute(
-                "UPDATE questions SET status = ?1, revised_at = ?2 WHERE id = ?3",
-                params![status, revised, qid],
-            )?;
+            // The fold clears every approval and lands in answered (answer
+            // text kept) or open, stamping `revised_at` = the event's `at`.
+            let floor = monotonic_after(latest_question_date(&view), &now_utc());
+            append_local_tx(conn, &ticket, qid, &floor, Op::QuestionReopen)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // Reopen changes no searchable text (the answer stays; suggestions
             // are not indexed) — no reindex, the resolve rule.
@@ -508,7 +488,8 @@ fn require_question(
 ) -> Result<QuestionView, TicketError> {
     let question = conn
         .query_row(
-            "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at \
+            "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
             map_question,
@@ -575,6 +556,7 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         answer_date: row.get("answer_date")?,
         answer_text: row.get("answer_text")?,
         revised_at: row.get("revised_at")?,
+        was: row.get("was")?,
     })
 }
 

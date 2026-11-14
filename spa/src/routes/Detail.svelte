@@ -53,6 +53,7 @@
     groupQuestions,
     isApprovable,
     parseQuestionsParams,
+    resolveFocusQid,
     shouldConfirmAnswerOverwrite,
   } from "../lib/questions.ts";
   import { formatRelease, parseRelease } from "../lib/release.ts";
@@ -846,8 +847,14 @@
   // highlight IS the deep link's payload).
   let focusScrolled = false;
   $effect(() => {
-    const qid = focusQid;
     void (qOpen.data ?? qAnswered.data ?? qResolved.data); // rerun when the lists land
+    // TCK-0131: a pre-migration link names the legacy id — follow `was`.
+    const qid = resolveFocusQid(focusQid, [
+      ...(qOpen.data?.rows ?? []),
+      ...(qAnswered.data?.rows ?? []),
+      ...(qResolved.data?.rows ?? []),
+    ]);
+    if (qid !== focusQid) focusQid = qid;
     if (!qid || focusScrolled) return;
     expanded[qid] = true;
     const card = document.querySelector(`[data-qid="${CSS.escape(qid)}"]`);

@@ -60,7 +60,11 @@
 //! that renders the real per-question sections since TCK-0015 — a
 //! ticket with NO questions keeps the exact pre-TCK-0015 placeholder
 //! bytes (`# Questions` + `_None._`), so every existing mirror hash and
-//! audit stays valid. Comments never appear in the mirror (SPEC §5.2).
+//! audit stays valid. Comments and questions travel as `discussion.jsonl`
+//! (TCK-0131, [`discussion`]): an append-only event log judged by its
+//! event SET, not by this guard — it is deliberately not in
+//! [`MIRROR_FILES`]. A `questions.md` whose bytes equal the current render
+//! is clean whoever generated it (another clone's view of the same log).
 //!
 //! ## Rename semantics
 //!
@@ -89,6 +93,7 @@
 
 pub mod assets;
 pub mod board;
+pub mod discussion;
 pub mod duplicates;
 pub mod git;
 pub mod import;
@@ -108,6 +113,7 @@ use crate::project::resolution::ResolvedProject;
 use crate::render;
 use crate::store::{QuestionFilter, QuestionView};
 
+pub use crate::discussion::DISCUSSION_LOG;
 pub use board::{board_rel_path, BoardRetirement, BOARD_FILE};
 pub use duplicates::{duplicate_ids, duplicate_of, ensure_unique_dir, DuplicateId};
 pub use import::{conflict_warning, AdoptionNote, ConflictRecord, ImportNote};
@@ -228,6 +234,9 @@ pub struct RegenReport {
     pub imported: Vec<ImportNote>,
     /// Un-importable drift (one [`ConflictRecord`] per file).
     pub conflicts: Vec<ConflictRecord>,
+    /// Informational lines (TCK-0131: a replayed resolve the fold ignored)
+    /// — exit-neutral, the notes channel.
+    pub notes: Vec<String>,
 }
 
 impl RegenReport {
@@ -242,6 +251,7 @@ impl RegenReport {
         self.written.extend(other.written.iter().cloned());
         self.imported.extend(other.imported.iter().cloned());
         self.conflicts.extend(other.conflicts.iter().cloned());
+        self.notes.extend(other.notes.iter().cloned());
     }
 }
 
@@ -956,7 +966,12 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             classify_mirror_file(resolved, &mirror, name)
                 .is_ok_and(|state| state == FileAudit::Drifted)
                 && resolved.root.join(format!("{rel_dir}/{name}")).exists()
-        });
+        }) || matches!(
+            // TCK-0131: pulled discussion events replay before the op acts
+            // (a broken log reports its conflict through the same pass).
+            discussion::classify(resolved, &mirror, id)?,
+            discussion::LogState::Ahead | discussion::LogState::Conflict(_)
+        );
         if importable {
             report.merge(&regenerate_ticket_impl(resolved, id, true)?);
             // TCK-0086: the early return still owes the asset reconcile —
@@ -1038,6 +1053,8 @@ pub fn regenerate_file_forced(
             return Ok(rel_path);
         }
         HISTORY_LOG => render_history_log(&ticket),
+        // TCK-0131: the whole log from the database (keep-db's landing).
+        DISCUSSION_LOG => return discussion::write_forced(resolved, &rel_dir, &ticket),
         other => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
@@ -1071,7 +1088,6 @@ fn regenerate_ticket_impl(
         )
     })?;
     let mut links = resolved.store.ticket_links(id)?;
-    let questions = questions_for_render(resolved, id)?;
     let rel_task = relative_task_dir(resolved)?;
     let mut generated_at = now_utc();
 
@@ -1152,6 +1168,7 @@ fn regenerate_ticket_impl(
     // see "DB untouched" (only the pass's own imports moved it).
     let mut report = RegenReport::default();
     let mut blocked: Vec<&'static str> = Vec::new();
+    let mut questions_pulled: Option<Vec<u8>> = None;
     if let (true, Some(current_dir)) = (guard, &current) {
         let current_rel = current_dir.to_string_lossy().into_owned();
         let base_revision = ticket.revision.clone();
@@ -1164,6 +1181,12 @@ fn regenerate_ticket_impl(
         // (either drifted → one decision over both); `spec.md` alone.
         let mut unit_drift = false;
         let mut spec_drift = false;
+        // TCK-0131: pulled discussion events about to replay explain a
+        // changed questions.md (the other clone's generated view).
+        let log_pending = matches!(
+            discussion::classify(resolved, &mirror, id)?,
+            discussion::LogState::Ahead
+        );
         for name in MIRROR_FILES {
             if classify_mirror_file(resolved, &mirror, name)? != FileAudit::Drifted {
                 continue;
@@ -1193,6 +1216,16 @@ fn regenerate_ticket_impl(
                             format!("cannot read the mirror file {rel_path}: {err}"),
                         )
                     })?;
+                    // TCK-0131: the bytes ARE the current render (another
+                    // clone generated the same view) — clean in content;
+                    // or a pulled view whose events replay below.
+                    if bytes == questions_md_now(resolved, &ticket)?.as_bytes() {
+                        continue;
+                    }
+                    if log_pending {
+                        questions_pulled = Some(bytes);
+                        continue;
+                    }
                     report.conflicts.push(ConflictRecord {
                         path: rel_path,
                         file_hash: file_hash(&bytes),
@@ -1257,6 +1290,47 @@ fn regenerate_ticket_impl(
                     blocked.push("spec.md");
                 }
             }
+        }
+    }
+
+    // TCK-0131: the discussion log replays AFTER ticket.md/spec.md (a
+    // comment anchored to a pulled document then lands exactly) and BEFORE
+    // the renders (questions.md must show replayed questions). Forced mode
+    // (adoption) replays too — a fresh clone's discussion arrives here. A
+    // log that does not parse (or collides) is a conflict: never written.
+    let mut log_blocked = false;
+    if let Some(current_dir) = &current {
+        let current_rel = current_dir.to_string_lossy().into_owned();
+        match discussion::import(resolved, &ticket, &current_rel)? {
+            discussion::LogImport::Nothing => {}
+            discussion::LogImport::Imported(note, notes) => {
+                report.imported.push(note);
+                report.notes.extend(notes);
+                ticket = resolved
+                    .store
+                    .get_ticket(id)?
+                    .ok_or_else(|| not_found(resolved, id))?;
+            }
+            discussion::LogImport::Conflict(record) => {
+                report.conflicts.push(record);
+                log_blocked = true;
+            }
+        }
+    }
+    let questions = questions_for_render(resolved, id)?;
+    // TCK-0131: a pulled questions.md is regenerated from the replayed
+    // log; bytes that are not exactly the new view (a concurrent change on
+    // both sides, or a hand edit riding the pull) are archived first —
+    // never silently destroyed — and noted.
+    if let (Some(bytes), Some(current_dir)) = (&questions_pulled, &current) {
+        let rendered = render_questions_md(&ticket.id, &questions);
+        if bytes.as_slice() != rendered.as_bytes() {
+            let rel_path = format!("{}/questions.md", current_dir.to_string_lossy());
+            let archived = crate::sync::resolve::archive_hand_edit(resolved, id, &rel_path, bytes)?;
+            report.notes.push(format!(
+                "{rel_path} regenerated from the pulled discussion log (its previous bytes \
+                 archived to {archived})"
+            ));
         }
     }
 
@@ -1421,6 +1495,13 @@ fn regenerate_ticket_impl(
         )?;
         report.written.push(rel_path);
     }
+    // TCK-0131: the log last — the database events it lacks are appended
+    // (an absent one written whole); a conflicted log keeps its bytes.
+    if !log_blocked {
+        if let Some(path) = discussion::write(resolved, &rel_dir, &ticket)? {
+            report.written.push(path);
+        }
+    }
     Ok(report)
 }
 
@@ -1435,7 +1516,16 @@ fn not_found(resolved: &ResolvedProject, id: &str) -> TicketError {
     )
 }
 
-/// The ticket's questions (with suggestions), id-ascending — the render
+/// The `questions.md` the database renders right now (TCK-0131: a file
+/// with exactly these bytes is clean in content, whoever generated it).
+fn questions_md_now(resolved: &ResolvedProject, ticket: &Ticket) -> Result<String, TicketError> {
+    Ok(render_questions_md(
+        &ticket.id,
+        &questions_for_render(resolved, &ticket.id)?,
+    ))
+}
+
+/// The ticket's questions (with suggestions), creation order — the render
 /// input of every `questions.md` writer here.
 fn questions_for_render(
     resolved: &ResolvedProject,
@@ -1490,7 +1580,18 @@ pub fn regenerate_questions(
         return Ok(RegenReport::default());
     };
     let rel_path = format!("{rel_dir}/questions.md");
-    if classify_mirror_file(resolved, &mirror, "questions.md")? == FileAudit::Drifted {
+    let content_clean = || -> Result<bool, TicketError> {
+        // TCK-0131: bytes equal to the current render are clean in content
+        // (another clone generated the same view).
+        Ok(
+            std::fs::read(resolved.root.join(&rel_path)).is_ok_and(|bytes| {
+                questions_md_now(resolved, &ticket).is_ok_and(|now| bytes == now.as_bytes())
+            }),
+        )
+    };
+    if classify_mirror_file(resolved, &mirror, "questions.md")? == FileAudit::Drifted
+        && !content_clean()?
+    {
         let abs = resolved.root.join(&rel_path);
         let (file_hash_now, reason) = if abs.exists() {
             let bytes = std::fs::read(&abs).map_err(|err| {
@@ -1513,8 +1614,6 @@ pub fn regenerate_questions(
             )
         };
         return Ok(RegenReport {
-            written: Vec::new(),
-            imported: Vec::new(),
             conflicts: vec![ConflictRecord {
                 path: rel_path,
                 file_hash: file_hash_now,
@@ -1522,6 +1621,7 @@ pub fn regenerate_questions(
                 reason,
                 duplicate: None,
             }],
+            ..RegenReport::default()
         });
     }
     let questions = questions_for_render(resolved, id)?;
@@ -1535,9 +1635,57 @@ pub fn regenerate_questions(
     )?;
     Ok(RegenReport {
         written: vec![rel_path],
-        imported: Vec::new(),
-        conflicts: Vec::new(),
+        ..RegenReport::default()
     })
+}
+
+/// Bring ONE ticket's `discussion.jsonl` up to the database — the
+/// comment/question ops' post-commit write (TCK-0131): file events the
+/// database lacks are replayed, then the events the file lacks are
+/// appended (a new op appends exactly its own line), an absent
+/// file is written whole. A file that does not parse is a conflict record
+/// (nothing written; the event stays in the database for `--keep-db` or a
+/// fixed `--keep-file`). Like [`regenerate_questions`], a ticket without a
+/// mirror directory is left alone, and a duplicated id writes nothing.
+pub fn regenerate_discussion(
+    resolved: &ResolvedProject,
+    id: &str,
+) -> Result<RegenReport, TicketError> {
+    let _lock = lock::acquire(resolved)?;
+    let ticket = resolved
+        .store
+        .get_ticket(id)?
+        .ok_or_else(|| not_found(resolved, id))?;
+    if let Some(duplicate) = duplicates::duplicate_of(resolved, id)? {
+        return Ok(RegenReport {
+            conflicts: duplicate.records(resolved, &ticket.revision),
+            ..RegenReport::default()
+        });
+    }
+    let mirror = locate_ticket(resolved, id)?;
+    let Some(rel_dir) = &mirror.rel_dir else {
+        return Ok(RegenReport::default());
+    };
+    // Replay first (a pulled event the import pass has not seen — a no-op
+    // after it ran), then append.
+    let mut report = RegenReport::default();
+    let ticket = match discussion::import(resolved, &ticket, rel_dir)? {
+        discussion::LogImport::Nothing => ticket,
+        discussion::LogImport::Imported(note, notes) => {
+            report.imported.push(note);
+            report.notes.extend(notes);
+            resolved
+                .store
+                .get_ticket(id)?
+                .ok_or_else(|| not_found(resolved, id))?
+        }
+        discussion::LogImport::Conflict(record) => {
+            report.conflicts.push(record);
+            return Ok(report);
+        }
+    };
+    report.merge(&discussion::write_checked(resolved, rel_dir, &ticket)?);
+    Ok(report)
 }
 
 /// Repair the repairable half of an audit (TCK-0011 `ticket sync
@@ -1592,6 +1740,13 @@ pub fn repair_missing_files(
             &generated_at,
         )?;
         created.push(format!("{rel_dir}/{name}"));
+    }
+    // TCK-0131: an absent log with events in the database is written whole
+    // (a deletion cannot remove events); a present one is never touched.
+    if discussion::read(resolved, rel_dir)?.is_none() {
+        if let Some(path) = discussion::write(resolved, rel_dir, &ticket)? {
+            created.push(path);
+        }
     }
     Ok(created)
 }
@@ -1740,6 +1895,34 @@ pub(crate) fn write_mirror_file(
     ticket_revision: &str,
     generated_at: &str,
 ) -> Result<(), TicketError> {
+    write_mirror_file_unrecorded(resolved, rel_dir, name, bytes)?;
+    let rel_path = format!("{rel_dir}/{name}");
+    resolved
+        .store
+        .mirror_record(&rel_path, &file_hash(bytes), generated_at, ticket_revision)?;
+    // TCK-0116: remember the `parent:` value this ticket.md carries, so a
+    // later hand edit is diffed against what was GENERATED, never against
+    // a DB-side parent change the file has not caught up with.
+    if name == "ticket.md" {
+        let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
+        if let Some(id) = dir_ticket_id(dir, &resolved.shortcode) {
+            let parent = import::generated_parent_line(bytes);
+            resolved.store.mirror_parent_record(id, parent.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+/// The atomic write half of [`write_mirror_file`] without the
+/// `mirror_state` row (TCK-0131: `discussion.jsonl` records its hash only
+/// when the file holds exactly the database's event set). Both test crash
+/// hooks fire here.
+pub(crate) fn write_mirror_file_unrecorded(
+    resolved: &ResolvedProject,
+    rel_dir: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), TicketError> {
     let abs_dir = resolved.root.join(rel_dir);
     // 0644 (matching ordinary file conventions; NamedTempFile alone would
     // create 0600, which surprises git and other readers of the mirror).
@@ -1790,20 +1973,6 @@ pub(crate) fn write_mirror_file(
     // update"), the exact window the audit's drift classification faces.
     if std::env::var("TICKET_TEST_POISON_MIRROR_STATE").as_deref() == Ok(name) {
         std::process::abort();
-    }
-    let rel_path = format!("{rel_dir}/{name}");
-    resolved
-        .store
-        .mirror_record(&rel_path, &file_hash(bytes), generated_at, ticket_revision)?;
-    // TCK-0116: remember the `parent:` value this ticket.md carries, so a
-    // later hand edit is diffed against what was GENERATED, never against
-    // a DB-side parent change the file has not caught up with.
-    if name == "ticket.md" {
-        let dir = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
-        if let Some(id) = dir_ticket_id(dir, &resolved.shortcode) {
-            let parent = import::generated_parent_line(bytes);
-            resolved.store.mirror_parent_record(id, parent.as_deref())?;
-        }
     }
     Ok(())
 }

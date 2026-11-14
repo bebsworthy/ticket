@@ -99,8 +99,13 @@ Invariants that constrain every change:
   in `parents`, cycles refused; `children` derived; the advisory
   suggested-status rule lives in `task/parent.rs`). The transitive blocked-by path is `GET /api/tasks/{id}/chain` (`task::chain_with`; API-only, no CLI twin).
 - **Comments** — anchored to a byte/line span of the description or spec;
-  re-anchored heuristically when the text shifts (ADR-0001). DB/JSON only —
-  **never written to the mirror**.
+  re-anchored heuristically when the text shifts (ADR-0001). Since
+  TCK-0131 comments and questions travel through git as each ticket's
+  `discussion.jsonl` — an append-only, union-merged event log
+  (`discussion.rs`: codec, content-addressed `eid`, hybrid-clock `(at, n)`,
+  the pure fold) whose fold the `comments`/`questions` rows cache
+  (`store/discussion.rs`); anchors stay local cache, never logged. Ids are
+  random (`c-7k2m9xq`), legacy `c-000123` resolves via `discussion_aliases`.
 - **Questions** — the agent↔human dialogue: `question add` (JSONL stdin) →
   `answer` → `resolve`; `reopen` (TCK-0106) is the way back when a
   decision is reversed. Open questions are a human-attention state shown
@@ -136,6 +141,7 @@ purpose and ticket provenance:
 | `envelope.rs` | markdown/JSON dual rendering of results |
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · the one `now_utc()` helper · versions & `.ticket/` layout names |
 | `hashes.rs` | document hashing + the composite ticket revision |
+| `discussion.rs` | the discussion event log, pure (TCK-0131): line codec + eid, strict parser (markers skipped), the order-independent fold (concurrent-reversal / stale-resolve rules), the hybrid-clock stamp, id shapes + derivation, the legacy-row backfill synthesis |
 | `ids.rs` | the ticket-id rules (TCK-0128, permanent and pure): suffix length, hash/legacy shapes, canonical case, dir-name parsing, the migration derivation |
 | `migrate/` | `ticket migrate ids` (TCK-0128 — the removable one-shot): preflight, deterministic maps, backup + marker, the DB step (`store/aliases.rs`), the resumable file step, one commit per repo |
 | `model/mod.rs` | typed entities — one struct per table row |
@@ -146,10 +152,11 @@ purpose and ticket provenance:
 | `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
+| `mirror/discussion.rs` | `discussion.jsonl` on disk (TCK-0131): the set-based verdict (`LogState`), replay of file-only events, the grow-only append, `--keep-db`/`--keep-file` landings |
 | `mirror/board.rs` | the one-time retirement of the TCK-0080 `_board.md` (TCK-0133; the order lives in each `ticket.md` `rank:`) |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
-| `store/` | ALL SQL: `tickets` `comments` `questions` `links` `themes` `fts` `mirror_state` `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
+| `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` `themes` `fts` `mirror_state` `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
 | `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
 | `server/api.rs` | the `/api` subtree — REST twin of the CLI + `/api/events` SSE |
 | `server/events.rs` | per-project EventHub + reconcile fingerprints + `synthetic_seq` |
@@ -194,7 +201,15 @@ history is `history.log`, a fourth per-ticket mirror file that git
 merges with `merge=union` (init's `.gitattributes` block,
 `project/gitattributes.rs`); it imports as ONE unit with `ticket.md`
 (`import::decide_ticket_unit`) through the shared fold
-(`model::fold_status_history`: skip markers, sort, dedupe, collapse). Kill-point tests (`tests/kill_points.rs`,
+(`model::fold_status_history`: skip markers, sort, dedupe, collapse).
+`discussion.jsonl` (TCK-0131) is the fifth file but NOT in
+`MIRROR_FILES`: it is judged by its event SET against
+`discussion_events` (`mirror::discussion::LogState` — equal sets are
+clean in any line order; file-only events replay inside the guard after
+the `ticket.md`/`spec.md` imports and before `questions.md` renders;
+database-only events are appended; an unreadable log is a conflict), and
+the sync audit carries its verdict beside the per-file ones. A
+`questions.md` equal to the current render is clean whoever wrote it. Kill-point tests (`tests/kill_points.rs`,
 real SIGKILL via poison hooks + a foreign-process crasher) prove every
 interruption window lands in a state the next `sync` heals.
 
@@ -237,6 +252,8 @@ score as 0.
                                    spec.md · questions.md (generated view)
                                    history.log (status history, merge=union;
                                    imported with ticket.md — TCK-0130)
+                                   discussion.jsonl (comment/question event
+                                   log, merge=union, replayed — TCK-0131)
 <project>/.gitattributes           managed `# >>> ticket` block (init, TCK-0130)
 .ticket/lost+found/                --keep-db archives, never pruned
 ~/.config/ticket/projects.toml     the global project registry
@@ -255,11 +272,16 @@ column stays at `none`, destructive DDL is forbidden) · v5 `card_rank`
 per ticket.md, TCK-0116) · v11 `tickets.status_history`, every status
 entered (TCK-0118; mirrored as `history:`, since TCK-0130 as `history.log`; no backfill) · v12
 `ticket_aliases` (old → new, no FK; mirrored as `was:`) + the
-`(created_at, id)` index (TCK-0128; `idx_tickets_num` orphaned). Mirror
+`(created_at, id)` index (TCK-0128; `idx_tickets_num` orphaned) · v13
+`discussion_events` (per-ticket event set, the canonical line kept) +
+`discussion_aliases` (legacy comment/question id → random id) +
+`comments.created_at`/`created_n`, `questions.created_n`, with the
+backfill of every legacy row (TCK-0131). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.
-`questions.md` is generated, never imported; comments are DB-only; the
+`questions.md` is generated, never imported; comments and questions
+travel as `discussion.jsonl` (TCK-0131); the
 board order is each ticket's `ticket.md` `rank:` line (TCK-0133: not
 revision-covered; a conflict on that line alone resolves to the lower
 key, `import::resolve_rank_markers`; the TCK-0080 `_board.md` is retired

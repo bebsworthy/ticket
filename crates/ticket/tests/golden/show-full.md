@@ -3,7 +3,7 @@
 theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 09:15 · was TCK-0042
 blocks: TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry) · blocked-by: TCK-y35y (Rust workspace and CLI scaffold)
 related: TCK-pds6 (Content commands for desc and spec)
-open questions: 2 (q-000001, q-000002) · open comments: 1 · revision: 1e548931ccbb2962
+open questions: 2 (q-vyvtrye, q-e8znthp) · open comments: 1 · revision: 1e548931ccbb2962
 
 ## Description
 
@@ -23,4 +23,4 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 
 ## Comments on spec
 
-closed comments on spec: 1 (c-000002)
+closed comments on spec: 1 (c-0a4hsew)

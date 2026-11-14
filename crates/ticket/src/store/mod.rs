@@ -10,6 +10,7 @@
 
 mod aliases;
 mod assets;
+mod discussion;
 mod fts;
 mod links;
 mod mirror_state;
@@ -39,7 +40,8 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
 pub use assets::{format_asset_id, NewAsset};
-pub use comments::{format_comment_id, CommentFilter};
+pub use comments::CommentFilter;
+pub use discussion::ReplayReport;
 #[cfg(feature = "embeddings")]
 pub use embeddings::{
     decode_vec, encode_vec, EmbedStateRow, EmbeddingCounts, EmbeddingRow, NewEmbeddingChunk,
@@ -50,9 +52,7 @@ pub use fts::{
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
-pub use questions::{
-    format_question_id, NewQuestion, ProjectQuestion, QuestionFilter, QuestionView,
-};
+pub use questions::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
 pub use tickets::{
     format_ticket_id, invalid_status, AdoptTicket, BoardPosition, ContentTarget, ContentWrite,
@@ -134,6 +134,10 @@ pub struct Store {
     /// TCK-0128 test determinism: `Some(state)` swaps the `randomblob`
     /// id draw for a seeded splitmix64 stream ([`Store::with_id_seed`]).
     id_seed: std::cell::Cell<Option<u64>>,
+    /// TCK-0131: the comment/question ids' own seeded stream (derived from
+    /// the same seed), so a seeded test's ticket ids do not depend on how
+    /// many comments it drew in between.
+    discussion_seed: std::cell::Cell<Option<u64>>,
 }
 
 impl Store {
@@ -185,6 +189,7 @@ impl Store {
         Ok(Store {
             conn,
             id_seed: std::cell::Cell::new(None),
+            discussion_seed: std::cell::Cell::new(None),
         })
     }
 
@@ -194,7 +199,7 @@ impl Store {
     /// environment hook — production ids are always random.
     #[doc(hidden)]
     pub fn with_id_seed(self, seed: u64) -> Store {
-        self.id_seed.set(Some(seed));
+        self.set_id_seed(seed);
         self
     }
 
@@ -202,6 +207,18 @@ impl Store {
     #[doc(hidden)]
     pub fn set_id_seed(&self, seed: u64) {
         self.id_seed.set(Some(seed));
+        self.discussion_seed.set(Some(seed ^ 0xD15C_0551_0000_0131));
+    }
+
+    /// [`Store::draw_id_bits`] for comment/question ids (TCK-0131): the
+    /// same `randomblob(8)`, or the seeded discussion stream.
+    pub(crate) fn draw_discussion_bits(&self) -> Result<u64, TicketError> {
+        if let Some(state) = self.discussion_seed.get() {
+            let next = crate::ids::splitmix64(state);
+            self.discussion_seed.set(Some(next));
+            return Ok(next);
+        }
+        self.draw_id_bits()
     }
 
     /// 64 random bits for one id draw: `SELECT randomblob(8)` (no new

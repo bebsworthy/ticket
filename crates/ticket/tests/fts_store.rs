@@ -122,7 +122,7 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 #[test]
 fn fresh_database_is_schema_v9_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 12);
+    assert_eq!(store.schema_version().expect("version"), 13);
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -189,7 +189,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
     // Reopen: migration step 2 recreates the table and backfills (and the
     // v5/v6/v7/v8/v9/v10/v11 steps re-apply their additive DDL over the regressed row).
     let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 12);
+    assert_eq!(store.schema_version().expect("version"), 13);
     for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
         assert_eq!(
             ids(&store, query),
@@ -208,7 +208,7 @@ fn migration_step_2_migrates_a_v1_database_and_backfills() {
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
     let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 12);
+    assert_eq!(store.schema_version().expect("version"), 13);
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"
@@ -391,7 +391,7 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     );
 
     // Question lifecycle: add (with suggestions), answer, approve, resolve.
-    store
+    let added = store
         .add_questions(
             &tid(1),
             &[
@@ -406,10 +406,11 @@ fn index_rows_match_renderable_content_after_every_mutation() {
             ],
         )
         .expect("questions");
+    let (q1, q2) = (added[0].question.id.clone(), added[1].question.id.clone());
     check(&store);
 
     store
-        .answer_question(&tid(1), "q-000001", "Yes, in the smurf cave.")
+        .answer_question(&tid(1), &q1, "Yes, in the smurf cave.")
         .expect("answer");
     check(&store);
     assert!(
@@ -418,17 +419,15 @@ fn index_rows_match_renderable_content_after_every_mutation() {
     );
 
     store
-        .approve_suggestion(&tid(1), "q-000001", 2)
+        .approve_suggestion(&tid(1), &q1, 2)
         .expect("approve (multi-select on the answered question)");
     check(&store);
 
     store
-        .answer_question(&tid(1), "q-000002", "Answered, so it can resolve.")
+        .answer_question(&tid(1), &q2, "Answered, so it can resolve.")
         .expect("answer 2");
     check(&store);
-    store
-        .resolve_question(&tid(1), "q-000002")
-        .expect("resolve");
+    store.resolve_question(&tid(1), &q2).expect("resolve");
     check(&store);
 
     // Second ticket + link ops (no searchable text — index untouched).

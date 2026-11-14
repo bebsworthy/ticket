@@ -58,6 +58,15 @@ fn run(
         let stdout = String::from_utf8(result.get_output().stdout.clone()).expect("utf8");
         IDS.with(|ids| ids.learn_output(&stdout));
     }
+    // TCK-0131: comment/question ids are random — learn them as
+    // `c-00000N`/`q-00000N` placeholders.
+    let adds = args
+        .windows(2)
+        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    if adds && result.get_output().status.success() {
+        let stdout = String::from_utf8(result.get_output().stdout.clone()).expect("utf8");
+        IDS.with(|ids| ids.learn_new_ids(&stdout));
+    }
     result
 }
 
@@ -142,8 +151,9 @@ fn add_prints_the_block_and_show_renders_the_section() {
     )
     .code(0);
     let stdout = stdout_of(&out);
+    // TCK-0131: the new id leads alone on line 1.
     assert!(
-        stdout.starts_with("> \"alpha\"  (L1-C1 → L1-C6 · @"),
+        stdout.starts_with("c-000001\n> \"alpha\"  (L1-C1 → L1-C6 · @"),
         "{stdout}"
     );
     assert!(stdout.contains(" · drifted=false)\n\nCross-check matches, so no hint.  · open · "));
@@ -602,7 +612,22 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         .expect("revision line")
         .to_string();
     assert_eq!(revision_after, revision_line, "revision untouched");
-    assert_eq!(task_tree(&project), tree_before, "no mirror writes");
+    // TCK-0131: the ONLY mirror write is the discussion log (one line per
+    // op); every other file keeps its bytes.
+    let tree_after: Vec<_> = task_tree(&project)
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("discussion.jsonl"))
+        .collect();
+    assert_eq!(tree_after, tree_before, "no other mirror writes");
+    let log = task_tree(&project)
+        .into_iter()
+        .find(|(path, _)| path.ends_with("discussion.jsonl"))
+        .expect("the log");
+    assert_eq!(
+        log.1.iter().filter(|b| **b == b'\n').count(),
+        5,
+        "one line per op"
+    );
 
     // modified_at DID move (the meta line's modified segment) — compare via
     // --json where full precision is visible.
@@ -632,7 +657,11 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         bumped > modified,
         "modified_at bumps: {modified} -> {bumped}"
     );
-    assert_eq!(task_tree(&project), tree_before, "still no mirror writes");
+    let tree_after: Vec<_> = task_tree(&project)
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("discussion.jsonl"))
+        .collect();
+    assert_eq!(tree_after, tree_before, "still no other mirror writes");
 }
 
 // --- guards ------------------------------------------------------------------------

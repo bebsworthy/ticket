@@ -28,18 +28,21 @@
 //! | id | title | status | theme | release | notes |
 //! |----|-------|--------|-------|---------|-------|
 //! | TCK-0001 | Rust workspace and CLI scaffold | todo | core | 1 | blocks TCK-0006 |
-//! | TCK-0002 | Init and project registry | doing | cli | 1 | desc+spec bodies; comment mix c-000003..c-000008 (open non-drifted/drifted, closed, removed) |
+//! | TCK-0002 | Init and project registry | doing | cli | 1 | desc+spec bodies; comment mix legacy c-000003..c-000008 (open non-drifted/drifted, closed, removed) |
 //! | TCK-0003 | Ticket CRUD and lifecycle | doing | storage | 1 | |
 //! | TCK-0004 | Content commands for desc and spec | done | cli | 1 | closed; related TCK-0006 |
 //! | TCK-0005 | Links between tickets | backlog | — | — | no relations at all |
-//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open q-000001/q-000002 (+answered q-000003, resolved q-000004), open c-000001 (+closed c-000002); migrated from TCK-0042 (alias, `was`) |
+//! | TCK-0006 | Markdown output contract and list | todo | cli | 1 | desc+spec bodies, full relations, open legacy q-000001/q-000002 (+answered q-000003, resolved q-000004), open c-000001 (+closed c-000002); migrated from TCK-0042 (alias, `was`) |
 //! | TCK-0007 | Search across tickets | todo | search | 2 | soft-deleted (tombstone) |
 //!
 //! Comment seeding (TCK-0013) still uses raw SQL (the established
 //! convention for fixture dependents), but with REAL document hashes where
 //! a non-drifted anchor is wanted — `target_revision` equal to the ticket's
 //! current `desc_hash`/`spec_hash`, and a stale hex string where the golden
-//! pins the drifted formatting.
+//! pins the drifted formatting. TCK-0131: the raw rows carry LEGACY ids
+//! (`c-000001`, `q-000001`) and the fixture then runs the v13 backfill,
+//! so they come out with deterministic content-derived ids and the legacy
+//! ids resolve as aliases — exactly a migrated pre-v13 project.
 
 #![allow(dead_code)]
 
@@ -459,6 +462,12 @@ impl Fixture {
             "open",
             Some("2026-08-23T08:00:00Z"),
         );
+
+        // TCK-0131: the raw rows above are a pre-v13 database's legacy rows
+        // — the migration backfill re-keys them to content-derived ids
+        // (deterministic: the seeded ticket ids feed the derivation; the
+        // legacy ids stay as aliases) and synthesizes their event log.
+        store.backfill_discussion().expect("fixture backfill");
 
         // 6. Fixed timestamps. The store wrote real `now_utc()` values;
         //    rewrite them with constants so renders are byte-stable. The

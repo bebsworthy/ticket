@@ -127,6 +127,44 @@ const TOKENS: &[&str] = &[
 
 /// A realistic rendered seed (the parser's happy path — mutations of it
 /// explore the edges around valid).
+/// A small valid `discussion.jsonl` (TCK-0131) — the mutation seed.
+fn seed_log(index: u64) -> Vec<u8> {
+    use ticket::discussion::{Event, Op};
+    let at = format!("2026-11-{:02}T10:00:00Z", 1 + index % 28);
+    let add = Event::new(
+        &at,
+        0,
+        "q-7k2m9xq",
+        None,
+        Op::QuestionAdd {
+            text: format!("Which {index}?"),
+            suggestions: vec!["a".into(), "b \"quoted\"\nline".into()],
+            was: None,
+        },
+    );
+    let answer = Event::new(
+        &at,
+        1,
+        "q-7k2m9xq",
+        None,
+        Op::QuestionAnswer { text: "a".into() },
+    );
+    let resolve = Event::new(
+        &at,
+        2,
+        "q-7k2m9xq",
+        None,
+        Op::QuestionResolve {
+            basis: answer.eid.clone(),
+        },
+    );
+    [add, answer, resolve]
+        .iter()
+        .map(Event::line)
+        .collect::<String>()
+        .into_bytes()
+}
+
 fn seed_ticket(index: u64) -> Vec<u8> {
     let ticket = Ticket {
         id: "TCK-0001".to_string(),
@@ -239,6 +277,42 @@ fn fuzz_iteration(rng: &mut Rng, index: u64) {
             Some(folded),
             "fold is idempotent on:\n{text}"
         );
+    }
+    // TCK-0131: the discussion log parser and fold never panic; an error
+    // names its line (or the file-level rule), and an accepted log
+    // re-renders to a fixed point.
+    // (Every 4th iteration — the sha256-verified codec is the costly part.)
+    let mut log = seed_log(index);
+    if rng.below(2) == 0 {
+        mutate(rng, &mut log);
+    }
+    let inputs: &[&Vec<u8>] = if index.is_multiple_of(4) {
+        &[&log, &bytes]
+    } else {
+        &[]
+    };
+    for input in inputs {
+        match ticket::discussion::parse_log(input) {
+            Ok(parsed) => {
+                let _ = ticket::discussion::fold(&parsed.events);
+                let rendered: String = ticket::discussion::sort_dedupe(parsed.events.clone())
+                    .iter()
+                    .map(ticket::discussion::Event::line)
+                    .collect();
+                let again = ticket::discussion::parse_log(rendered.as_bytes()).expect("re-parse");
+                assert_eq!(
+                    ticket::discussion::sort_dedupe(again.events),
+                    ticket::discussion::sort_dedupe(parsed.events),
+                    "log render is a fixed point"
+                );
+            }
+            Err(message) => assert!(
+                message.contains("line ")
+                    || message.contains("trailing newline")
+                    || message.contains("UTF-8"),
+                "log error without a line: {message}"
+            ),
+        }
     }
     // parse_spec_md: UTF-8 or a positioned error, always.
     match ticket::mirror::import::parse_spec_md(&bytes) {

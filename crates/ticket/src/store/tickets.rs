@@ -736,6 +736,16 @@ impl Store {
             // TCK-0086: the asset rows die with the ticket (their mirror
             // files go with the task directory in `mirror::purge_ticket`).
             let assets = conn.execute("DELETE FROM assets WHERE ticket = ?1", params![id])?;
+            // TCK-0131: the discussion log and its aliases go too (the
+            // `discussion.jsonl` file goes with the directory).
+            conn.execute(
+                "DELETE FROM discussion_events WHERE ticket = ?1",
+                params![id],
+            )?;
+            conn.execute(
+                "DELETE FROM discussion_aliases WHERE ticket = ?1",
+                params![id],
+            )?;
             // TCK-0016: the index rows die with the ticket.
             super::fts::remove_ticket_rows_in_tx(conn, id)?;
             conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])?;
@@ -815,11 +825,12 @@ impl Store {
             open_comments,
             open_questions,
             open_question_ids: ids(
-                "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' ORDER BY id",
+                "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' \
+                 ORDER BY date, created_n, id",
             )?,
             open_comment_ids: ids(
                 "SELECT id FROM comments WHERE ticket = ?1 AND status = 'open' \
-                 AND deleted_at IS NULL ORDER BY id",
+                 AND deleted_at IS NULL ORDER BY created_at, created_n, id",
             )?,
         })
     }

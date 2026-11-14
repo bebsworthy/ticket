@@ -228,6 +228,9 @@ export interface QuestionView {
   /** TCK-0106: the last reopen date — the decision changed after it was
    * resolved; null (or absent on an older server) when never reopened. */
   revised?: string | null;
+  /** TCK-0131: the legacy sequential id (`q-000045`) a migrated question
+   * carried — absent for questions created since. */
+  was?: string;
 }
 
 /** `GET /api/tasks/{id}/questions` data. */

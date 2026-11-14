@@ -253,3 +253,29 @@ here (through the journal + reviewer curation), never in someone's memory.**
   only the `# >>> ticket` … `# <<< ticket` lines are ours. A new
   union-merged mirror file adds its line to `managed_lines`; re-running
   `ticket init` installs it in existing projects.
+- **Comment/question ids are random (TCK-0131).** `c-`/`q-` + ≥ 7
+  Crockford characters, drawn from their own seeded stream under
+  `Store::with_id_seed` (so a test's ticket ids do not shift with its
+  comments). Tests learn them: `tests/common/ids.rs` maps them to the old
+  six-digit spellings as placeholders (`c-000001` = the first comment
+  learned — `Ids::learn_new_ids` over a `comment add`/`question add`
+  output, `learn_discussion` over a JSON payload); the SPA e2e helper has
+  `learnDiscussion`. Raw-SQL fixtures seed LEGACY rows and call
+  `Store::backfill_discussion()` (the v13 migration body) — their ids
+  become deterministic content-derived ids and the legacy spellings
+  resolve as aliases. Lists order by the add stamp, never by id.
+- **`discussion.jsonl` is set-based, not hash-guarded.** It is not in
+  `MIRROR_FILES`; its verdict is `mirror::discussion::LogState`. Rows are
+  a cache of the fold: never write `comments`/`questions`/`suggestions`
+  directly — append an event (`store::discussion::append_local_tx`) or
+  replay (`Store::replay_discussion`), both re-apply the fold in place.
+  Anchors (`from_lc`, `to_lc`, `target_revision`, `drifted`, `src_text`)
+  are the exception: local cache, never logged. The comment/question ops'
+  post-commit append records no `mirror_state` hash (a bookkeeping-only
+  commit after the emit would surface as an SSE `gap`); the audit parses
+  an unrecorded log and the next mutating sync records it.
+- **A ticket's first comment can hit git's `CONFLICT (file location)`**:
+  `discussion.jsonl` appears lazily, so a clone that renamed the
+  directory meanwhile makes git report the new file inside the old
+  directory — git already moved it into the renamed one; `git add` +
+  commit is the whole fix (`tests/mirror_layout.rs`).

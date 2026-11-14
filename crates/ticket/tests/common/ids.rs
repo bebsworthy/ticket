@@ -23,6 +23,10 @@
 //! order now, not creation order — compare as sets, or sort the expected
 //! side with [`Ids::sorted`].
 //!
+//! TCK-0131: comment and question ids are random too (`c-7k2m9xq`); the
+//! same map holds them under six-digit placeholders (`c-000001`,
+//! `q-000001` — the n-th learned), so tests keep their old spelling.
+//!
 //! Included as `mod common;` (via `common/mod.rs`) or standalone with
 //! `#[path = "common/ids.rs"] mod ids;`.
 
@@ -58,9 +62,61 @@ impl Ids {
             .filter(|(placeholder, _)| placeholder.rsplit_once('-').map(|(c, _)| c) == Some(code))
             .count()
             + 1;
-        let placeholder = format!("{code}-{n:04}");
+        // TCK-0131: comment/question ids (`c-7k2m9xq`) get the legacy
+        // six-digit spelling as placeholders (`c-000001` = the first
+        // comment learned) — never a real id (new ids are never all
+        // digits), but a REAL alias when a test seeds legacy rows: those
+        // tests spell legacy ids literally and never learn them.
+        let placeholder = if code == "c" || code == "q" {
+            format!("{code}-{n:06}")
+        } else {
+            format!("{code}-{n:04}")
+        };
         self.pairs.borrow_mut().push((placeholder.clone(), real));
         placeholder
+    }
+
+    /// Learn every comment/question hash id (`c-7k2m9xq`) in `text`, in
+    /// order of appearance (a `comment add` block, a `question add` table,
+    /// or their `--json` envelopes). Already-learned ids keep their
+    /// placeholders.
+    pub fn learn_new_ids(&self, text: &str) {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index + 2 < bytes.len() {
+            let head = bytes[index];
+            let boundary = index == 0 || {
+                let b = bytes[index - 1];
+                !(b.is_ascii_alphanumeric() || b == b'-')
+            };
+            if boundary && (head == b'c' || head == b'q') && bytes[index + 1] == b'-' {
+                let end = bytes[index + 2..]
+                    .iter()
+                    .position(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit()))
+                    .map_or(bytes.len(), |offset| index + 2 + offset);
+                let token = &text[index..end];
+                if ticket::discussion::is_hash_id(token) {
+                    self.learn(token);
+                }
+                index = end.max(index + 1);
+                continue;
+            }
+            index += 1;
+        }
+    }
+
+    /// Learn every `rows[].id` of a JSON payload (a `question add` batch)
+    /// and the `data.id` of a single entity (a `comment add`), in order.
+    pub fn learn_discussion(&self, data: &serde_json::Value) {
+        if let Some(rows) = data["rows"].as_array() {
+            for row in rows {
+                if let Some(id) = row["id"].as_str() {
+                    self.learn(id);
+                }
+            }
+        } else if let Some(id) = data["id"].as_str() {
+            self.learn(id);
+        }
     }
 
     /// Record an explicit pair (a placeholder that skips numbers, e.g. a

@@ -26,20 +26,20 @@ Plan line 12
 
 ## Open questions
 
-## q-000001 · open
+## q-vyvtrye · open
 
 Group words or plain values for --status?
 
 - [ ] Group words (open|closed)
 - [ ] Plain values only
 
-## q-000002 · open
+## q-e8znthp · open
 
 Truncate link titles at 40 chars?
 
 ## Answered questions
 
-## q-000003 · answered
+## q-rw5n2gz · answered
 
 Show the spec hash?
 
@@ -48,7 +48,7 @@ Show the spec hash?
 
 > **Answer** (2026-08-22 11:00): Yes — 8 hex chars, same as the revision prefix.
 
-resolved questions: q-000004
+resolved questions: q-09x2c57
 
 ## Links
 

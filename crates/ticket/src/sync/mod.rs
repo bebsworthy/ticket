@@ -150,6 +150,13 @@ struct TicketAudit {
     /// [`mirror::import::frontmatter_outdated`]); the mutating sync
     /// regenerates it once, the read-only audit counts it.
     outdated: bool,
+    /// TCK-0131: the `discussion.jsonl` verdict against the database's
+    /// event set (also listed in `files` unless `Absent`).
+    log: mirror::discussion::LogState,
+    /// TCK-0131: `questions.md` holds exactly the current render but bytes
+    /// the engine never recorded (another clone generated the same view):
+    /// clean — the mutating sync records it quietly.
+    view_unrecorded: bool,
 }
 
 /// The full audit result over one project.
@@ -282,7 +289,21 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         // The verdicts run_audit already computed (MIRROR_FILES order) —
         // re-classifying would re-read and re-hash every file a second
         // time (the TCK-0031 perf fixture made that doubling visible).
-        let verdicts = file_verdicts(entry);
+        let mut verdicts = file_verdicts(entry);
+        // TCK-0131: with pulled discussion events pending, a changed
+        // questions.md is the other clone's view — regenerated when the
+        // mutating pass replays the log, never a hand-edit conflict.
+        if entry.log == mirror::discussion::LogState::Ahead && verdicts[2] == FileAudit::Drifted {
+            let rel_path = format!("{dir}/questions.md");
+            if let Ok(bytes) = std::fs::read(resolved.root.join(&rel_path)) {
+                verdicts[2] = FileAudit::Clean;
+                let mut record = not_imported_yet(rel_path, &bytes, &entry.ticket);
+                record.reason = "pulled view — regenerated when a mutating pass (ticket sync, or \
+                                 POST /api/sync) replays discussion.jsonl"
+                    .to_string();
+                conflicts.push(record);
+            }
+        }
         // The static set first — `questions.md` edits and
         // deleted-with-recorded-hash files, the same records the mutating
         // pass's walk reports (a present drifted ticket.md/spec.md never
@@ -329,6 +350,27 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                 }
             }
         }
+        // TCK-0131: the discussion log previews as the mutating pass would
+        // treat it — new events are pending (POST/sync replays them), an
+        // unreadable log is its conflict.
+        let log_path = format!("{dir}/{}", mirror::DISCUSSION_LOG);
+        match &entry.log {
+            mirror::discussion::LogState::Ahead => {
+                let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
+                conflicts.push(not_imported_yet(log_path.clone(), &bytes, &entry.ticket));
+            }
+            mirror::discussion::LogState::Conflict(reason) => {
+                let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
+                conflicts.push(ConflictRecord {
+                    path: log_path.clone(),
+                    file_hash: file_hash(&bytes),
+                    db_rev: entry.ticket.revision.clone(),
+                    reason: reason.clone(),
+                    duplicate: None,
+                });
+            }
+            _ => {}
+        }
         if present_drift(1) {
             let rel_path = format!("{dir}/spec.md");
             let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
@@ -369,6 +411,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
         false,
         0,
         None,
+        &[],
     )
 }
 
@@ -417,8 +460,10 @@ pub fn sync_full(
         repaired = run_repair(resolved, &audit)?;
         audit = run_audit(resolved, all)?;
     }
+    // TCK-0131: informational lines (a replayed resolve the fold ignored).
+    let mut notes: Vec<String> = Vec::new();
     let (mut conflicts, mut imports_changed) =
-        run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted)?;
+        run_imports_and_adoptions(resolved, &audit, &mut imported, &mut adopted, &mut notes)?;
     // TCK-0129: the catch-up regeneration — clean files in an older mirror
     // layout are rewritten once (guard on: clean bytes cannot lose a hand
     // edit), so one sync per project yields one reviewable format commit.
@@ -431,6 +476,7 @@ pub fn sync_full(
         }
         imported.extend(report.imported);
         conflicts.extend(report.conflicts);
+        notes.extend(report.notes);
     }
     // TCK-0133: the one-time retirement of the TCK-0080 `_board.md` (the
     // order now lives in each ticket.md `rank:` line): a clean file is
@@ -499,7 +545,7 @@ pub fn sync_full(
     }
     if resolved_any {
         (audit, conflicts) =
-            recompute_after_resolution(resolved, all, &mut imported, &mut adopted)?;
+            recompute_after_resolution(resolved, all, &mut imported, &mut adopted, &mut notes)?;
     }
 
     // The TTY picker over whatever the flags left (interactive runs only;
@@ -537,7 +583,7 @@ pub fn sync_full(
         }
         if resolved_any {
             (audit, conflicts) =
-                recompute_after_resolution(resolved, all, &mut imported, &mut adopted)?;
+                recompute_after_resolution(resolved, all, &mut imported, &mut adopted, &mut notes)?;
         }
     }
 
@@ -564,6 +610,7 @@ pub fn sync_full(
         resolved_any,
         reformatted,
         retired_board.as_ref(),
+        &notes,
     )
 }
 
@@ -586,6 +633,7 @@ fn build_report(
     resolved_any: bool,
     reformatted: usize,
     retired_board: Option<&mirror::BoardRetirement>,
+    notes: &[String],
 ) -> Result<Output, TicketError> {
     let (conflict_count, missing, extra, clean) = audit.counts();
 
@@ -723,6 +771,10 @@ fn build_report(
             "  stray:    {stray} (temp file from an interrupted run; not removed)"
         ));
     }
+    // TCK-0131: notes are informational (never attention, exit unchanged).
+    for note in notes {
+        lines.push(format!("  note:     {note}"));
+    }
 
     // JSON payload: the TCK-0011 shape plus the TCK-0017 arrays and the
     // TCK-0018 resolution surfaces (per-conflict suggested commands —
@@ -796,6 +848,9 @@ fn build_report(
     if let Some(tickets) = reindexed {
         data["reindexed"] = json!(tickets);
     }
+    if !notes.is_empty() {
+        data["notes"] = json!(notes);
+    }
     let out = Output::new(lines.join("\n"), data);
     Ok(if conflict_count + missing + extra > 0 {
         out.needs_attention()
@@ -832,9 +887,10 @@ fn recompute_after_resolution(
     all: bool,
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
+    notes: &mut Vec<String>,
 ) -> Result<(Audit, Vec<ConflictRecord>), TicketError> {
     let audit = run_audit(resolved, all)?;
-    let (conflicts, _) = run_imports_and_adoptions(resolved, &audit, imported, adopted)?;
+    let (conflicts, _) = run_imports_and_adoptions(resolved, &audit, imported, adopted, notes)?;
     Ok((run_audit(resolved, all)?, conflicts))
 }
 
@@ -848,6 +904,7 @@ fn run_imports_and_adoptions(
     audit: &Audit,
     imported: &mut Vec<ImportNote>,
     adopted: &mut Vec<AdoptionNote>,
+    notes: &mut Vec<String>,
 ) -> Result<(Vec<ConflictRecord>, bool), TicketError> {
     let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, audit)?;
     let mut changed = false;
@@ -884,13 +941,30 @@ fn run_imports_and_adoptions(
             .any(|(index, name)| {
                 verdicts[index] == FileAudit::Drifted
                     && resolved.root.join(format!("{rel_dir}/{name}")).exists()
-            });
+            })
+            // TCK-0131: pulled discussion events replay through the same
+            // regeneration (after ticket.md/spec.md); a broken log reports
+            // its conflict from there.
+            || matches!(
+                entry.log,
+                mirror::discussion::LogState::Ahead | mirror::discussion::LogState::Conflict(_)
+            );
         if importable_drift {
             let report = mirror::regenerate_ticket(resolved, &entry.ticket.id)?;
             changed |= !report.imported.is_empty() || !report.written.is_empty();
             imported.extend(report.imported);
             conflicts.extend(report.conflicts);
+            notes.extend(report.notes);
         } else {
+            if entry.view_unrecorded {
+                // TCK-0131: the same view another clone generated — record.
+                mirror::regenerate_questions(resolved, &entry.ticket.id)?;
+            }
+            if entry.log == mirror::discussion::LogState::CleanUnrecorded {
+                // TCK-0131: a union merge of already-shared events — the
+                // same set in new bytes: record them, quietly (no rewrite).
+                mirror::discussion::write(resolved, rel_dir, &entry.ticket)?;
+            }
             conflicts.extend(mirror::import::static_conflicts(
                 &resolved.root,
                 &mirror,
@@ -934,9 +1008,10 @@ fn run_imports_and_adoptions(
             continue; // recorded state exists; stays extra
         }
         match mirror::import::adopt_dir(resolved, &rel_task, &name, &id)? {
-            mirror::import::AdoptOutcome::Adopted(note) => {
+            mirror::import::AdoptOutcome::Adopted(note, records) => {
                 changed = true;
                 adopted.push(note);
+                conflicts.extend(records);
             }
             mirror::import::AdoptOutcome::AdoptedPendingParent(note, parent) => {
                 changed = true;
@@ -948,9 +1023,7 @@ fn run_imports_and_adoptions(
     // TCK-0116: parent edges once every directory of the run exists (a
     // child may sort before its parent).
     for (note, parent) in pending_parents {
-        if let Some(record) = mirror::import::finish_adoption(resolved, &note, &parent)? {
-            conflicts.push(record);
-        }
+        conflicts.extend(mirror::import::finish_adoption(resolved, &note, &parent)?);
         adopted.push(note);
     }
     Ok((conflicts, changed))
@@ -998,10 +1071,13 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
     // Pair every ticket with its prelocated mirror BEFORE threading (an
     // id locate_tickets somehow missed falls back to the real single
     // locator here, on the main thread, where the store is reachable).
+    // TCK-0131: one read of every ticket's discussion eid set.
+    let mut eids_by_ticket = resolved.store.discussion_eids_all()?;
     let mut pairs: Vec<(
         Ticket,
         crate::mirror::TicketMirror,
         Vec<crate::model::Asset>,
+        std::collections::HashSet<String>,
     )> = Vec::with_capacity(tickets.len());
     for ticket in tickets {
         let mirror = match located.get(&ticket.id) {
@@ -1009,7 +1085,8 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
             None => locate_ticket(resolved, &ticket.id)?, // unreachable by construction
         };
         let assets = assets_by_ticket.remove(&ticket.id).unwrap_or_default();
-        pairs.push((ticket, mirror, assets));
+        let eids = eids_by_ticket.remove(&ticket.id).unwrap_or_default();
+        pairs.push((ticket, mirror, assets, eids));
     }
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -1025,11 +1102,11 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
             handles.push(scope.spawn(move || {
                 chunk
                     .iter()
-                    .map(|(ticket, mirror, assets)| {
+                    .map(|(ticket, mirror, assets, eids)| {
                         if duplicated.contains(&ticket.id) {
                             Ok((duplicate_ticket_audit(mirror, ticket), 0))
                         } else {
-                            audit_one_ticket(root, mirror, ticket, assets)
+                            audit_one_ticket(root, mirror, ticket, assets, eids)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1047,7 +1124,8 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
         out
     });
     for result in results {
-        let (entry, stale) = result?;
+        let (mut entry, stale) = result?;
+        refine_questions_view(resolved, &mut entry)?;
         audit.stale += stale;
         audit.tickets.push(entry);
     }
@@ -1088,6 +1166,48 @@ fn run_audit(resolved: &ResolvedProject, all: bool) -> Result<Audit, TicketError
     Ok(audit)
 }
 
+/// TCK-0131: a drifted `questions.md` whose bytes are exactly the
+/// current render is clean in content — another clone generated the same
+/// view from the same (shared) discussion log. Runs on the main thread
+/// (store access) over the drifted files only, then recomputes the
+/// ticket's state.
+fn refine_questions_view(
+    resolved: &ResolvedProject,
+    entry: &mut TicketAudit,
+) -> Result<(), TicketError> {
+    let Some(index) = entry.files.iter().position(|(path, verdict)| {
+        path.ends_with("/questions.md") && *verdict == FileAudit::Drifted
+    }) else {
+        return Ok(());
+    };
+    let Ok(bytes) = std::fs::read(resolved.root.join(&entry.files[index].0)) else {
+        return Ok(());
+    };
+    let questions = resolved
+        .store
+        .list_questions(&entry.ticket.id, &crate::store::QuestionFilter::default())?;
+    if bytes != mirror::render_questions_md(&entry.ticket.id, &questions).as_bytes() {
+        return Ok(());
+    }
+    entry.files[index].1 = FileAudit::Clean;
+    entry.view_unrecorded = true;
+    let drifted = entry
+        .files
+        .iter()
+        .chain(entry.assets.iter())
+        .any(|(_, verdict)| *verdict == FileAudit::Drifted);
+    if entry.state == "conflict" && !drifted {
+        let missing = entry.dir_gone
+            || entry.files.iter().any(|(path, verdict)| {
+                *verdict == FileAudit::Missing
+                    && !path.ends_with(&format!("/{}", mirror::HISTORY_LOG))
+                    && !path.ends_with(&format!("/{}", mirror::DISCUSSION_LOG))
+            });
+        entry.state = if missing { "missing" } else { "clean" };
+    }
+    Ok(())
+}
+
 /// The audit entry of a ticket whose id two or more directories carry
 /// (TCK-0103): `conflict`, nothing classified — reading either
 /// directory's files as "the" mirror would be the silent pick.
@@ -1104,6 +1224,8 @@ fn duplicate_ticket_audit(mirror: &crate::mirror::TicketMirror, ticket: &Ticket)
         assets: Vec::new(),
         duplicate: true,
         outdated: false,
+        log: mirror::discussion::LogState::Absent,
+        view_unrecorded: false,
     }
 }
 
@@ -1175,6 +1297,7 @@ fn audit_one_ticket(
     mirror: &crate::mirror::TicketMirror,
     ticket: &Ticket,
     assets: &[crate::model::Asset],
+    eids: &std::collections::HashSet<String>,
 ) -> Result<(TicketAudit, usize), TicketError> {
     let dir_gone = mirror.rel_dir.is_none();
     // The directory the audit reports: the on-disk one, or (gone) the
@@ -1206,6 +1329,13 @@ fn audit_one_ticket(
             }
             files.push((format!("{rel_dir}/{name}"), FileAudit::Missing));
         }
+        let log = mirror::discussion::classify_bytes(None, &[], Some(eids));
+        if log != mirror::discussion::LogState::Absent {
+            files.push((
+                format!("{rel_dir}/{}", mirror::DISCUSSION_LOG),
+                FileAudit::Missing,
+            ));
+        }
         return Ok((
             TicketAudit {
                 files,
@@ -1216,6 +1346,8 @@ fn audit_one_ticket(
                 dir_gone,
                 duplicate: false,
                 outdated: false,
+                log,
+                view_unrecorded: false,
             },
             stale,
         ));
@@ -1297,6 +1429,39 @@ fn audit_one_ticket(
         };
         files.push((rel_path, verdict));
     }
+    // TCK-0131: the discussion log, judged by its event SET (never by the
+    // revision guard): equal sets are clean in any line order; an absent
+    // or behind log is the quiet catch-up (never attention); new events
+    // are importable drift; an unreadable log is a conflict.
+    let log_path = format!("{rel_dir}/{}", mirror::DISCUSSION_LOG);
+    let log_bytes = match std::fs::read(root.join(&log_path)) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(TicketError::new(
+                crate::error::ErrorKind::Io,
+                format!("cannot read the mirror file {log_path}: {err}"),
+            ));
+        }
+    };
+    let log = mirror::discussion::classify_bytes(
+        log_bytes.as_deref(),
+        &mirror::discussion::recorded_hashes(mirror),
+        Some(eids),
+    );
+    match &log {
+        mirror::discussion::LogState::Absent => {}
+        state => {
+            let verdict = state.file_audit(log_bytes.is_some());
+            if verdict == FileAudit::Drifted {
+                any_drifted = true;
+            }
+            if *state == mirror::discussion::LogState::Behind {
+                outdated = true;
+            }
+            files.push((log_path, verdict));
+        }
+    }
     // TCK-0086: the asset rows audit alongside the three files. Byte drift
     // (or a missing file) on a live row is attention; a tombstoned row
     // whose file was REPLACED is attention (an untouched tombstone file is
@@ -1348,6 +1513,8 @@ fn audit_one_ticket(
             // Only a fully clean ticket is regenerated by the catch-up; a
             // drifted sibling sends it through the import pass instead.
             outdated: outdated && state == "clean",
+            log,
+            view_unrecorded: false,
         },
         stale,
     ))

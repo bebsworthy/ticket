@@ -116,7 +116,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// ids (`TCK-k3v9` — every fixture id, and with it every revision, moves),
 /// and the show view's meta line gains ` · was <legacy id>` on a migrated
 /// ticket. MD_FMT_VERSION moves to `5` with every golden re-pinned.
-pub const MD_FMT_VERSION: u32 = 5;
+/// TCK-0131 **changes the values and one shape**: comment and question
+/// ids become random (`c-7k2m9xq`, `q-7k2m9xq` — the fixture's legacy rows
+/// are backfilled to content-derived ids, every id-printing golden moves),
+/// lists order by creation stamp instead of id, and `comment add` prints
+/// the new id alone on line 1 before the block. MD_FMT_VERSION moves to
+/// `6` with the re-pinned goldens.
+pub const MD_FMT_VERSION: u32 = 6;
 
 /// How many characters of a target's title render inline (show relations,
 /// links view) before truncating to `…`. Char-boundary safe; JSON channels

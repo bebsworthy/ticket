@@ -63,10 +63,14 @@ impl Ensured {
 /// place a new merge rule is added.
 pub fn managed_lines(task_dir: &str) -> Vec<String> {
     let base = pattern_base(task_dir);
-    vec![pattern_line(
-        &format!("{base}**/history.log"),
-        "merge=union",
-    )]
+    vec![
+        pattern_line(&format!("{base}**/history.log"), "merge=union"),
+        // TCK-0131: the discussion event log is a grow-only line set.
+        pattern_line(
+            &format!("{base}**/{}", crate::discussion::DISCUSSION_LOG),
+            "merge=union",
+        ),
+    ]
 }
 
 /// Ensure `<root>/.gitattributes` carries the current managed block for
@@ -229,16 +233,31 @@ mod tests {
     fn lines_follow_the_task_dir() {
         assert_eq!(
             managed_lines("docs/tasks"),
-            vec!["docs/tasks/**/history.log merge=union"]
+            vec![
+                "docs/tasks/**/history.log merge=union",
+                "docs/tasks/**/discussion.jsonl merge=union"
+            ]
         );
         assert_eq!(
             managed_lines("./work/"),
-            vec!["work/**/history.log merge=union"]
+            vec![
+                "work/**/history.log merge=union",
+                "work/**/discussion.jsonl merge=union"
+            ]
         );
-        assert_eq!(managed_lines("."), vec!["**/history.log merge=union"]);
+        assert_eq!(
+            managed_lines("."),
+            vec![
+                "**/history.log merge=union",
+                "**/discussion.jsonl merge=union"
+            ]
+        );
         assert_eq!(
             managed_lines("my tasks"),
-            vec!["\"my tasks/**/history.log\" merge=union"]
+            vec![
+                "\"my tasks/**/history.log\" merge=union",
+                "\"my tasks/**/discussion.jsonl\" merge=union"
+            ]
         );
     }
 

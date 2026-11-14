@@ -24,11 +24,14 @@
 //!     un-drifts (drift is not terminal).
 //!
 //! **Invariance (TCK-0013 spec, MUST hold): comment ops never touch
-//! `desc_hash`/`spec_hash`/`revision` and never write mirror files** —
-//! comments live in the DB only (Q-034) and render at read time. The
-//! ticket's `modified_at` DOES bump (human-relevant activity, strictly
-//! monotonic); the mirror's `modified:` frontmatter catches up on the next
-//! real mutation. Pinned by tests.
+//! `desc_hash`/`spec_hash`/`revision`.** Since TCK-0131 every op appends
+//! its event to the ticket's `discussion.jsonl` (the one mirror file a
+//! comment op writes — the log travels through git; anchors stay local
+//! cache, re-anchored off the document hashes). Each core holds the mirror
+//! lock, runs the import pass first (a pulled document or discussion event
+//! lands before the anchor is validated), writes the database, then
+//! appends the line. The ticket's `modified_at` DOES bump (human-relevant
+//! activity, strictly monotonic). Pinned by tests.
 
 use std::io::Read;
 
@@ -38,6 +41,7 @@ use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, doc_hash};
+use crate::mirror;
 use crate::model::{Comment, Ticket};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
@@ -638,8 +642,9 @@ pub fn cmd_comment_remove(id: &str, cid: &str, ctx: &CliContext) -> Result<Outpu
 
 /// The `comment add` core: parse + validate the anchors against the current
 /// document, store the comment with the EXTRACTED `src_text` and the current
-/// document hash as `target_revision`, and print the rendered comment block
-/// (the same partial `task show` uses). A `--src-text` mismatch only warns
+/// document hash as `target_revision`, and print the new id alone on line 1
+/// (TCK-0131) followed by the rendered comment block (the same partial
+/// `task show` uses). A `--src-text` mismatch only warns
 /// (extraction wins) — a hint, not a needs-attention warning, because
 /// nothing needs a human: the stored comment is exactly right (exit 0;
 /// JSON callers get the message as a payload field).
@@ -666,17 +671,35 @@ pub fn add_with(
         return Err(empty_text_error());
     }
     let text = trim_trailing_newlines(text);
+    // TCK-0131/0136: lock → import pass → DB write → log append, one batch.
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let (comment, mismatch) = resolved
         .store
         .add_comment(id, target, from, to, src_hint, text)?;
+    // The log append lands BEFORE the emit: the SSE watcher's commit↦emit
+    // grace then covers the whole batch, and no later file-side write can
+    // surface as an unattributed gap.
+    let post = mirror::regenerate_discussion(resolved, id)?;
     events::emit(
         resolved,
         events::Change::comment("created", &comment.id, &comment.ticket),
     );
     let ticket = require_ticket(resolved, id)?;
-    let mut out = Output::new(
-        render::comment_block(&comment, &ticket),
-        comment_json(&comment, &ticket),
+    // TCK-0131: ids are random, so the new id leads alone on line 1 (the
+    // `task new` convention — agents grep it), then the rendered block.
+    let mut out = file_side(
+        Output::new(
+            format!(
+                "{}
+{}",
+                comment.id,
+                render::comment_block(&comment, &ticket)
+            ),
+            comment_json(&comment, &ticket),
+        ),
+        pre,
+        post,
     );
     if mismatch {
         let hint = format!(
@@ -758,7 +781,10 @@ pub fn set_status_with(
     // id is what every write and render below sees.
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.set_comment_status(id, cid, reopen)?;
+    let post = mirror::regenerate_discussion(resolved, id)?;
     events::emit(
         resolved,
         events::Change::comment(
@@ -769,12 +795,16 @@ pub fn set_status_with(
     );
     let ticket = require_ticket(resolved, id)?;
     let verb = if reopen { "reopened" } else { "closed" };
-    Ok(Output::new(
-        format!(
-            "{} {verb} ({} @{}→{})",
-            comment.id, comment.target, comment.from_lc, comment.to_lc
+    Ok(file_side(
+        Output::new(
+            format!(
+                "{} {verb} ({} @{}→{})",
+                comment.id, comment.target, comment.from_lc, comment.to_lc
+            ),
+            comment_json(&comment, &ticket),
         ),
-        comment_json(&comment, &ticket),
+        pre,
+        post,
     ))
 }
 
@@ -797,15 +827,22 @@ pub fn edit_with(
         return Err(empty_text_error());
     }
     let text = trim_trailing_newlines(text);
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.edit_comment(id, cid, text)?;
+    let post = mirror::regenerate_discussion(resolved, id)?;
     events::emit(
         resolved,
         events::Change::comment("updated", &comment.id, &comment.ticket),
     );
     let ticket = require_ticket(resolved, id)?;
-    Ok(Output::new(
-        render::comment_block(&comment, &ticket),
-        comment_json(&comment, &ticket),
+    Ok(file_side(
+        Output::new(
+            render::comment_block(&comment, &ticket),
+            comment_json(&comment, &ticket),
+        ),
+        pre,
+        post,
     ))
 }
 
@@ -820,19 +857,36 @@ pub fn remove_with(
     // id is what every write and render below sees.
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
+    let _lock = mirror::lock::acquire(resolved)?;
+    let pre = mirror::import_pass(resolved, id)?;
     let comment = resolved.store.remove_comment(id, cid)?;
+    let post = mirror::regenerate_discussion(resolved, id)?;
     events::emit(
         resolved,
         events::Change::comment("deleted", &comment.id, &comment.ticket),
     );
     let ticket = require_ticket(resolved, id)?;
-    Ok(Output::new(
-        format!(
-            "{} removed ({} @{}→{})",
-            comment.id, comment.target, comment.from_lc, comment.to_lc
+    Ok(file_side(
+        Output::new(
+            format!(
+                "{} removed ({} @{}→{})",
+                comment.id, comment.target, comment.from_lc, comment.to_lc
+            ),
+            comment_json(&comment, &ticket),
         ),
-        comment_json(&comment, &ticket),
+        pre,
+        post,
     ))
+}
+
+/// The file side of a comment op (TCK-0131): the pre-op import pass and the
+/// post-op log append — conflicts on the warnings channel (exit 2; the
+/// database write is committed either way), imports and replay notes on
+/// the notes channel.
+fn file_side(out: Output, pre: mirror::RegenReport, post: mirror::RegenReport) -> Output {
+    let reports = [pre, post];
+    out.with_warnings(crate::task::drift_warnings(&reports))
+        .with_notes(crate::task::import_notes(&reports))
 }
 
 // --- helpers --------------------------------------------------------------------

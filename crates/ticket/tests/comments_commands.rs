@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use tempfile::{tempdir, TempDir};
 
-use ticket::comments::{add_with, edit_with, list_with, remove_with, set_status_with};
+use ticket::comments::{edit_with, list_with, remove_with, set_status_with};
 use ticket::error::ErrorKind;
 use ticket::hashes::doc_hash;
 use ticket::model::TicketStatus;
@@ -91,9 +91,40 @@ thread_local! {
     static TICKET: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-/// `text` with the placeholder `TCK-0001` replaced by the real id.
+thread_local! {
+    /// TCK-0131: the real (random) comment ids, creation order — `c-000001`
+    /// in the tests is the first one's placeholder.
+    static COMMENTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `text` with the placeholders `TCK-0001` and `c-00000N` replaced by the
+/// real ids.
 fn r(text: &str) -> String {
-    TICKET.with(|id| text.replace("TCK-0001", &id.borrow()))
+    let mut out = TICKET.with(|id| text.replace("TCK-0001", &id.borrow()));
+    COMMENTS.with(|ids| {
+        for (index, real) in ids.borrow().iter().enumerate() {
+            out = out.replace(&format!("c-{:06}", index + 1), real);
+        }
+    });
+    out
+}
+
+/// The `comment add` core, learning the new id (TCK-0131: ids are random).
+fn add_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    target: &str,
+    from: &str,
+    to: &str,
+    src_hint: Option<&str>,
+    text: &str,
+) -> Result<ticket::envelope::Output, ticket::error::TicketError> {
+    let out = ticket::comments::add_with(resolved, id, target, from, to, src_hint, text);
+    if let Ok(out) = &out {
+        let id = out.data["id"].as_str().unwrap().to_string();
+        COMMENTS.with(|ids| ids.borrow_mut().push(id));
+    }
+    out
 }
 
 // --- add ----------------------------------------------------------------------
@@ -111,12 +142,14 @@ fn add_prints_the_rendered_comment_block() {
         "First remark",
     )
     .unwrap();
-    // Byte-exact block: quote line (two spaces before the paren), body with
-    // `  · open · ` and the header datetime form. The date is clock-derived,
-    // so pin line 1 exactly and line 3's fixed shape.
+    // TCK-0131: the new (random) id alone on line 1, then the byte-exact
+    // block: quote line (two spaces before the paren), body with `  · open
+    // · ` and the header datetime form. The date is clock-derived, so pin
+    // the quote line exactly and the body's fixed shape.
     let hash4 = &doc_hash(DOC)[..4];
     let expected_quote = format!("> \"alpha\"  (L1-C1 → L1-C6 · @{hash4} · drifted=false)");
     let mut lines = out.markdown.split('\n');
+    assert_eq!(lines.next(), Some(r("c-000001").as_str()));
     assert_eq!(lines.next(), Some(expected_quote.as_str()));
     assert_eq!(lines.next(), Some(""));
     let body = lines.next().unwrap();
@@ -126,7 +159,7 @@ fn add_prints_the_rendered_comment_block() {
         "body line: {body:?}"
     );
     // JSON: the SPEC §4.2 view with read-time drifted=false.
-    assert_eq!(out.data["id"], "c-000001");
+    assert_eq!(out.data["id"], r("c-000001"));
     assert_eq!(out.data["from"], "L1-C1");
     assert_eq!(out.data["to"], "L1-C6");
     assert_eq!(out.data["src_text"], "alpha");
@@ -322,7 +355,7 @@ fn list_renders_the_compact_table() {
         "second remark",
     )
     .unwrap_err(); // spec is empty — refused, not listed
-    set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap();
+    set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), false).unwrap();
     add_with(
         &mut resolved,
         &r("TCK-0001"),
@@ -337,15 +370,17 @@ fn list_renders_the_compact_table() {
     let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(
         out.markdown,
-        "| ID | Target | Range | Status | Text |\n|---|---|---|---|---|\n\
+        r(
+            "| ID | Target | Range | Status | Text |\n|---|---|---|---|---|\n\
          | c-000001 | desc | L1-C1 → L1-C6 | closed | short text |\n\
          | c-000002 | desc | L3-C1 → L3-C6 | open | third |"
+        )
     );
     // Filters.
     let open = list_with(&mut resolved, &r("TCK-0001"), None, Some("open"), false).unwrap();
-    assert!(open.markdown.contains("c-000002") && !open.markdown.contains("c-000001"));
+    assert!(open.markdown.contains(&r("c-000002")) && !open.markdown.contains(&r("c-000001")));
     let closed = list_with(&mut resolved, &r("TCK-0001"), None, Some("closed"), false).unwrap();
-    assert!(closed.markdown.contains("c-000001") && !closed.markdown.contains("c-000002"));
+    assert!(closed.markdown.contains(&r("c-000001")) && !closed.markdown.contains(&r("c-000002")));
     let desc = list_with(
         &mut resolved,
         &r("TCK-0001"),
@@ -354,7 +389,7 @@ fn list_renders_the_compact_table() {
         false,
     )
     .unwrap();
-    assert_eq!(desc.markdown.matches("c-000").count(), 2);
+    assert_eq!(desc.markdown.matches("| c-").count(), 2);
     // Invalid filter words are Invalid.
     let err = list_with(&mut resolved, &r("TCK-0001"), None, Some("bogus"), false).unwrap_err();
     assert!(
@@ -422,7 +457,7 @@ fn list_json_carries_full_rows_and_the_all_flag() {
     assert_eq!(out.data["total"], 1);
     assert_eq!(out.data["shown"], 1);
     assert_eq!(out.data["rows"][0]["text"], "one");
-    remove_with(&mut resolved, &r("TCK-0001"), "c-000001").unwrap();
+    remove_with(&mut resolved, &r("TCK-0001"), &r("c-000001")).unwrap();
     let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(out.data["total"], 0, "removed hidden by default");
     let out = list_with(&mut resolved, &r("TCK-0001"), None, None, true).unwrap();
@@ -445,13 +480,13 @@ fn close_reopen_print_the_one_line_summary() {
         "x",
     )
     .unwrap();
-    let out = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap();
-    assert_eq!(out.markdown, "c-000001 closed (desc @L1-C1→L1-C6)");
-    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap_err();
+    let out = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), false).unwrap();
+    assert_eq!(out.markdown, r("c-000001 closed (desc @L1-C1→L1-C6)"));
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), false).unwrap_err();
     assert!(err.message.contains("already closed"));
-    let out = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", true).unwrap();
-    assert_eq!(out.markdown, "c-000001 reopened (desc @L1-C1→L1-C6)");
-    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", true).unwrap_err();
+    let out = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), true).unwrap();
+    assert_eq!(out.markdown, r("c-000001 reopened (desc @L1-C1→L1-C6)"));
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), true).unwrap_err();
     assert!(err.message.contains("already reopened"));
 }
 
@@ -474,7 +509,7 @@ fn edit_rewrites_text_and_touches_the_date() {
         .as_str()
         .unwrap()
         .to_string();
-    let out = edit_with(&mut resolved, &r("TCK-0001"), "c-000001", "rewritten").unwrap();
+    let out = edit_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), "rewritten").unwrap();
     assert!(out.markdown.contains("rewritten  · open · "));
     let after = list_with(&mut resolved, &r("TCK-0001"), None, None, false)
         .unwrap()
@@ -483,7 +518,7 @@ fn edit_rewrites_text_and_touches_the_date() {
         .unwrap()
         .to_string();
     assert!(after >= before, "date = last touch ({before} -> {after})");
-    let err = edit_with(&mut resolved, &r("TCK-0001"), "c-000001", "  ").unwrap_err();
+    let err = edit_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), "  ").unwrap_err();
     assert!(err.message.contains("empty comment text"));
 }
 
@@ -500,8 +535,8 @@ fn remove_prints_one_line_and_hides_the_comment() {
         "x",
     )
     .unwrap();
-    let out = remove_with(&mut resolved, &r("TCK-0001"), "c-000001").unwrap();
-    assert_eq!(out.markdown, "c-000001 removed (desc @L1-C1→L1-C6)");
+    let out = remove_with(&mut resolved, &r("TCK-0001"), &r("c-000001")).unwrap();
+    assert_eq!(out.markdown, r("c-000001 removed (desc @L1-C1→L1-C6)"));
     assert!(out.data["deleted_at"].is_string());
     let show = ticket::task::show_with(&mut resolved, &r("TCK-0001")).unwrap();
     assert!(!show.markdown.contains("## Comments on"));
@@ -549,7 +584,7 @@ fn soft_deleted_ticket_refuses_comment_ops_but_lists() {
         "{}",
         err.message
     );
-    let err = set_status_with(&mut resolved, &r("TCK-0001"), "c-000001", false).unwrap_err();
+    let err = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), false).unwrap_err();
     assert!(err.message.contains("restore"));
     // list still answers on the tombstoned ticket.
     let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
@@ -611,5 +646,5 @@ fn drift_renders_without_quote_or_range() {
     let list = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert!(list
         .markdown
-        .contains("| c-000001 | desc | L1-C1 → L1-C6 | open |"));
+        .contains(&r("| c-000001 | desc | L1-C1 → L1-C6 | open |")));
 }

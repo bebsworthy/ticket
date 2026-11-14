@@ -798,7 +798,7 @@ fn legacy_ids_resolve_on_every_cli_surface() {
     assert_eq!(out, "Spec.\n\nMore.\n");
 
     // comments + questions.
-    w.run(
+    let (added, _) = w.run(
         &[
             "task", "TST-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
             "L1-C4",
@@ -806,8 +806,11 @@ fn legacy_ids_resolve_on_every_cli_surface() {
         Some("a note"),
         0,
     );
+    // TCK-0131: the random comment id leads the add output.
+    let cid = added.lines().next().unwrap().to_string();
+    assert!(ticket::discussion::is_hash_id(&cid), "{added}");
     let (out, _) = w.run(&["task", "TST-0001", "comment", "list"], None, 0);
-    assert!(out.contains("c-000001"), "{out}");
+    assert!(out.contains(&cid), "{out}");
     let (out, _) = w.run(
         &["task", "TST-0001", "question", "add"],
         Some("{\"question\":\"A or B?\"}\n"),

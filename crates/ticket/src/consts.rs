@@ -20,9 +20,11 @@
 /// `parents` table — one parent per ticket, stored on the child); `10`
 /// since TCK-0116 (`mirror_parents`); `11` since TCK-0118 (the tickets
 /// `status_history` column); `12` since TCK-0128 (the `ticket_aliases`
-/// table + the `(created_at, id)` order index); migrations are
+/// table + the `(created_at, id)` order index); `13` since TCK-0131 (the
+/// `discussion_events` log, `discussion_aliases`, the comment/question
+/// creation-order columns + the legacy-id backfill); migrations are
 /// append-only, so this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 12;
+pub const STORAGE_SCHEMA_VERSION: u32 = 13;
 
 /// The birthday budget of hash ticket ids (TCK-0128, SPEC §4.1): a project
 /// about to hold its `n`-th ticket draws suffixes of the smallest length

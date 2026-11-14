@@ -123,7 +123,7 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
     let sb = Sandbox::new();
     let t = minimal_ticket(&sb);
     let mut resolved = sb.resolved();
-    resolved
+    let added = resolved
         .store
         .add_questions(
             &t,
@@ -139,15 +139,16 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
             ],
         )
         .unwrap();
+    let (q1, q2) = (added[0].question.id.clone(), added[1].question.id.clone());
     resolved
         .store
-        .answer_question(&t, "q-000001", "Left, always left.")
+        .answer_question(&t, &q1, "Left, always left.")
         .unwrap();
     resolved
         .store
-        .answer_question(&t, "q-000002", "Settled: yes.")
+        .answer_question(&t, &q2, "Settled: yes.")
         .unwrap();
-    resolved.store.resolve_question(&t, "q-000002").unwrap();
+    resolved.store.resolve_question(&t, &q2).unwrap();
     let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     // The answered block keeps the question_block bytes, quote included.
     assert!(
@@ -155,11 +156,11 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
         "{}",
         out.markdown
     );
-    assert!(out.markdown.contains("## q-000001 · answered"));
+    assert!(out.markdown.contains(&format!("## {q1} · answered")));
     assert!(out.markdown.contains("> **Answer** ("));
     assert!(out.markdown.contains("Left, always left."));
     // The resolved one collapses to the id line — no body.
-    assert!(out.markdown.contains("resolved questions: q-000002"));
+    assert!(out.markdown.contains(&format!("resolved questions: {q2}")));
     assert!(!out.markdown.contains("Settled in review?"));
 }
 
@@ -210,7 +211,7 @@ fn open_comments_render_and_closed_do_not() {
             "is three right?",
         )
         .unwrap();
-    resolved
+    let (second, _) = resolved
         .store
         .add_comment(
             &t,
@@ -223,7 +224,7 @@ fn open_comments_render_and_closed_do_not() {
         .unwrap();
     resolved
         .store
-        .set_comment_status(&t, "c-000002", false)
+        .set_comment_status(&t, &second.id, false)
         .unwrap();
     let out = ticket::brief::brief_with(&mut resolved, &t).unwrap();
     assert!(

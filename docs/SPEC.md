@@ -123,7 +123,7 @@ rank: last-write-wins on order only.
 
 ```jsonc
 {
-  "id": "c-000123",
+  "id": "c-7k2m9xq",
   "date": "2026-08-24T12:00:00Z",
   "target": "spec",               // "desc" | "spec"
   "target_revision": "a1b2c3d",   // document hash (desc_hash/spec_hash) at comment time
@@ -137,13 +137,14 @@ rank: last-write-wins on order only.
 
 - **Author-blind by design** (single-user assumption) — there is no author field on comments or questions.
 - **Anchoring:** `from/to` + `src_text` are recorded against the document hash at comment time. When the document changes, positions are re-anchored by exact-then-fuzzy match of `src_text`; line/char offsets are hints, not truth. If re-anchoring fails, the comment is flagged `drifted` (still readable, no highlight). Date-based anchoring is rejected.
-- Comments live in the DB only; they are rendered by the CLI (`task show`) and the web UI, never written into the mirror files.
+- **Ids (TCK-0131):** `c-` + a random lowercase Crockford base32 suffix (TCK-0128's generator, drawn inside the insert transaction): at least 7 characters, longer by the birthday rule over the project's comment + question count, never all digits — so a new id never collides with a legacy sequential `c-000123`, which lives on as an alias (`discussion_aliases`, per ticket) that every `<cid>` argument and API route resolves (case-insensitive). `comment add` prints the new id alone on line 1, then the rendered block. Lists order by creation stamp (`created_at, created_n, id`), not by id.
+- **Comments travel through git (TCK-0131):** every op appends one event to the ticket's `discussion.jsonl` (§5.2) — the source of truth; the DB rows are a cache rebuilt by replaying it. Anchors (`from`/`to`/`target_revision`/`drifted`, and `src_text` once stored) are local cache, never logged: a replayed comment whose `rev` is the current document hash lands verbatim; otherwise it re-anchors once against the current document with its logged positions as hints. `comment edit` sets `date` (the add stamp stays `created_at`); `remove` is terminal. The CLI (`task show`) and the web UI render them; no other mirror file carries them.
 
 ### 4.3 Question
 
 ```jsonc
 {
-  "id": "q-000045",
+  "id": "q-7k2m9xq",
   "date": "2026-08-24T12:00:00Z",
   "status": "open",               // "open" | "answered" | "resolved"
   "question": "Should the markdown mirror be regenerated on every write or debounced?",
@@ -155,9 +156,12 @@ rank: last-write-wins on order only.
     "date": "2026-08-24T14:10:00Z",
     "text": "Every write. Consistency beats performance here."
   },
-  "revised": null                 // last reopen date (TCK-0106), null until reopened
+  "revised": null,                // last reopen date (TCK-0106), null until reopened
+  "was": "q-000045"               // TCK-0131: the legacy id, only on a migrated question
 }
 ```
+
+Ids and storage (TCK-0131) follow §4.2: `q-` + a random suffix (≥ 7, never all digits), a legacy `q-000045` resolving as an alias (the JSON view names it as `was`, so a pre-migration `focus=` link still lands); every op appends its event to the ticket's `discussion.jsonl` and `questions.md` stays a generated, never-imported view of the fold. A `question add` batch shares one stamp with consecutive `n`, so the batch order survives; questions list oldest first (`date, created_n, id`; the project inbox breaks same-second ties by local insertion order). `resolve` records the eid of the last decision it saw (`basis`, §5.2.1).
 
 Lifecycle: `open` → (human approves ≥1 suggestion **or** writes `answer`) → `answered` → (agent confirms it acted on it) → `resolved`.
 
@@ -259,9 +263,15 @@ created_at = "2026-08-24T16:30:00Z"
     questions.md    # generated Q&A view, not imported
     history.log     # status history, one status@timestamp per line — merge=union,
                     #   imported with ticket.md (TCK-0130); absent while empty
+    discussion.jsonl  # comment + question event log, one JSON event per line —
+                    #   merge=union, append-only, replayed on import (TCK-0131);
+                    #   absent while the ticket has no comments/questions
 ```
 
-- Comments are **never** written to the mirror (DB/JSON only).
+- **Comments and questions travel as `discussion.jsonl` (TCK-0131).** One compact JSON object per line, keys in this fixed order, `\n`-terminated, never pretty-printed:
+  `{"v":1,"eid":"<16 hex>","at":"<UTC>","n":0,"op":"comment.add","id":"c-7k2m9xq","by":null, …payload}`.
+  `v` is the format version (a higher one than this build reads is a conflict: "written by a newer ticket"); `eid` = the first 16 hex of sha256 over the canonical line with `"eid":""` (content-addressed — union duplicates collapse, a mangled line fails verification); `at`/`n` are a hybrid logical clock — the writer stamps `at = max(now, the op's floor, the newest at in the log)` (floors: an edit/answer/reopen strictly after the entity's last date) and `n = 1 +` the highest `n` at that `at` (0 when none), so an event written after seeing another sorts after it; `by` is the actor slot (TCK-0137 fills it; `null` in v1, ignored by the fold). Ops: `comment.add {target, rev, from, to, src, text, was?}` (`rev` = the document hash), `comment.edit {text}`, `comment.close`/`reopen`/`remove {}`, `question.add {text, suggestions, was?}` (a batch shares one `at` with consecutive `n`), `question.answer {text}`, `question.approve {suggestion}` (1-based), `question.resolve {basis}` (the eid of the last decision its writer folded), `question.reopen {}`; `was` (the legacy id) appears only on backfilled adds. An unknown key, unknown op, mistyped field or missing trailing newline is a conflict — never a silent drop.
+- The comment/question rows are a cache of the log's fold (§5.2.1); anchors stay local (never logged). The file holds only what the log holds: no document positions are ever rewritten into it.
 - **Board order is per ticket (TCK-0133).** Each `ticket.md` carries its
   `card_rank` as `rank:` (below); restoring a project from markdown
   alone restores every column's order. The project-level `<task_dir>/_board.md`
@@ -337,7 +347,14 @@ Direction: **DB → files** on every write; **files → DB** on detected hand-ed
 3. A file that fails to parse is treated as a conflict, never silently overwritten.
 4. `ticket sync` with no arguments: audit all projects/tickets — perform safe auto-imports, list conflicts. Exit code is non-zero while conflicts remain (agents can detect); `--json` supported.
 
-Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, `history.log` (with `ticket.md`, TCK-0130), and `spec.md` body. Everything else (comments, questions, ids, `was`, counters) is DB-owned. A hand-written `parent:` may name a legacy id: it resolves through the alias table (TCK-0128).
+Importable surface is deliberately narrow: `ticket.md` frontmatter fields + description, `history.log` (with `ticket.md`, TCK-0130), `spec.md` body, and the `discussion.jsonl` event log (TCK-0131, below). Everything else (ids, `was`, counters, comment anchors) is DB-owned; `questions.md` stays a generated, never-imported view. A hand-written `parent:` may name a legacy id: it resolves through the alias table (TCK-0128).
+
+**`discussion.jsonl` (TCK-0131) — a grow-only event set, not the revision guard.**
+- *Fold* (pure, order-independent): parse every line (conflict-marker lines skipped like `history.log`'s, so a merge without the attribute keeps both sides), verify each eid, dedupe by eid, sort by `(at, n, eid)`, apply. An event on an unknown id waits for its `add`. Comments: `add` sets `created_at = date = at`, open; `edit` sets text and `date`; `close`/`reopen` set the status (same-status no-op); `remove` sets `deleted_at` and is terminal. Questions: `add` sets `date = at`, open; `answer` sets `answer_text`/`answer_date`, `approve` its flag, both → answered. **Concurrent reversal:** an `answer`/`approve` landing on a resolved question applies and makes it answered with `revised = at` (approvals kept) — the TCK-0106 "decision changed after the agent acted" state. **Stale resolve:** a `resolve` applies only when its `basis` is the question's last decision eid at its position; otherwise it is a no-op (the question stays answered) and the importing `ticket sync` prints a `note:` line (`data.notes`; exit code unchanged). `resolve` on open is a no-op; `reopen` follows TCK-0106 on resolved and is a no-op otherwise. Local verbs keep their strict errors; only the fold is lenient. The same id added twice with different content (a cross-clone id collision) is a **conflict** on the log.
+- *Replay* (one transaction): unknown eids are inserted, then the fold is upserted in place (never delete + reinsert, so the SSE sweeps see real deltas) and FTS reindexed when text changed; `modified_at` rises to the newest imported `at` (never lowered, never "now"). A new comment whose `rev` is the current document hash lands verbatim; otherwise it re-anchors once (exact, fuzzy, else drifted with its `rev` kept). Replay runs after `ticket.md`/`spec.md` imports and before `questions.md` renders; legacy aliases arrive with the `was` of backfilled adds.
+- *File policy:* a file whose event set equals the database's is clean in any line order (its hash is recorded; it is not rewritten); file events the database lacks are replayed (every mutation's import pass and `ticket sync`); database events the file lacks are appended to its bytes in fold order (atomic) — a local op appends exactly its own line, and a replayed event is never re-emitted. An absent file is fine while the ticket has no events and is (re)written whole otherwise — a deletion cannot remove events; a file behind the database is caught up quietly by the next mutating `ticket sync` (`reformatted`/`outdated`, never attention), which is also how an upgraded project gets its logs. Unparseable bytes, a bad eid or a collision are a **conflict**, preserved byte for byte: `--keep-db` archives the file to `.ticket/lost+found/` and rewrites it from the database; `--keep-file` replays it once it parses (a still-broken file is a hard error). Discussion drift never makes `ticket.md` conflict, and vice versa.
+- *`questions.md` beside it:* a `questions.md` whose bytes equal the current render is clean whoever generated it (another clone's view of the same log); with pulled events pending, a changed `questions.md` is that clone's view — regenerated from the replayed log, its previous bytes archived to `lost+found` (with a note) when they differ from the new view (a git conflict on the view, or a hand edit riding the pull). A hand edit with nothing pending stays the Q-034 conflict.
+- *Backfill (schema 13):* every pre-existing comment/question row gets a content-derived id (base32 of sha256 over kind, ticket, legacy id, date and text; ≥ 7 chars, never all digits — deterministic, so two clones holding the same legacy number get different ids), an alias, and the minimal event sequence whose fold reproduces it exactly (comment add stamps clamped so the legacy order survives); the files appear on the next `ticket sync`. `ticket migrate ids` re-keys the log's ticket column but never rewrites discussion text (legacy mentions keep resolving through the ticket alias); a comment's `src_text` (anchor cache) is rewritten as before.
 
 **`rank:` on import (TCK-0133).** Valid values are `0 < v < 10^12`; anything else (out of range, not an integer) is a conflict naming the line, checked before any field applies. It is an edit only when its key differs from the database's `card_rank`; a missing or bare line is never an edit (the regeneration re-adds it). With a status change in the same file (a pulled move) the file's rank wins — the card keeps its moved-to place, as with `status_changed:`; a status edit whose rank still equals the old key appends to the target column's tail, as any move does; in a Closed status the line is ignored. Applied like a board write: `modified_at` moves (strictly monotonic), never the revision; the import note lists `rank`. **Conflict-marked rank:** before parsing, `ticket.md` text whose every git conflict hunk holds only `rank:` lines (one per side, plus an optional diff3 base) has each hunk replaced by the **lower** valid key (an invalid side yields to the valid one) — two clones that both moved one card never need a human; the file is regenerated clean after the import. Any other hunk leaves the file unparseable: a conflict, as for any marked file. **Adoption** keeps a valid file rank; without one an open ticket appends to its column tail. Two clones appending to one tail produce equal keys: legal, ordered by `(created_at, id)` on every clone with no write, and healed lazily — an insert between equal keys re-spaces only the colliding run and the gap it needs (each re-keyed ticket's `ticket.md` regenerates in the same command).
 
@@ -473,7 +490,7 @@ ticket task PRJ-k3v9 update            <<< {"status":"doing"}
 ticket task PRJ-k3v9 spec set          <<< <markdown>
 ticket task PRJ-k3v9 question add      <<< {"question":"You want A or B?","suggestions":[{"text":"A"},{"text":"B"}]}
 ticket task PRJ-k3v9 question list --status open
-ticket task PRJ-k3v9 question resolve q-000045
+ticket task PRJ-k3v9 question resolve q-7k2m9xq
 ```
 
 Board order (TCK-0122 — reverses q-000020's "board-only ordering in v1"; board order is the priority order):
@@ -505,7 +522,7 @@ Hash ids and `migrate ids` (TCK-0128):
 
 theme: user-experience · release: 2 · created 2026-08-24 · modified 2026-08-24 12:30 · was PRJ-0042
 blocks: PRJ-m2x7 · related: PRJ-q8r4
-open questions: 2 (q-000045, q-000049) · open comments: 1
+open questions: 2 (q-7k2m9xq, q-h3m8kfz) · open comments: 1
 
 ## Description
 …
@@ -575,10 +592,11 @@ refetches everything visible on that `hello`.
 ```
 # >>> ticket
 docs/tasks/**/history.log merge=union
+docs/tasks/**/discussion.jsonl merge=union
 # <<< ticket
 ```
 
-The pattern follows the configured `task_dir`. Only the lines between `# >>> ticket` and `# <<< ticket` are ticket's: the block is appended when absent and rewritten whole (atomically) when it differs; every other line is kept verbatim, and an up-to-date block writes nothing (re-running is byte-stable). A begin line without its end line is an error (fix the file by hand). Written even outside a git repository. Later mirror files add their lines to the same block. The init output gains `gitattributes: <path> (updated|present)`; `--json` gains `gitattributes: {path, status}`. Re-running `ticket init` is how an existing project or a fresh clone gets the current block.
+The pattern follows the configured `task_dir`. Only the lines between `# >>> ticket` and `# <<< ticket` are ticket's: the block is appended when absent and rewritten whole (atomically) when it differs; every other line is kept verbatim, and an up-to-date block writes nothing (re-running is byte-stable). A begin line without its end line is an error (fix the file by hand). Written even outside a git repository. Later mirror files add their lines to the same block. The init output gains `gitattributes: <path> (updated|present)`; `--json` gains `gitattributes: {path, status}`. Re-running `ticket init` is how an existing project or a fresh clone gets the current block (TCK-0131 added the `discussion.jsonl` line; a repository without it merges two appends to one log with conflict markers, which the fold skips — §5.2.1).
 
 `ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--skill`, `--instructions`, `--yes`) for non-interactive use; a hint exit code surfaces "skill not installed".
 
@@ -626,6 +644,8 @@ The shipped skill teaches the agent: the command tree, the markdown-first output
 ---
 
 ## Changelog
+
+- **0.9 (2026-11-14, TCK-0131):** Comments and questions travel through git. §4.2 / §4.3: comment and question ids are random (`c-`/`q-` + ≥ 7 Crockford base32 chars, TCK-0128's generator, never all digits); legacy `c-000123`/`q-000045` resolve through per-ticket aliases on every `<cid>`/`<qid>` argument and API route (case-insensitive); the question JSON view gains `was` on a migrated question; lists order by creation stamp; `comment add` prints the new id alone on line 1 (`MD_FMT_VERSION` → 6, id-printing goldens re-pinned). §5.2: each ticket gains `discussion.jsonl`, an append-only, union-merged event log (format, ops, hybrid clock, `by` actor slot). §5.2.1: the log joins the importable surface with its fold (concurrent-reversal and stale-resolve rules — a stale resolve is a `ticket sync` note, `data.notes`), replay, grow-only file policy, conflicts and `--keep-file`/`--keep-db`; a render-equal or pulled `questions.md` is no conflict. Storage schema 13: `discussion_events`, `discussion_aliases`, `comments.created_at`/`created_n`, `questions.created_n`, and the backfill of every legacy row. `migrate ids` no longer rewrites discussion text. §8: init's `.gitattributes` block gains `<task_dir>/**/discussion.jsonl merge=union`. The CLI tree is unchanged.
 
 - **0.8.3 (2026-11-14, TCK-0133):** §4.1 / §5.2 / §5.2.1 / §6 / §7: the board order moves from the shared `_board.md` into each `ticket.md` as a `rank:` line (its own frontmatter group after `parent:`; the key's integer value, bare when the ticket has none), reversing q-000017. Not revision-covered; a drag rewrites only the moved tickets' rank lines. Import: range-checked (`0 < v < 10^12`, else a conflict), an edit only when the key differs, the file's rank wins on a pulled move, ignored on a closed status, applied with `modified_at` (never the revision); a git conflict whose every hunk is a `rank:` line resolves to the lower key before parsing. Adoption keeps the file rank (a fresh clone restores column order from the files); creation and rank-less adoption append to the column tail (the `num`-derived seed is retired). Equal keys are legal (ties `(created_at, id)`); exhausted gaps re-space narrowly and regenerate every re-keyed ticket; `order set` re-keys the fewest tickets. `_board.md` is retired: never generated or imported; `ticket sync` deletes a clean one (and `migrate ids` likewise) and keeps a drifted one with a warning; `ticket sync --json` loses its `board` object and gains `retired_board` when it acts; the markdown report gains a `retired:` line. Clean files without `rank:` (or with a stale one) are rewritten once by the sync catch-up (`reformatted`/`outdated`). §7: the board-order SSE gap also announces a rank-only import. No schema change; CLI markdown unchanged: no golden or `MD_FMT_VERSION` move.
 
