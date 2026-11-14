@@ -1,0 +1,48 @@
+---
+id: TCK-ma7j
+
+title: 'Definition of ready: warn and nudge when a ticket enters todo without a spec'
+
+status: backlog
+closed:
+status_changed: 2026-11-14T19:11:02Z
+
+theme: cli
+
+release:
+
+created: 2026-11-14T19:11:02Z
+
+blocks: []
+
+related: []
+
+parent:
+
+rank: 5636096
+---
+
+# Description
+
+**Problem.** Tickets land in todo with no spec (2026-11-14: 3 of 10 todo tickets, two of them filed by an agent minutes earlier). Todo should mean "ready to implement".
+
+## Decided (2026-11-14, with the user)
+Start with a **warning + strong nudge**, not a block; revisit blocking if the warning gets ignored.
+
+- **Trigger:** any entry into todo with an empty spec — `task new --status todo`, `move todo`, `update {"status":"todo"}`, a board drag/menu move, `order`-driven moves if any. Exit code unchanged (0).
+- **CLI reply (strong nudge)**, e.g.:
+  ```
+  warning: TCK-xxxx is in todo without a spec — todo means ready to implement.
+    Write it now:   ticket task TCK-xxxx spec set <<'EOF' … EOF
+    Or park it:     ticket task TCK-xxxx move backlog
+  ```
+  Same in `--json` (a `warnings[]` entry with a kind, e.g. `todo_without_spec`) so agents parsing JSON see it.
+- **Web UI:** a toast on the drag/menu move with the same two actions (Write spec · Move to backlog); a "no spec" badge on todo cards that lack one.
+- **`next` / `ready` / `plan`:** still return spec-less todo tickets for now, but flag them ("no spec") so an agent picking one up writes the spec first.
+- **Skill rule:** create in backlog, write the spec, then move to todo; when the agent picks up a spec-less todo ticket, its first step is the spec.
+
+## Open
+- Whether open questions also make a ticket "not ready" (not decided).
+- The default status of `task new` is **todo** today — the main reason tickets skip the spec. See the question on this ticket / the user's decision.
+
+Contract: new warning lines on mutation output → goldens/`MD_FMT_VERSION` if goldens cover them; SPEC §6 note; CHANGELOG.
