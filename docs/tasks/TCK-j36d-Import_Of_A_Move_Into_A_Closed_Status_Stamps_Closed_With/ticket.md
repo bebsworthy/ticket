@@ -4,9 +4,9 @@ was: TCK-0140
 
 title: 'Import of a move into a closed status stamps closed: with import time'
 
-status: todo
-closed:
-status_changed: 2026-11-13T23:03:11Z
+status: done
+closed: 2026-11-14T21:58:34Z
+status_changed: 2026-11-14T21:58:34Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-sdzx]
 
 parent:
 
-rank: 9781248
+rank:
 ---
 
 # Description

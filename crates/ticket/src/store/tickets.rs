@@ -568,6 +568,9 @@ impl Store {
     /// clone that made it) instead of `now`. Ignored when the status does
     /// not change: the stamp only ever moves with the status. The caller
     /// validates the stamp's shape; a `None` stamp is plain `update_ticket`.
+    /// TCK-j36d: entering a Closed status sets `closed_at` to the same
+    /// resolved stamp (this one, or the history's last entry below) — never
+    /// the import time.
     ///
     /// TCK-0118: `history`, when given, REPLACES the status history (the
     /// file's `history:` — a pull of another clone's moves, or a hand edit
@@ -1673,20 +1676,6 @@ fn update_ticket_tx(
     } else {
         old.modified_at.clone()
     };
-    // Closed semantics (SPEC §4.1 + TCK-0004 spec): entering Closed sets
-    // closed_at (a closed→closed transition — e.g. canceled→done — refreshes
-    // it); any transition out clears it; an unchanged closed status keeps
-    // the existing timestamp.
-    let new_closed = new_status.is_some_and(TicketStatus::is_closed);
-    let closed_at = if new_closed {
-        if status_changed || old.closed_at.is_none() {
-            Some(modified_at.clone())
-        } else {
-            old.closed_at.clone()
-        }
-    } else {
-        None
-    };
     // TCK-0108: entering a status — any status change, closed→closed
     // included — stamps when it happened; everything else keeps the stamp.
     // An import carries the file's stamp (the move's time in the clone
@@ -1736,6 +1725,23 @@ fn update_ticket_tx(
             history
         }
         None => old.status_history.clone(),
+    };
+    // Closed semantics (SPEC §4.1 + TCK-0004 spec): entering Closed sets
+    // closed_at (a closed→closed transition — e.g. canceled→done — refreshes
+    // it); any transition out clears it; an unchanged closed status keeps
+    // the existing timestamp. TCK-j36d: the value is the entering stamp —
+    // the resolved `status_changed_at` (an import's file stamp or replaced
+    // history's last entry; `modified_at` on every other path) — never the
+    // import time, so two clones applying the same move agree byte-for-byte.
+    let new_closed = new_status.is_some_and(TicketStatus::is_closed);
+    let closed_at = if new_closed {
+        if status_changed || history_override.is_some() || old.closed_at.is_none() {
+            Some(status_changed_at.clone())
+        } else {
+            old.closed_at.clone()
+        }
+    } else {
+        None
     };
 
     // Metadata changed → the revision changes; the document hashes are

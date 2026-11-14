@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::recompute_hashes;
-use ticket::model::TicketStatus;
+use ticket::model::{StatusEntry, TicketStatus};
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
@@ -455,4 +455,113 @@ fn json_list_rows_carry_the_stamp() {
     let row = &out.data["rows"][0];
     assert_eq!(row["id"], id.as_str());
     assert_eq!(row["status_changed_at"], stamp(&resolved, &id).as_str());
+}
+
+// ---- TCK-j36d: `closed_at` takes the entering stamp, never import time ----
+
+fn store_with_ticket() -> (TempDir, Store, String) {
+    let tmp = tempdir().expect("tempdir");
+    let store = Store::open(tmp.path()).expect("open");
+    let ticket = store
+        .create_ticket(
+            "TCK",
+            NewTicket {
+                title: "Closing".into(),
+                status: TicketStatus::Todo,
+                theme: None,
+                release: None,
+            },
+        )
+        .expect("create");
+    (tmp, store, ticket.id)
+}
+
+fn status_patch(status: TicketStatus) -> TicketPatch {
+    TicketPatch {
+        status: Some(status),
+        ..TicketPatch::default()
+    }
+}
+
+fn import_move(
+    store: &Store,
+    id: &str,
+    status: TicketStatus,
+    stamp: Option<&str>,
+) -> ticket::model::Ticket {
+    store
+        .update_ticket_imported(id, &status_patch(status), stamp, None)
+        .expect("imported update")
+        .1
+}
+
+const S: &str = "2026-08-30T09:15:00Z";
+const S2: &str = "2026-09-02T10:00:00Z";
+
+#[test]
+fn an_imported_close_takes_the_files_stamp() {
+    let (_tmp, store, id) = store_with_ticket();
+    let done = import_move(&store, &id, TicketStatus::Done, Some(S));
+    assert_eq!(done.status_changed_at, S);
+    assert_eq!(done.closed_at.as_deref(), Some(S));
+    assert_ne!(done.modified_at, S, "modified_at is still the import time");
+}
+
+#[test]
+fn an_imported_history_ending_closed_sets_closed_at_to_its_last_entry() {
+    let (_tmp, store, id) = store_with_ticket();
+    let history = [
+        StatusEntry::new("todo", "2026-08-01T00:00:00Z"),
+        StatusEntry::new("done", S),
+    ];
+    let (_, done, _) = store
+        .update_ticket_imported(&id, &status_patch(TicketStatus::Done), None, Some(&history))
+        .expect("imported update");
+    assert_eq!(done.status_changed_at, S);
+    assert_eq!(done.closed_at.as_deref(), Some(S));
+}
+
+#[test]
+fn an_imported_close_without_a_stamp_stamps_now() {
+    let (_tmp, store, id) = store_with_ticket();
+    let done = import_move(&store, &id, TicketStatus::Done, None);
+    assert_eq!(done.closed_at.as_deref(), Some(done.modified_at.as_str()));
+    assert_eq!(done.status_changed_at, done.modified_at);
+}
+
+#[test]
+fn an_imported_closed_to_closed_move_refreshes_and_a_reopen_clears() {
+    let (_tmp, store, id) = store_with_ticket();
+    import_move(&store, &id, TicketStatus::Done, Some(S));
+    let canceled = import_move(&store, &id, TicketStatus::Canceled, Some(S2));
+    assert_eq!(canceled.closed_at.as_deref(), Some(S2));
+    assert_eq!(canceled.status_changed_at, S2);
+    let reopened = import_move(&store, &id, TicketStatus::Todo, Some(S2));
+    assert_eq!(reopened.closed_at, None);
+}
+
+#[test]
+fn a_history_only_import_of_a_closed_ticket_keeps_the_coincidence() {
+    let (_tmp, store, id) = store_with_ticket();
+    import_move(&store, &id, TicketStatus::Done, Some(S2));
+    // A merged log that backdates the close: same status, new history.
+    let history = [
+        StatusEntry::new("todo", "2026-08-01T00:00:00Z"),
+        StatusEntry::new("done", S),
+    ];
+    let (_, done, _) = store
+        .update_ticket_imported(&id, &TicketPatch::default(), None, Some(&history))
+        .expect("imported update");
+    assert_eq!(done.status_changed_at, S);
+    assert_eq!(done.closed_at.as_deref(), Some(S));
+}
+
+#[test]
+fn a_plain_update_close_stamps_modified_at() {
+    let (_tmp, store, id) = store_with_ticket();
+    let (_, done) = store
+        .update_ticket(&id, &status_patch(TicketStatus::Done))
+        .expect("update");
+    assert_eq!(done.closed_at.as_deref(), Some(done.modified_at.as_str()));
+    assert_eq!(done.status_changed_at, done.modified_at);
 }

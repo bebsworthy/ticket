@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-j36d — a pulled close keeps the mover's `closed:` stamp.**
+  Importing a move into `done`/`canceled` (a `git pull` of another clone's
+  close, a merge-driver result, a resolved `ticket.md`, a replaced
+  `history.log`) set `closed_at` to the import time, so the pulling clone
+  regenerated a different `closed:` line, its revision disagreed with the
+  mover's, and the line churned on every push/pull. `closed_at` now takes
+  the entering stamp (`status_changed_at`) on every path; `closed:` stays
+  non-importable. Existing rows are not rewritten. SPEC 0.9.10.
 - **TCK-stcf — fresh-database adoption is linear in the number of
   tickets.** `ticket sync` over an empty database (a fresh clone, a
   `TICKET_WORKTREE=local` worktree) adopts 10,000 tickets in 9.2 s

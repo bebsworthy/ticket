@@ -8,6 +8,10 @@
 //!   0); picking the other side is a ticket conflict until the log gets
 //!   the missing entry;
 //! - two clones moving DIFFERENT tickets merge clean, end to end;
+//! - TCK-j36d: a pulled close (done, canceled, a done→canceled refresh)
+//!   keeps the mover's `closed:` stamp — equal revisions, identical
+//!   `ticket.md` bytes, a clean tree; both clones closing one ticket
+//!   converge on one stamp;
 //! - a merge WITHOUT the attribute leaves conflict markers in the log —
 //!   the fold skips them and imports the union;
 //! - the catch-up: a clean `ticket.md` still carrying a `history:` block
@@ -264,10 +268,10 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
     move_with(&mut c.a, &id, TicketStatus::Doing).expect("a moves");
     commit_all(&c.a_path, "a: doing");
     next_second();
-    // (An open status on purpose: a pulled CLOSE still stamps `closed:`
-    // with the import time — pre-existing, outside this ticket.)
-    move_with(&mut c.b, &id, TicketStatus::Backlog).expect("b moves");
-    commit_all(&c.b_path, "b: backlog");
+    // TCK-j36d: a close — the pulled side stamps `closed:` with the move's
+    // time, not the import's.
+    move_with(&mut c.b, &id, TicketStatus::Done).expect("b moves");
+    commit_all(&c.b_path, "b: done");
     let a_tokens = tokens(&c.a, &id);
     let b_tokens = tokens(&c.b, &id);
 
@@ -290,7 +294,7 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
         assert!(log.contains(token.as_str()), "{token} in {log}");
     }
 
-    // The human keeps B's side (backlog — the latest entry): imports clean.
+    // The human keeps B's side (done — the latest entry): imports clean.
     git(
         &c.b_path,
         &["checkout", "--ours", &format!("{rel_dir}/ticket.md")],
@@ -298,9 +302,12 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
     commit_all(&c.b_path, "merge");
     let out = sync_with(&c.b, false, false, false).expect("import");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
-    assert_eq!(statuses(&c.b, &id), ["todo", "doing", "backlog"]);
+    assert_eq!(statuses(&c.b, &id), ["todo", "doing", "done"]);
     let ticket = c.b.store.get_ticket(&id).unwrap().unwrap();
-    assert_eq!(ticket.status, "backlog");
+    assert_eq!(ticket.status, "done");
+    let last = ticket.status_history.last().unwrap().at.clone();
+    assert_eq!(ticket.status_changed_at, last);
+    assert_eq!(ticket.closed_at.as_deref(), Some(last.as_str()));
     assert_eq!(
         git(&c.b_path, &["status", "--porcelain"]),
         format!(" M {rel_dir}/history.log\n"),
@@ -308,16 +315,163 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
     );
     commit_all(&c.b_path, "b: fold");
 
-    // A takes the merge (fast-forward) and converges on the same history.
+    // A takes the merge (fast-forward) and converges on the same history
+    // — and on B's close stamp, though it imports a second later.
+    next_second();
     assert!(!pull(&c.a_path));
     let out = sync_with(&c.a, false, false, false).expect("a imports");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(tokens(&c.a, &id), tokens(&c.b, &id));
-    assert_eq!(
-        c.a.store.get_ticket(&id).unwrap().unwrap().status,
-        "backlog"
-    );
+    let a_ticket = c.a.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(a_ticket.status, "done");
+    assert_eq!(a_ticket.closed_at.as_deref(), Some(last.as_str()));
+    assert_eq!(a_ticket.status_changed_at, last);
+    assert_eq!(a_ticket.revision, ticket.revision);
     assert_eq!(git(&c.a_path, &["status", "--porcelain"]), "");
+}
+
+/// The pulled side of a close (TCK-j36d): B fast-forwards onto A's commit
+/// and syncs; both clones then hold the same `closed_at` and revision, the
+/// same `ticket.md` bytes, and B's tree stays clean.
+fn assert_pulled_side_agrees(c: &Clones, id: &str) {
+    // Import time is strictly later than the move: a regression to
+    // stamping now() cannot pass by landing in the same second.
+    next_second();
+    assert!(!pull(&c.b_path), "a fast-forward");
+    let out = sync_with(&c.b, false, false, false).expect("b imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let a_ticket = c.a.store.get_ticket(id).unwrap().unwrap();
+    let b_ticket = c.b.store.get_ticket(id).unwrap().unwrap();
+    assert_eq!(b_ticket.status, a_ticket.status);
+    assert!(a_ticket.closed_at.is_some());
+    assert_eq!(b_ticket.closed_at, a_ticket.closed_at);
+    assert_eq!(
+        b_ticket.closed_at.as_deref(),
+        Some(b_ticket.status_changed_at.as_str())
+    );
+    assert_eq!(b_ticket.revision, a_ticket.revision);
+    let a_md = std::fs::read(owned_dir(&c.a, id).join("ticket.md")).unwrap();
+    let b_md = std::fs::read(owned_dir(&c.b, id).join("ticket.md")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&b_md),
+        String::from_utf8_lossy(&a_md)
+    );
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn pulled_close_keeps_the_movers_closed_stamp() {
+    let mut c = clones(&["Closing"], true);
+    let id = c.ids[0].clone();
+    move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
+    commit_all(&c.a_path, "a: done");
+    assert_pulled_side_agrees(&c, &id);
+}
+
+#[test]
+fn pulled_cancel_keeps_the_movers_closed_stamp() {
+    let mut c = clones(&["Canceling"], true);
+    let id = c.ids[0].clone();
+    move_with(&mut c.a, &id, TicketStatus::Canceled).expect("a cancels");
+    commit_all(&c.a_path, "a: canceled");
+    assert_pulled_side_agrees(&c, &id);
+}
+
+#[test]
+fn pulled_closed_to_closed_move_refreshes_to_the_movers_stamp() {
+    let mut c = clones(&["Refreshing"], true);
+    let id = c.ids[0].clone();
+    move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
+    commit_all(&c.a_path, "a: done");
+    assert_pulled_side_agrees(&c, &id);
+    let first = c.b.store.get_ticket(&id).unwrap().unwrap().closed_at;
+    next_second();
+    move_with(&mut c.a, &id, TicketStatus::Canceled).expect("a cancels");
+    commit_all(&c.a_path, "a: canceled");
+    assert_pulled_side_agrees(&c, &id);
+    let second = c.b.store.get_ticket(&id).unwrap().unwrap().closed_at;
+    assert_ne!(second, first, "closed→closed refreshes the stamp");
+}
+
+/// Register the field-level `ticket.md` merge driver (TCK-0135) in `dir`
+/// with the built binary — the in-process `init_with` skips it.
+fn register_driver(dir: &Path) {
+    let command =
+        ticket::project::git_driver::driver_command(Path::new(env!("CARGO_BIN_EXE_ticket")));
+    git(
+        dir,
+        &[
+            "config",
+            "--local",
+            "merge.ticket.name",
+            ticket::project::git_driver::DRIVER_NAME,
+        ],
+    );
+    git(dir, &["config", "--local", "merge.ticket.driver", &command]);
+}
+
+#[test]
+fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
+    let mut c = clones(&["Both close"], true);
+    register_driver(&c.a_path);
+    register_driver(&c.b_path);
+    let id = c.ids[0].clone();
+    move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
+    commit_all(&c.a_path, "a: done");
+    next_second();
+    move_with(&mut c.b, &id, TicketStatus::Done).expect("b closes");
+    commit_all(&c.b_path, "b: done");
+
+    // The driver merges the same status (the earlier stamp, A's); the log
+    // unions and its fold collapses the repeated `done`, keeping the
+    // earliest. B's own `done` entry is folded away, so B's sync reads the
+    // log as diverged (TCK-0134 R2) until the human keeps the file.
+    assert!(!pull(&c.b_path), "the driver merges a same-status move");
+    let rel_dir = owned_dir(&c.b, &id)
+        .file_name()
+        .map(|name| format!("docs/tasks/{}", name.to_string_lossy()))
+        .unwrap();
+    let merged = std::fs::read_to_string(c.b_path.join(&rel_dir).join("ticket.md")).unwrap();
+    let a_ticket = c.a.store.get_ticket(&id).unwrap().unwrap();
+    let a_stamp = a_ticket.status_changed_at;
+    assert!(
+        merged.contains(&format!("status_changed: {a_stamp}\n")),
+        "the driver keeps the earlier stamp: {merged}"
+    );
+    let out = sync_with(&c.b, false, false, false).expect("b audits");
+    assert!(
+        out.markdown.contains("history diverged"),
+        "{}",
+        out.markdown
+    );
+    let keep = format!("{rel_dir}/ticket.md");
+    let out = sync_full(&c.b, Some(&keep), None, false, false, false, false).expect("keep file");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let b_ticket = c.b.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(b_ticket.status_changed_at, a_stamp);
+    assert_eq!(b_ticket.closed_at.as_deref(), Some(a_stamp.as_str()));
+    if !git(&c.b_path, &["status", "--porcelain"]).is_empty() {
+        commit_all(&c.b_path, "b: regenerate");
+    }
+    assert!(!pull(&c.a_path), "a fast-forwards onto the merge");
+    let out = sync_with(&c.a, false, false, false).expect("a imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+
+    let a_ticket = c.a.store.get_ticket(&id).unwrap().unwrap();
+    let b_ticket = c.b.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(a_ticket.status, "done");
+    assert_eq!(b_ticket.status, "done");
+    assert!(a_ticket.closed_at.is_some());
+    assert_eq!(a_ticket.closed_at, b_ticket.closed_at);
+    assert_eq!(
+        a_ticket.closed_at.as_deref(),
+        Some(a_ticket.status_changed_at.as_str())
+    );
+    assert_eq!(a_ticket.status_changed_at, b_ticket.status_changed_at);
+    assert_eq!(a_ticket.revision, b_ticket.revision);
+    assert_eq!(tokens(&c.a, &id), tokens(&c.b, &id));
+    assert_eq!(git(&c.a_path, &["status", "--porcelain"]), "");
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
 }
 
 #[test]
