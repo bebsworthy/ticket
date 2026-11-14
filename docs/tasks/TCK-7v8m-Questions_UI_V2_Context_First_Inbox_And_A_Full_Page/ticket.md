@@ -25,7 +25,7 @@ rank: 3031040
 # Description
 
 - Inbox rows/cards lead with what the question is about: ticket title + description excerpt + the question's context excerpt, `blocking` marker, age, asker.
-- Options as comparison cards: title, detail, pros/cons side by side, the recommended one marked, the default shown as "will do X unless you say otherwise".
+- Options as full-width sections: title + the agent's free markdown body rendered as-is, the recommended one marked, the default shown as "will do X unless you say otherwise".
 - Keep the full-page questions list. Add a **full-page single-question view** with quick **prev/next** (keyboard j/k or ←/→, position "3 of 8"), answer/approve/clarify in place, advancing to the next open question after acting.
 - Detail-page Q&A panel uses the same option cards.
 Design to be refined with the user before implementation.
@@ -36,6 +36,6 @@ The full-page single-question view reads like a short design doc, top to bottom,
 1. Header: ← Questions · prev/next with "N of M open" (j/k). Ticket id + title, `blocking`, asker, age.
 2. Question (one line, h2).
 3. **Context** — full width, unlimited length: paragraphs, mermaid diagrams, images, code.
-4. **Each option as a full-width section**: heading with `recommended` / `default if unanswered` badges, free detail, Pros / Cons lists, and its own **Approve option N** button at the end of the section (key `1`–`9`).
+4. **Each option as a full-width section**: heading with `recommended` / `default if unanswered` badges, then the option's free markdown body rendered as-is (no special pros/cons layout — if the agent wrote a list or a table, it renders as a list or a table), and its own **Approve option N** button at the end of the section (key `1`–`9`).
 5. **"None of these, or not sure"** at the bottom: free answer textarea, `Send answer`, `Need more context` (the clarify flag, TCK-6cbv; the textarea is the optional note).
-After any decision, advance to the next open question. Rejected designs: side-by-side option cards with one-line pros/cons (too terse); a sticky decision rail beside the document (forces memorizing options).
+After any decision, advance to the next open question. Rejected designs: side-by-side option cards with one-line pros/cons (too terse); pros/cons as columns or any structure the UI imposes on an option body; a sticky decision rail beside the document (forces memorizing options).

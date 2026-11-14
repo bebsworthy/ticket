@@ -35,13 +35,9 @@ blocking: true
 Context until the first ##: why, what was found, links, mermaid, images.
 
 ## Option title (recommended)
-Detail…
-### Pros
-- …
-### Cons
-- …
+Free markdown: explanation, tradeoffs, a table, a diagram — whatever explains it.
 ```
-- `#` starts a question (several per call = the batch); `##` an option; context uses `###`+ (a stray `#`/`##` warns).
+- `#` starts a question (several per call = the batch); `##` an option; context and option bodies use `###`+ freely (only `#` and `##` are structure; a stray one warns).
 - Fence-aware parsing (CommonMark fences: a `##` or `---` inside a code/mermaid block is content). Errors name the line.
 - Local image paths (`![](./x.png)`) upload as ticket assets (TCK-0086) and the link is rewritten; URLs untouched.
 - Warn (never refuse) on empty context or an option with no detail.

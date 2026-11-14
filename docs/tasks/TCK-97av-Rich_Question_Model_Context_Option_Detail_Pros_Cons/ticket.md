@@ -26,7 +26,7 @@ rank: 1212416
 
 Extend the stored question (SPEC §4.3) additively:
 - question: `context` (markdown), `default` (option index or null — what the agent does if unanswered), `blocking` (bool, default false).
-- each suggestion: `title` (today's `text`, one line), `detail` (markdown), `pros` / `cons` (lists of markdown items, optional), `recommended` (at most one per question).
+- each suggestion: `title` (today's `text`, one line), `detail` (free markdown — no pros/cons fields; any structure is plain markdown), `recommended` (at most one per question).
 Carried by the question events in `discussion.jsonl` (new event fields; the fold ignores unknown fields on old binaries — verify), rendered in the generated `questions.md`, the JSON views and `question list` markdown. Old questions render unchanged.
 
 Contract: SPEC §4.3/§5.2, goldens + `MD_FMT_VERSION`, schema bump if columns are needed. Blocked by TCK-h33c (questions.md must stop conflicting before it grows).
