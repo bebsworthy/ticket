@@ -6,9 +6,11 @@
 
 When should editing a question be allowed? My draft spec says `open` only — once a suggestion is approved or a free answer is written, the question is the fixed referent of that answer and rewording it would rewrite what was agreed.
 
-- [ ] open only (draft spec) — answered/resolved questions are frozen history
+- [x] open only (draft spec) — answered/resolved questions are frozen history
 - [x] open + answered — reword freely until resolved
 - [ ] any state before resolved
+
+> **Answer** (2026-11-14 18:48 · by Boyd): The irony is that i want to change my answer on this question and I couldn't : correct answer => open + answered — reword freely until resolved
 
 ## q-dcrd61q · answered
 
@@ -16,3 +18,33 @@ Should an edit leave a trace? You asked for no history pollution, so default is 
 
 - [x] silent in-place edit — no marker, cleanest log
 - [ ] mark edited (edited_at shown in UI/CLI)
+
+## q-k2sn27x · answered · by Boyd
+
+Should TCK-sydn wait for the questions redesign (TCK-h33c discussion) to land before it is implemented?
+
+- [x] Yes, hold it and re-spec against the redesign (recommended)
+- [ ] No, implement on the current event-log model now
+
+## q-c4n3qcr · answered · by Boyd
+
+In which states may a question be reworded?
+
+- [ ] Only while open (no approval, no answer yet)
+- [ ] Open or answered, and an edit clears approvals and returns it to open
+- [x] Any state, including resolved
+
+## q-rq5s5ca · answered · by Boyd
+
+May an edit change the suggestions, or only the question text?
+
+- [x] Text and suggestions (suggestions replaced wholesale, like add)
+- [ ] Text only; suggestions stay as asked
+
+## q-3gpz5rt · answered · by Boyd
+
+Should the views show that a question was edited?
+
+- [x] Show an 'edited <date>' marker; earlier wording stays in discussion.jsonl only
+- [ ] Silent: the latest wording only, no marker
+- [ ] Show the earlier wordings in the question view
