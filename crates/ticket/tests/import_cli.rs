@@ -7,7 +7,7 @@
 //! arrays, adoption through the binary, and the help-wording fix.
 
 use assert_cmd::Command;
-use predicates::str::contains;
+use predicates::str::{contains, is_match};
 use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
@@ -395,19 +395,25 @@ fn sync_batch_imports_and_reports_then_exits_0() {
 
     // Phase A: both edits live at once — the markdown report numbers the
     // imports and exits 0. TCK-0128: the audit walks `(created_at, id)`
-    // order, and same-second creations tie on the random id.
-    let (n_a, n_b) = if a < b { (1, 2) } else { (2, 1) };
+    // order — the two creations may land in different seconds, or tie on
+    // the random id — so the numbers are 1 and 2 in either order.
     ticket(&registry)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(0)
-        .stdout(contains(format!(
-            "  imported: {n_a}  docs/tasks/{a}-Batch_One/ticket.md · desc 0→1 lines"
-        )))
-        .stdout(contains(format!(
-            "  imported: {n_b}  docs/tasks/{b}-Batch_Two/ticket.md · status changed"
-        )))
+        .stdout(
+            is_match(format!(
+                r"  imported: [12]  docs/tasks/{a}-Batch_One/ticket\.md · desc 0→1 lines"
+            ))
+            .expect("regex"),
+        )
+        .stdout(
+            is_match(format!(
+                r"  imported: [12]  docs/tasks/{b}-Batch_Two/ticket\.md · status changed"
+            ))
+            .expect("regex"),
+        )
         .stdout(contains("conflicts: 0 · missing: 0 · extra: 0 · clean: 2"));
     // Phase B: a fresh edit composes with --json — the arrays ride the
     // envelope with the line counts.

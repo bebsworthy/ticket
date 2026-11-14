@@ -2220,9 +2220,10 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
         .next_named("theme", Duration::from_secs(2))
         .expect("in-process theme event");
     assert_eq!(frame.data_json()["id"], "core");
+    let extra = client.next_frame(Duration::from_millis(700));
     assert!(
-        client.next_frame(Duration::from_millis(700)).is_none(),
-        "no synthetic duplicate after the in-process twin"
+        extra.is_none(),
+        "no synthetic duplicate after the in-process twin: {extra:?}"
     );
 
     api(
@@ -2238,9 +2239,10 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
             .expect("in-process link events");
         linked.push(frame.data_json()["ticket"].as_str().unwrap().to_string());
     }
+    let extra = client.next_frame(Duration::from_millis(700));
     assert!(
-        client.next_frame(Duration::from_millis(700)).is_none(),
-        "no synthetic duplicates after the in-process link twins"
+        extra.is_none(),
+        "no synthetic duplicates after the in-process link twins: {extra:?}"
     );
 }
 
@@ -2459,4 +2461,80 @@ fn a_paused_head_switch_announces_a_sync_event() {
     );
     let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(shown["data"]["ticket"]["release"], 1);
+}
+
+// --- TCK-0138: the plan --------------------------------------------------------------
+
+/// An API `PUT /api/plan` announces one id-less `plan` event (the
+/// in-process emit; the watcher's fingerprint twin is deduped), and a
+/// CLI-subprocess `plan claim` / `plan clear` surfaces through the
+/// watcher's plan fingerprint as the same shape.
+#[test]
+fn plan_writes_announce_plan_events() {
+    let server = spawn_server(&[]);
+    cli(&server, &["task", "new", "Planned"], None);
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(Duration::from_secs(2)); // hello
+
+    // In-process: PUT /api/plan (the body is the plan text).
+    let reply = request(
+        server.port,
+        "PUT",
+        "/api/plan",
+        &[],
+        Some("## A\n- TCK-0001\n"),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let frame = client
+        .next_named("plan", Duration::from_secs(2))
+        .expect("plan event for PUT /api/plan");
+    assert_eq!(
+        frame.data_json(),
+        json!({"type": "plan", "kind": "changed"})
+    );
+    // No duplicate synthetic twin for the same write.
+    assert!(
+        client
+            .next_named("plan", Duration::from_millis(700))
+            .is_none(),
+        "one write = one plan event"
+    );
+
+    // Cross-process: a CLI claim, then a CLI clear.
+    let started = Instant::now();
+    let out = {
+        let mut c = Command::new(BIN);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("TICKET_ACTOR", "agent-sse")
+            .env("TICKET_REGISTRY", &server.registry_file)
+            .env_remove("TICKET_PROJECT")
+            .current_dir(&server.root)
+            .args(["plan", "claim", "A"])
+            .output()
+            .expect("spawn")
+    };
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let frame = client
+        .next_named("plan", Duration::from_secs(2))
+        .expect("synthetic plan event for a CLI claim");
+    assert_eq!(
+        frame.data_json(),
+        json!({"type": "plan", "kind": "changed"})
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "external claim took {:?} to surface",
+        started.elapsed()
+    );
+    cli(&server, &["plan", "clear"], None);
+    let frame = client
+        .next_named("plan", Duration::from_secs(2))
+        .expect("synthetic plan event for a CLI clear");
+    assert_eq!(frame.data_json()["type"], "plan");
 }
