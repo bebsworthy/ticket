@@ -1,7 +1,7 @@
 ---
 id: TCK-ma7j
 
-title: 'Definition of ready: warn and nudge when a ticket enters todo without a spec'
+title: 'Definition of ready: default new tickets to backlog; warn when todo has no spec'
 
 status: backlog
 closed:
@@ -41,8 +41,11 @@ Start with a **warning + strong nudge**, not a block; revisit blocking if the wa
 - **`next` / `ready` / `plan`:** still return spec-less todo tickets for now, but flag them ("no spec") so an agent picking one up writes the spec first.
 - **Skill rule:** create in backlog, write the spec, then move to todo; when the agent picks up a spec-less todo ticket, its first step is the spec.
 
+## Decided: default status → backlog (2026-11-14)
+`ticket task new` without `--status` creates in **backlog** (today: todo — the main reason tickets skip the spec). Applies to the CLI, `POST /api/tasks` without a status, and the web composer's default when no lane preset is given (a lane `+` still presets its lane). Help text (`Initial status (default: backlog)`), SPEC §6, goldens and the skill move with it.
+
 ## Open
 - Whether open questions also make a ticket "not ready" (not decided).
-- The default status of `task new` is **todo** today — the main reason tickets skip the spec. See the question on this ticket / the user's decision.
+
 
 Contract: new warning lines on mutation output → goldens/`MD_FMT_VERSION` if goldens cover them; SPEC §6 note; CHANGELOG.
