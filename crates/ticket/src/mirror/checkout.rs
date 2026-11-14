@@ -3,7 +3,10 @@
 //! knobs or git subprocesses.
 //!
 //! [`preflight`] runs at the top of every mutation (inside
-//! [`super::import_pass`], and explicitly in `task new`). It compares the
+//! [`super::import_pass`], and explicitly in `task new`). First the
+//! bootstrap gate (TCK-gchx, [`bootstrap_state`]): a database never
+//! reconciled with its task dir (no `bootstrap.adopted` marker) refuses
+//! the mutation while unadopted ticket directories exist. Then it compares the
 //! repository's [`fingerprint`] (HEAD + ORIG_HEAD read from files) and the
 //! task dir's mtime with what `mirror_meta` recorded:
 //!
@@ -58,6 +61,11 @@ const META_CHECKED: &str = "git.checked";
 const META_PAUSE: &str = "git.pause";
 /// The task dir's mtime (nanoseconds) when the last pre-flight looked.
 const META_DIR_MTIME: &str = "task_dir.mtime_ns";
+/// TCK-gchx: the UTC stamp at which this database was first reconciled
+/// with the task dir (a mutating `ticket sync`, or a check that found no
+/// unadopted directory). Absent = not bootstrapped: mutations refuse
+/// while adoption-shaped directories wait outside the database.
+const META_BOOTSTRAP: &str = "bootstrap.adopted";
 
 thread_local! {
     /// Set while `ticket sync` runs: the deliberate import ignores the
@@ -191,17 +199,104 @@ pub(crate) fn probe(resolved: &ResolvedProject) -> (Option<String>, Option<Strin
     (fingerprint(&resolved.root), dir_mtime_ns(resolved))
 }
 
+/// Has this database been reconciled with its task dir (TCK-gchx)?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapState {
+    /// The `bootstrap.adopted` marker is set — or no directory waits.
+    Bootstrapped,
+    /// Never reconciled, and this many adoption-shaped directories hold
+    /// tickets the database does not know (a fresh clone or worktree).
+    Unadopted(usize),
+}
+
+/// The bootstrap gate's state (TCK-gchx). With the marker set: no I/O
+/// beyond the one `mirror_meta` read (none when `meta` is passed). Without
+/// it: one readdir plus the id set ([`new_ticket_dirs`]). Never writes —
+/// the mutation pre-flight records the marker lazily; reads stay
+/// side-effect free.
+pub fn bootstrap_state(resolved: &ResolvedProject) -> Result<BootstrapState, TicketError> {
+    if resolved.store.mirror_meta_get(META_BOOTSTRAP)?.is_some() {
+        return Ok(BootstrapState::Bootstrapped);
+    }
+    unmarked_state(resolved)
+}
+
+/// [`bootstrap_state`] once the marker is known to be absent.
+fn unmarked_state(resolved: &ResolvedProject) -> Result<BootstrapState, TicketError> {
+    let count = new_ticket_dirs(resolved)?.len();
+    Ok(if count == 0 {
+        BootstrapState::Bootstrapped
+    } else {
+        BootstrapState::Unadopted(count)
+    })
+}
+
+/// `N ticket directories in <task_dir> are not in the database` — the
+/// shared head of the refusal and of the read-side hint.
+pub(crate) fn unadopted_phrase(resolved: &ResolvedProject, count: usize) -> String {
+    let task_dir = super::relative_task_dir(resolved)
+        .unwrap_or_else(|_| resolved.task_dir.display().to_string());
+    let (noun, verb) = if count == 1 {
+        ("directory", "is")
+    } else {
+        ("directories", "are")
+    };
+    format!("{count} ticket {noun} in {task_dir} {verb} not in the database")
+}
+
+/// The mutation refusal while the backlog is unadopted (TCK-gchx):
+/// `conflict`, needs attention (exit 2 / HTTP 409), nothing written.
+fn unadopted_refusal(resolved: &ResolvedProject, count: usize) -> TicketError {
+    let pronoun = if count == 1 { "it" } else { "them" };
+    TicketError::new(
+        crate::error::ErrorKind::Conflict,
+        format!(
+            "{} — run `ticket sync` to adopt {pronoun} before writing",
+            unadopted_phrase(resolved, count)
+        ),
+    )
+    .with_details(serde_json::json!({
+        "unadopted": count,
+        "task_dir": super::relative_task_dir(resolved)
+            .unwrap_or_else(|_| resolved.task_dir.display().to_string()),
+        "commands": ["ticket sync"],
+    }))
+    .needs_attention()
+}
+
 /// The mutation pre-flight (see the module docs). Returns what it did as
 /// a report for the command's notes/warnings channels: imports, adoption
 /// notes, conflicts, and the pause warning while paused.
+///
+/// TCK-gchx: first the bootstrap gate — a database never reconciled with
+/// a task dir that holds unadopted ticket directories refuses the
+/// mutation (exit 2, nothing written) until `ticket sync` adopts them.
 pub(crate) fn preflight(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
+    preflight_gated(resolved, true)
+}
+
+/// [`preflight`] with the gate's outcome chosen: `refuse` = the mutation
+/// error; otherwise (the SSE watcher) an unadopted project is left alone.
+fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenReport, TicketError> {
     let mut report = RegenReport::default();
-    // TCK-0102: a database with no ticket row keeps the bootstrap hint —
-    // nothing adopts automatically there.
-    if is_deliberate() || !resolved.store.has_any_ticket()? {
+    if is_deliberate() {
         return Ok(report);
     }
     let meta = resolved.store.mirror_meta_all()?;
+    if !meta.contains_key(META_BOOTSTRAP) {
+        match unmarked_state(resolved)? {
+            BootstrapState::Unadopted(count) if refuse => {
+                return Err(unadopted_refusal(resolved, count));
+            }
+            BootstrapState::Unadopted(_) => return Ok(report),
+            BootstrapState::Bootstrapped => {
+                let stamp = now_utc();
+                resolved
+                    .store
+                    .mirror_meta_set_many(&[(META_BOOTSTRAP, Some(&stamp))])?;
+            }
+        }
+    }
     let fp_now = fingerprint(&resolved.root);
     let mtime_now = dir_mtime_ns(resolved);
     let mut pause: Option<Pause> = meta
@@ -211,7 +306,8 @@ pub(crate) fn preflight(resolved: &ResolvedProject) -> Result<RegenReport, Ticke
     let checked = meta.get(META_CHECKED).or(reconciled);
 
     match (&fp_now, reconciled) {
-        // First sight (an upgrade, a new database): record, never check.
+        // First sight (an upgrade, a new database): record, never check —
+        // the bootstrap gate above already vouched for the task dir.
         (Some(now), None) => {
             resolved.store.mirror_meta_set_many(&[
                 (META_RECONCILED, Some(now)),
@@ -314,11 +410,15 @@ pub(crate) fn record_reconciled(resolved: &ResolvedProject) -> Result<Option<Pau
         .and_then(|json| serde_json::from_str(json).ok());
     let fp_now = fingerprint(&resolved.root);
     let mtime_now = dir_mtime_ns(resolved);
+    // TCK-gchx: the deliberate import bootstraps the database (the first
+    // stamp is kept).
+    let stamp = meta.get(META_BOOTSTRAP).cloned().unwrap_or_else(now_utc);
     let wanted = [
         (META_RECONCILED, fp_now.as_deref()),
         (META_CHECKED, fp_now.as_deref()),
         (META_PAUSE, None),
         (META_DIR_MTIME, mtime_now.as_deref()),
+        (META_BOOTSTRAP, Some(stamp.as_str())),
     ];
     // Write only what changed: an idempotent sync commits nothing (the SSE
     // watcher would announce a bookkeeping-only commit as a gap).
@@ -333,10 +433,11 @@ pub(crate) fn record_reconciled(resolved: &ResolvedProject) -> Result<Option<Pau
 
 /// The SSE watcher's entry (TCK-0134): take the mirror lock (the caller
 /// bounds the wait — a busy lock is an `Err` the next tick retries) and
-/// run the pre-flight.
+/// run the pre-flight. An unadopted backlog (TCK-gchx) is not the
+/// watcher's to refuse: the tick does nothing and the next mutation says so.
 pub(crate) fn watch_tick(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
-    preflight(resolved)
+    preflight_gated(resolved, false)
 }
 
 /// Adopt `names` into `report` (notes for adoptions, conflicts as usual).

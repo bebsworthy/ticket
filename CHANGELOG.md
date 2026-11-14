@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-gchx — writes refuse while a fresh clone's backlog is unadopted.**
+  A database never reconciled with its task dir (a fresh clone, a
+  `TICKET_WORKTREE=local` worktree) now refuses every CLI and API mutation
+  — exit 2 / HTTP 409 `ok:false` `conflict`, nothing written, the message
+  naming `ticket sync` — until `ticket sync` adopts the committed ticket
+  directories. A new `mirror_meta` marker (`bootstrap.adopted`) replaces
+  "the DB has no ticket row" as the bootstrap test, so a first write can
+  no longer silence the stderr hint and hide the backlog; brand-new and
+  already-complete projects bootstrap on their first write. SPEC 0.9.8.
 - **TCK-7ev9 — `ticket init` git-ignores the database.** Init (fresh and
   re-run) now maintains a managed allowlist block in `.ticket/.gitignore`
   (`*`, `!.gitignore`, `!config.toml`), so `git status` after a fresh init

@@ -405,9 +405,21 @@ fn ticket_worktree_local_restores_the_per_worktree_database() {
     let wt = w.add_worktree(&main, &w.base.join("wt"), "local");
     let local = [("TICKET_WORKTREE", "local")];
 
-    // TCK-0102 protections still apply to the fresh per-worktree DB: the
-    // new id never lands on the committed seed directory (TCK-0128: a
-    // random draw, redrawn if its directory exists).
+    // TCK-gchx: the fresh per-worktree DB sits over the committed seed
+    // directory — a write refuses (exit 2, nothing written) until
+    // `ticket sync` adopts it.
+    let out = w.run(&wt, &["task", "new", "Local ticket"], &local, 2);
+    let err = stderr(&out);
+    assert!(
+        err.contains("1 ticket directory in docs/tasks is not in the database — run `ticket sync`"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_dir(wt.join("docs/tasks")).unwrap().count(), 1);
+    w.run(&wt, &["sync"], &local, 0);
+
+    // TCK-0102 protections still apply to the per-worktree DB: the new id
+    // never lands on the committed seed directory (TCK-0128: a random
+    // draw, redrawn if its directory exists).
     let id = w.new_ticket(&wt, "Local ticket", &local);
     assert!(ticket::ids::is_hash_id("KITE", &id) && id != w.seed());
     assert!(wt.join(".ticket/ticket.db").is_file());
@@ -437,7 +449,9 @@ fn bypassed_worktree_database_with_tickets_prints_one_note() {
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "legacy");
-    // A pre-TCK-0104 worktree: its own DB with a ticket in it.
+    // A pre-TCK-0104 worktree: its own DB with a ticket in it (synced
+    // first — TCK-gchx refuses writes over the unadopted seed).
+    w.run(&wt, &["sync"], &[("TICKET_WORKTREE", "local")], 0);
     w.new_ticket(&wt, "Legacy local ticket", &[("TICKET_WORKTREE", "local")]);
 
     let out = w.run(&wt, &["--json", "list"], &[], 0);

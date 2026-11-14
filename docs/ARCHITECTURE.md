@@ -182,7 +182,12 @@ or pull it auto-imports drift and adopts new ticket directories, or it
 **pauses** (a branch switch with drift, a regressed file, a very large
 change): every mutation then exits 2 until `ticket sync` reconciles. A
 file that went back to one of our earlier generations is never imported
-over newer state.
+over newer state. Before all of that sits the bootstrap gate: a database
+never reconciled with its task dir (no `bootstrap.adopted` in
+`mirror_meta` — a fresh clone or a local worktree) refuses every mutation
+(exit 2, nothing written) while ticket directories it does not know exist;
+`ticket sync` sets the marker, and a write that finds nothing unadopted
+sets it lazily.
 
 **Merge driver.** `ticket init` registers `merge.ticket.driver` in the
 clone's git config and a `merge=ticket` line in `.gitattributes`. git runs
@@ -231,11 +236,13 @@ are database-only; everything else that is shareable is in the mirror.
 ## 5. Contracts
 
 - **Exit codes:** 0 ok · 1 error · 2 needs attention (mirror drift on a
-  mutation, `sync` with conflicts/missing/extra, non-TTY `task <ID> edit`).
+  mutation, a mutation refused over an unadopted backlog, `sync` with
+  conflicts/missing/extra, non-TTY `task <ID> edit`).
   clap usage errors also exit 2.
 - **JSON:** `{"ok":true,"data":…}` / `{"ok":false,"error":{code,message,details}}`.
   Over HTTP, needs-attention is 409 with `ok:true`; a stale revision, a lost
-  claim or a busy mirror lock is 409 with `ok:false`.
+  claim, a busy mirror lock or the unadopted-backlog refusal (nothing
+  written) is 409 with `ok:false`.
 - **Markdown output** is versioned (`MD_FMT_VERSION`) and pinned by
   `crates/ticket/tests/golden/`; `scripts/check-goldens.sh` requires both to
   move together.

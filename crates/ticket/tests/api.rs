@@ -2022,3 +2022,76 @@ fn claim_routes_match_the_cli() {
     let (code, _) = status(port, "POST", &format!("/api/tasks/{id}/claim"), Some("x"));
     assert_eq!(code, 422);
 }
+
+/// TCK-gchx: a project whose database was never reconciled with a task
+/// dir holding unadopted ticket directories refuses every write — 409
+/// `ok:false` `conflict` naming `ticket sync`, nothing written — exactly
+/// like the CLI's exit 2 on the same world. `POST /api/sync` adopts and
+/// bootstraps; writes go through afterwards.
+#[test]
+fn writes_over_an_unadopted_backlog_refuse_until_sync() {
+    let server = api_server("TCK");
+    let port = server.port;
+
+    // A committed ticket directory the server's (empty) database never saw
+    // — the fresh-clone shape: made in a scratch project, copied over.
+    let scratch_registry = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let registry_file = scratch_registry.path().join("projects.toml");
+    let init = common::api::run_cli(&registry_file, scratch.path(), ["init", "TCK"], None);
+    assert!(init.status.success(), "{init:?}");
+    let made = common::api::run_cli(
+        &registry_file,
+        scratch.path(),
+        ["task", "new", "Planted"],
+        None,
+    );
+    assert!(made.status.success(), "{made:?}");
+    let planted = std::fs::read_dir(scratch.path().join("docs/tasks"))
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.path().is_dir())
+        .unwrap();
+    let target = server.root.join("docs/tasks").join(planted.file_name());
+    std::fs::create_dir_all(&target).unwrap();
+    for file in std::fs::read_dir(planted.path()).unwrap().flatten() {
+        std::fs::copy(file.path(), target.join(file.file_name())).unwrap();
+    }
+
+    let message = "1 ticket directory in docs/tasks is not in the database — run `ticket sync` \
+                   to adopt it before writing";
+    let before_db = dump_db(&server.root);
+    let (code, body) = status(port, "POST", "/api/tasks", Some(r#"{"title":"Refused"}"#));
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["ok"], json!(false), "{body}");
+    assert_eq!(error_code(&body), "conflict");
+    assert_eq!(body["error"]["message"], json!(message), "{body}");
+    assert_eq!(body["error"]["details"]["unadopted"], json!(1), "{body}");
+    assert_eq!(before_db, dump_db(&server.root), "nothing written");
+    assert_eq!(
+        std::fs::read_dir(server.root.join("docs/tasks"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    // CLI parity: the same refusal, exit 2.
+    let cli = common::api::run_cli(
+        &server.registry_file,
+        &server.root,
+        ["task", "new", "Refused"],
+        None,
+    );
+    assert_eq!(cli.status.code(), Some(2), "{cli:?}");
+    assert!(
+        String::from_utf8_lossy(&cli.stderr).contains(message),
+        "{cli:?}"
+    );
+
+    // POST /api/sync adopts and bootstraps; writes go through.
+    let run = request(port, "POST", "/api/sync", &[], Some("{}"));
+    assert_eq!(run.status, 200, "{}", run.body_str());
+    create(port, "Accepted");
+    let listed = ok(port, "GET", "/api/tasks", None);
+    assert_eq!(listed["rows"].as_array().unwrap().len(), 2, "{listed}");
+}

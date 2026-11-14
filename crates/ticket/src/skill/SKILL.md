@@ -131,7 +131,7 @@ Exit codes:
 | --- | --- |
 | 0 | success — including "nothing found" answers such as an empty `ticket next` |
 | 1 | operational error — read the `error:` line / JSON envelope |
-| 2 | needs attention — mirror drift or a mirror conflict on a write, `ticket sync` with conflicts left, `task <ID> edit` without a terminal (clap also exits 2 on usage errors). Open questions never change the exit code |
+| 2 | needs attention — mirror drift or a mirror conflict on a write, a write refused over an unadopted backlog (run `ticket sync`), `ticket sync` with conflicts left, `task <ID> edit` without a terminal (clap also exits 2 on usage errors). Open questions never change the exit code |
 
 ## Workflow etiquette
 
@@ -264,3 +264,9 @@ mirror; never hand-edit `_purged.log`.
 
 In a git worktree, tickets resolve to the main checkout's project, and
 mirror files are written there, not on the worktree's branch.
+
+The database is not committed. In a fresh clone (or a `TICKET_WORKTREE=local`
+worktree) run `ticket sync` first: until it adopts the committed ticket
+directories, every write refuses with exit 2 ("N ticket directories … are
+not in the database") and writes nothing; reads work and print a one-line
+stderr warning.

@@ -1860,45 +1860,28 @@ fn resolve_keep_spec(resolved: &ResolvedProject, spec: &str) -> Result<String, T
     }
 }
 
-/// The bootstrap hint (TCK-0102): a fresh or empty `.ticket/ticket.db`
-/// (gitignored — every git worktree and fresh clone starts without one)
-/// over a task dir that already holds adoption-shaped directories
-/// (`<SHORTCODE>-<id>-<slug>` with a `ticket.md`, either id shape — what this module's
-/// adoption scan would take). Those tickets are invisible until
-/// `ticket sync` adopts them; nothing adopts automatically into an empty
-/// database (TCK-0134's pre-mutation adoption waits for a first ticket). Cheap: one
-/// `EXISTS` query, and the readdir only runs when the database has no
-/// ticket row at all. `None` = nothing to say. The CLI's
+/// The bootstrap hint (TCK-0102, keyed on the TCK-gchx marker): a
+/// database never reconciled with its task dir (`.ticket/ticket.db` is
+/// gitignored — every git worktree and fresh clone starts without one)
+/// while the task dir holds adoption-shaped directories
+/// (`<SHORTCODE>-<id>-<slug>` with a `ticket.md`, either id shape) whose
+/// tickets the database does not know. Those tickets are invisible —
+/// and every mutation refuses — until `ticket sync` adopts them. Keyed on
+/// the `bootstrap.adopted` marker, not on the row count: one ticket
+/// created before the marker existed no longer silences it. Cheap: one
+/// `mirror_meta` read once bootstrapped; the readdir runs only while the
+/// marker is unset. Never writes. `None` = nothing to say. The CLI's
 /// [`crate::project::resolution::resolve`] prints it on stderr.
 pub fn adoption_hint(resolved: &ResolvedProject) -> Result<Option<String>, TicketError> {
-    if resolved.store.has_any_ticket()? {
-        return Ok(None);
-    }
-    let Ok(entries) = std::fs::read_dir(&resolved.task_dir) else {
+    let mirror::checkout::BootstrapState::Unadopted(count) =
+        mirror::checkout::bootstrap_state(resolved)?
+    else {
         return Ok(None);
     };
-    let count = entries
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            mirror::dir_ticket_id(&name, &resolved.shortcode).is_some()
-                && entry.path().join("ticket.md").is_file()
-        })
-        .count();
-    if count == 0 {
-        return Ok(None);
-    }
-    let task_dir = mirror::relative_task_dir(resolved)
-        .unwrap_or_else(|_| resolved.task_dir.display().to_string());
-    let (noun, verb, pronoun) = if count == 1 {
-        ("directory", "is", "it")
-    } else {
-        ("directories", "are", "them")
-    };
+    let pronoun = if count == 1 { "it" } else { "them" };
     Ok(Some(format!(
-        "warning: {count} ticket {noun} in {task_dir} {verb} not in the database — run \
-         `ticket sync` to adopt {pronoun}"
+        "warning: {} — run `ticket sync` to adopt {pronoun}",
+        mirror::checkout::unadopted_phrase(resolved, count)
     )))
 }
 

@@ -460,10 +460,10 @@ fn read_commands_stay_silent_after_head_moves() {
 // --- (g) a fresh database ---------------------------------------------------------
 
 #[test]
-fn a_fresh_database_keeps_only_the_bootstrap_hint() {
+fn a_fresh_database_refuses_mutations_until_sync() {
     require_git!();
     let world = World::new();
-    let (a, _ids) = world.repo("a", &["Committed"]);
+    let (a, ids) = world.repo("a", &["Committed"]);
     let b = world.side("b");
     a.git(&[
         "clone",
@@ -479,10 +479,33 @@ fn a_fresh_database_keeps_only_the_bootstrap_hint() {
         "{err}"
     );
     assert!(!err.contains(PAUSE), "{err}");
-    // A first ticket on the fresh database adopts nothing behind its back.
+    // TCK-gchx: a first mutation on the fresh database refuses (exit 2,
+    // nothing written) instead of hiding the committed backlog.
+    let out = b.run(&["task", "new", "Fresh"], 2);
+    let err = stderr(&out);
+    assert!(
+        err.contains("run `ticket sync` to adopt it before writing"),
+        "{err}"
+    );
+    let listed = b.json(&["list"], 0);
+    assert_eq!(
+        listed["data"]["rows"].as_array().unwrap().len(),
+        0,
+        "{listed}"
+    );
+    // `ticket sync` adopts; then writes go through.
+    b.run(&["sync"], 0);
     let fresh = b.new_ticket("Fresh");
     let listed = b.json(&["list"], 0);
-    let rows = listed["data"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{listed}");
-    assert_eq!(rows[0]["id"], fresh.as_str());
+    let rows: Vec<&str> = listed["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2, "{listed}");
+    assert!(
+        rows.contains(&fresh.as_str()) && rows.contains(&ids[0].as_str()),
+        "{listed}"
+    );
 }

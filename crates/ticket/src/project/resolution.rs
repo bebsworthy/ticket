@@ -143,9 +143,9 @@ fn cache() -> &'static Mutex<HashMap<String, Arc<ProjectIdentity>>> {
 
 /// Resolve a project against the process environment (CWD, default
 /// registry), caching the identity per selector for the process lifetime.
-/// Also prints the TCK-0102 bootstrap hint (stderr, once per process) when
-/// the database is empty but the task dir holds adoption-shaped ticket
-/// directories — see [`crate::sync::adoption_hint`]. CLI-side only: the
+/// Also prints the TCK-0102 bootstrap hint (stderr, once per process) while
+/// the database was never reconciled with a task dir that holds unadopted
+/// ticket directories (TCK-gchx) — see [`crate::sync::adoption_hint`]. CLI-side only: the
 /// server's per-request resolution (`resolve_with`) never runs it.
 pub fn resolve(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
     let resolved = resolve_quiet(ctx)?;

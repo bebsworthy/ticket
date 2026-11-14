@@ -2,10 +2,6 @@
 
 # Questions · TCK-gchx
 
-## q-smt3fah · answered · by Boyd
+## Resolved
 
-While a database has never been reconciled with a task dir that holds unadopted ticket directories (fresh clone / local worktree), what should a mutation do?
-
-- [x] Refuse with exit 2 / HTTP 409 until `ticket sync` runs; reads keep the stderr hint (recommended, the spec draft)
-- [ ] Allow it but keep printing the warning on every command until `ticket sync` runs
-- [ ] Auto-adopt the directories during the mutation (up to the 25-dir cap; above it, refuse)
+- q-smt3fah

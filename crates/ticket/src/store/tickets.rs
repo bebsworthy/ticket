@@ -439,15 +439,6 @@ impl Store {
         draw_ticket_id(&self.conn, shortcode, vacant, &|| self.draw_id_bits())
     }
 
-    /// Whether the database holds any ticket row at all (tombstones
-    /// included) — the cheap first half of the TCK-0102 bootstrap hint
-    /// (an empty DB over a populated task dir).
-    pub fn has_any_ticket(&self) -> Result<bool, TicketError> {
-        Ok(self
-            .conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM tickets)", (), |row| row.get(0))?)
-    }
-
     /// Every ticket id, tombstones included (TCK-0134: the pre-flight's
     /// "is this task-dir directory unknown?" set — one narrow scan).
     pub fn ticket_id_set(&self) -> Result<std::collections::HashSet<String>, TicketError> {

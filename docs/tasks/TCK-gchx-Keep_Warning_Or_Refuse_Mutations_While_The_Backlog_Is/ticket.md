@@ -4,9 +4,9 @@ was: TCK-0144
 
 title: Keep warning (or refuse) mutations while the backlog is unadopted
 
-status: todo
-closed:
-status_changed: 2026-11-14T06:02:37Z
+status: done
+closed: 2026-11-14T20:21:20Z
+status_changed: 2026-11-14T20:21:20Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-23gt]
 
 parent:
 
-rank: 9633792
+rank:
 ---
 
 # Description
