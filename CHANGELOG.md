@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-7ev9 — `ticket init` git-ignores the database.** Init (fresh and
+  re-run) now maintains a managed allowlist block in `.ticket/.gitignore`
+  (`*`, `!.gitignore`, `!config.toml`), so `git status` after a fresh init
+  shows only committable files: the database, WAL/SHM, mirror lock,
+  `migrate ids` backups and `lost+found/` stay out. New `gitignore:` init
+  line and `--json` `gitignore` field; a database already tracked by git
+  gets a `git rm --cached` hint. The managed-block code is shared with
+  `.gitattributes` (`project/managed_block.rs`). SPEC 0.9.7.
 - **TCK-c327 — docs describe the app as it is today.** README,
   `docs/ARCHITECTURE.md`, `docs/CONVENTIONS.md` and `docs/build.md`
   rewritten for the current app (hash ids, the git integration, the plan,

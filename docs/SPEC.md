@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.6 (changelog at the end of this file)
+- **Version:** 0.9.7 (changelog at the end of this file)
 - **Date:** 2026-11-14
 - **Status:** Describes the shipped behavior (storage schema 17, markdown format 9). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -730,8 +730,8 @@ refetches everything visible on that `hello`.
 `ticket init <shortcode> [--path ./] [--task-dir ./docs/tasks]`
 
 1. If `<path>` resolves to the user's home directory → **fail** (guards against accidental `ticket init ~`).
-2. If `<path>/.ticket` does not exist → create `.ticket/{config.toml,ticket.db}`, create `task_dir` if missing, register in the global registry, and ensure the `.gitattributes` block and, in a git work tree, the merge driver (below).
-3. If `<path>/.ticket` exists **and** its `shortcode` + `task_dir` match the request → no-op (ensure the registry entry exists — the "re-register on a fresh machine" path — the `.gitattributes` block, and the merge driver). Exit 0. Re-running is the supported install path on a fresh clone.
+2. If `<path>/.ticket` does not exist → create `.ticket/{config.toml,ticket.db}`, create `task_dir` if missing, register in the global registry, and ensure the `.gitattributes` block, the `.ticket/.gitignore` block and, in a git work tree, the merge driver (below).
+3. If `<path>/.ticket` exists **and** its `shortcode` + `task_dir` match the request → no-op (ensure the registry entry exists — the "re-register on a fresh machine" path — the `.gitattributes` block, the `.ticket/.gitignore` block, and the merge driver). Exit 0. Re-running is the supported install path on a fresh clone.
 4. If `<path>/.ticket` exists with a **different** shortcode, or the requested `task_dir` differs from the configured one, or the shortcode is already registered to another path → **fail** with a precise explanation. Never mutate, never delete.
 
 **`.gitattributes` (TCK-0130).** Rules 2 and 3 maintain a managed block in `<path>/.gitattributes` (the project root, so patterns are project-relative):
@@ -746,6 +746,18 @@ docs/tasks/**/ticket.md merge=ticket
 ```
 
 The pattern follows the configured `task_dir`. Only the lines between `# >>> ticket` and `# <<< ticket` are ticket's: the block is appended when absent and rewritten whole (atomically) when it differs; every other line is kept verbatim, and an up-to-date block writes nothing (re-running is byte-stable). A begin line without its end line is an error (fix the file by hand). Written even outside a git repository. Later mirror files add their lines to the same block. The init output gains `gitattributes: <path> (updated|present)`; `--json` gains `gitattributes: {path, status}`. Re-running `ticket init` is how an existing project or a fresh clone gets the current block (TCK-0131 added the `discussion.jsonl` line; a repository without it merges two appends to one log with conflict markers, which the fold skips — §5.2.1; TCK-0132 the `_purged.log` line, whose fold skips markers the same way; TCK-0135 the `ticket.md merge=ticket` line).
+
+**`.ticket/.gitignore` (TCK-7ev9).** Rules 2 and 3 also maintain a managed block in `<path>/.ticket/.gitignore` that keeps the per-checkout state out of git — the database and its WAL/SHM files, the mirror lock, the `migrate ids` backups (`ticket.db.pre-ids-<stamp>`, `tasks.pre-ids-<stamp>/`), `lost+found/`, and anything later added under `.ticket/` — while `config.toml` (which is committed) and the ignore file itself stay visible:
+
+```
+# >>> ticket
+*
+!.gitignore
+!config.toml
+# <<< ticket
+```
+
+The file lives inside `.ticket/`, so it is correct whether the project is at the repository root or in a subdirectory; no root `.gitignore` edit is needed. Same managed-block rules as `.gitattributes` (only the delimited lines are ticket's, appended when absent, rewritten whole and atomically when they differ, byte-stable when current, an unterminated begin line is an error); written even outside a git repository. The init output gains `gitignore: <path> (updated|present)` after the `gitattributes:` line; `--json` gains `gitignore: {path, status}`. An ignore rule cannot untrack a file: when `.ticket/ticket.db` is already in the git index (`git ls-files --error-unmatch`), init prints `hint: .ticket/ticket.db is tracked by git — run git rm --cached .ticket/ticket.db*` to stderr (exit 0; skipped outside a work tree). Re-running `ticket init` is how an existing project picks the block up.
 
 **Merge driver (TCK-0135).** Rules 2 and 3 also register the `ticket.md` merge driver (§5.2) in the local git config of the repository containing `<path>`, when `git -C <path> rev-parse --is-inside-work-tree` succeeds: `merge.ticket.name = ticket field-level merge (TCK-0135)` and `merge.ticket.driver = <the guarded command>`, through `git config --local` (in a linked worktree that is the common config). Either value is overwritten whenever it differs (the `merge.ticket` section is ticket's). Outside a git work tree the step is skipped, never an error. Only the `ticket` binary registers itself (an in-process caller skips, reporting `skipped`). The init output gains `merge driver: registered|updated|present|skipped (not a git repository)`; `--json` gains `merge_driver: "registered"|"updated"|"present"|"skipped"`. Running `ticket init` inside a linked worktree of an already initialized checkout stops at the registry check (shortcode bound to the main checkout) — harmless: the common `.git/config` the main checkout registered covers every worktree. Note: a `merge.ticket.name` without a `merge.ticket.driver` line is fatal to git ("custom merge driver ticket lacks command line") — remove the whole `[merge "ticket"]` section to opt out, never one key.
 
@@ -801,6 +813,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.7 (2026-11-14, TCK-7ev9):** §8: `ticket init` (fresh and re-run) maintains a managed `# >>> ticket` … `# <<< ticket` allowlist block in `.ticket/.gitignore` (`*`, `!.gitignore`, `!config.toml`), so the database, WAL/SHM, mirror lock, `migrate ids` backups and `lost+found/` never show up in `git status`; the init output gains a `gitignore:` line and `--json` a `gitignore` field; a database already tracked by git earns a `git rm --cached` hint (stderr, exit 0). No schema change; CLI tree unchanged; init output is not golden-pinned: no golden or `MD_FMT_VERSION` move.
 
 - **0.9.6 (2026-11-14, TCK-c327):** Documentation pass, no behavior change. Header and §2/§2.1 describe the shipped stack (Svelte SPA, fastembed) and hash-id paths; §1 non-goal reworded (no export commands; `--json` is the programmatic surface); §5.1 `config.toml` example shows the creation schema version; §5.4 and §7 drop milestone labels; §6 tree completed against `--help` (`restore`, `delete --yes-purge`, `list --all`, `comment list --all`/`edit --text`, `theme` flags, `sync --all|--repair|--reindex`, `skill uninstall`, `project register|unregister` arguments, `similar --limit`, `index status|build`); §8 skill flags corrected (`--agent`, not `--skill`; the not-installed hint is exit 0); §11 Milestones replaced by an implementation-status note.
 

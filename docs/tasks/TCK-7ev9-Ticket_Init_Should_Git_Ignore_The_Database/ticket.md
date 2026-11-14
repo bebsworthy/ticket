@@ -4,9 +4,9 @@ was: TCK-0145
 
 title: ticket init should git-ignore the database
 
-status: todo
-closed:
-status_changed: 2026-11-14T06:02:37Z
+status: done
+closed: 2026-11-14T19:41:37Z
+status_changed: 2026-11-14T19:41:37Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-23gt]
 
 parent:
 
-rank: 9568256
+rank:
 ---
 
 # Description

@@ -126,7 +126,7 @@ Rust, `crates/ticket/src/`:
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
-| `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `gitattributes.rs` (the managed `.gitattributes` block); `git_driver.rs` (merge-driver registration) |
+| `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` block); `git_driver.rs` (merge-driver registration) |
 | `migrate/` | `ticket migrate ids`: sequential → hash ids, resumable |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
@@ -210,6 +210,7 @@ chunk cosine above a fixed floor.
 
 ```
 <root>/.ticket/config.toml            shortcode, name, task_dir, schema version  (commit)
+<root>/.ticket/.gitignore             managed allowlist block: ignore all but config (commit)
 <root>/.ticket/ticket.db              SQLite WAL — the authority                 (ignore)
 <root>/.ticket/ticket.db-mirror.lock  cross-process mirror lock; never deleted   (ignore)
 <root>/.ticket/lost+found/            files archived by --keep-db

@@ -23,9 +23,9 @@ use crate::project::config::{
     ProjectConfig, DEFAULT_TASK_DIR,
 };
 use crate::project::git_driver::{self, DriverOutcome};
-use crate::project::gitattributes;
 use crate::project::registry::{summarize_entries, Registry, RegistryEntry};
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::project::{gitattributes, gitignore};
 use crate::store::Store;
 
 // --- init --------------------------------------------------------------------
@@ -191,9 +191,10 @@ pub fn init_with(
                 registered_at: now_utc(),
             });
             registry.save()?;
-            // TCK-0130/0135: the committed merge rules for the mirror's
-            // files and the per-clone merge driver (SPEC §8 rule 2).
-            let (gitattributes, merge_driver) = ensure_merge_setup(&root, task_dir_rel)?;
+            // TCK-0130/0135/7ev9: the committed merge rules for the
+            // mirror's files, the `.ticket/.gitignore` block and the
+            // per-clone merge driver (SPEC §8 rule 2).
+            let setup = ensure_repo_setup(&root, task_dir_rel)?;
 
             let data = InitData {
                 shortcode: shortcode.to_string(),
@@ -205,25 +206,25 @@ pub fn init_with(
                 created: true,
                 registered: true,
                 schema,
-                gitattributes: GitattributesData::from(&gitattributes),
-                merge_driver: merge_driver.status(),
+                gitattributes: GitattributesData::from(&setup.gitattributes),
+                gitignore: GitattributesData::from(&setup.gitignore),
+                merge_driver: setup.merge_driver.status(),
             };
-            Ok(Output::new(
+            let out = Output::new(
                 format!(
                     "initialized project {} at {}\nconfig: {}\ndatabase: {} (schema \
-                     {schema})\ntask_dir: {}\nregistered: {}\ngitattributes: {} ({})\n{}",
+                     {schema})\ntask_dir: {}\nregistered: {}\n{}",
                     data.shortcode,
                     data.path.display(),
                     data.config.display(),
                     data.database.display(),
                     data.task_dir.display(),
                     data.registry.display(),
-                    gitattributes.path.display(),
-                    gitattributes.status(),
-                    merge_driver.line()
+                    setup.lines()
                 ),
                 serde_json::to_value(&data).unwrap_or(Value::Null),
-            ))
+            );
+            Ok(setup.with_hints(out))
         }
 
         // ── present config: match or conflict ───────────────────────────
@@ -321,10 +322,10 @@ fn init_on_existing_config(
         }
     };
 
-    // TCK-0130/0135: re-running init is how an existing project (or a
-    // fresh clone) gets the current `.gitattributes` block and the merge
-    // driver (SPEC §8 rule 3).
-    let (gitattributes, merge_driver) = ensure_merge_setup(root, &config.task_dir)?;
+    // TCK-0130/0135/7ev9: re-running init is how an existing project (or
+    // a fresh clone) gets the current `.gitattributes` block, the
+    // `.ticket/.gitignore` block and the merge driver (SPEC §8 rule 3).
+    let setup = ensure_repo_setup(root, &config.task_dir)?;
 
     let data = InitData {
         shortcode: shortcode.to_string(),
@@ -336,8 +337,9 @@ fn init_on_existing_config(
         created: false,
         registered,
         schema: config.version,
-        gitattributes: GitattributesData::from(&gitattributes),
-        merge_driver: merge_driver.status(),
+        gitattributes: GitattributesData::from(&setup.gitattributes),
+        gitignore: GitattributesData::from(&setup.gitignore),
+        merge_driver: setup.merge_driver.status(),
     };
     let registry_line = if registered {
         format!("registered: {}", data.registry.display())
@@ -346,31 +348,87 @@ fn init_on_existing_config(
     } else {
         format!("registry entry present: {}", data.registry.display())
     };
-    Ok(Output::new(
+    let out = Output::new(
         format!(
             "project {} already initialized at {} (config unchanged)\ntask_dir: \
-                     {}\n{registry_line}\ngitattributes: {} ({})\n{}",
+                     {}\n{registry_line}\n{}",
             data.shortcode,
             data.path.display(),
             data.task_dir.display(),
-            gitattributes.path.display(),
-            gitattributes.status(),
-            merge_driver.line()
+            setup.lines()
         ),
         serde_json::to_value(&data).unwrap_or(Value::Null),
-    ))
+    );
+    Ok(setup.with_hints(out))
 }
 
-/// Both init arms end here (TCK-0130/0135): the managed `.gitattributes`
-/// block (written even outside git) and, inside a git work tree, the
-/// `ticket.md` merge driver in the local git config.
-fn ensure_merge_setup(
-    root: &Path,
-    task_dir_rel: &str,
-) -> Result<(gitattributes::Ensured, DriverOutcome), TicketError> {
+/// What [`ensure_repo_setup`] did: the two managed blocks, the merge
+/// driver, and whether the database is already tracked by git.
+struct RepoSetup {
+    gitattributes: gitattributes::Ensured,
+    gitignore: gitattributes::Ensured,
+    merge_driver: DriverOutcome,
+    /// TCK-7ev9: `.ticket/ticket.db` is in the git index — an ignore rule
+    /// cannot untrack it, so init prints a `git rm --cached` hint.
+    db_tracked: bool,
+}
+
+impl RepoSetup {
+    /// The trailing init output lines (`gitattributes:`, `gitignore:`,
+    /// `merge driver:`), no final newline.
+    fn lines(&self) -> String {
+        format!(
+            "gitattributes: {} ({})\ngitignore: {} ({})\n{}",
+            self.gitattributes.path.display(),
+            self.gitattributes.status(),
+            self.gitignore.path.display(),
+            self.gitignore.status(),
+            self.merge_driver.line()
+        )
+    }
+
+    fn with_hints(&self, out: Output) -> Output {
+        if self.db_tracked {
+            out.with_hint(TRACKED_DB_HINT)
+        } else {
+            out
+        }
+    }
+}
+
+/// TCK-7ev9: the advice when the database is already committed.
+pub const TRACKED_DB_HINT: &str =
+    ".ticket/ticket.db is tracked by git — run git rm --cached .ticket/ticket.db*";
+
+/// Both init arms end here (TCK-0130/0135/7ev9): the managed
+/// `.gitattributes` block and the `.ticket/.gitignore` block (both written
+/// even outside git) and, inside a git work tree, the `ticket.md` merge
+/// driver in the local git config plus the tracked-database check.
+fn ensure_repo_setup(root: &Path, task_dir_rel: &str) -> Result<RepoSetup, TicketError> {
     let gitattributes = gitattributes::ensure(root, task_dir_rel)?;
-    let driver = git_driver::register_merge_driver(root)?;
-    Ok((gitattributes, driver))
+    let gitignore = gitignore::ensure(root)?;
+    let merge_driver = git_driver::register_merge_driver(root)?;
+    Ok(RepoSetup {
+        gitattributes,
+        gitignore,
+        merge_driver,
+        db_tracked: database_tracked(root),
+    })
+}
+
+/// Is `.ticket/ticket.db` in the git index of the repository holding
+/// `root`? `false` outside a work tree, without git, or on any git error —
+/// an advisory hint never fails init.
+fn database_tracked(root: &Path) -> bool {
+    let db = format!(
+        "{}/{}",
+        crate::consts::TICKET_DIR_NAME,
+        crate::consts::TICKET_DB_FILE
+    );
+    matches!(
+        crate::mirror::git::run_at_root(root, ["ls-files", "--error-unmatch", "--", db.as_str()]),
+        Ok(out) if out.success()
+    )
 }
 
 /// "registry shortcode bound to another path" (last line of the decision
@@ -422,11 +480,14 @@ struct InitData {
     schema: u32,
     /// TCK-0130: the managed `.gitattributes` block (additive field).
     gitattributes: GitattributesData,
+    /// TCK-7ev9: the managed `.ticket/.gitignore` block (additive field).
+    gitignore: GitattributesData,
     /// TCK-0135: `registered`|`updated`|`present`|`skipped` (additive).
     merge_driver: &'static str,
 }
 
-/// `{"path": …, "status": "updated"|"present"}`.
+/// `{"path": …, "status": "updated"|"present"}` — the shape of both
+/// managed-block fields (`gitattributes`, `gitignore`).
 #[derive(Serialize)]
 struct GitattributesData {
     path: PathBuf,

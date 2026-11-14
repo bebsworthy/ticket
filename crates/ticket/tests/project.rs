@@ -281,6 +281,92 @@ fn init_keeps_foreign_gitattributes_lines_and_refreshes_a_stale_block() {
     assert_eq!(fs::read_to_string(&path).unwrap(), broken);
 }
 
+// --- TCK-7ev9: the managed .ticket/.gitignore block -------------------------------------
+
+const IGNORE_BLOCK: &str = "# >>> ticket\n*\n!.gitignore\n!config.toml\n# <<< ticket\n";
+
+#[test]
+fn init_writes_the_gitignore_block_and_a_rerun_is_byte_stable() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    let path = proj.join(".ticket").join(".gitignore");
+    assert_eq!(fs::read_to_string(&path).unwrap(), IGNORE_BLOCK);
+    assert_eq!(out.data["gitignore"]["status"], "updated");
+    assert_eq!(
+        out.data["gitignore"]["path"],
+        path.canonicalize().unwrap().to_string_lossy().as_ref()
+    );
+    let line = format!(
+        "\ngitignore: {} (updated)\nmerge driver: ",
+        out.data["gitignore"]["path"].as_str().unwrap()
+    );
+    assert!(out.markdown.contains(&line), "{}", out.markdown);
+    // The gitignore line follows the gitattributes line.
+    let attrs = out.markdown.find("\ngitattributes: ").unwrap();
+    assert!(attrs < out.markdown.find("\ngitignore: ").unwrap());
+
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitignore"]["status"], "present");
+    assert!(
+        out.markdown.contains("gitignore: ") && out.markdown.contains("(present)\nmerge driver"),
+        "{}",
+        out.markdown
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), IGNORE_BLOCK);
+}
+
+#[test]
+fn init_keeps_foreign_gitignore_lines_and_refreshes_a_stale_block() {
+    let mut env = Env::new();
+    let proj = env.project();
+    let path = proj.join(".ticket").join(".gitignore");
+    // An existing project without the file (pre-TCK-7ev9): the re-run
+    // installs the block after the user's lines.
+    init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    fs::write(&path, "scratch/\n*.tmp").unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitignore"]["status"], "updated");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("scratch/\n*.tmp\n{IGNORE_BLOCK}")
+    );
+    // A stale block is rewritten in place; nothing outside it moves.
+    fs::write(
+        &path,
+        "scratch/\n# >>> ticket\n*.db\n# <<< ticket\n!keep.me\n",
+    )
+    .unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitignore"]["status"], "updated");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("scratch/\n{IGNORE_BLOCK}!keep.me\n")
+    );
+    // A deleted file comes back on the next re-run.
+    fs::remove_file(&path).unwrap();
+    let out = init(&mut env, "TCK", Some(proj.to_str().unwrap()), None);
+    assert_eq!(out.data["gitignore"]["status"], "updated");
+    assert_eq!(fs::read_to_string(&path).unwrap(), IGNORE_BLOCK);
+    // An unterminated block is refused (exit 1: Invalid), the file untouched.
+    let broken = "scratch/\n# >>> ticket\nmine\n";
+    fs::write(&path, broken).unwrap();
+    let err = init_with(
+        "TCK",
+        Some(proj.to_str().unwrap()),
+        None,
+        false,
+        &env.home,
+        &env.cwd(),
+        &mut env.registry,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(err.message.contains(".gitignore"), "{}", err.message);
+    assert!(err.message.contains("# <<< ticket"), "{}", err.message);
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+}
+
 #[test]
 fn init_with_a_custom_task_dir_lands_in_the_pattern() {
     let mut env = Env::new();
