@@ -67,6 +67,12 @@ ticket order
 ticket order get
 ticket order set
 ticket next
+ticket plan
+ticket plan set
+ticket plan ready
+ticket plan claim
+ticket plan release
+ticket plan clear
 ticket search
 ticket similar
 ticket index status
@@ -183,6 +189,54 @@ Exit codes:
 10. Removing a ticket: `ticket task <ID> delete` is a soft delete that
     `restore` undoes. Never `--purge` — it destroys the ticket and its
     comments, questions and links for good; leave that to a human.
+
+## Parallelize the backlog (orchestrating N implementers)
+
+A **plan** splits work into **streams** — ordered lists of tickets — that
+separate implementers can work through at the same time. It is advisory
+sequencing kept in the database only: it never moves a ticket, never adds
+a `blocks` link, and you may rewrite it whenever it stops matching
+reality. One plan per project.
+
+1. **Inspect** the queue: `ticket list --status todo` (and `ticket task
+   <ID>` where the scope is unclear).
+2. **Group** tickets that touch the same area (files, module, schema) into
+   one stream, in the order they should land; tickets in different
+   streams must be safe to build in parallel. Order streams with `after`
+   when one must finish first (like CI `needs:`).
+3. **Write the plan** with `ticket plan set`, markdown on stdin:
+
+   ```text
+   ## A
+   - PRJ-k3v9 schema change
+   - PRJ-m7qa
+   ## B after A
+   - PRJ-p8dw
+   ## C after A
+   - PRJ-2fxe
+   ## D after B, C
+   - PRJ-x4hn
+   ```
+
+   Anything after an ID is ignored. Read the `warning:` lines it prints:
+   a ticket blocked by one in a later or parallel stream, todo tickets you
+   left out (unplanned). `ticket plan` prints the plan with each stream's
+   state (`done` · `active` · `ready` · `waiting`), progress and current
+   ticket — in the same format, so you can edit its output and pipe it
+   back into `ticket plan set`.
+4. **Start one implementer per ready stream**, up to N:
+   `ticket plan ready` lists them. Give each implementer its own
+   `TICKET_ACTOR`; it claims its stream once with `ticket plan claim <S>`
+   (exit 1 = someone holds it: take another), then loops
+   `ticket next --stream <S> --claim` — claim the stream's current ticket,
+   do it, `move done`, repeat. `next --stream` never skips ahead: when it
+   prints `next: nothing — …` (exit 0, `data.id: null`) the stream is
+   done, waits on other streams, or its current ticket is blocked or held
+   by someone else. Stop then, and `ticket plan release <S>` when done.
+5. As streams finish, `ticket plan ready` shows the next wave. **Rewrite
+   the plan** (`ticket plan set` again — claims of surviving stream names
+   are kept) when tickets are added, split or turn out to overlap;
+   `ticket plan clear` deletes it.
 
 ## Mirror rule (for humans)
 

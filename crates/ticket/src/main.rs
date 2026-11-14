@@ -16,7 +16,7 @@ use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, SkillCommand,
     SpecCommand, TaskCommand, TaskIdCommand,
 };
-use ticket::cli::{AssetCommand, CommentCommand, OrderCommand};
+use ticket::cli::{AssetCommand, CommentCommand, OrderCommand, PlanCommand};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
@@ -137,7 +137,16 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             status,
             brief,
             claim,
-        } => ticket::task::order::cmd_next(status, *brief, *claim, ctx),
+            stream,
+        } => ticket::task::order::cmd_next(status, stream.as_deref(), *brief, *claim, ctx),
+        Commands::Plan { command } => match command {
+            None => ticket::plan::cmd_plan_show(ctx),
+            Some(PlanCommand::Set) => ticket::plan::cmd_plan_set(ctx),
+            Some(PlanCommand::Ready) => ticket::plan::cmd_plan_ready(ctx),
+            Some(PlanCommand::Claim { stream }) => ticket::plan::cmd_plan_claim(stream, ctx),
+            Some(PlanCommand::Release { stream }) => ticket::plan::cmd_plan_release(stream, ctx),
+            Some(PlanCommand::Clear) => ticket::plan::cmd_plan_clear(ctx),
+        },
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
         }

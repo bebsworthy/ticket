@@ -192,6 +192,23 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("plan, task and link -> the plan (TCK-0138); a comment leaves it", async () => {
+    const plan = probe("TCK|/api/plan");
+    const themes = probe("/api/themes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("plan", { type: "plan", kind: "changed" }, 1),
+      frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, 2),
+      frame("link", { type: "link", ticket: "TCK-0001" }, 3),
+      frame("comment", { type: "comment", ticket: "TCK-0001" }, 4),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(plan.calls()).toBe(4);
+    expect(themes.calls()).toBe(1); // untouched
+    feed.stop();
+  });
+
   it("comment -> only that ticket's family", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const other = probe("/api/tasks/TCK-0002");

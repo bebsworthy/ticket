@@ -16,6 +16,7 @@ mod links;
 mod mirror_lines;
 mod mirror_state;
 mod parents;
+mod plan;
 pub mod rank;
 mod schema;
 mod seeds;
@@ -55,6 +56,7 @@ pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind}
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::PriorGeneration;
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
+pub use plan::{DroppedClaim, PlanStreamRow, PlanStreamSpec};
 pub use questions::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
 pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};

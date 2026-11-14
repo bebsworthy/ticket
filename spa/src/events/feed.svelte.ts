@@ -1,11 +1,12 @@
 // The SSE hook (TCK-0023 client half of the TCK-0021 contract).
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
-// `hello | task | comment | question | theme | link | asset | sync | gap`, each
+// `hello | task | comment | question | theme | link | asset | plan | sync | gap`, each
 // `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
 //
 //   hello {"project","snapshot","fallback":{"poll_ms":10000}}
 //   task/comment/question/theme/link/asset {"type","kind","id"?,"ticket"?,"rev"?}
+//   plan {"type":"plan","kind":"changed"}           // TCK-0138, id-less
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
@@ -32,7 +33,9 @@
 // ticket family; question -> the ticket family + the board lists + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
 // TCK-0027); theme -> themes; link -> the ticket family + board;
-// sync -> banner + everything visible; gap -> everything visible. Board
+// sync -> banner + everything visible; gap -> everything visible; plan
+// (TCK-0138) -> /api/plan, which task and link events also refresh (stream
+// states and blockers derive from ticket status and links). Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
 // `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
 // are gone) refresh with the lists: question events add a LIST-only edge
@@ -59,7 +62,7 @@ export interface HelloEvent {
 }
 
 export interface ChangeEvent {
-  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "sync";
+  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "plan" | "sync";
   kind?: string;
   id?: string;
   ticket?: string;
@@ -330,6 +333,8 @@ export class ProjectFeed {
         invalidate("/api/tasks");
         // TCK-0119: the history timeline (every status move lands there).
         invalidate("/api/history");
+        // TCK-0138: stream states derive from ticket status.
+        invalidate("/api/plan");
         // Project counts (TCK-0053): the switcher's registry rows and Root's
         // health carry per-project ticket totals — created/deleted/restored
         // change them; a status move does not. /api/projects opens every
@@ -371,6 +376,11 @@ export class ProjectFeed {
         invalidate("/api/tasks");
         // TCK-0119: the timeline's parent filter/grouping rides links.
         invalidate("/api/history");
+        // TCK-0138: the plan's blocked-by markers.
+        invalidate("/api/plan");
+        break;
+      case "plan":
+        invalidate("/api/plan");
         break;
       case "sync":
         this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };

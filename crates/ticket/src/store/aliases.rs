@@ -253,6 +253,8 @@ fn migrate_tx(
             // name no ticket id, so they move verbatim).
             "UPDATE discussion_events SET ticket = ?2 WHERE ticket = ?1",
             "UPDATE discussion_aliases SET ticket = ?2 WHERE ticket = ?1",
+            // TCK-0138: the plan's items (FKs are deferred in this tx).
+            "UPDATE plan_items SET ticket_id = ?2 WHERE ticket_id = ?1",
         ] {
             run_rekey(conn, sql, old, new)?;
         }

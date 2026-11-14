@@ -346,3 +346,14 @@ here (through the journal + reviewer curation), never in someone's memory.**
   directory on both sides — git's rename/rename conflict, before and
   independent of the driver; same-field conflict tests use a scalar such
   as `release`.
+- **The work plan is database-only (TCK-0138).** `plan_*` tables are
+  never mirrored and never imported: a plan write takes no mirror lock,
+  runs no import pass, and regenerates nothing — never add the plan to a
+  mirror path, and never derive a `blocks` link (or a rank) from a
+  stream's `after`. Its tables reference `tickets(id)`, so any code that
+  re-keys ticket ids (the `migrate ids` transaction) must re-key
+  `plan_items.ticket_id` too, and a schema-regression fixture that drops
+  back below v17 must drop the three plan tables (the v17 DDL is
+  `IF NOT EXISTS`, so a re-run over existing tables is harmless). States
+  are computed on read (`plan::plan_view`) — never store one. Tests that
+  claim streams set `TICKET_ACTOR` explicitly (no actor = exit 1).

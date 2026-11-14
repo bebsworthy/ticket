@@ -417,3 +417,45 @@ export interface AssetRow {
   created_at: string;
   deleted_at: string | null;
 }
+
+// --- the parallel work plan (TCK-0138) — `GET /api/plan` (`ticket plan --json`) ---
+
+/** A stream's computed state (never stored). */
+export type StreamState = "done" | "active" | "ready" | "waiting";
+
+/** One planned ticket as the plan sees it. */
+export interface PlanTicket {
+  id: string;
+  title: string;
+  status: string;
+  /** done, canceled, or soft-deleted — counts as done for the stream. */
+  closed: boolean;
+  deleted: boolean;
+  assignee: string | null;
+  /** Open, live tickets blocking this one. */
+  blocked_by: string[];
+}
+
+export interface PlanStream {
+  name: string;
+  after: string[];
+  state: StreamState;
+  /** Streams it comes after (transitively) that are not done. */
+  waiting_on: string[];
+  /** Topological layer (0 = no `after`). */
+  wave: number;
+  progress: { done: number; total: number };
+  /** The first ticket that is not closed. */
+  current: string | null;
+  claimed_by: string | null;
+  claimed_at: string | null;
+  tickets: PlanTicket[];
+}
+
+export interface PlanData {
+  streams: PlanStream[];
+  /** Stream names per wave, plan order inside a wave. */
+  waves: string[][];
+  /** Open todo tickets in no stream, board order. */
+  unplanned: { id: string; title: string }[];
+}

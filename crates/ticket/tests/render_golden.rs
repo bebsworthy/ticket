@@ -747,3 +747,57 @@ fn question_block_with_actors_is_pinned() {
     assert!(rendered.contains("> **Answer** (2026-08-22 11:00 · by Ada): Build it."));
     check_or_bless("question-block-actor.md", &rendered);
 }
+
+// --- TCK-0138: the plan (MD_FMT_VERSION 9) ----------------------------------------
+
+/// `ticket plan` over the fixture: a ready stream (with the legacy alias
+/// TCK-0042 stored as its canonical hash id), an active stream holding a
+/// closed and a since-soft-deleted ticket, and a claimed stream; then
+/// `plan ready`. With no plan, the unplanned todo list alone.
+#[test]
+fn plan_renders_are_pinned() {
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
+    let r = |text: &str| fx.ids.real(text);
+    let empty = ticket::plan::plan_show_with(&resolved).expect("plan");
+    check_or_bless("plan-empty.md", &empty.markdown);
+    let input = r(
+        "## core\n- TCK-0001 scaffold\n- TCK-0042 legacy id\n\n## cli after core\n- TCK-0002\n- TCK-0004\n\n## storage after core\n- TCK-0003\n- TCK-0005\n",
+    );
+    let set = ticket::plan::plan_set_with(&resolved, &input).expect("plan set");
+    assert_eq!(
+        set.advisories,
+        vec![r(
+            "warning: TCK-0004 is done — kept in stream cli; it counts as done"
+        )]
+    );
+    // The alias resolved: the plan stores the canonical id.
+    let rows = resolved.store.plan_streams().unwrap();
+    assert_eq!(rows[0].tickets, vec![fx.id(1), fx.id(6)]);
+    assert_eq!(rows[1].after, vec!["core".to_string()]);
+    // A ticket soft-deleted since the plan was set (bypassing validation,
+    // as a later delete would), and a stream claim at a fixed stamp.
+    let mut specs: Vec<ticket::store::PlanStreamSpec> = rows
+        .iter()
+        .map(|row| ticket::store::PlanStreamSpec {
+            name: row.name.clone(),
+            after: row.after.clone(),
+            tickets: row.tickets.clone(),
+        })
+        .collect();
+    specs[1].tickets.push(fx.id(7));
+    resolved.store.plan_replace(&specs).unwrap();
+    resolved
+        .store
+        .plan_claim_stream("storage", "agent-storage", "2026-08-24T12:00:00Z")
+        .unwrap();
+    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
+    check_or_bless("plan-show.md", &shown.markdown);
+    // The render round-trips: parsing it gives back the stored plan.
+    let parsed = ticket::plan::parse_plan(&shown.markdown).unwrap();
+    let names: Vec<&str> = parsed.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["core", "cli", "storage"]);
+    assert_eq!(parsed[1].items.len(), 3);
+    let ready = ticket::plan::plan_ready_with(&resolved).expect("ready");
+    check_or_bless("plan-ready.md", &ready.markdown);
+}

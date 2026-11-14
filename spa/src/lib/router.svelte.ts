@@ -9,6 +9,7 @@
 //   /:code/themes         -> themes
 //   /:code/q              -> open-questions inbox
 //   /:code/history        -> status history timeline (TCK-0119)
+//   /:code/plan           -> the parallel work plan, read-only (TCK-0138)
 //   /:code/<CODE>-<n>     -> alias of /:code/t/<CODE>-<nnnn> (TCK-0100: the
 //                            natural URL guess; the router REPLACES the URL
 //                            with the canonical form — `themes`/`q` are not
@@ -27,6 +28,7 @@ export type Route =
   | { name: "themes"; code: string }
   | { name: "questions"; code: string }
   | { name: "history"; code: string }
+  | { name: "plan"; code: string }
   | { name: "notfound"; path: string; code: string | null };
 
 /** A shortcode-shaped first segment (letters + digits, letter first). */
@@ -63,6 +65,7 @@ export function parseRoute(pathname: string): Route {
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "history" && parts.length === 2) return { name: "history", code };
+  if (second === "plan" && parts.length === 2) return { name: "plan", code };
   if (second === "t" && parts.length === 3) {
     return { name: "detail", code, id: safeDecode(parts[2] as string) };
   }
@@ -88,7 +91,9 @@ export function canonicalPath(pathname: string): string | null {
 /** TCK-0100: the shell nav's active tab for `route` — ONE place decides
  * "where am I" (TCK-0099: a ticket detail lives under the board, so Board
  * stays active there; root and a 404 activate nothing). */
-export function navSection(route: Route): "board" | "themes" | "questions" | "history" | null {
+export function navSection(
+  route: Route,
+): "board" | "themes" | "questions" | "history" | "plan" | null {
   switch (route.name) {
     case "board":
     case "detail":
@@ -99,6 +104,8 @@ export function navSection(route: Route): "board" | "themes" | "questions" | "hi
       return "questions";
     case "history":
       return "history";
+    case "plan":
+      return "plan";
     default:
       return null;
   }

@@ -135,7 +135,15 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// render the exact earlier bytes; MD_FMT_VERSION moves to `8` with the
 /// new goldens (show-assigned.md, show-comments-actor.md,
 /// question-block-actor.md).
-pub const MD_FMT_VERSION: u32 = 8;
+/// TCK-0138 **adds surfaces**: `ticket plan` (the plan in its `plan set`
+/// input format — `## <name> [after …]` headings, a `state:` line per
+/// stream, `- <ID> · <status>[ · current][ · assignee: X][ · blocked by
+/// …] · <title>` items, struck-through `~~ID~~` soft-deleted items, the
+/// `# Unplanned todo` list), `plan ready`, and the `next --stream`
+/// `next: nothing — …` lines (rendered in `crate::plan`). No existing
+/// render changes; MD_FMT_VERSION moves to `9` with the new goldens
+/// (plan-show.md, plan-ready.md, plan-empty.md).
+pub const MD_FMT_VERSION: u32 = 9;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

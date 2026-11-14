@@ -159,6 +159,24 @@ pub fn api_router() -> axum::Router<AppState> {
             "/themes/{slug}",
             axum::routing::patch(theme_rename).delete(theme_delete),
         )
+        .route(
+            "/plan",
+            axum::routing::get(plan_get)
+                .put(plan_put)
+                .delete(plan_delete),
+        )
+        .route(
+            "/plan/streams/{name}/claim",
+            axum::routing::post(plan_stream_claim),
+        )
+        .route(
+            "/plan/streams/{name}/release",
+            axum::routing::post(plan_stream_release),
+        )
+        .route(
+            "/plan/streams/{name}/next",
+            axum::routing::get(plan_stream_next),
+        )
         .route("/search", axum::routing::get(search))
         .route("/sync", axum::routing::get(sync_audit).post(sync_run))
         .route(
@@ -2094,6 +2112,129 @@ async fn search(State(state): State<AppState>, headers: HeaderMap, request: Requ
     };
     respond_with(&state, &headers, move |resolved| {
         crate::search::search_with_limited(resolved, &query, scope, limit)
+    })
+    .await
+}
+
+// --- plan (TCK-0138) -------------------------------------------------------------------
+
+/// `GET /api/plan` — `ticket plan --json`'s data: every stream with its
+/// computed state, the waves, the unplanned todo tickets.
+async fn plan_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond_with(&state, &headers, |resolved| {
+        crate::plan::plan_show_with(resolved)
+    })
+    .await
+}
+
+/// `PUT /api/plan` — `ticket plan set`: the body IS the plan text (the
+/// markdown `plan set` reads on stdin). Warnings ride `data.warnings`
+/// (status-neutral, as on the CLI).
+async fn plan_put(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                format!("the plan body is not valid UTF-8: {err}"),
+            ))
+        }
+    };
+    respond_with(&state, &headers, move |resolved| {
+        crate::plan::plan_set_with(resolved, &text)
+    })
+    .await
+}
+
+/// `DELETE /api/plan` — `ticket plan clear`. Empty body.
+async fn plan_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, |resolved| {
+        crate::plan::plan_clear_with(resolved)
+    })
+    .await
+}
+
+/// `POST /api/plan/streams/{name}/claim` — `ticket plan claim <name>` as
+/// the server's actor; a claimed stream is 409 `ok:false` `conflict`.
+async fn plan_stream_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        crate::plan::plan_claim_with(resolved, &name)
+    })
+    .await
+}
+
+/// `POST /api/plan/streams/{name}/release` — `ticket plan release <name>`.
+async fn plan_stream_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(&state, &headers, move |resolved| {
+        crate::plan::plan_release_with(resolved, &name)
+    })
+    .await
+}
+
+/// `GET /api/plan/streams/{name}/next?brief=` — `ticket next --stream
+/// <name> [--brief]` (read-only: claiming is a write, so the API has no
+/// `claim` here — `POST /api/tasks/{id}/claim` the answer's id).
+async fn plan_stream_next(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    request: Request,
+) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["brief"]) {
+        return error_response(err);
+    }
+    let brief = match parsed
+        .one("brief")
+        .and_then(|value| value.map(|raw| query_bool(&raw, "brief")).transpose())
+    {
+        Ok(brief) => brief.unwrap_or(false),
+        Err(err) => return error_response(err),
+    };
+    respond_with(&state, &headers, move |resolved| {
+        crate::plan::next_stream_with(resolved, &name, brief, false)
     })
     .await
 }

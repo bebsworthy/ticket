@@ -114,6 +114,14 @@ Invariants that constrain every change:
   for mirror drift and sync).
 - **Themes** — a managed registry (`ticket theme add`); ticket themes are
   registry-guarded, slugged, colored.
+- **Plan** (TCK-0138, SPEC §4.7) — one per project, DATABASE ONLY (never
+  mirrored, never in git): streams (name, ordered tickets, `after`
+  streams) for orchestrating parallel implementers. Advisory: it never
+  touches a ticket, a link or the board order, and `after` is never a
+  `blocks` edge. Every state (`done`/`active`/`ready`/`waiting`, the
+  current ticket, the waves) is computed on read in `plan.rs`; the strict
+  stream claim and its compare-and-set release are guarded UPDATEs in
+  `store/plan.rs` (the `claim_ticket` shape).
 - **Project** — a root containing `.ticket/{config.toml,ticket.db}` plus
   the task dir (default `docs/tasks/`). Resolution: `--project` /
   `TICKET_PROJECT`, else walk up from CWD to the nearest `.ticket/` —
@@ -150,6 +158,7 @@ purpose and ticket provenance:
 | `theme/mod.rs` | `ticket theme …` commands |
 | `comments.rs` · `questions.rs` | anchored-comment engine · the agent↔human question CLI |
 | `search.rs` | FTS5 search command |
+| `plan.rs` | the parallel work plan (TCK-0138): the markdown parser (`## <name> [after …]`, `- <ID>` items), `plan set` validation (errors refuse, warnings save), the computed view (states, current ticket, waves, unplanned), the renders, the `plan …` cores and `next --stream` (never skips ahead) |
 | `project/` | `init` (SPEC §8 guards), `config.toml`, the registry, resolution order (+ `worktree.rs`: file-based linked-worktree detection, TCK-0104, and `git_dirs` (gitdir/commondir); `git_state.rs`: the HEAD/ORIG_HEAD fingerprint from files + move classes, TCK-0134; `gitattributes.rs`: the managed `.gitattributes` block, TCK-0130 — later merge rules add their line to `managed_lines`; `git_driver.rs`: init's per-clone `merge.ticket.*` registration through `git config`, TCK-0135 — only the binary `main()` declared registers itself) |
 | `render/mod.rs` | the markdown output contract (stable section order; goldens) |
 | `mirror/mod.rs` · `mirror/import.rs` | DB → markdown projection (atomic writes, plain atomic dir renames) · files → DB import (incl. the `rank:` conflict-marker pre-pass, TCK-0133) |
@@ -161,7 +170,7 @@ purpose and ticket provenance:
 | `mirror/checkout.rs` | branch checkouts and pulls (TCK-0134): the mutation pre-flight (fingerprint vs `mirror_meta`, the check pass, the pause, pre-mutation adoption via `sync::adopt_new_dirs`), the deliberate-sync scope, the SSE watcher's tick |
 | `mirror/lock.rs` · `mirror/git.rs` | the cross-process mirror lock (TCK-0136: reentrant flock guard, wait policy, holder info) · the one way to spawn git (under the lock, `index.lock` retry) |
 | `sync/mod.rs` · `sync/resolve.rs` | the convergence engine (audit + heal) · conflict resolution (`--keep-file`/`--keep-db`, lost+found) |
-| `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` (TCK-0132: + the idempotent import ops) `themes` `fts` `mirror_state` `mirror_lines` (TCK-0132: the link/tombstone/theme generation baselines) `aliases` (TCK-0128: id resolution + the id-migration transaction) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
+| `store/` | ALL SQL: `tickets` `comments` `questions` `discussion` (TCK-0131: the event set, fold persistence, aliases, backfill) `links` (TCK-0132: + the idempotent import ops) `themes` `fts` `mirror_state` `mirror_lines` (TCK-0132: the link/tombstone/theme generation baselines) `aliases` (TCK-0128: id resolution + the id-migration transaction) `plan` (TCK-0138: the plan tables, the one-transaction replace, the guarded stream claim/release) `embeddings` `seeds` `schema` (+ `mod.rs` connection/migration management) |
 | `server/mod.rs` | `ticket serve` — axum, 127.0.0.1 only, `--port` (`0` = ephemeral) |
 | `server/api.rs` | the `/api` subtree — REST twin of the CLI + `/api/events` SSE |
 | `server/events.rs` | per-project EventHub + reconcile fingerprints + `synthetic_seq` |
@@ -176,7 +185,7 @@ SPA (`spa/`, Svelte 5 runes + TypeScript + Vite):
 | `src/api/` | typed fetch clients + the envelope unwrapper |
 | `src/state/queries.svelte.ts` | the query cache — **every project-scoped key goes through `projectKey(code, path)`** (`"CODE|path"`); warm project switch must never show another project's rows |
 | `src/events/feed.svelte.ts` | SSE subscription → cache invalidation |
-| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` · `History` (status timeline, TCK-0119; forecast row, TCK-0120 — model in `lib/history.ts`) |
+| `src/routes/` | `Root` (layout/router) · `Board` (kanban) · `Detail` (editor) · `Themes` · `Questions` · `History` (status timeline, TCK-0119; forecast row, TCK-0120 — model in `lib/history.ts`) · `Plan` (the read-only work plan in waves, TCK-0138 — helpers in `lib/plan.ts`) |
 | `src/lib/` | domain logic: board model/filters, editor, command palette, comment doc model, relations picker, questions (+ the inbox keyboard reducer `inboxKeys`), markdown, theme slug + preset colors (`themeColors`), status color, color scheme (`theme`: system/light/dark), router (routes, the `/:code/:id` alias, `navSection`) |
 | `src/components/` | cards, composer, `CommandPalette`, `CommentableDoc`, `RelationsPanel`, `QuestionsBadge`, … |
 | `src/design/tokens.css` | the visual system (TCK-0101): color/space/type tokens with a pure-override dark theme, plus the shared global classes — buttons `.tk-btn` + one of `-primary`/`-secondary`/`-ghost`/`-danger` (`-sm` modifier), headings `.tk-page-title` / `.tk-section-label` / `.tk-field-label`, skeletons `.tk-skel-*`. Copy is authored in sentence case; `tests/tokens.test.ts` pins the contrast math and the call-site rules |
@@ -247,7 +256,8 @@ interruption window lands in a state the next `sync` heals.
 on `spawn_blocking`. Every write publishes to the per-project EventHub; a
 watcher additionally reconciles cheap fingerprints (per-ticket revision;
 theme count + FNV mass over slug/name/description/color; per-ticket link
-count + max rowid) and emits id-less `theme`/`link` synthetic events, so
+count + max rowid; TCK-0138: a whole-plan hash) and emits id-less
+`theme`/`link`/`plan` synthetic events, so
 external CLI writes reach already-open browsers. Since TCK-0134 each
 tick also probes the mirror (fingerprint + task-dir mtime) and, on a
 change, runs the mutation pre-flight with the project mutex and the
@@ -322,7 +332,10 @@ reconciled/checked, the pause, the task-dir mtime) + `mirror_history`
 (the newest 32 generations per ticket × `ticket.md`/`spec.md`/
 `history.log`), no backfill (TCK-0134) · v16 `tickets.assignee` + `comments.actor` + the question
 actor columns (`asked_by`/`answered_by`/`resolved_by`/`revised_by` — the
-fold of the discussion events' `by`), no backfill (TCK-0137). Mirror
+fold of the discussion events' `by`), no backfill (TCK-0137) · v17
+`plan_streams` + `plan_stream_after` + `plan_items` (the work plan;
+`plan_items.ticket_id` cascades on purge and is re-keyed by `migrate ids`;
+never mirrored — TCK-0138). Mirror
 directory names follow title changes via a plain atomic rename (no
 `git mv` since TCK-0136 — git detects the rename at commit time); the
 ID is the stable identity.
@@ -366,7 +379,10 @@ by `ticket sync` — `mirror/board.rs`).
   transaction → `stale_revision_error`, HTTP 409 `ok:false`), and the
   **claim** (`Store::claim_ticket`: the final UPDATE carries `AND assignee
   IS ?` and its rows-affected count is the verdict; `is_lost_claim` is
-  what `next --claim` retries on). Mirror work is serialized across processes by the **mirror
+  what `next --claim` retries on). TCK-0138's stream claim reuses the shape
+(`Store::plan_claim_stream`: `AND claimed_by IS NULL`, rows-affected; the
+release guards on `claimed_by = ?`); plan writes are database-only and
+take no mirror lock. Mirror work is serialized across processes by the **mirror
   lock** (`mirror/lock.rs`, TCK-0136, SPEC §10): an advisory flock on
   `.ticket/ticket.db-mirror.lock`, held by every mutation core for its
   whole import → DB write → regeneration batch (`sync_full` for its

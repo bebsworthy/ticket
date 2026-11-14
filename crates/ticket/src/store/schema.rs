@@ -394,6 +394,34 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ALTER TABLE questions ADD COLUMN revised_by TEXT;",
             post_fn: None,
         },
+        Migration {
+            // TCK-0138: the parallel work plan — one per project, database
+            // only (never mirrored). `plan_streams` (name, plan order, the
+            // stream claim), `plan_stream_after` (stream-to-stream
+            // ordering — never a `blocks` link), `plan_items` (each
+            // stream's ordered tickets; a ticket sits in at most one
+            // stream, and a purge drops its item through the cascade).
+            // IF NOT EXISTS keeps the schema-regression re-runs idempotent.
+            version: 17,
+            sql: "CREATE TABLE IF NOT EXISTS plan_streams (\n\
+                  \x20 name TEXT PRIMARY KEY,\n\
+                  \x20 position INTEGER NOT NULL,\n\
+                  \x20 claimed_by TEXT,\n\
+                  \x20 claimed_at TEXT\n\
+                  );\n\
+                  CREATE TABLE IF NOT EXISTS plan_stream_after (\n\
+                  \x20 stream TEXT NOT NULL REFERENCES plan_streams(name) ON DELETE CASCADE,\n\
+                  \x20 \"after\" TEXT NOT NULL REFERENCES plan_streams(name) ON DELETE CASCADE,\n\
+                  \x20 PRIMARY KEY (stream, \"after\")\n\
+                  );\n\
+                  CREATE TABLE IF NOT EXISTS plan_items (\n\
+                  \x20 stream TEXT NOT NULL REFERENCES plan_streams(name) ON DELETE CASCADE,\n\
+                  \x20 position INTEGER NOT NULL,\n\
+                  \x20 ticket_id TEXT NOT NULL UNIQUE REFERENCES tickets(id) ON DELETE CASCADE,\n\
+                  \x20 PRIMARY KEY (stream, position)\n\
+                  );",
+            post_fn: None,
+        },
     ]
 }
 

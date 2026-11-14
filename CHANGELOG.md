@@ -5,6 +5,26 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0138 — a parallel work plan (streams) for orchestrating
+  implementers.** A main agent can now split the todo backlog into
+  streams for N implementers: `ticket plan set` reads a short markdown
+  plan (`## A`, `## B after A`, `## D after B, C`, one `- <ID>` per line)
+  and `ticket plan` prints it back with each stream's state (done, active,
+  ready, waiting), progress, current ticket and claimant — in the same
+  format, so the plan can be edited and re-set at any time. `ticket plan
+  ready` lists the streams that can start; `ticket plan claim|release
+  <stream>` give a stream an owner (strict, one winner); `ticket next
+  --stream <S> --claim` hands an implementer its stream's current ticket
+  and never skips ahead (exit 0 with nothing to do while the stream waits,
+  is blocked, or is done). The plan is advisory: it lives in the database
+  only (not in git), never moves a ticket and never adds a `blocks` link;
+  `plan set` warns about plans that contradict a dependency and about
+  todo tickets left out. The web UI gains a read-only Plan tab (streams in
+  waves, unplanned tickets on the side); the API gains `/api/plan` routes
+  and an SSE `plan` event. The agent skill gets a "parallelize the
+  backlog" recipe. Storage schema 17; markdown format 9 (new surfaces
+  only).
+
 - **TCK-0137 — actors, stale-write checks, assignee and atomic claim.**
   Several agents (or a human in the browser next to an agent on the CLI)
   used to overwrite each other silently. Now every status move, ticket

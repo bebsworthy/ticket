@@ -183,6 +183,13 @@ pub enum Commands {
     /// (assignee + doing, atomically; needs TICKET_ACTOR or git
     /// user.name): a ticket someone else claims first is skipped for the
     /// next eligible one, and only when every one is lost does it exit 1.
+    ///
+    /// With --stream S the pick is the current ticket of plan stream S
+    /// (`ticket plan`): its first ticket that is not closed — never a later
+    /// one. Exits 0 with an empty result and one explanatory line when the
+    /// stream is done, waits on other streams, or its current ticket is
+    /// blocked by an open ticket or assigned to someone else. With --claim
+    /// a lost claim exits 1 (no other ticket is tried).
     Next {
         /// Column to pick from (idea|backlog|todo|doing)
         #[arg(long, value_name = "STATUS", default_value = "todo")]
@@ -193,6 +200,25 @@ pub enum Commands {
         /// Claim the pick (as `task <ID> claim` does)
         #[arg(long)]
         claim: bool,
+        /// Pick the current ticket of this plan stream instead of a column
+        #[arg(long, value_name = "S", conflicts_with = "status")]
+        stream: Option<String>,
+    },
+
+    /// The parallel work plan: streams of tickets for several implementers
+    ///
+    /// One plan per project, kept in the database only (not mirrored, not
+    /// in git): advisory sequencing that never changes a ticket, a link or
+    /// the board order, and can be rewritten at any time. A stream is a
+    /// name and an ordered list of tickets (the work sequence); `after`
+    /// orders streams (never a `blocks` link) — streams with no `after`
+    /// path between them run in parallel. Bare `plan` prints the plan with
+    /// each stream's state (done|active|ready|waiting), progress, current
+    /// ticket and claimant, then the unplanned todo tickets — in the format
+    /// `plan set` reads, so the output round-trips after edits.
+    Plan {
+        #[command(subcommand)]
+        command: Option<PlanCommand>,
     },
 
     /// Full-text search across tickets (FTS5)
@@ -656,6 +682,47 @@ pub enum OrderCommand {
     Get,
     /// Reorder the column from stdin (ticket IDs, one per line, top first)
     Set,
+}
+
+/// `ticket plan …` subcommands (TCK-0138).
+#[derive(Debug, Subcommand)]
+pub enum PlanCommand {
+    /// Replace the whole plan from stdin (markdown)
+    ///
+    /// One `## <name>` heading per stream (`[A-Za-z0-9_-]+`), optionally
+    /// `## <name> after <name>[, <name>…]`, then its tickets in work
+    /// order, one `- <ID>` per line (anything after the ID is ignored).
+    /// Other lines are ignored; a `# ` heading ends a stream. Refused
+    /// (exit 1, plan unchanged): an unknown or deleted ticket, an idea
+    /// ticket, a ticket in two streams, an unknown `after` stream, a cycle,
+    /// a duplicate name, no stream at all (use `plan clear`). Warned,
+    /// saved: a closed ticket (counts as done), a ticket blocked by one in
+    /// a later or parallel stream, todo tickets left unplanned. Claims of
+    /// streams whose names survive are kept.
+    Set,
+    /// List the streams ready to start: every stream they come after is
+    /// done and nobody works on them yet
+    Ready,
+    /// Claim a stream: record you (TICKET_ACTOR, else git config
+    /// user.name) as its owner
+    ///
+    /// Strict: a stream someone holds — you included — exits 1 (conflict)
+    /// naming the holder. Independent of ticket claims: `next --stream S
+    /// --claim` claims each ticket.
+    Claim {
+        /// Stream name
+        #[arg(value_name = "STREAM")]
+        stream: String,
+    },
+    /// Release your claim on a stream (no-op when unclaimed; exit 1 when
+    /// someone else holds it)
+    Release {
+        /// Stream name
+        #[arg(value_name = "STREAM")]
+        stream: String,
+    },
+    /// Delete the plan (claims included)
+    Clear,
 }
 
 /// `ticket task <ID> desc …` subcommands (TCK-0006). `append` is the

@@ -800,6 +800,7 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/TCK/themes")).toEqual({ name: "themes", code: "TCK" });
     expect(parseRoute("/TCK/q")).toEqual({ name: "questions", code: "TCK" });
     expect(parseRoute("/TCK/history")).toEqual({ name: "history", code: "TCK" });
+    expect(parseRoute("/TCK/plan")).toEqual({ name: "plan", code: "TCK" });
     expect(parseRoute("/TCK/t/TCK-0091")).toEqual({ name: "detail", code: "TCK", id: "TCK-0091" });
   });
 
@@ -844,6 +845,7 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(navSection({ name: "themes", code: "TCK" })).toBe("themes");
     expect(navSection({ name: "questions", code: "TCK" })).toBe("questions");
     expect(navSection({ name: "history", code: "TCK" })).toBe("history");
+    expect(navSection({ name: "plan", code: "TCK" })).toBe("plan");
     expect(navSection({ name: "root" })).toBeNull();
     expect(navSection({ name: "notfound", path: "/x/y", code: "x" })).toBeNull();
   });

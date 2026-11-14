@@ -251,10 +251,16 @@ pub fn order_set_with(
 /// `ticket next` (env wrapper).
 pub fn cmd_next(
     status: &str,
+    stream: Option<&str>,
     brief: bool,
     claim: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
+    if let Some(stream) = stream {
+        // TCK-0138: the current ticket of a plan stream.
+        let mut resolved = resolve(ctx)?;
+        return crate::plan::next_stream_with(&mut resolved, stream, brief, claim);
+    }
     let status = open_status(status)?;
     let mut resolved = resolve(ctx)?;
     if claim {

@@ -37,6 +37,7 @@ pub mod ids;
 pub mod migrate;
 pub mod mirror;
 pub mod model;
+pub mod plan;
 pub mod project;
 pub mod questions;
 pub mod render;

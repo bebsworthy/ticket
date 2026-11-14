@@ -1,0 +1,242 @@
+//! TCK-0138 API parity: every plan route answers what its CLI twin
+//! prints with `--json` — `GET /api/plan` (`plan`), `PUT /api/plan`
+//! (`plan set`, the body is the plan text), `DELETE /api/plan` (`plan
+//! clear`), `POST /api/plan/streams/{name}/claim|release` (`plan
+//! claim|release`) and `GET /api/plan/streams/{name}/next` (`next
+//! --stream`) — on twin projects (one driven through the binary, one
+//! through a spawned server), with the same error envelopes, and equal
+//! databases at the end.
+//!
+//! Hermetic: temp registries and projects, ephemeral ports, injected SPA
+//! dir; both twins act as `TICKET_ACTOR=agent-p` (the server's actor is
+//! its own environment).
+
+mod common;
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use common::api::{api_server_with_env, cli_project, dump_db, normalize_timestamps, BIN};
+use common::ids::Ids;
+use serde_json::Value;
+
+const ACTOR: &str = "agent-p";
+
+/// One CLI step as `ACTOR`; returns (exit code, stdout).
+fn cli(
+    registry: &Path,
+    cwd: &Path,
+    ids: &Ids,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> (i32, String) {
+    let args: Vec<String> = args.iter().map(|arg| ids.real(arg)).collect();
+    let mut cmd = Command::new(BIN);
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("TICKET_ACTOR", ACTOR)
+        .env("TICKET_REGISTRY", registry)
+        .env_remove("TICKET_PROJECT")
+        .env_remove("TICKET_WORKTREE")
+        .current_dir(cwd)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn ticket");
+    {
+        use std::io::Write;
+        let mut pipe = child.stdin.take().expect("stdin");
+        if let Some(text) = stdin {
+            pipe.write_all(ids.real(text).as_bytes())
+                .expect("write stdin");
+        }
+    }
+    let out = child.wait_with_output().expect("ticket finished");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if args
+        .windows(2)
+        .any(|pair| pair[0] == "task" && pair[1] == "new")
+    {
+        ids.learn_output(&stdout);
+    }
+    (out.status.code().unwrap_or(-1), stdout)
+}
+
+/// The world-independent form of a payload: ids back to placeholders,
+/// timestamps normalized, 16-hex hashes (revisions embed both) masked.
+fn canon(ids: &Ids, value: &Value) -> String {
+    mask_hex16(&normalize_timestamps(&ids.fake(&value.to_string())))
+}
+
+/// Replace every standalone run of exactly 16 lowercase hex digits.
+fn mask_hex16(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if is_hex(chars[i]) && (i == 0 || !chars[i - 1].is_ascii_alphanumeric()) {
+            let mut j = i;
+            while j < chars.len() && is_hex(chars[j]) {
+                j += 1;
+            }
+            if j - i == 16 && (j == chars.len() || !chars[j].is_ascii_alphanumeric()) {
+                out.push_str("<HEX>");
+                i = j;
+                continue;
+            }
+            out.extend(&chars[i..j]);
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn plan_routes_match_the_cli() {
+    let twin = cli_project("TCK");
+    let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
+    let (cli_ids, api_ids) = (Ids::new(), Ids::new());
+    let run = |args: &[&str], stdin: Option<&str>| {
+        cli(&twin.registry_file, &twin.root, &cli_ids, args, stdin)
+    };
+    let call = |method: &str, path: &str, body: Option<&str>| {
+        let body = body.map(|text| api_ids.real(text));
+        let reply =
+            common::api::request(api.port, method, &api_ids.real(path), &[], body.as_deref());
+        if method == "POST" && path == "/api/tasks" && reply.status == 200 {
+            if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
+                api_ids.learn(id);
+            }
+        }
+        reply
+    };
+    // Twin data payloads must agree (modulo ids and timestamps).
+    let same = |what: &str, cli_out: &str, api_body: &[u8]| {
+        let cli_value: Value = serde_json::from_str(cli_out.trim())
+            .unwrap_or_else(|err| panic!("{what}: cli json ({err}): {cli_out}"));
+        let api_value: Value = serde_json::from_slice(api_body).expect("api json");
+        assert_eq!(
+            canon(&cli_ids, &cli_value),
+            canon(&api_ids, &api_value),
+            "{what}: payloads differ"
+        );
+    };
+
+    for title in ["One", "Two", "Three"] {
+        assert_eq!(run(&["task", "new", title], None).0, 0);
+        assert_eq!(
+            call(
+                "POST",
+                "/api/tasks",
+                Some(&format!(r#"{{"title":"{title}"}}"#))
+            )
+            .status,
+            200
+        );
+    }
+    let plan = "## A\n- TCK-0001 first\n- TCK-0002\n\n## B after A\n- TCK-0003\n";
+
+    // set (the unplanned/closed warnings channel included)
+    let (code, out) = run(&["--json", "plan", "set"], Some(plan));
+    assert_eq!(code, 0, "{out}");
+    let reply = call("PUT", "/api/plan", Some(plan));
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    same("plan set", &out, &reply.body);
+
+    // claim, then the strict re-claim conflict (409 ok:false)
+    let (code, out) = run(&["--json", "plan", "claim", "A"], None);
+    assert_eq!(code, 0, "{out}");
+    let reply = call("POST", "/api/plan/streams/A/claim", None);
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    same("plan claim", &out, &reply.body);
+    let (code, out) = run(&["--json", "plan", "claim", "A"], None);
+    assert_eq!(code, 1);
+    let reply = call("POST", "/api/plan/streams/A/claim", None);
+    assert_eq!(reply.status, 409);
+    common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "re-claim");
+
+    // next --stream: the current ticket, and a waiting stream
+    let (code, out) = run(&["--json", "next", "--stream", "A"], None);
+    assert_eq!(code, 0, "{out}");
+    let reply = call("GET", "/api/plan/streams/A/next", None);
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    same("next --stream A", &out, &reply.body);
+    let (code, out) = run(&["--json", "next", "--stream", "B", "--brief"], None);
+    assert_eq!(code, 0, "{out}");
+    let reply = call("GET", "/api/plan/streams/B/next?brief=1", None);
+    assert_eq!(reply.status, 200);
+    same("next --stream B", &out, &reply.body);
+    assert_eq!(reply.json()["data"]["reason"], "waiting");
+
+    // GET /api/plan == plan --json
+    let (code, out) = run(&["--json", "plan"], None);
+    assert_eq!(code, 0);
+    let reply = call("GET", "/api/plan", None);
+    assert_eq!(reply.status, 200);
+    same("plan", &out, &reply.body);
+
+    // release (and the no-op second release)
+    for what in ["release", "release again"] {
+        let (code, out) = run(&["--json", "plan", "release", "A"], None);
+        assert_eq!(code, 0, "{out}");
+        let reply = call("POST", "/api/plan/streams/A/release", None);
+        assert_eq!(reply.status, 200);
+        same(what, &out, &reply.body);
+    }
+
+    // error envelopes: unknown stream (404), invalid plan (422)
+    let (code, out) = run(&["--json", "plan", "claim", "Z"], None);
+    assert_eq!(code, 1);
+    let reply = call("POST", "/api/plan/streams/Z/claim", None);
+    assert_eq!(reply.status, 404);
+    common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "unknown stream");
+    let (code, out) = run(&["--json", "next", "--stream", "Z"], None);
+    assert_eq!(code, 1);
+    let reply = call("GET", "/api/plan/streams/Z/next", None);
+    assert_eq!(reply.status, 404);
+    common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "next unknown");
+    let bad = "## A after A\n- TCK-0001\n";
+    let (code, out) = run(&["--json", "plan", "set"], Some(bad));
+    assert_eq!(code, 1);
+    let reply = call("PUT", "/api/plan", Some(bad));
+    assert_eq!(reply.status, 422);
+    common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "cycle");
+    // strict routes: a body on claim is refused, an unknown query too
+    assert_eq!(
+        call("POST", "/api/plan/streams/A/claim", Some("{\"x\":1}")).status,
+        422
+    );
+    assert_eq!(
+        call("GET", "/api/plan/streams/A/next?claim=1", None).status,
+        422
+    );
+
+    // the databases agree before the clear (claims, positions, items)
+    let dumps = |root: &Path, ids: &Ids| -> String {
+        dump_db(root)
+            .lines()
+            .skip_while(|line| !line.starts_with("== plan_items"))
+            .take_while(|line| !line.starts_with("== questions"))
+            .map(|line| ids.fake(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(dumps(&twin.root, &cli_ids), dumps(&api.root, &api_ids));
+    assert!(dumps(&twin.root, &cli_ids).contains("ticket_id=\"TCK-0003\""));
+
+    // clear
+    let (code, out) = run(&["--json", "plan", "clear"], None);
+    assert_eq!(code, 0);
+    let reply = call("DELETE", "/api/plan", None);
+    assert_eq!(reply.status, 200);
+    same("plan clear", &out, &reply.body);
+    assert_eq!(
+        call("GET", "/api/plan", None).json()["data"]["streams"],
+        serde_json::json!([])
+    );
+}

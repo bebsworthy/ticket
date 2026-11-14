@@ -5,8 +5,8 @@
 use clap::Parser;
 use ticket::cli::{
     try_parse_task_target, Cli, Commands, CommentCommand, DescCommand, LinkCommand, OrderCommand,
-    ProjectCommand, QuestionCommand, SkillCommand, SpecCommand, TaskCommand, TaskIdCommand,
-    TaskTarget, ThemeCommand,
+    PlanCommand, ProjectCommand, QuestionCommand, SkillCommand, SpecCommand, TaskCommand,
+    TaskIdCommand, TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -549,17 +549,58 @@ fn order_and_next_parse() {
     ));
     assert!(matches!(
         parse(&["next"]).command,
-        Commands::Next { ref status, brief: false, claim: false } if status == "todo"
+        Commands::Next { ref status, brief: false, claim: false, stream: None } if status == "todo"
     ));
     assert!(matches!(
         parse(&["next", "--status", "doing", "--brief"]).command,
-        Commands::Next { ref status, brief: true, claim: false } if status == "doing"
+        Commands::Next { ref status, brief: true, claim: false, stream: None } if status == "doing"
     ));
     // TCK-0137: `next --claim`.
     assert!(matches!(
         parse(&["next", "--claim"]).command,
-        Commands::Next { ref status, brief: false, claim: true } if status == "todo"
+        Commands::Next { ref status, brief: false, claim: true, stream: None } if status == "todo"
     ));
+}
+
+#[test]
+fn plan_and_next_stream_parse() {
+    // TCK-0138: `plan [set|ready|claim S|release S|clear]`, `next --stream S`.
+    assert!(matches!(
+        parse(&["plan"]).command,
+        Commands::Plan { command: None }
+    ));
+    assert!(matches!(
+        parse(&["plan", "set"]).command,
+        Commands::Plan {
+            command: Some(PlanCommand::Set)
+        }
+    ));
+    assert!(matches!(
+        parse(&["plan", "ready"]).command,
+        Commands::Plan {
+            command: Some(PlanCommand::Ready)
+        }
+    ));
+    assert!(matches!(
+        parse(&["plan", "claim", "A"]).command,
+        Commands::Plan { command: Some(PlanCommand::Claim { ref stream }) } if stream == "A"
+    ));
+    assert!(matches!(
+        parse(&["plan", "release", "B-2"]).command,
+        Commands::Plan { command: Some(PlanCommand::Release { ref stream }) } if stream == "B-2"
+    ));
+    assert!(matches!(
+        parse(&["plan", "clear"]).command,
+        Commands::Plan {
+            command: Some(PlanCommand::Clear)
+        }
+    ));
+    assert!(Cli::try_parse_from(["ticket", "plan", "claim"]).is_err());
+    assert!(matches!(
+        parse(&["next", "--stream", "A", "--claim", "--brief"]).command,
+        Commands::Next { brief: true, claim: true, stream: Some(ref s), .. } if s == "A"
+    ));
+    assert!(Cli::try_parse_from(["ticket", "next", "--stream", "A", "--status", "todo"]).is_err());
 }
 
 #[test]

@@ -22,6 +22,7 @@
   import Themes from "./routes/Themes.svelte";
   import Questions from "./routes/Questions.svelte";
   import History from "./routes/History.svelte";
+  import Plan from "./routes/Plan.svelte";
 
   const route = $derived(router.route);
   // The shell's project: every project route, plus a 404 under a
@@ -165,6 +166,16 @@
           >
             History
           </a>
+          <a
+            class="tab"
+            class:active={section === "plan"}
+            href={`/${code}/plan`}
+            aria-current={section === "plan" ? "page" : undefined}
+            data-testid="nav-plan"
+            onclick={(event) => follow(event, `/${code}/plan`)}
+          >
+            Plan
+          </a>
         </nav>
         <div class="tools">
           <!-- TCK-0100: the palette and the shortcut sheet are visible
@@ -248,6 +259,8 @@
         <Questions code={route.code} />
       {:else if route.name === "history"}
         <History code={route.code} {feed} />
+      {:else if route.name === "plan"}
+        <Plan code={route.code} />
       {:else}
         <!-- TCK-0100: the 404 lives inside the shell (nav above) and
              always offers a way back. -->

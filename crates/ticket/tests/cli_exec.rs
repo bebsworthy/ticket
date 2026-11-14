@@ -60,7 +60,7 @@ fn root_help_lists_every_top_level_command() {
 #[test]
 fn every_named_subcommand_help_succeeds() {
     // Stage-two (`task <ID> …`) help is covered separately below.
-    let paths: [&[&str]; 22] = [
+    let paths: [&[&str]; 26] = [
         &["init"],
         &["serve"],
         &["project"],
@@ -72,6 +72,10 @@ fn every_named_subcommand_help_succeeds() {
         &["task", "new"],
         &["list"],
         &["search"],
+        &["plan"],
+        &["plan", "set"],
+        &["plan", "ready"],
+        &["plan", "claim"],
         &["similar"],
         &["theme"],
         &["theme", "list"],

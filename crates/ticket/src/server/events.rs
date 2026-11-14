@@ -69,7 +69,7 @@
 //! ## Wire contract
 //!
 //! `text/event-stream` + `Cache-Control: no-cache`; named events
-//! (`event: task|comment|question|theme|link|sync|hello|gap`) each carry
+//! (`event: task|comment|question|theme|link|asset|plan|sync|hello|gap`) each carry
 //! an `id:` (the monotonic seq) and a JSON `data:` payload of identity,
 //! never content — clients refetch the resource via normal GETs, which
 //! makes gap-recovery trivial:
@@ -80,6 +80,7 @@
 //! {"type":"question","id":"q-000045","ticket":"TCK-0042","kind":"answered"}
 //! {"type":"theme","id":"feature","kind":"created"}
 //! {"type":"link","kind":"changed","ticket":"TCK-0042"}
+//! {"type":"plan","kind":"changed"}            // TCK-0138, id-less
 //! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
 //! ```
 //!
@@ -203,6 +204,9 @@ pub(crate) enum ChangeType {
     /// cannot name WHICH asset moved on the synthetic path; clients
     /// refetch the ticket family.
     Asset,
+    /// TCK-0138: the parallel work plan moved (set, clear, a stream claim
+    /// or release). Id-less: the client refetches `/api/plan`.
+    Plan,
     Sync,
     /// The watcher observed a commit it could not attribute to any
     /// ticket/child/theme/link delta (TCK-0073: a cross-process round
@@ -223,6 +227,7 @@ impl ChangeType {
             ChangeType::Theme => "theme",
             ChangeType::Link => "link",
             ChangeType::Asset => "asset",
+            ChangeType::Plan => "plan",
             ChangeType::Sync => "sync",
             ChangeType::Gap => "gap",
         }
@@ -332,6 +337,20 @@ impl Change {
             ty: ChangeType::Theme,
             kind,
             id: slug.to_string(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A plan event (TCK-0138): `{"type":"plan","kind":"changed"}` — the
+    /// in-process cores and the watcher's plan fingerprint emit the same
+    /// shape, so the ring dedupe matches them.
+    pub fn plan() -> Self {
+        Change {
+            ty: ChangeType::Plan,
+            kind: "changed",
+            id: String::new(),
             ticket: None,
             rev: None,
             summary: None,
@@ -605,6 +624,10 @@ struct HubInner {
     /// so the ticket diff cannot see it — this aggregate is what lets the
     /// reconcile announce a board-order gap to connected boards.
     board_print: BoardPrint,
+    /// The plan fingerprint (TCK-0138): a hash over the three plan tables
+    /// in order — plan writes touch no ticket row, so this is what lets
+    /// the reconcile announce an external `plan set`/`claim` as `plan`.
+    plan_print: u64,
     /// The ring-seq vintage of the reconcile maps above: a ring twin at
     /// or below it belongs to a delta an earlier scan already consumed,
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
@@ -661,6 +684,7 @@ impl EventHub {
         let link_prints = scan_link_prints(&conn);
         let asset_prints = scan_asset_prints(&conn);
         let board_print = scan_board_print(&conn);
+        let plan_print = scan_plan_print(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -680,6 +704,7 @@ impl EventHub {
                 link_prints,
                 asset_prints,
                 board_print,
+                plan_print,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
@@ -1189,6 +1214,18 @@ impl EventHub {
         }
         inner.asset_prints = assets;
 
+        // 5c. The plan (TCK-0138): one whole-plan fingerprint; a move
+        //     announces the id-less `plan` event the in-process plan cores
+        //     emit (deduped against them by the same floors).
+        let plan = scan_plan_print(&inner.conn);
+        if plan != inner.plan_print {
+            candidates.push(Candidate {
+                change: Change::plan(),
+                since: floor,
+            });
+        }
+        inner.plan_print = plan;
+
         // 6. Board order (TCK-0080): the order-sensitive whole-board
         //    fingerprint — a rank-only drag (same-column reorder, or an
         //    imported ticket.md `rank:` line, TCK-0133) moves no ticket
@@ -1626,6 +1663,48 @@ fn scan_board_print(conn: &Connection) -> BoardPrint {
     print
 }
 
+/// The whole-plan fingerprint (TCK-0138): FNV-1a 64 over every row of the
+/// three plan tables in a fixed order (streams by position, edges, items
+/// by stream and position) — any set, clear, claim or release moves it.
+/// A missing table (never on a migrated database) reads as the empty plan.
+fn scan_plan_print(conn: &Connection) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |field: &str| {
+        for byte in field.as_bytes().iter().copied().chain([0x1f]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for sql in [
+        "SELECT name, CAST(position AS TEXT), COALESCE(claimed_by, ''), COALESCE(claimed_at, '') \
+         FROM plan_streams ORDER BY position, name",
+        "SELECT stream, \"after\", '', '' FROM plan_stream_after ORDER BY stream, \"after\"",
+        "SELECT stream, CAST(position AS TEXT), ticket_id, '' FROM plan_items \
+         ORDER BY stream, position",
+    ] {
+        mix("\u{1e}");
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map((), |row| {
+            Ok([
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ])
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            for field in &row {
+                mix(field);
+            }
+        }
+    }
+    hash
+}
+
 /// The per-ticket link fingerprint (TCK-0031, same finding): each edge of
 /// `blocks`/`related` contributes to BOTH endpoints, so the print counts
 /// every rowid touching the ticket plus the max rowid. Add/remove are the
@@ -1924,7 +2003,11 @@ fn ring_covers_change(
                 && (change.kind == "created"
                     || (event.change.kind == change.kind && event.change.rev == change.rev))
         }),
-        ChangeType::Comment | ChangeType::Question | ChangeType::Theme | ChangeType::Link => {
+        ChangeType::Comment
+        | ChangeType::Question
+        | ChangeType::Theme
+        | ChangeType::Link
+        | ChangeType::Plan => {
             if change.id.is_empty() {
                 ring.iter().any(|event| {
                     let floor = if event.change.id.is_empty() {
