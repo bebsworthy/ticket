@@ -83,3 +83,6 @@ rank: 131072
 
 - Pinning freezes awkward text, such as the hidden `index`/`similar` about lines naming TCK-0029/Q-021. Cleaning that up is a separate ticket and needs a re-bless plus the marker.
 - Help wording becomes a contract. Contributors will need the bless step more often, so the CONVENTIONS note must be clear.
+
+## Decision (q-p75zr9n, answered)
+Move the mirror byte pins (`mirror.rs golden_ticket_md_*`, questions.md placeholder) under `tests/golden/mirror/`, and extend `MD_FMT_VERSION` governance to the mirror format with a SPEC §5.2 note and a CHANGELOG line. This is in scope and overrides the "leave inline" default above.

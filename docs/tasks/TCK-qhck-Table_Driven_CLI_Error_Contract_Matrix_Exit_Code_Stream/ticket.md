@@ -113,3 +113,6 @@ None while the defaults hold. Tests only, no golden or `MD_FMT_VERSION` move. If
 
 - Blocked by TCK-46ek. If that slips, start on a local `World` copy and migrate later.
 - The lazy pre-flight (`mirror_meta`, bootstrap marker) may write on a failing mutation. The setup's first successful write avoids that. If `dump_db` still differs, that is a real finding: report it, don't mask it.
+
+## Decision (q-1tyvc2j, q-0kpz5af, answered)
+Usage errors exit 1, and under `--json` they emit a usage envelope. That source change lands first in TCK-pcmt. This matrix then pins it: `USAGE_EXIT = 1`, `USAGE_JSON_ENVELOPE = true`.
