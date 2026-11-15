@@ -322,151 +322,32 @@ fn links_view_renders_in_markdown_and_json() {
         )));
 }
 
-// --- error matrix ----------------------------------------------------------------------
+// --- errors ---------------------------------------------------------------------------
+// The link error rows (self-link, unknown ids, cross-project, duplicate
+// edge, tombstoned target, bad kind, missing edge — both modes, nothing
+// written) live in `tests/cli_errors.rs` (TCK-qhck).
 
 #[test]
-fn link_error_matrix() {
+fn links_view_keeps_the_edge_to_a_soft_deleted_ticket() {
+    // Soft delete keeps links: an edge made before the tombstone stays
+    // visible through `links`, with the deleted ticket's title.
     let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "One");
     create_one(&world, &project, "Two");
-    create_one(&world, &project, "Three");
     link(
         &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
     .code(0);
-
-    // Self-link.
-    link(
-        &world,
-        &project,
-        &["TCK-0001", "link", "add", "related", "TCK-0001"],
-    )
-    .code(1)
-    .stdout(is_empty())
-    .stderr(contains(r(
-        &project,
-        "cannot link ticket TCK-0001 to itself",
-    )));
-
-    // Unknown other id.
-    link(
-        &world,
-        &project,
-        &["TCK-0001", "link", "add", "blocks", "TCK-9999"],
-    )
-    .code(1)
-    .stderr(contains(r(&project, "ticket TCK-9999 not found")));
-
-    // Unknown from id.
-    link(
-        &world,
-        &project,
-        &["TCK-9999", "link", "add", "blocks", "TCK-0001"],
-    )
-    .code(1)
-    .stderr(contains(r(&project, "ticket TCK-9999 not found")));
-
-    // Cross-project shortcode (and prefix-less junk).
-    for other in ["PRJ-0002", "junk"] {
-        link(
-            &world,
-            &project,
-            &["TCK-0001", "link", "add", "blocks", other],
-        )
-        .code(1)
-        .stdout(is_empty())
-        .stderr(contains("cannot link across projects"))
-        .stderr(contains("TCK"));
-    }
-
-    // Duplicate edge.
-    link(
-        &world,
-        &project,
-        &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
-    )
-    .code(1)
-    .stdout(is_empty())
-    .stderr(contains(r(
-        &project,
-        "link already exists: TCK-0001 blocks TCK-0002",
-    )));
-
-    // Tombstoned target: --all + restore hints (soft delete keeps links —
-    // the existing TCK-0001→TCK-0002 edge survives the tombstone).
     ticket(&world)
         .current_dir(project.path())
         .args(rargs(&project, &["task", "TCK-0002", "delete"]))
         .assert()
         .code(0);
-    link(
-        &world,
-        &project,
-        &["TCK-0003", "link", "add", "blocks", "TCK-0002"],
-    )
-    .code(1)
-    .stdout(is_empty())
-    .stderr(contains(r(
-        &project,
-        "cannot link to deleted ticket TCK-0002",
-    )))
-    .stderr(contains("`ticket list --all`"))
-    .stderr(contains(r(&project, "`ticket task TCK-0002 restore`")));
-    // The pre-existing edge is still visible through `links` (soft delete
-    // keeps links) — the row survived, with its title.
     link(&world, &project, &["TCK-0001", "links"])
         .code(0)
         .stdout(contains(r(&project, "TCK-0002 (Two)")));
-
-    // Invalid kind.
-    link(
-        &world,
-        &project,
-        &["TCK-0001", "link", "add", "blockedby", "TCK-0003"],
-    )
-    .code(1)
-    .stdout(is_empty())
-    .stderr(contains("invalid link kind \"blockedby\""))
-    .stderr(contains("blocks|blocked-by|related"));
-
-    // Removing an edge that does not exist names it.
-    link(
-        &world,
-        &project,
-        &["TCK-0001", "link", "remove", "related", "TCK-0003"],
-    )
-    .code(1)
-    .stdout(is_empty())
-    .stderr(contains(r(
-        &project,
-        "no such link: TCK-0001 related TCK-0003",
-    )));
-    link(
-        &world,
-        &project,
-        &["TCK-0002", "link", "remove", "blocked-by", "TCK-0003"],
-    )
-    .code(1)
-    .stderr(contains(r(
-        &project,
-        "no such link: TCK-0002 blocked-by TCK-0003",
-    )));
-
-    // JSON error envelope on one representative failure.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(rargs(
-            &project,
-            &[
-                "--json", "task", "TCK-0001", "link", "add", "blocks", "TCK-0001",
-            ],
-        ))
-        .assert()
-        .code(1)
-        .stdout(contains(r#""code":"invalid""#))
-        .stderr(is_empty());
 }
 
 // --- invariance + purge -------------------------------------------------------------------

@@ -3,9 +3,9 @@ id: TCK-qhck
 
 title: 'Table-driven CLI error-contract matrix (exit code × stream × --json envelope)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:45:50Z
+status: done
+closed: 2026-11-15T19:42:26Z
+status_changed: 2026-11-15T19:42:26Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 524288
+rank:
 ---
 
 # Description

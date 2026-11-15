@@ -54,6 +54,16 @@ fn create_one(world: &World, project: &TempDir, title: &str) -> String {
         .to_string()
 }
 
+/// The `changed:` lines of a mutation's markdown output, in order, with
+/// timestamps normalized to `<TS>`.
+fn changed_lines(stdout: &str) -> Vec<String> {
+    common::api::normalize_timestamps(stdout)
+        .lines()
+        .filter(|line| line.starts_with("changed: "))
+        .map(str::to_string)
+        .collect()
+}
+
 fn table_count(project: &TempDir, table: &str) -> i64 {
     let conn = db(project);
     conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), (), |r| r.get(0))
@@ -238,97 +248,66 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         .unwrap()
         .to_string();
 
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"title":"Renamed","status":"done","release":4}"#)
-        .assert()
-        .code(0)
-        .stdout(contains("changed: title: Original -> Renamed"))
-        .stdout(contains("changed: status: todo -> done"))
-        .stdout(contains("changed: release: 1 -> 4"))
-        .stdout(contains("changed: closed: (none) -> "))
-        .stdout(contains(format!("# {id} · Renamed      [DONE]")));
+    let out = world
+        .cli(project.path())
+        .stdin(r#"{"title":"Renamed","status":"done","release":4}"#)
+        .run(["task", &id, "update"]);
+    out.ok();
+    // The whole change summary, in order (TCK-qhck): no extra, missing or
+    // reordered line passes.
+    assert_eq!(
+        changed_lines(&out.stdout),
+        [
+            "changed: title: Original -> Renamed",
+            "changed: status: todo -> done",
+            "changed: release: 1 -> 4",
+            "changed: closed: (none) -> <TS>",
+        ]
+    );
+    assert!(
+        out.stdout
+            .contains(&format!("# {id} · Renamed      [DONE]")),
+        "{}",
+        out.stdout
+    );
 
     // null clears the optional fields.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"theme":null,"release":null}"#)
-        .assert()
-        .code(0)
-        .stdout(contains("changed: release: 4 -> (none)"));
+    let out = world
+        .cli(project.path())
+        .stdin(r#"{"theme":null,"release":null}"#)
+        .run(["task", &id, "update"]);
+    out.ok();
+    assert_eq!(
+        changed_lines(&out.stdout),
+        [
+            "changed: theme: cli -> (none)",
+            "changed: release: 4 -> (none)"
+        ]
+    );
 
-    // JSON envelope: ticket + changed array.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["--json", "task", &id, "move", "todo"])
-        .assert()
-        .code(0)
-        .stdout(contains(r#""changed":["status: done -> todo","#))
-        .stdout(contains(r#""changed":["status: done -> todo","closed: "#))
-        .stdout(contains(r#""ticket":{"#));
+    // JSON envelope: ticket + the whole changed array.
+    let out = world
+        .cli(project.path())
+        .run(["--json", "task", &id, "move", "todo"]);
+    out.ok();
+    let envelope = out.json();
+    let changed: Vec<String> = envelope["data"]["changed"]
+        .as_array()
+        .expect("changed array")
+        .iter()
+        .map(|line| common::api::normalize_timestamps(line.as_str().expect("string line")))
+        .collect();
+    assert_eq!(
+        changed,
+        ["status: done -> todo", "closed: <TS> -> (none)"],
+        "{envelope}"
+    );
+    assert!(envelope["data"]["ticket"].is_object(), "{envelope}");
 }
 
-#[test]
-fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
-    let (world, project) = cli_sandbox("TCK");
-    let id = create_one(&world, &project, "Guarded");
-
-    // Unknown keys name themselves and point content at desc/spec.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"desc":"x","spec":"y"}"#)
-        .assert()
-        .code(1)
-        .stdout(is_empty())
-        .stderr(contains("unknown field(s): desc, spec"))
-        .stderr(contains("content fields belong to desc/spec commands"));
-
-    // Wrong types.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"title":5}"#)
-        .assert()
-        .code(1)
-        .stderr(contains("field \"title\" must be a string, got an integer"));
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"release":"2"}"#)
-        .assert()
-        .code(1)
-        .stderr(contains("must be an integer or null"));
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin(r#"{"title":null}"#)
-        .assert()
-        .code(1)
-        .stderr(contains("title cannot be null"));
-
-    // Empty stdin is an explicit error, not a no-op.
-    ticket(&world)
-        .current_dir(project.path())
-        .args(["task", &id, "update"])
-        .write_stdin("")
-        .assert()
-        .code(1)
-        .stderr(contains("empty patch"));
-
-    // Nothing above wrote anything.
-    let conn = db(&project);
-    let title: String = conn
-        .query_row(
-            &format!("SELECT title FROM tickets WHERE id = '{id}'"),
-            (),
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(title, "Guarded");
-}
+// The update error rows (unknown keys, wrong types, empty stdin, malformed
+// JSON — both modes, nothing written) live in `tests/cli_errors.rs`
+// (TCK-qhck).
 
 #[test]
 fn move_rejects_unknown_status_and_updates() {

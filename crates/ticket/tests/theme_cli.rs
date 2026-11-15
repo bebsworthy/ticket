@@ -151,56 +151,13 @@ fn theme_add_flow_with_derivation_description_and_color() {
     ));
 }
 
+// The `theme add` validation rows (underivable name, bad slugs, bad
+// color, over-long derived slug — both modes, nothing written) live in
+// `tests/cli_errors.rs` (TCK-qhck).
+
 #[test]
-fn theme_add_error_matrix() {
+fn theme_add_accepts_a_32_char_slug_with_a_trailing_dash() {
     let (world, project) = cli_sandbox();
-    // Punctuation-only name derives nothing → ask for --slug.
-    run(&world, &project, &["theme", "add", "!!! ,,, ???"])
-        .code(1)
-        .stdout(is_empty())
-        .stderr(contains(
-            "error: cannot derive a slug from name \"!!! ,,, ???\"",
-        ))
-        .stderr(contains("pass an explicit --slug"));
-    // Explicit slug matrix: leading dash, uppercase, too long, bad charset.
-    run(
-        &world,
-        &project,
-        &["theme", "add", "Bad one", "--slug=-nope"], // '=' form: a bare
-                                                      // "-nope" value would be eaten as flags by the arg parser
-    )
-    .code(1)
-    .stderr(contains(
-        "invalid slug \"-nope\": must match ^[a-z0-9][a-z0-9-]*$",
-    ));
-    run(
-        &world,
-        &project,
-        &["theme", "add", "Bad two", "--slug", "Nope"],
-    )
-    .code(1)
-    .stderr(contains("invalid slug \"Nope\""));
-    run(
-        &world,
-        &project,
-        &[
-            "theme",
-            "add",
-            "Bad three",
-            "--slug",
-            "a23456789012345678901234567890123",
-        ],
-    )
-    .code(1)
-    .stderr(contains("at most 32 characters"));
-    run(
-        &world,
-        &project,
-        &["theme", "add", "Bad four", "--slug", "no spaces"],
-    )
-    .code(1)
-    .stderr(contains("invalid slug \"no spaces\""));
-    // 32 chars + trailing dash are legal.
     run(
         &world,
         &project,
@@ -214,31 +171,6 @@ fn theme_add_error_matrix() {
     )
     .code(0)
     .stdout("theme added: a234567890123456789012345678901- (Edge ok)\n");
-    // Bad color.
-    run(
-        &world,
-        &project,
-        &["theme", "add", "Bad color", "--color", "#12345"],
-    )
-    .code(1)
-    .stderr(contains("invalid color \"#12345\": must be #rrggbb"));
-    // Derived-slug-too-long asks for --slug.
-    run(
-        &world,
-        &project,
-        &[
-            "theme",
-            "add",
-            "A Very Long Theme Name That Derives Way Past Thirty Two Characters",
-        ],
-    )
-    .code(1)
-    .stderr(contains("pass an explicit --slug"));
-    // JSON error envelope: code invalid.
-    run(&world, &project, &["--json", "theme", "add", "!!!"])
-        .code(1)
-        .stderr(is_empty())
-        .stdout(contains("\"code\":\"invalid\""));
 }
 
 #[test]
