@@ -987,7 +987,7 @@ fn cli_prints_messages_on_stderr_with_exit_0_and_json_warnings() {
     let ids = common::ids::Ids::new();
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| ids.real(arg)).collect();
-        let out = common::api::run_cli(&project.registry_file, &project.root, &args, None);
+        let out = common::api::run_cli(&project.world, &project.root, &args, None);
         if args.get(1).map(String::as_str) == Some("new") && out.status.success() {
             ids.learn_output(&String::from_utf8_lossy(&out.stdout));
         }
@@ -1104,7 +1104,7 @@ fn cli_and_api_parity_for_parent_ops() {
     let cli_json = |args: &[&str], stdin: Option<&str>| -> Value {
         let mut full = vec!["--json".to_string()];
         full.extend(args.iter().map(|arg| cli_ids.real(arg)));
-        let out = run_cli(&cli.registry_file, &cli.root, &full, stdin);
+        let out = run_cli(&cli.world, &cli.root, &full, stdin);
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
         if args.get(1) == Some(&"new") && body["ok"] == json!(true) {
             cli_ids.learn(body["data"]["id"].as_str().unwrap());

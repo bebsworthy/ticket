@@ -7,17 +7,18 @@
 //!
 //! Unlike `serve.rs` (hermetic tempdir SPAs), this test deliberately
 //! serves the REPO's `spa/dist` via `$TICKET_SPA_DIR` — the artifact is
-//! the thing under test. The project/registry stay hermetic (tempdirs).
+//! the thing under test. The project/registry stay hermetic (a
+//! `common::World`).
+
+mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use tempfile::{tempdir, TempDir};
-
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+use common::World;
 
 /// The repo's committed SPA build output (the rust-embed folder contents).
 fn dist_dir() -> PathBuf {
@@ -29,8 +30,7 @@ fn dist_dir() -> PathBuf {
 struct Serve {
     child: Child,
     port: u16,
-    _project: TempDir,
-    _registry: TempDir,
+    _world: World,
 }
 
 impl Drop for Serve {
@@ -38,22 +38,6 @@ impl Drop for Serve {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn init_project(registry_file: &Path, project: &Path, shortcode: &str) {
-    let status = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    }
-    .env("TICKET_REGISTRY", registry_file)
-    .current_dir(project)
-    .args(["init", shortcode])
-    .status()
-    .expect("spawn ticket init");
-    assert!(status.success(), "fixture init failed: {status}");
 }
 
 /// Spawn `ticket serve --port 0 --no-open` on a tempdir project, serving
@@ -67,29 +51,19 @@ fn spawn_serve() -> Serve {
         dist.display()
     );
 
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    init_project(
-        &registry.path().join("projects.toml"),
-        project.path(),
-        "TCK",
-    );
+    let world = World::new();
+    let project = world.dir("project");
+    world.cli(&project).run(["init", "TCK"]).ok();
 
-    let mut child = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    }
-    .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-    .env("TICKET_SPA_DIR", &dist)
-    .current_dir(&project)
-    .args(["serve", "--port", "0", "--no-open"])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .expect("spawn ticket serve");
+    let mut child = world
+        .ticket()
+        .env("TICKET_SPA_DIR", &dist)
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ticket serve");
     let stderr = child.stderr.take().expect("piped stderr");
     let mut reader = BufReader::new(stderr);
     let mut startup = String::new();
@@ -107,8 +81,7 @@ fn spawn_serve() -> Serve {
     Serve {
         child,
         port,
-        _project: project,
-        _registry: registry,
+        _world: world,
     }
 }
 

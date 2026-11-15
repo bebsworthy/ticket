@@ -1,13 +1,15 @@
 //! TCK-0019 end-to-end tests for `ticket serve` through the real binary
 //! (plain child processes — no pty needed). Hermeticity: every server runs
-//! inside tempdir projects with `$TICKET_REGISTRY` pointed at a tempdir and
-//! `$TICKET_SPA_DIR` at a tempdir SPA (debug builds read `spa/dist` from
+//! inside a `common::World` (empty env; world HOME, registry and models
+//! dir) with `$TICKET_SPA_DIR` at a world-local SPA (debug builds read `spa/dist` from
 //! disk at runtime — rust-embed default — so tests must inject their own
 //! asset tree instead of trusting the source tree). Every server binds
 //! `--port 0` (OS-assigned, parallel-safe; the startup log prints the
 //! actual port) and `--no-open`; the browser opener is exercised only
 //! through the `$TICKET_BROWSER` injection hook (a recorder script — never
 //! a real browser).
+
+mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -19,19 +21,17 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::{tempdir, TempDir};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+use common::World;
 const PLACEHOLDER_MARKER: &str = "SPA lands in TCK-0023";
 
 /// A running `ticket serve` child: parsed port, the startup lines, and the
-/// tempdirs that must outlive it. `Drop` hard-kills the child so a failed
+/// world that must outlive it. `Drop` hard-kills the child so a failed
 /// test never leaks a listener.
 struct Serve {
     child: Child,
     port: u16,
     _stderr: BufReader<ChildStderr>,
-    _project: TempDir,
-    _registry: TempDir,
-    _spa: TempDir,
+    _world: World,
 }
 
 impl Drop for Serve {
@@ -54,22 +54,9 @@ fn write_spa(dir: &Path) {
 }
 
 /// Init a tempdir project (the binary's own init — config, db, registry
-/// entry) with the given shortcode. `registry_file` is the FULL registry
-/// file path (as `$TICKET_REGISTRY` expects).
-fn init_project(registry_file: &Path, project: &Path, shortcode: &str) {
-    let status = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    }
-    .env("TICKET_REGISTRY", registry_file)
-    .current_dir(project)
-    .args(["init", shortcode])
-    .status()
-    .expect("spawn ticket init");
-    assert!(status.success(), "fixture init failed: {status}");
+/// entry in the world registry) with the given shortcode.
+fn init_project(world: &World, project: &Path, shortcode: &str) {
+    world.cli(project).run(["init", shortcode]).ok();
 }
 
 /// Spawn `ticket serve --port 0` inside a fresh project, wait for the
@@ -79,26 +66,15 @@ fn init_project(registry_file: &Path, project: &Path, shortcode: &str) {
 /// loopback here — the listener-level 127.0.0.1 assertion is the
 /// `bind_listener_is_loopback_only` unit test.
 fn spawn_serve(extra_env: &[(&str, &str)], extra_args: &[&str], no_open: bool) -> Serve {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    write_spa(spa.path());
-    init_project(
-        &registry.path().join("projects.toml"),
-        project.path(),
-        "TCK",
-    );
+    let world = World::new();
+    let project = world.dir("project");
+    let spa = world.dir("spa");
+    write_spa(&spa);
+    init_project(&world, &project, "TCK");
 
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env("TICKET_SPA_DIR", spa.path())
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&project)
         .args(["serve", "--port", "0"]);
     if no_open {
@@ -143,9 +119,7 @@ fn spawn_serve(extra_env: &[(&str, &str)], extra_args: &[&str], no_open: bool) -
         child,
         port,
         _stderr: reader,
-        _project: project,
-        _registry: registry,
-        _spa: spa,
+        _world: world,
     }
 }
 
@@ -223,19 +197,12 @@ fn parse_reply(raw: &[u8]) -> Reply {
 
 /// Run `serve` to completion (error paths); returns (exit code, stderr).
 fn serve_to_completion(
-    registry: &Path,
+    world: &World,
     spa: Option<&Path>,
     dir: &Path,
     args: &[&str],
 ) -> (i32, String) {
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
-    command.env("TICKET_REGISTRY", registry.join("projects.toml"));
+    let mut command = world.ticket();
     if let Some(spa) = spa {
         command.env("TICKET_SPA_DIR", spa);
     }
@@ -406,25 +373,17 @@ fn method_misses_on_known_api_routes_are_envelope_405s() {
 #[test]
 fn registry_summary_lists_other_known_projects() {
     // A second registered project appears on the startup registry line.
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let other = tempdir().expect("other tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    write_spa(spa.path());
-    let registry_path = registry.path().join("projects.toml");
-    init_project(&registry_path, project.path(), "TCK");
-    init_project(&registry_path, other.path(), "ALP");
+    let world = World::new();
+    let project = world.dir("project");
+    let other = world.dir("other");
+    let spa = world.dir("spa");
+    write_spa(&spa);
+    init_project(&world, &project, "TCK");
+    init_project(&world, &other, "ALP");
 
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", &registry_path)
-        .env("TICKET_SPA_DIR", spa.path())
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&project)
         .args(["serve", "--port", "0", "--no-open"])
         .stdout(Stdio::piped())
@@ -440,7 +399,7 @@ fn registry_summary_lists_other_known_projects() {
     let _ = child.wait();
     // The registry stores canonical paths (macOS tempdirs canonicalize
     // /var → /private/var) — compare against the canonicalized form.
-    let canonical_other = other.path().canonicalize().expect("canonicalize other");
+    let canonical_other = other.canonicalize().expect("canonicalize other");
     assert!(
         registry_line.contains(&format!("ALP ({})", canonical_other.display())),
         "second project missing from: {registry_line:?}"
@@ -449,10 +408,9 @@ fn registry_summary_lists_other_known_projects() {
 
 #[test]
 fn serve_without_a_project_is_the_standard_resolution_error() {
-    let registry = tempdir().expect("registry tempdir");
-    let nowhere = tempdir().expect("bare tempdir");
-    let (code, stderr) =
-        serve_to_completion(registry.path(), None, nowhere.path(), &["--port", "0"]);
+    let world = World::new();
+    let nowhere = world.dir("nowhere");
+    let (code, stderr) = serve_to_completion(&world, None, &nowhere, &["--port", "0"]);
     assert_eq!(code, 1);
     assert!(
         stderr.contains("no Ticket project found"),
@@ -462,25 +420,17 @@ fn serve_without_a_project_is_the_standard_resolution_error() {
 
 #[test]
 fn addr_in_use_is_a_friendly_error_naming_the_port() {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    write_spa(spa.path());
-    init_project(
-        &registry.path().join("projects.toml"),
-        project.path(),
-        "TCK",
-    );
+    let world = World::new();
+    let project = world.dir("project");
+    let spa = world.dir("spa");
+    write_spa(&spa);
+    init_project(&world, &project, "TCK");
 
     let squatter = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("occupy an ephemeral port");
     let port = squatter.local_addr().expect("addr").port();
 
-    let (code, stderr) = serve_to_completion(
-        registry.path(),
-        Some(spa.path()),
-        project.path(),
-        &["--port", &port.to_string()],
-    );
+    let (code, stderr) =
+        serve_to_completion(&world, Some(&spa), &project, &["--port", &port.to_string()]);
     assert_eq!(code, 1);
     assert!(stderr.contains("already in use"), "stderr: {stderr}");
     assert!(stderr.contains("--port"), "stderr: {stderr}");
@@ -663,30 +613,20 @@ fn ticket_browser_injection_receives_the_url() {
 #[cfg(unix)]
 fn signal_immediately_after_the_startup_line_is_always_captured() {
     for run in 0..10 {
-        let registry = tempdir().expect("registry tempdir");
-        let project = tempdir().expect("project tempdir");
-        let spa = tempdir().expect("spa tempdir");
-        write_spa(spa.path());
-        init_project(
-            &registry.path().join("projects.toml"),
-            project.path(),
-            "TCK",
-        );
-        let mut child = {
-            let mut c = Command::new(BIN);
-            c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env_remove("TICKET_ACTOR");
-            c
-        }
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env("TICKET_SPA_DIR", spa.path())
-        .current_dir(&project)
-        .args(["serve", "--port", "0", "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn serve");
+        let world = World::new();
+        let project = world.dir("project");
+        let spa = world.dir("spa");
+        write_spa(&spa);
+        init_project(&world, &project, "TCK");
+        let mut child = world
+            .ticket()
+            .env("TICKET_SPA_DIR", &spa)
+            .current_dir(&project)
+            .args(["serve", "--port", "0", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve");
         let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
         let mut startup = String::new();
         stderr.read_line(&mut startup).expect("startup line");

@@ -14,53 +14,35 @@
 //! - `plan` output round-trips through `plan set`;
 //! - the v16 → v17 migration keeps existing data.
 //!
-//! Hermetic: HOME, registry and model cache are temp; git runs with
-//! `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`; no
-//! `TICKET_ACTOR` leaks in; every CWD is inside the temp world.
+//! Hermetic (TCK-46ek): every spawn runs through a `common::World` — an
+//! empty env plus the world's HOME, registry and model dir and
+//! `GIT_CONFIG_NOSYSTEM=1`/`GIT_CONFIG_GLOBAL=/dev/null`; no
+//! `TICKET_ACTOR` leaks in; every CWD is inside the world.
+
+mod common;
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
-use tempfile::TempDir;
-
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 
 struct World {
-    _tmp: TempDir,
-    home: PathBuf,
+    base: common::World,
     root: PathBuf,
 }
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let home = tmp.path().join("home");
-        let root = tmp.path().join("proj");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&root).unwrap();
-        let world = World {
-            _tmp: tmp,
-            home,
-            root,
-        };
+        let base = common::World::new();
+        let root = base.dir("proj");
+        let world = World { base, root };
         world.run(None, &["init", "TST"], None, 0);
         world
     }
 
     fn cmd(&self, actor: Option<&str>) -> Command {
-        let mut cmd = Command::new(BIN);
-        cmd.current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("TICKET_REGISTRY", self.home.join("projects.toml"))
-            .env("TICKET_EMBED_MODELS_DIR", self.home.join("models"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE")
-            .env_remove("TICKET_ACTOR")
-            .env_remove("RUST_LOG");
+        let mut cmd = self.base.ticket();
+        cmd.current_dir(&self.root);
         if let Some(actor) = actor {
             cmd.env("TICKET_ACTOR", actor);
         }

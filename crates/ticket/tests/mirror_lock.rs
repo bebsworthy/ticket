@@ -1,7 +1,7 @@
 //! TCK-0136 cross-process mirror lock, through REAL child processes of the
-//! binary (hermetic temp worlds — `$HOME`, `$TICKET_REGISTRY`,
-//! `$TICKET_EMBED_MODELS_DIR` exported before every invocation, CWD in the
-//! temp project).
+//! binary (hermetic `common::World`s — empty env plus the world's `$HOME`,
+//! `$TICKET_REGISTRY` and `$TICKET_EMBED_MODELS_DIR` before every
+//! invocation, CWD in the world's project).
 //!
 //! Test-only hooks: `TICKET_TEST_HOLD_MIRROR_LOCK_MS` parks an `update`
 //! while it holds the lock (right after its import pass) and
@@ -16,6 +16,8 @@
 //! | (c) | A SIGKILLed while holding → the kernel frees the lock at once |
 //! | (d) | 8 concurrent updates of one ticket: no conflict warning, `sync` exit 0 |
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -24,15 +26,10 @@ use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use serde_json::Value;
-use tempfile::{tempdir, TempDir};
-
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+use tempfile::TempDir;
 
 struct World {
-    home: TempDir,
-    _registry: TempDir,
-    _project: TempDir,
-    registry_file: PathBuf,
+    base: common::World,
     root: PathBuf,
     /// TCK-0128: the shared ticket's (random hash) id, captured at creation;
     /// `KITE-0001` in args is a placeholder for it.
@@ -40,16 +37,10 @@ struct World {
 }
 
 fn world() -> World {
-    let home = tempdir().expect("home tempdir");
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_file = registry.path().join("projects.toml");
-    let root = project.path().canonicalize().expect("canonical root");
+    let base = common::World::new();
+    let root = base.dir("project").canonicalize().expect("canonical root");
     let w = World {
-        home,
-        _registry: registry,
-        _project: project,
-        registry_file,
+        base,
         root,
         id: String::new(),
     };
@@ -67,15 +58,8 @@ fn world() -> World {
 }
 
 fn command(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
-    let mut command = Command::new(BIN);
+    let mut command = w.base.ticket();
     command
-        .env("HOME", w.home.path())
-        .env("TICKET_REGISTRY", &w.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", w.home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE")
-        .env_remove("TICKET_TEST_HOLD_MIRROR_LOCK_MS")
-        .env_remove("TICKET_TEST_POISON_MIRROR")
         .current_dir(&w.root)
         .args(args.iter().map(|arg| arg.replace("KITE-0001", &w.id)))
         .stdin(Stdio::piped())
@@ -314,7 +298,7 @@ impl Drop for Serve {
 }
 
 fn serve(w: &World, wait_ms: &str) -> Serve {
-    let spa = tempdir().expect("spa tempdir");
+    let spa = tempfile::tempdir_in(w.base.root()).expect("spa tempdir");
     std::fs::write(spa.path().join("index.html"), "<html></html>").expect("spa index");
     let mut child = command(w, &[("TICKET_TEST_SERVER_LOCK_WAIT_MS", wait_ms)], &[])
         .env("TICKET_SPA_DIR", spa.path())

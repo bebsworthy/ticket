@@ -4,38 +4,34 @@
 //! including the logged semantics that a mirror drift still exits 2 while
 //! the index rebuild runs (a database write never blocked by drift).
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
 use rusqlite::Connection;
 use serde_json::Value;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_TEST_POISON_MIRROR");
-    cmd
+use common::World;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
 /// Fresh registry + initialized project.
-fn sandbox() -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox() -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -59,16 +55,16 @@ fn db(project: &TempDir) -> Connection {
 
 #[test]
 fn search_prints_the_header_and_table() {
-    let (registry, project) = sandbox();
-    let t1 = new_ticket(&registry, &project, "Zorglub integration PRJ-0042");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    let t1 = new_ticket(&world, &project, "Zorglub integration PRJ-0042");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The zorglub needs a smurf because reasons.\n")
         .assert()
         .code(0);
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
@@ -78,7 +74,7 @@ fn search_prints_the_header_and_table() {
         .stdout(contains(format!("| {t1} | Zorglub integration PRJ-0042 |")));
 
     // The bare hyphenated id matches (the command quotes it for FTS5).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "PRJ-0042"])
         .assert()
@@ -86,7 +82,7 @@ fn search_prints_the_header_and_table() {
         .stdout(contains("1 match (limit 10)"));
 
     // --scope composes; a scope with no hit renders _None._.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub", "--scope", "comments"])
         .assert()
@@ -97,16 +93,16 @@ fn search_prints_the_header_and_table() {
 
 #[test]
 fn search_json_carries_the_spec_array() {
-    let (registry, project) = sandbox();
-    let t1 = new_ticket(&registry, &project, "Zorglub integration");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    let t1 = new_ticket(&world, &project, "Zorglub integration");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The zorglub needs a smurf.\n")
         .assert()
         .code(0);
 
-    let out = ticket(&registry)
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "search", "zorglub"])
         .assert()
@@ -131,11 +127,11 @@ fn search_json_carries_the_spec_array() {
 
 #[test]
 fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Anything");
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Anything");
 
     // Markdown mode: error on stderr, nothing on stdout, exit 1.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub AND (OR"])
         .assert()
@@ -144,7 +140,7 @@ fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
         .stdout(is_empty());
 
     // JSON mode: ok:false envelope with the invalid code, exit 1.
-    let out = ticket(&registry)
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "search", "\"unterminated"])
         .assert()
@@ -161,13 +157,13 @@ fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
         .contains("invalid search query"));
 
     // An empty query and a bad scope are Invalid too (exit 1).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", ""])
         .assert()
         .code(1)
         .stderr(contains("empty search query"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "x", "--scope", "everywhere"])
         .assert()
@@ -177,26 +173,26 @@ fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
 
 #[test]
 fn deleted_tickets_never_match_end_to_end() {
-    let (registry, project) = sandbox();
-    let t1 = new_ticket(&registry, &project, "Zorglub to delete");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    let t1 = new_ticket(&world, &project, "Zorglub to delete");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "delete"])
         .assert()
         .code(0);
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
         .code(0)
         .stdout(contains("0 matches"))
         .stdout(contains("_None._"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "restore"])
         .assert()
         .code(0);
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
@@ -209,9 +205,9 @@ fn deleted_tickets_never_match_end_to_end() {
 /// all`) must mean "no constraint", not an empty intersection.
 #[test]
 fn column_filters_work_without_any_scope() {
-    let (registry, project) = sandbox();
-    let t1 = new_ticket(&registry, &project, "Zephyr probe");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    let t1 = new_ticket(&world, &project, "Zephyr probe");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("The gadgetron hums quietly.\n")
@@ -219,7 +215,7 @@ fn column_filters_work_without_any_scope() {
         .code(0);
 
     // No --scope at all: the filter restricts to desc and MATCHES.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "desc:gadgetron"])
         .assert()
@@ -228,7 +224,7 @@ fn column_filters_work_without_any_scope() {
         .stdout(contains(format!("| {t1} | Zephyr probe | desc:")));
 
     // Explicit --scope all: same result (all = no constraint).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "desc:gadgetron", "--scope", "all"])
         .assert()
@@ -237,7 +233,7 @@ fn column_filters_work_without_any_scope() {
         .stdout(contains(format!("| {t1} |")));
 
     // The filter really filters: the term is absent from the title.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "title:gadgetron"])
         .assert()
@@ -251,16 +247,16 @@ fn column_filters_work_without_any_scope() {
 /// excluded, the doc without it still matches.
 #[test]
 fn bare_minus_term_is_not_end_to_end() {
-    let (registry, project) = sandbox();
-    let t1 = new_ticket(&registry, &project, "Both terms");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    let t1 = new_ticket(&world, &project, "Both terms");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("flim sits next to other words\n")
         .assert()
         .code(0);
-    let t2 = new_ticket(&registry, &project, "Flim only");
-    ticket(&registry)
+    let t2 = new_ticket(&world, &project, "Flim only");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", t2.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("flim all by itself\n")
@@ -268,7 +264,7 @@ fn bare_minus_term_is_not_end_to_end() {
         .code(0);
 
     // Plain flim: both tickets match.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "flim"])
         .assert()
@@ -276,7 +272,7 @@ fn bare_minus_term_is_not_end_to_end() {
         .stdout(contains("2 matches (limit 10)"));
 
     // flim NOT other: only the flim-only ticket remains.
-    let out = ticket(&registry)
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["search", "flim -other"])
         .assert()
@@ -304,21 +300,21 @@ fn bare_minus_term_is_not_end_to_end() {
 /// burning CPU; an at-cap chain runs normally.
 #[test]
 fn over_cap_or_chains_exit_1_naming_the_cap() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Cap probe");
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Cap probe");
     let or_chain = |terms: usize| {
         (1..=terms)
             .map(|n| format!("zt{n:02}"))
             .collect::<Vec<_>>()
             .join(" OR ")
     };
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", &or_chain(32)])
         .assert()
         .code(0)
         .stdout(contains("0 matches (limit 10)"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", &or_chain(33)])
         .assert()
@@ -332,12 +328,12 @@ fn over_cap_or_chains_exit_1_naming_the_cap() {
 
 #[test]
 fn sync_reindex_rebuilds_a_wiped_index() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zorglub rebuild target");
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Zorglub rebuild target");
     // Wipe the index behind the CLI's back (the corruption --reindex exists
     // to repair).
     db(&project).execute("DELETE FROM fts", ()).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
@@ -345,7 +341,7 @@ fn sync_reindex_rebuilds_a_wiped_index() {
         .stdout(contains("0 matches"));
 
     // Clean project: rebuild runs, audit stays clean, exit 0.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--reindex"])
         .assert()
@@ -353,7 +349,7 @@ fn sync_reindex_rebuilds_a_wiped_index() {
         .stdout(contains("sync audit · TCK"))
         .stdout(contains("reindexed: 1 tickets (fts rebuilt)"));
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
@@ -361,7 +357,7 @@ fn sync_reindex_rebuilds_a_wiped_index() {
         .stdout(contains("1 match"));
 
     // --json carries the rebuilt count.
-    let out = ticket(&registry)
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync", "--reindex"])
         .assert()
@@ -381,8 +377,8 @@ fn sync_reindex_rebuilds_a_wiped_index() {
 /// is never imported, Q-034.)
 #[test]
 fn sync_reindex_runs_under_conflict_but_still_exits_2() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Zorglub under drift");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Zorglub under drift");
     // Hand-edit the generated questions.md view (drift the audit finds and
     // the importer must refuse).
     let task_dir = project.path().join("docs/tasks");
@@ -400,7 +396,7 @@ fn sync_reindex_runs_under_conflict_but_still_exits_2() {
     std::fs::write(dir.join("questions.md"), "<!-- hand edit -->\n").unwrap();
 
     db(&project).execute("DELETE FROM fts", ()).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--reindex"])
         .assert()
@@ -409,7 +405,7 @@ fn sync_reindex_runs_under_conflict_but_still_exits_2() {
         .stdout(contains("reindexed: 1 tickets (fts rebuilt)"));
 
     // The index WAS rebuilt despite the conflict exit.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()
@@ -421,16 +417,16 @@ fn sync_reindex_runs_under_conflict_but_still_exits_2() {
 /// wiped index stays wiped without --reindex.
 #[test]
 fn sync_without_reindex_leaves_the_index_alone() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Zorglub untouched");
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Zorglub untouched");
     db(&project).execute("DELETE FROM fts", ()).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(0)
         .stdout(contains("clean: 1"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "zorglub"])
         .assert()

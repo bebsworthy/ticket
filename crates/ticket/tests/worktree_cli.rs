@@ -9,17 +9,19 @@
 //! stderr note per process; `--project` / `TICKET_PROJECT` are untouched.
 //!
 //! Every test skips (with a message on stderr) when `git` is not on PATH.
-//! Hermeticity: HOME, registry and model cache are temp; every binary
-//! invocation runs with its CWD inside the temp world (asserted), and git
-//! runs with the inherited `GIT_*` repository overrides removed so it can
-//! only ever touch the temp repositories.
+//! Hermeticity: every binary and git invocation spawns through a
+//! `common::World` (empty env; world HOME, registry and models dir — no
+//! inherited `GIT_*` repository overrides or `TICKET_WORKTREE`) with its
+//! CWD inside the world (asserted), so git can only ever touch the temp
+//! repositories. `TICKET_WORKTREE=local` is an explicit per-call opt-in.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use assert_cmd::Command;
 use serde_json::Value;
-use tempfile::TempDir;
 
 const NOTE: &str = "note: ignoring this git worktree's own database";
 
@@ -43,24 +45,22 @@ macro_rules! require_git {
     };
 }
 
+/// The shared hermetic world plus this suite's repo helpers.
 struct World {
-    _tmp: TempDir,
+    inner: common::World,
+    /// The canonicalized world root (git reports canonical paths).
     base: PathBuf,
-    home: PathBuf,
     /// TCK-0128: the main checkout's committed seed ticket id (random).
     seed: std::cell::RefCell<String>,
 }
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        let home = base.join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        let inner = common::World::new();
+        let base = inner.root().canonicalize().unwrap();
         World {
-            _tmp: tmp,
+            inner,
             base,
-            home,
             seed: std::cell::RefCell::new(String::new()),
         }
     }
@@ -76,16 +76,7 @@ impl World {
             "binary CWD must stay inside the temp world: {}",
             cwd.display()
         );
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(cwd)
-            .env("HOME", &self.home)
-            .env("TICKET_REGISTRY", self.base.join("projects.toml"))
-            .env("TICKET_EMBED_MODELS_DIR", self.home.join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE")
-            .env_remove("TICKET_TEST_POISON_MIRROR")
-            .env_remove("RUST_LOG");
-        cmd
+        self.inner.cli(cwd).cmd()
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
@@ -93,15 +84,10 @@ impl World {
             cwd.starts_with(&self.base),
             "git CWD outside the temp world"
         );
-        let out = std::process::Command::new("git")
+        let out = self
+            .inner
+            .command("git")
             .current_dir(cwd)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_OBJECT_DIRECTORY")
             .args([
                 "-c",
                 "user.name=Test",
@@ -299,20 +285,15 @@ fn concurrent_renames_from_two_worktrees_are_serialized() {
     let wt_a = w.add_worktree(&main, &w.base.join("wt-a"), "agent-a");
     let wt_b = w.add_worktree(&main, &w.base.join("wt-b"), "agent-b");
 
-    let bin = assert_cmd::cargo::cargo_bin("ticket");
     let children: Vec<_> = ids
         .iter()
         .enumerate()
         .map(|(n, id)| {
             let cwd = if n % 2 == 0 { &wt_a } else { &wt_b };
-            let mut child = std::process::Command::new(&bin)
+            let mut child = w
+                .inner
+                .ticket()
                 .current_dir(cwd)
-                .env("HOME", &w.home)
-                .env("TICKET_REGISTRY", w.base.join("projects.toml"))
-                .env("TICKET_EMBED_MODELS_DIR", w.home.join("models"))
-                .env_remove("TICKET_PROJECT")
-                .env_remove("TICKET_WORKTREE")
-                .env_remove("TICKET_TEST_POISON_MIRROR")
                 .args(["task", id, "update"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

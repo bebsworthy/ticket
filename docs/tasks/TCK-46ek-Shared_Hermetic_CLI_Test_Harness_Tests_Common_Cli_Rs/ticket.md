@@ -3,9 +3,9 @@ id: TCK-46ek
 
 title: 'Shared hermetic CLI test harness (tests/common/cli.rs)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:43:20Z
+status: done
+closed: 2026-11-15T17:17:47Z
+status_changed: 2026-11-15T17:17:47Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 65536
+rank:
 ---
 
 # Description

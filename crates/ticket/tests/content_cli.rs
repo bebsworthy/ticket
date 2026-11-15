@@ -3,41 +3,39 @@
 //! get, the empty-input / non-UTF-8 guards' exit codes and streams,
 //! `--allow-empty` parsing, soft-delete semantics, JSON envelopes, the exact summary line, and the
 //! truthfulness of `edit`'s non-TTY hint now that `desc set` exists.
-//! Hermeticity: `$TICKET_REGISTRY` at a tempdir, tempdir projects (the
-//! `task_cli.rs` convention).
+//! Hermeticity (TCK-46ek): every spawn runs in a `common::World` (empty
+//! env plus the world HOME, registry and models dir), projects are
+//! tempdirs inside it.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
+
+use common::World;
 
 use ticket::hashes::{doc_hash, revision};
 use ticket::model::Ticket;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", shortcode])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn create_one(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -108,22 +106,22 @@ fn stdout_of(cmd: &mut Command) -> String {
 /// line, and `get` writes the stored bytes raw (no extra newline).
 #[test]
 fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
-    let (registry, project) = sandbox("RT");
-    let id = create_one(&registry, &project, "Round trip");
+    let (world, project) = sandbox("RT");
+    let id = create_one(&world, &project, "Round trip");
 
     let raw = "Intro with `ticks`:\r\n\r\n```rust\r\nfn main() {\r\n    \
                println!(\"\\`\");\r\n}\r\n```\r\n";
     let expected = "Intro with `ticks`:\n\n```rust\nfn main() {\n    \
                     println!(\"\\`\");\n}\n```\n";
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "spec", "set"])
             .write_stdin(raw),
     );
     assert_eq!(out.lines().count(), 1, "summary only: {out:?}");
     let got = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "spec", "get"]),
     );
@@ -133,14 +131,14 @@ fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
     );
 
     let unicode_and_long = format!("Ünïcödé — 汉字 🎫\n{}\n", "y".repeat(80_000));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin(unicode_and_long.clone())
         .assert()
         .code(0);
     let got = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "desc"]),
     );
@@ -149,21 +147,21 @@ fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
 
 #[test]
 fn bare_desc_equals_desc_get() {
-    let (registry, project) = sandbox("BG");
-    let id = create_one(&registry, &project, "Bare get");
-    ticket(&registry)
+    let (world, project) = sandbox("BG");
+    let id = create_one(&world, &project, "Bare get");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin("body line\n")
         .assert()
         .code(0);
     let bare = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "desc"]),
     );
     let get = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "desc", "get"]),
     );
@@ -175,12 +173,12 @@ fn bare_desc_equals_desc_get() {
 
 #[test]
 fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
-    let (registry, project) = sandbox("SM");
-    let id = create_one(&registry, &project, "Summary");
+    let (world, project) = sandbox("SM");
+    let id = create_one(&world, &project, "Summary");
     let before = ticket_row(&project, &id);
 
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "spec", "set"])
             .write_stdin("# One\n\n# Two\n# Three\n"),
@@ -199,7 +197,7 @@ fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
 
     // desc names itself.
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "desc", "set"])
             .write_stdin("single line\n"),
@@ -214,8 +212,8 @@ fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
 /// write verb, and `--allow-empty` turns the same pipe into exit 0.
 #[test]
 fn empty_stdin_exits_1_and_allow_empty_exits_0() {
-    let (registry, project) = sandbox("EM");
-    let id = create_one(&registry, &project, "Empty guard");
+    let (world, project) = sandbox("EM");
+    let id = create_one(&world, &project, "Empty guard");
 
     for args in [
         vec!["desc", "set"],
@@ -226,7 +224,7 @@ fn empty_stdin_exits_1_and_allow_empty_exits_0() {
         let full: Vec<&str> = std::iter::once(&id[..])
             .chain(args.iter().copied())
             .collect();
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task"])
             .args(&full)
@@ -235,7 +233,7 @@ fn empty_stdin_exits_1_and_allow_empty_exits_0() {
             .code(1)
             .stdout(is_empty())
             .stderr(contains("--allow-empty"));
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task"])
             .args(&full)
@@ -249,9 +247,9 @@ fn empty_stdin_exits_1_and_allow_empty_exits_0() {
 
 #[test]
 fn non_utf8_stdin_errors_naming_encoding_and_offset() {
-    let (registry, project) = sandbox("U8");
-    let id = create_one(&registry, &project, "Utf8 guard");
-    ticket(&registry)
+    let (world, project) = sandbox("U8");
+    let id = create_one(&world, &project, "Utf8 guard");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin(b"ok bytes\xff\xfebroken".to_vec())
@@ -266,15 +264,15 @@ fn non_utf8_stdin_errors_naming_encoding_and_offset() {
 
 #[test]
 fn soft_deleted_content_writes_refuse_but_get_works() {
-    let (registry, project) = sandbox("DL");
-    let id = create_one(&registry, &project, "Doomed");
-    ticket(&registry)
+    let (world, project) = sandbox("DL");
+    let id = create_one(&world, &project, "Doomed");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "spec", "set"])
         .write_stdin("kept spec\n")
         .assert()
         .code(0);
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "delete"])
         .assert()
@@ -289,7 +287,7 @@ fn soft_deleted_content_writes_refuse_but_get_works() {
         let full: Vec<&str> = std::iter::once(&id[..])
             .chain(args.iter().copied())
             .collect();
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task"])
             .args(&full)
@@ -300,7 +298,7 @@ fn soft_deleted_content_writes_refuse_but_get_works() {
             .stderr(contains("restore it before changing it"));
     }
     // get still returns the content (byte channel, no banner).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "spec", "get"])
         .assert()
@@ -312,11 +310,11 @@ fn soft_deleted_content_writes_refuse_but_get_works() {
 
 #[test]
 fn json_envelopes_for_get_set_and_append() {
-    let (registry, project) = sandbox("JS");
-    let id = create_one(&registry, &project, "Json");
+    let (world, project) = sandbox("JS");
+    let id = create_one(&world, &project, "Json");
 
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["--json", "task", &id, "spec", "get"]),
     );
@@ -327,7 +325,7 @@ fn json_envelopes_for_get_set_and_append() {
     assert_eq!(value["data"]["hash"], doc_hash(""));
 
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["--json", "task", &id, "spec", "set"])
             .write_stdin("json spec\n"),
@@ -340,7 +338,7 @@ fn json_envelopes_for_get_set_and_append() {
     assert_eq!(value["data"]["new_hash"], doc_hash("json spec\n"));
 
     let out = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["--json", "task", &id, "spec", "append"])
             .write_stdin("more spec\n"),
@@ -365,10 +363,10 @@ fn json_envelopes_for_get_set_and_append() {
 
 #[test]
 fn edits_non_tty_hint_points_at_a_command_that_now_exists() {
-    let (registry, project) = sandbox("ED");
-    let id = create_one(&registry, &project, "Editable");
+    let (world, project) = sandbox("ED");
+    let id = create_one(&world, &project, "Editable");
     // Non-TTY edit: exit 2, hint at `desc set` reading stdin.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "edit"])
         .assert()
@@ -377,7 +375,7 @@ fn edits_non_tty_hint_points_at_a_command_that_now_exists() {
         .stderr(contains("desc set"))
         .stderr(contains("reads the new description from stdin"));
     // Following the hint works — the hinted command exists and writes.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin("written via the hint\n")
@@ -385,7 +383,7 @@ fn edits_non_tty_hint_points_at_a_command_that_now_exists() {
         .code(0)
         .stdout(contains("desc: 0 → 1 lines"));
     let got = stdout_of(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["task", &id, "desc", "get"]),
     );

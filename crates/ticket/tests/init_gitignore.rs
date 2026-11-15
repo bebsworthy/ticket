@@ -12,14 +12,14 @@
 //! `git rm --cached` hint — whose command, run as printed, silences it.
 //!
 //! Every test skips (with a message on stderr) when `git` is not on PATH.
-//! Hermetic: HOME, registry and model cache are temp; git runs with its
-//! `GIT_*` overrides removed and no global/system config.
+//! Hermetic: the binary and git spawn through a `common::World` (empty
+//! env; world HOME, registry and models dir; no `GIT_*` overrides and no
+//! global/system git config).
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
-
-use assert_cmd::Command;
-use tempfile::TempDir;
 
 const HINT: &str =
     "hint: .ticket/ticket.db is tracked by git — run git rm --cached .ticket/ticket.db*";
@@ -41,45 +41,31 @@ macro_rules! require_git {
     };
 }
 
+/// The shared hermetic world plus this suite's git repository.
 struct World {
-    _tmp: TempDir,
+    inner: common::World,
     base: PathBuf,
-    home: PathBuf,
     repo: PathBuf,
 }
 
 impl World {
     /// A temp world with an initialized (empty) git repository `repo/`.
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        let home = base.join("home");
+        let inner = common::World::new();
+        let base = inner.root().canonicalize().unwrap();
         let repo = base.join("repo");
-        std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&repo).unwrap();
-        let world = World {
-            _tmp: tmp,
-            base,
-            home,
-            repo,
-        };
+        let world = World { inner, base, repo };
         world.git(&["init", "-q"]);
         world
     }
 
     fn ticket(&self, cwd: &Path, args: &[&str], code: i32) -> Output {
         assert!(cwd.starts_with(&self.base), "CWD inside the temp world");
-        let out = Command::cargo_bin("ticket")
-            .expect("cargo builds the ticket binary")
+        let out = self
+            .inner
+            .ticket()
             .current_dir(cwd)
-            .env("HOME", &self.home)
-            .env("TICKET_REGISTRY", self.home.join("projects.toml"))
-            .env("TICKET_EMBED_MODELS_DIR", self.home.join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE")
-            .env_remove("TICKET_TEST_POISON_MIRROR")
-            .env_remove("TICKET_TEST_POISON_PREFLIGHT")
-            .env_remove("RUST_LOG")
             .args(args)
             .output()
             .expect("ticket runs");
@@ -100,16 +86,10 @@ impl World {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = self
+            .inner
+            .command("git")
             .current_dir(&self.repo)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_OBJECT_DIRECTORY")
             .args([
                 "-c",
                 "user.name=Test",
@@ -286,21 +266,13 @@ fn a_tracked_database_earns_the_git_rm_hint() {
 
 #[test]
 fn outside_git_the_file_is_written_and_no_hint_is_printed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let home = base.join("home");
-    let proj = base.join("proj");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&proj).unwrap();
-    let out = Command::cargo_bin("ticket")
-        .unwrap()
+    let world = common::World::new();
+    let base = world.root().canonicalize().unwrap();
+    let proj = world.dir("proj");
+    let out = world
+        .ticket()
         .current_dir(&proj)
-        .env("HOME", &home)
-        .env("TICKET_REGISTRY", home.join("projects.toml"))
-        .env("TICKET_EMBED_MODELS_DIR", home.join("models"))
         .env("GIT_CEILING_DIRECTORIES", &base)
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE")
         .args(["init", "KITE"])
         .output()
         .unwrap();
@@ -315,24 +287,12 @@ fn outside_git_the_file_is_written_and_no_hint_is_printed() {
 // --- TCK-h33c: the question view is local ------------------------------------------------
 
 fn add_question(world: &World, cwd: &Path, id: &str) {
-    let out = Command::cargo_bin("ticket")
-        .unwrap()
-        .current_dir(cwd)
-        .env("HOME", &world.home)
-        .env("TICKET_REGISTRY", world.home.join("projects.toml"))
-        .env("TICKET_EMBED_MODELS_DIR", world.home.join("models"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE")
-        .args(["task", id, "question", "add"])
-        .write_stdin("{\"question\":\"Which way?\"}\n")
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    world
+        .inner
+        .cli(cwd)
+        .stdin("{\"question\":\"Which way?\"}\n")
+        .run(["task", id, "question", "add"])
+        .ok();
 }
 
 fn view_entries(status: &[String]) -> Vec<String> {

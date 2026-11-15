@@ -19,10 +19,13 @@
 //! Every test skips (with a message on stderr) when `git` is not on PATH.
 //! Git writes mtime = now and the check pass only reads files touched more
 //! than two seconds after their generation, so each scenario sleeps three
-//! seconds between generating a file and git rewriting it. Hermetic: HOME,
-//! registry and model cache are temp, every binary and git CWD is asserted
-//! to lie inside the temp world, git runs with its `GIT_*` overrides
-//! removed.
+//! seconds between generating a file and git rewriting it. Hermetic
+//! (TCK-46ek): each clone lives in its own `common::World` (own HOME,
+//! registry and model dir); every binary and git spawn starts from the
+//! world's empty env (no `GIT_*` overrides, no identity, no `TICKET_*`)
+//! and its CWD is asserted to lie inside that world.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -30,7 +33,6 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 use serde_json::Value;
-use tempfile::TempDir;
 
 const PAUSE: &str = "git HEAD moved since the last `ticket sync`";
 
@@ -56,34 +58,30 @@ fn settle() {
     std::thread::sleep(Duration::from_secs(3));
 }
 
-struct World {
-    _tmp: TempDir,
-    base: PathBuf,
-}
+/// The scenario: a factory of clones.
+struct World;
 
-/// One clone with its own HOME and registry (shortcodes are unique per
-/// registry, so two clones of KITE need two).
+/// One clone in its own `common::World` (own HOME and registry —
+/// shortcodes are unique per registry, so two clones of KITE need two).
+/// `root` (canonical) does not exist until the clone or `repo` makes it.
 struct Side {
     base: PathBuf,
     root: PathBuf,
-    home: PathBuf,
+    world: common::World,
 }
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        World { _tmp: tmp, base }
+        World
     }
 
     fn side(&self, name: &str) -> Side {
-        let root = self.base.join(name);
-        let home = self.base.join(format!("{name}-home"));
-        std::fs::create_dir_all(&home).unwrap();
+        let world = common::World::new();
+        let base = world.root().canonicalize().unwrap();
         Side {
-            base: self.base.clone(),
-            root,
-            home,
+            root: base.join(name),
+            base,
+            world,
         }
     }
 
@@ -129,17 +127,7 @@ impl Side {
             self.root.starts_with(&self.base),
             "CWD inside the temp world"
         );
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("TICKET_REGISTRY", self.home.join("projects.toml"))
-            .env("TICKET_EMBED_MODELS_DIR", self.home.join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE")
-            .env_remove("TICKET_TEST_POISON_MIRROR")
-            .env_remove("TICKET_TEST_POISON_PREFLIGHT")
-            .env_remove("RUST_LOG");
-        cmd
+        self.world.cli(&self.root).cmd()
     }
 
     fn run(&self, args: &[&str], code: i32) -> Output {
@@ -192,16 +180,10 @@ impl Side {
             self.base.clone()
         };
         assert!(cwd.starts_with(&self.base), "git CWD inside the temp world");
-        let out = std::process::Command::new("git")
+        let out = self
+            .world
+            .command("git")
             .current_dir(&cwd)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_OBJECT_DIRECTORY")
             .args([
                 "-c",
                 "user.name=Test",

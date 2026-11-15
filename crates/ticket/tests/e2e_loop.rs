@@ -1,17 +1,19 @@
 //! TCK-0031 e2e loop: `scripts/e2e-loop.sh` (POSIX sh, CI-clean on
-//! macOS and on Linux) driven from a hermetic temp world through the
-//! REAL binary. The file also carries one TTY leg: the sync conflict
+//! macOS and on Linux) driven from a hermetic `common::World` (empty env;
+//! the script then exports its own HOME/registry under the workdir)
+//! through the REAL binary. The file also carries one TTY leg: the sync conflict
 //! picker answered `f` under a pty (the TCK-0012 portable `script(1)`
 //! pattern — piped stdin held open until the child exits, both BSD and
 //! util-linux argv forms).
+
+mod common;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use tempfile::{tempdir, TempDir};
+use common::BIN;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 const DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/e2e-loop.sh");
 
 /// The full agent↔human walk in one shell driver: every step's exit code
@@ -19,11 +21,13 @@ const DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/e2e-loo
 /// prints its transcript and the test re-prints the whole log.
 #[test]
 fn the_full_loop_walks_clean_through_the_real_binary() {
-    let work = tempdir().expect("work tempdir");
-    let output = Command::new("sh")
+    let world = common::World::new();
+    let work = world.dir("work");
+    let output = world
+        .command("sh")
         .arg(DRIVER)
         .arg(BIN)
-        .arg(work.path())
+        .arg(&work)
         .output()
         .expect("run the e2e driver");
     assert_eq!(
@@ -32,7 +36,7 @@ fn the_full_loop_walks_clean_through_the_real_binary() {
         "the e2e loop driver failed:\n--- stdout ---\n{}\n--- stderr ---\n{}\n--- transcript ---\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&std::fs::read(work.path().join("e2e.log")).unwrap_or_default()),
+        String::from_utf8_lossy(&std::fs::read(work.join("e2e.log")).unwrap_or_default()),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("E2E LOOP OK"), "{stdout}");
@@ -42,26 +46,17 @@ fn the_full_loop_walks_clean_through_the_real_binary() {
 
 /// A hermetic CLI world (the pty leg's substrate).
 struct PtyWorld {
-    _home: TempDir,
-    _registry: TempDir,
-    _project: TempDir,
-    registry_file: PathBuf,
+    base: common::World,
     root: PathBuf,
     /// TCK-0128: the probe ticket's hash id (captured at creation).
     id: String,
 }
 
 fn pty_world() -> PtyWorld {
-    let home = tempdir().expect("home tempdir");
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_file = registry.path().join("projects.toml");
-    let root = project.path().to_path_buf();
+    let base = common::World::new();
+    let root = base.dir("project");
     let w = PtyWorld {
-        _home: home,
-        _registry: registry,
-        _project: project,
-        registry_file,
+        base,
         root,
         id: String::new(),
     };
@@ -78,12 +73,9 @@ fn pty_world() -> PtyWorld {
 }
 
 fn cli(w: &PtyWorld, args: &[&str]) -> Output {
-    let mut command = Command::new(BIN);
-    let output = command
-        .env("HOME", w._home.path())
-        .env("TICKET_REGISTRY", &w.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
+    let output = w
+        .base
+        .ticket()
         .current_dir(&w.root)
         .args(args)
         .stdin(Stdio::null())
@@ -93,11 +85,9 @@ fn cli(w: &PtyWorld, args: &[&str]) -> Output {
 
 /// [`cli`] with a stdin payload (the bulky-payload convention).
 fn cli_stdin(w: &PtyWorld, args: &[&str], stdin_text: &str) -> Output {
-    let mut child = Command::new(BIN)
-        .env("HOME", w._home.path())
-        .env("TICKET_REGISTRY", &w.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
+    let mut child = w
+        .base
+        .ticket()
         .current_dir(&w.root)
         .args(args)
         .stdin(Stdio::piped())
@@ -159,14 +149,9 @@ fn run_under_pty(w: &PtyWorld, args: &[&str], stdin_bytes: Option<&[u8]>) -> (bo
         script_available(),
         "script(1) unavailable: cannot exercise the TTY path here"
     );
-    let typescript = w._home.path().join("typescript.log");
-    let mut cmd = Command::new("script");
+    let typescript = w.base.home().join("typescript.log");
+    let mut cmd = w.base.command("script");
     cmd.args(script_argv(BIN, args, &typescript))
-        .env("HOME", w._home.path())
-        .env("TICKET_REGISTRY", &w.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG")
         .current_dir(&w.root);
     match stdin_bytes {
         Some(bytes) => {

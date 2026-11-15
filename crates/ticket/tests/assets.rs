@@ -665,26 +665,19 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
     // The file-before-row kill window, through the real binary: the add
     // aborts after the file lands; the next sync adopts the orphan and
     // exits 0, and `asset list` sees the adopted row.
-    use std::process::{Command, Stdio};
-    let bin = env!("CARGO_BIN_EXE_ticket");
-    let home = tempfile::tempdir().expect("home");
-    let registry = tempfile::tempdir().expect("registry");
-    let project = tempfile::tempdir().expect("project");
-    let registry_file = registry.path().join("projects.toml");
+    use std::process::Stdio;
+    let world = common::World::new();
+    let project = world.dir("project");
     let base = |root: &Path| {
-        let mut command = Command::new(bin);
+        let mut command = world.ticket();
         command
-            .env("HOME", home.path())
-            .env("TICKET_REGISTRY", &registry_file)
-            .env("TICKET_EMBED_MODELS_DIR", home.path().join("models"))
-            .env_remove("TICKET_PROJECT")
             .current_dir(root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
     };
-    let root = project.path();
+    let root = project.as_path();
     let out = base(root).args(["init", "TCK"]).output().expect("init");
     assert_eq!(out.status.code(), Some(0));
     let out = base(root)

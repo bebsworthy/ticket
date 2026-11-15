@@ -895,57 +895,47 @@ fn soft_deleted_tickets_are_never_embedded() {
 
 #[test]
 fn binary_index_visible_in_help_and_status_offline() {
-    use assert_cmd::Command;
     // Feature-on: `index` IS visible (Q-021's other half). The help
-    // probes run from the temp dir (TCK-0104 hermeticity: never the
-    // crate dir, which sits inside the repo's own dogfood project).
-    Command::cargo_bin("ticket")
-        .expect("binary")
-        .current_dir(std::env::temp_dir())
+    // probes run in a hermetic world (TCK-0104/TCK-46ek: never the crate
+    // dir, which sits inside the repo's own dogfood project).
+    let world = common::World::new();
+    world
+        .cli(world.root())
+        .cmd()
         .arg("--help")
         .assert()
         .success()
         .stdout(predicates::str::contains("index"));
-    Command::cargo_bin("ticket")
-        .expect("binary")
-        .current_dir(std::env::temp_dir())
+    world
+        .cli(world.root())
+        .cmd()
         .args(["index", "--help"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Usage:"));
 
-    // Hermetic child env (injected HOME + registry + models dir): the
-    // binary-level env-override path (`TICKET_EMBED_MODELS_DIR`). The
-    // binary runs the PRODUCTION pin — it must not download anything in
-    // a test, so this exercises `status` only (never downloads):
+    // Hermetic child env (the world's HOME + registry; an explicit models
+    // dir): the binary-level env-override path (`TICKET_EMBED_MODELS_DIR`).
+    // The binary runs the PRODUCTION pin — it must not download anything
+    // in a test, so this exercises `status` only (never downloads):
     // model reported missing, envelope ok, and the feature is live (no
     // "built without" error). The build path over the production pin was
     // probe-verified during development (journal Run 2); the download
     // and build MACHINERY is covered offline by the fixture tests above.
-    let home = tempfile::tempdir().expect("home");
-    let project = tempfile::tempdir().expect("project");
-    let models = tempfile::tempdir().expect("models");
-    let env = |cmd: assert_cmd::Command| {
-        let mut cmd = cmd;
-        cmd.env("HOME", home.path())
-            .env_remove("TICKET_PROJECT")
-            .env(
-                "TICKET_REGISTRY",
-                home.path().join("registry/projects.toml"),
-            )
-            .env("TICKET_EMBED_MODELS_DIR", models.path())
-            .current_dir(project.path());
-        cmd
+    let project = world.dir("project");
+    let models = world.dir("empty-models");
+    let ticket = || {
+        world
+            .cli(&project)
+            .env("TICKET_EMBED_MODELS_DIR", &models)
+            .cmd()
     };
-    env(Command::cargo_bin("ticket").expect("binary"))
-        .args(["init", "BIN"])
-        .assert()
-        .success();
-    env(Command::cargo_bin("ticket").expect("binary"))
+    ticket().args(["init", "BIN"]).assert().success();
+    ticket()
         .args(["task", "new", "Binary round trip"])
         .assert()
         .success();
-    env(Command::cargo_bin("ticket").expect("binary"))
+    ticket()
         .args(["--json", "index", "status"])
         .assert()
         .success()

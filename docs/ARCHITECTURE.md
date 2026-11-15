@@ -287,6 +287,12 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
 | Fuzz targets (4: `ticket.md`, frontmatter, merge, history fold; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (a deterministic harness and the `fuzz/regressions` + `fuzz/seeds` replay run in `cargo test`) |
 
+Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
+(the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
+`Cli`, `Out` — the only way a suite spawns the binary), `api.rs` (server
+spawner, HTTP client, parity dumps), `ids.rs` (placeholder ids) and the
+golden `Fixture` (`mod.rs`).
+
 Notable integration suites in `crates/ticket/tests/`: `parity.rs` (CLI vs
 API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),
 `checkout.rs` / `shared_state_sync.rs` / `merge_driver.rs` (real git, two

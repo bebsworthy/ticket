@@ -3,17 +3,21 @@
 //! and `--json` envelope (its bytes live in `links_commands.rs`), the `links`
 //! view in markdown and JSON, the error matrix, the TCK-0005 invariance (ticket rows
 //! byte-identical across link ops, read back over raw SQL), and the purge
-//! cascade re-verified with CLI-created links. Hermeticity: tempdir
-//! registry/project per test (`task_cli.rs` convention).
+//! cascade re-verified with CLI-created links. Hermeticity
+//! (TCK-46ek): every spawn runs in a `common::World` (empty env plus the
+//! world HOME, registry and models dir), projects are tempdirs inside it.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-#[path = "common/ids.rs"]
-mod ids;
+use common::World;
+
+use common::ids;
 
 thread_local! {
     /// TCK-0128: one placeholder map per project root (`TCK-0001` = the
@@ -60,35 +64,28 @@ fn rotated(project: &TempDir, ring: &[&str]) -> Vec<String> {
     out
 }
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry tempdir + initialized project; returns (registry, project).
-fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+/// Fresh world + initialized project inside it; returns (world, project).
+fn sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", shortcode])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
 fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
 
-fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn create_one(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -112,8 +109,8 @@ fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
 }
 
 /// Run one link command and return (exit-relevant) stdout bytes.
-fn link(registry: &TempDir, project: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
-    ticket(registry)
+fn link(world: &World, project: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
+    ticket(world)
         .current_dir(project.path())
         .args(["task"])
         .args(rargs(project, args))
@@ -185,18 +182,18 @@ fn sugar_spellings_store_one_row_and_sugar_removal_deletes_it() {
 /// in the envelope.
 #[test]
 fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
-    let (registry, project) = sandbox("TCK");
-    create_one(&registry, &project, "One");
-    create_one(&registry, &project, "Two");
+    let (world, project) = sandbox("TCK");
+    create_one(&world, &project, "One");
+    create_one(&world, &project, "Two");
 
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0002", "link", "add", "blocks", "TCK-0001"],
     )
@@ -208,7 +205,7 @@ fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
     // (no cycle), then the closing edge via blocked-by.
     let ring = rotated(&project, &["TCK-0001", "TCK-0002"]);
     for (id, other) in [("TCK-0001", "TCK-0002"), ("TCK-0002", "TCK-0001")] {
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(rargs(
                 &project,
@@ -217,7 +214,7 @@ fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
             .assert()
             .code(0);
     }
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(
             &project,
@@ -228,7 +225,7 @@ fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
         .assert()
         .code(0)
         .stdout(contains(r#""cycle""#).not());
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(
             &project,
@@ -254,34 +251,34 @@ fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
 
 #[test]
 fn links_view_renders_in_markdown_and_json() {
-    let (registry, project) = sandbox("TCK");
-    create_one(&registry, &project, "Links hub");
+    let (world, project) = sandbox("TCK");
+    create_one(&world, &project, "Links hub");
     create_one(
-        &registry,
+        &world,
         &project,
         "Drift detection between the database and the mirror",
     );
-    create_one(&registry, &project, "Third");
+    create_one(&world, &project, "Third");
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "related", "TCK-0003"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0003", "link", "add", "blocks", "TCK-0001"],
     )
     .code(0);
 
-    let out = link(&registry, &project, &["TCK-0001", "links"])
+    let out = link(&world, &project, &["TCK-0001", "links"])
         .code(0)
         .get_output()
         .stdout
@@ -299,7 +296,7 @@ fn links_view_renders_in_markdown_and_json() {
     );
 
     // JSON mode: three arrays of {id, title} (full, untruncated titles).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(&project, &["--json", "task", "TCK-0001", "links"]))
         .assert()
@@ -312,7 +309,7 @@ fn links_view_renders_in_markdown_and_json() {
     // Post-ID --json folds into the envelope (two-stage re-parse path);
     // object keys are alphabetical (serde_json default) — assert the
     // envelope head and the payload keys, not their order.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(&project, &["task", "TCK-0001", "links", "--json"]))
         .assert()
@@ -329,12 +326,12 @@ fn links_view_renders_in_markdown_and_json() {
 
 #[test]
 fn link_error_matrix() {
-    let (registry, project) = sandbox("TCK");
-    create_one(&registry, &project, "One");
-    create_one(&registry, &project, "Two");
-    create_one(&registry, &project, "Three");
+    let (world, project) = sandbox("TCK");
+    create_one(&world, &project, "One");
+    create_one(&world, &project, "Two");
+    create_one(&world, &project, "Three");
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
@@ -342,7 +339,7 @@ fn link_error_matrix() {
 
     // Self-link.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "related", "TCK-0001"],
     )
@@ -355,7 +352,7 @@ fn link_error_matrix() {
 
     // Unknown other id.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-9999"],
     )
@@ -364,7 +361,7 @@ fn link_error_matrix() {
 
     // Unknown from id.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-9999", "link", "add", "blocks", "TCK-0001"],
     )
@@ -374,7 +371,7 @@ fn link_error_matrix() {
     // Cross-project shortcode (and prefix-less junk).
     for other in ["PRJ-0002", "junk"] {
         link(
-            &registry,
+            &world,
             &project,
             &["TCK-0001", "link", "add", "blocks", other],
         )
@@ -386,7 +383,7 @@ fn link_error_matrix() {
 
     // Duplicate edge.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
@@ -399,13 +396,13 @@ fn link_error_matrix() {
 
     // Tombstoned target: --all + restore hints (soft delete keeps links —
     // the existing TCK-0001→TCK-0002 edge survives the tombstone).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(&project, &["task", "TCK-0002", "delete"]))
         .assert()
         .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0003", "link", "add", "blocks", "TCK-0002"],
     )
@@ -419,13 +416,13 @@ fn link_error_matrix() {
     .stderr(contains(r(&project, "`ticket task TCK-0002 restore`")));
     // The pre-existing edge is still visible through `links` (soft delete
     // keeps links) — the row survived, with its title.
-    link(&registry, &project, &["TCK-0001", "links"])
+    link(&world, &project, &["TCK-0001", "links"])
         .code(0)
         .stdout(contains(r(&project, "TCK-0002 (Two)")));
 
     // Invalid kind.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blockedby", "TCK-0003"],
     )
@@ -436,7 +433,7 @@ fn link_error_matrix() {
 
     // Removing an edge that does not exist names it.
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "remove", "related", "TCK-0003"],
     )
@@ -447,7 +444,7 @@ fn link_error_matrix() {
         "no such link: TCK-0001 related TCK-0003",
     )));
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0002", "link", "remove", "blocked-by", "TCK-0003"],
     )
@@ -458,7 +455,7 @@ fn link_error_matrix() {
     )));
 
     // JSON error envelope on one representative failure.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(
             &project,
@@ -476,9 +473,9 @@ fn link_error_matrix() {
 
 #[test]
 fn link_ops_leave_ticket_rows_byte_identical() {
-    let (registry, project) = sandbox("TCK");
-    create_one(&registry, &project, "One");
-    create_one(&registry, &project, "Two");
+    let (world, project) = sandbox("TCK");
+    create_one(&world, &project, "One");
+    create_one(&world, &project, "Two");
 
     let snapshot = |proj: &TempDir| -> Vec<(String, String)> {
         let conn = db(proj);
@@ -519,13 +516,13 @@ fn link_ops_leave_ticket_rows_byte_identical() {
     let before = snapshot(&project);
 
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "related", "TCK-0002"],
     )
@@ -534,13 +531,13 @@ fn link_ops_leave_ticket_rows_byte_identical() {
     assert_eq!(mid, before, "link adds leave every column untouched");
 
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "remove", "blocks", "TCK-0002"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0002", "link", "remove", "related", "TCK-0001"],
     )
@@ -551,30 +548,30 @@ fn link_ops_leave_ticket_rows_byte_identical() {
 
 #[test]
 fn purge_cascades_cli_created_links() {
-    let (registry, project) = sandbox("TCK");
-    create_one(&registry, &project, "Doomed");
-    create_one(&registry, &project, "Peer one");
-    create_one(&registry, &project, "Peer two");
+    let (world, project) = sandbox("TCK");
+    create_one(&world, &project, "Doomed");
+    create_one(&world, &project, "Peer one");
+    create_one(&world, &project, "Peer two");
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "blocked-by", "TCK-0003"],
     )
     .code(0);
     link(
-        &registry,
+        &world,
         &project,
         &["TCK-0001", "link", "add", "related", "TCK-0002"],
     )
     .code(0);
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(rargs(
             &project,
@@ -595,7 +592,7 @@ fn purge_cascades_cli_created_links() {
         .unwrap();
     assert_eq!((blocks, related), (0, 0), "no dangling edges after purge");
     // Survivors are untouched and fully unlinked from the purged id.
-    link(&registry, &project, &["TCK-0002", "links"])
+    link(&world, &project, &["TCK-0002", "links"])
         .code(0)
         .stdout(contains("blocks:      -"))
         .stdout(contains("blocked-by:  -"))

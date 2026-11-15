@@ -7,31 +7,27 @@
 //! the DB commit and the mirror write — old files stay whole,
 //! `mirror_state` goes stale: TCK-0011's detection surface).
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::contains;
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
+
+use common::World;
 
 use ticket::hashes::file_hash;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_TEST_POISON_MIRROR");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
 /// Fresh registry + initialized project; `git_init` adds a git repository.
-fn sandbox(git_init: bool) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox(git_init: bool) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
@@ -44,11 +40,11 @@ fn sandbox(git_init: bool) -> (TempDir, TempDir) {
             .expect("git init");
         assert!(status.success(), "git init failed");
     }
-    (registry, project)
+    (world, project)
 }
 
-fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -64,8 +60,8 @@ fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
         .to_string()
 }
 
-fn update_title(registry: &TempDir, project: &TempDir, id: &str, title: &str) {
-    ticket(registry)
+fn update_title(world: &World, project: &TempDir, id: &str, title: &str) {
+    ticket(world)
         .current_dir(project.path())
         .args(["task", id, "update"])
         .write_stdin(format!("{{\"title\":\"{title}\"}}"))
@@ -149,14 +145,14 @@ fn commit_all(project: &TempDir, message: &str) {
 #[test]
 fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
     require_git!();
-    let (registry, project) = sandbox(true);
-    let id = new_ticket(&registry, &project, "Old title here");
+    let (world, project) = sandbox(true);
+    let id = new_ticket(&world, &project, "Old title here");
     commit_all(&project, "baseline");
     let index_before = index_bytes(&project);
     let index_lock = project.path().join(".git/index.lock");
     std::fs::write(&index_lock, "").unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"title":"New title here"}"#)
@@ -183,17 +179,17 @@ fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
 #[test]
 fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
     require_git!();
-    let (registry, project) = sandbox(true);
-    let id = new_ticket(&registry, &project, "Before the move");
+    let (world, project) = sandbox(true);
+    let id = new_ticket(&world, &project, "Before the move");
     // A realistic body so similarity detection has content to pair.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin("A description long enough to dominate the title line.\n\nSecond paragraph.\n")
         .assert()
         .code(0);
     commit_all(&project, "baseline");
-    update_title(&registry, &project, &id, "After the move");
+    update_title(&world, &project, &id, "After the move");
     // Nothing staged by ticket itself.
     assert_eq!(git(&project, &["diff", "--cached", "--name-status"]), "");
     commit_all(&project, "rename");
@@ -217,35 +213,26 @@ fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
 #[test]
 fn concurrent_title_renames_all_succeed_without_touching_the_index() {
     require_git!();
-    let (registry, project) = sandbox(true);
+    let (world, project) = sandbox(true);
     let ids: Vec<String> = (0..8)
-        .map(|n| new_ticket(&registry, &project, &format!("Ticket number {n}")))
+        .map(|n| new_ticket(&world, &project, &format!("Ticket number {n}")))
         .collect();
     commit_all(&project, "baseline");
     let index_before = index_bytes(&project);
 
-    let bin = assert_cmd::cargo::cargo_bin("ticket");
     let children: Vec<_> = ids
         .iter()
         .enumerate()
         .map(|(n, id)| {
-            let mut child = {
-                let mut c = std::process::Command::new(&bin);
-                c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env_remove("TICKET_ACTOR");
-                c
-            }
-            .current_dir(project.path())
-            .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_TEST_POISON_MIRROR")
-            .args(["task", id, "update"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn update");
+            let mut child = world
+                .ticket()
+                .current_dir(project.path())
+                .args(["task", id, "update"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn update");
             use std::io::Write as _;
             child
                 .stdin
@@ -272,7 +259,7 @@ fn concurrent_title_renames_all_succeed_without_touching_the_index() {
         let dir = task_dir.join(format!("{id}-Renamed_Concurrently_{n}"));
         assert!(dir.join("ticket.md").is_file(), "{} renamed", dir.display());
     }
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .arg("sync")
         .assert()
@@ -281,9 +268,9 @@ fn concurrent_title_renames_all_succeed_without_touching_the_index() {
 
 #[test]
 fn non_git_title_change_is_a_plain_rename_without_warnings() {
-    let (registry, project) = sandbox(false);
-    let id = new_ticket(&registry, &project, "Before rename");
-    update_title(&registry, &project, &id, "After rename");
+    let (world, project) = sandbox(false);
+    let id = new_ticket(&world, &project, "Before rename");
+    update_title(&world, &project, &id, "After rename");
     let task_dir = project.path().join("docs/tasks");
     assert!(!task_dir.join(r(&id, "TCK-0001-Before_Rename")).exists());
     let dir = task_dir.join(r(&id, "TCK-0001-After_Rename"));
@@ -295,11 +282,11 @@ fn non_git_title_change_is_a_plain_rename_without_warnings() {
 
 #[test]
 fn hand_deleted_directory_is_regenerated_with_a_warning() {
-    let (registry, project) = sandbox(false);
-    let id = new_ticket(&registry, &project, "Survivor");
+    let (world, project) = sandbox(false);
+    let id = new_ticket(&world, &project, "Survivor");
     let dir = project.path().join(r(&id, "docs/tasks/TCK-0001-Survivor"));
     std::fs::remove_dir_all(&dir).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -320,15 +307,15 @@ fn hand_deleted_directory_is_regenerated_with_a_warning() {
 /// for a directory that truly cannot be found.
 #[test]
 fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
-    let (registry, project) = sandbox(false);
-    let id = new_ticket(&registry, &project, "Moved by hand");
+    let (world, project) = sandbox(false);
+    let id = new_ticket(&world, &project, "Moved by hand");
     let task_dir = project.path().join("docs/tasks");
     let registered = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand"));
     let hand_renamed = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand_Renamed"));
     // The rows still name `registered`, the directory on disk does not
     // exist under that name anymore — but the ticket's directory is found.
     std::fs::rename(&registered, &hand_renamed).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -378,8 +365,8 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
 
 #[test]
 fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
-    let (registry, project) = sandbox(false);
-    let id = new_ticket(&registry, &project, "Crash window");
+    let (world, project) = sandbox(false);
+    let id = new_ticket(&world, &project, "Crash window");
     let dir = project
         .path()
         .join(r(&id, "docs/tasks/TCK-0001-Crash_Window"));
@@ -398,7 +385,7 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
 
     // A non-title mutation keeps the directory stable, so the abort lands
     // squarely inside the mirror write (a title change would rename first).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .env("TICKET_TEST_POISON_MIRROR", "ticket.md")
@@ -434,7 +421,7 @@ fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
         "mirror_state.ticket_revision is stale relative to the committed row"
     );
     // The next real write self-heals the whole mirror.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "todo"])
         .assert()

@@ -14,7 +14,8 @@
 #
 # Hermeticity (the CONVENTIONS twice-bitten rule): the env exports come
 # BEFORE the first binary invocation — temp HOME, temp registry, temp
-# models dir, no TICKET_PROJECT inheritance. The workdir is disposable.
+# models dir, no TICKET_* inheritance (project, actor, worktree), no git
+# identity or global/system git config. The workdir is disposable.
 
 set -u
 
@@ -34,7 +35,9 @@ echo '<html>spa</html>' > "$SPA/index.html"
 export HOME=$(cd "$HOME_DIR" && pwd)
 export TICKET_REGISTRY=$REG
 export TICKET_EMBED_MODELS_DIR="$HOME_DIR/models"
-unset TICKET_PROJECT || true
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+unset TICKET_PROJECT TICKET_ACTOR TICKET_WORKTREE || true
 
 STEP=0
 die() {

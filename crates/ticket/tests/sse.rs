@@ -1,8 +1,8 @@
 //! TCK-0021 end-to-end tests for the SSE change feed (`GET /api/projects/TCK/events`)
 //! through the real server binary, with a recorder SSE client over a
 //! plain socket (no EventSource, no pty — the journal's note). Hermetic:
-//! tempdir projects, injected `$TICKET_REGISTRY` + `$TICKET_SPA_DIR`,
-//! `--port 0`, `--no-open`; timing assertions use generous margins (the
+//! every spawn runs in a `common::World` (empty env, world HOME and
+//! registry), an injected `$TICKET_SPA_DIR`, `--port 0`, `--no-open`; timing assertions use generous margins (the
 //! CI-safety rule).
 //!
 //! The client speaks real HTTP/1.1 and decodes chunked transfer (the
@@ -28,7 +28,6 @@ use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tempfile::{tempdir, TempDir};
 
 use common::api::Reply;
 use common::ids::Ids;
@@ -86,14 +85,19 @@ fn request(
 
 /// [`common::api::run_cli`] with placeholder translation; a successful
 /// `task new` learns the created id.
-fn run_cli<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>) -> std::process::Output
+fn run_cli<I, S>(
+    world: &common::World,
+    cwd: &Path,
+    args: I,
+    stdin: Option<&str>,
+) -> std::process::Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
     let args: Vec<String> = args.into_iter().map(|arg| r(arg.as_ref())).collect();
     let stdin = stdin.map(r);
-    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let out = common::api::run_cli(world, cwd, &args, stdin.as_deref());
     let creates = args
         .windows(2)
         .any(|pair| pair[0] == "task" && pair[1] == "new");
@@ -111,8 +115,6 @@ where
     out
 }
 
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
-
 // --- hermetic server fixture -----------------------------------------------------
 
 /// A running `ticket serve` with env control for the SSE test hooks.
@@ -120,13 +122,10 @@ struct SseServer {
     child: Child,
     port: u16,
     root: PathBuf,
-    registry_file: PathBuf,
     /// A second registered project's root, for the multi-project test.
     alp_root: Option<PathBuf>,
     _stderr: BufReader<ChildStderr>,
-    _project: TempDir,
-    _registry: TempDir,
-    _spa: TempDir,
+    world: common::World,
 }
 
 impl Drop for SseServer {
@@ -139,12 +138,11 @@ impl Drop for SseServer {
 /// Spawn `ticket serve` on a fresh registered project. `extra_env`
 /// carries the test hooks (`$TICKET_SSE_HEARTBEAT_MS`).
 fn spawn_server(extra_env: &[(&str, &str)]) -> SseServer {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
-    let registry_file = registry.path().join("projects.toml");
-    let init = run_cli(&registry_file, project.path(), ["init", "TCK"], None);
+    let world = common::World::new();
+    let project = world.dir("project");
+    let spa = world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
+    let init = run_cli(&world, &project, ["init", "TCK"], None);
     assert_eq!(
         init.status.code(),
         Some(0),
@@ -152,16 +150,9 @@ fn spawn_server(extra_env: &[(&str, &str)]) -> SseServer {
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", &registry_file)
-        .env("TICKET_SPA_DIR", spa.path())
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&project)
         .args(["serve", "--port", "0", "--no-open"])
         .stdout(Stdio::piped())
@@ -190,20 +181,17 @@ fn spawn_server(extra_env: &[(&str, &str)]) -> SseServer {
     SseServer {
         child,
         port,
-        root: project.path().to_path_buf(),
-        registry_file,
+        root: project,
         alp_root: None,
         _stderr: reader,
-        _project: project,
-        _registry: registry,
-        _spa: spa,
+        world,
     }
 }
 
 /// One CLI command in the served project (subprocess — the
 /// cross-process write source).
 fn cli(server: &SseServer, args: &[&str], stdin: Option<&str>) {
-    let output = run_cli(&server.registry_file, &server.root, args, stdin);
+    let output = run_cli(&server.world, &server.root, args, stdin);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -311,16 +299,9 @@ impl Drop for ServeGeneration {
     }
 }
 
-fn spawn_generation(registry_file: &Path, root: &Path, spa: &Path) -> ServeGeneration {
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+fn spawn_generation(world: &common::World, root: &Path, spa: &Path) -> ServeGeneration {
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", registry_file)
         .env("TICKET_SPA_DIR", spa)
         .current_dir(root)
         .args(["serve", "--port", "0", "--no-open"])
@@ -1465,16 +1446,15 @@ fn future_last_event_id_clamps_and_streams() {
 #[cfg(unix)]
 #[test]
 fn stale_resume_after_restart_gets_gap_and_lives() {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
-    let registry_file = registry.path().join("projects.toml");
-    run_cli(&registry_file, project.path(), ["init", "TCK"], None);
+    let world = common::World::new();
+    let project = world.dir("project");
+    let spa = world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
+    run_cli(&world, &project, ["init", "TCK"], None);
 
     // Generation one: two events (seqs 1 and 2) land in the ring and
     // the persistent counter.
-    let mut first = spawn_generation(&registry_file, project.path(), spa.path());
+    let mut first = spawn_generation(&world, &project, &spa);
     let mut seeding = SseClient::connect(first.port, &[]);
     let _ = seeding.next_frame(Duration::from_secs(2)); // hello
     for title in ["before restart one", "before restart two"] {
@@ -1500,13 +1480,13 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     assert_eq!(code, 0);
     drop(first);
     run_cli(
-        &registry_file,
-        project.path(),
+        &world,
+        &project,
         ["task", "new", "written during downtime"],
         None,
     );
 
-    let second = spawn_generation(&registry_file, project.path(), spa.path());
+    let second = spawn_generation(&world, &project, &spa);
     let mut client = SseClient::connect(second.port, &[("last-event-id", "1")]);
     let hello = client.next_frame(Duration::from_secs(2)).expect("hello");
     assert_eq!(hello.id, Some(1), "the stale resume id stays the floor");
@@ -1818,25 +1798,17 @@ fn shutdown_drops_streams_cleanly() {
 #[test]
 fn project_path_selects_an_isolated_feed() {
     // A second project in the server's registry.
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let alp = tempdir().expect("alp tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
-    let registry_file = registry.path().join("projects.toml");
-    run_cli(&registry_file, project.path(), ["init", "TCK"], None);
-    run_cli(&registry_file, alp.path(), ["init", "ALP"], None);
+    let world = common::World::new();
+    let project = world.dir("project");
+    let alp = world.dir("alp");
+    let spa = world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
+    run_cli(&world, &project, ["init", "TCK"], None);
+    run_cli(&world, &alp, ["init", "ALP"], None);
 
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", &registry_file)
-        .env("TICKET_SPA_DIR", spa.path())
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&project)
         .args(["serve", "--port", "0", "--no-open"])
         .stdout(Stdio::piped())
@@ -1857,19 +1829,14 @@ fn project_path_selects_an_isolated_feed() {
     let mut server = SseServer {
         child,
         port,
-        root: project.path().to_path_buf(),
-        registry_file,
+        root: project,
         alp_root: None,
         _stderr: reader,
-        _project: project,
-        _registry: registry,
-        _spa: spa,
+        world,
     };
-    // Redirect the served root at ALP for CLI writes (the ALP tempdir
-    // must outlive `server`; SseServer owns its tempdirs, so write via
-    // alp's own root through the registry).
-    let alp_root = alp.keep();
-    server.alp_root = Some(alp_root);
+    // Redirect the served root at ALP for CLI writes (the ALP dir lives
+    // in the server's world, so it outlives every write).
+    server.alp_root = Some(alp);
 
     let mut one = SseClient::connect_to(server.port, "ALP", &[]);
     let hello = one.next_frame(Duration::from_secs(3)).expect("hello");
@@ -1883,10 +1850,9 @@ fn project_path_selects_an_isolated_feed() {
     );
 
     // A CLI write IN ALP: both ALP clients see it within the budget.
-    let alp_registry = server.registry_file.clone();
     let started = Instant::now();
     let alp_root = server.alp_root.clone().expect("alp root");
-    let output = run_cli(&alp_registry, &alp_root, ["task", "new", "in alp"], None);
+    let output = run_cli(&server.world, &alp_root, ["task", "new", "in alp"], None);
     assert_eq!(output.status.code(), Some(0));
     let frame = one
         .next_named("task", Duration::from_secs(2))
@@ -2516,12 +2482,7 @@ fn a_paused_head_switch_announces_a_sync_event() {
     let data = frame.data_json();
     assert_eq!(data["summary"]["conflicts"], 1, "{data}");
     // Nothing was imported behind the user's back.
-    let out = run_cli(
-        &server.registry_file,
-        &server.root,
-        ["--json", "task", &id],
-        None,
-    );
+    let out = run_cli(&server.world, &server.root, ["--json", "task", &id], None);
     let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(shown["data"]["ticket"]["release"], 1);
 }
@@ -2565,24 +2526,12 @@ fn plan_writes_announce_plan_events() {
 
     // Cross-process: a CLI claim, then a CLI clear.
     let started = Instant::now();
-    let out = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("TICKET_ACTOR", "agent-sse")
-            .env("TICKET_REGISTRY", &server.registry_file)
-            .env_remove("TICKET_PROJECT")
-            .current_dir(&server.root)
-            .args(["plan", "claim", "A"])
-            .output()
-            .expect("spawn")
-    };
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    server
+        .world
+        .cli(&server.root)
+        .actor("agent-sse")
+        .run(["plan", "claim", "A"])
+        .ok();
     let frame = client
         .next_named("plan", Duration::from_secs(2))
         .expect("synthetic plan event for a CLI claim");

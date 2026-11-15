@@ -7,6 +7,8 @@
 //! only the in-transaction `vacant` guard remains (a drawn id whose
 //! directory exists is redrawn).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -40,32 +42,26 @@ fn marker(root: &Path) -> Option<String> {
         .unwrap()
 }
 
-/// Hermetic process world: HOME, registry and model cache all in temp.
+/// Hermetic process world (TCK-46ek): a `common::World` — empty env plus
+/// its own HOME, registry and model dir; every project root inside it.
 struct World {
-    home: TempDir,
-    registry: TempDir,
+    base: common::World,
 }
 
 impl World {
     fn new() -> World {
         World {
-            home: tempdir().unwrap(),
-            registry: tempdir().unwrap(),
+            base: common::World::new(),
         }
     }
 
+    /// A fresh scratch dir inside the world.
+    fn tempdir(&self) -> TempDir {
+        tempfile::tempdir_in(self.base.root()).unwrap()
+    }
+
     fn ticket(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(cwd)
-            .env("HOME", self.home.path())
-            .env(
-                "TICKET_REGISTRY",
-                self.registry.path().join("projects.toml"),
-            )
-            .env("TICKET_EMBED_MODELS_DIR", self.home.path().join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_TEST_POISON_MIRROR");
-        cmd
+        self.base.cli(cwd).cmd()
     }
 
     fn new_ticket(&self, cwd: &Path, title: &str) -> String {
@@ -146,7 +142,7 @@ fn ticket_dir_snapshot(task_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// `init KITE` + Alpha/Beta/Gamma in a source project, then a fresh root
 /// holding only `.ticket/config.toml` and a copy of the task dir — no DB.
 fn fresh_root_over_populated_task_dir(world: &World) -> (TempDir, TempDir, Vec<String>) {
-    let source = tempdir().unwrap();
+    let source = world.tempdir();
     world
         .ticket(source.path())
         .args(["init", "KITE"])
@@ -158,7 +154,7 @@ fn fresh_root_over_populated_task_dir(world: &World) -> (TempDir, TempDir, Vec<S
         assert!(ticket::ids::is_hash_id("KITE", &id), "{id}");
         ids.push(id);
     }
-    let fresh = tempdir().unwrap();
+    let fresh = world.tempdir();
     std::fs::create_dir_all(fresh.path().join(".ticket")).unwrap();
     std::fs::copy(
         source.path().join(".ticket/config.toml"),
@@ -338,7 +334,7 @@ fn one_ticket_row_does_not_hide_the_unadopted_backlog() {
 #[test]
 fn a_brand_new_project_bootstraps_on_its_first_write() {
     let world = World::new();
-    let project = tempdir().unwrap();
+    let project = world.tempdir();
     world
         .ticket(project.path())
         .args(["init", "KITE"])
@@ -350,7 +346,8 @@ fn a_brand_new_project_bootstraps_on_its_first_write() {
 
     // A pulled directory (copied from another project) adopts on the next
     // mutation — the bootstrapped gate stays out of the way.
-    let (_source, other, ids) = fresh_root_over_populated_task_dir(&World::new());
+    let other_world = World::new();
+    let (_source, other, ids) = fresh_root_over_populated_task_dir(&other_world);
     let pulled = std::fs::read_dir(other.path().join("docs/tasks"))
         .unwrap()
         .flatten()
@@ -383,7 +380,8 @@ fn an_upgraded_complete_database_checks_once_then_never() {
     let world = World::new();
     let (source, _copy, ids) = fresh_root_over_populated_task_dir(&world);
     // Another project's tickets: ids `source` has never seen.
-    let (_other_source, other, _) = fresh_root_over_populated_task_dir(&World::new());
+    let other_world = World::new();
+    let (_other_source, other, _) = fresh_root_over_populated_task_dir(&other_world);
     let store = ticket::store::Store::open(source.path()).unwrap();
     assert!(store.mirror_meta_get(MARKER).unwrap().is_some());
     store.mirror_meta_delete(MARKER).unwrap();
@@ -578,7 +576,7 @@ fn dir_ticket_id_matches_the_owned_dir_prefix_shape() {
 #[test]
 fn adopt_all_renames_onto_canonical_slugs_across_the_pass() {
     let world = World::new();
-    let source = tempdir().unwrap();
+    let source = world.tempdir();
     world
         .ticket(source.path())
         .args(["init", "KITE"])
@@ -596,7 +594,7 @@ fn adopt_all_renames_onto_canonical_slugs_across_the_pass() {
     let source_tasks = source.path().join("docs/tasks");
     let expected = ticket_dir_snapshot(&source_tasks);
 
-    let fresh = tempdir().unwrap();
+    let fresh = world.tempdir();
     std::fs::create_dir_all(fresh.path().join(".ticket")).unwrap();
     std::fs::copy(
         source.path().join(".ticket/config.toml"),

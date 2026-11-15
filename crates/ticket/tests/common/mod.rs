@@ -56,6 +56,19 @@ pub mod api;
 /// TCK-0128: placeholder ↔ real id map (hash ids are random).
 pub mod ids;
 
+/// TCK-46ek: the hermetic world (home, registry, models, project dirs)
+/// and its env-scrubbed `Command` — shared with the engine sandbox.
+pub mod world;
+
+/// TCK-46ek: the CLI spawner on top of [`world::World`] (`BIN`, `Cli`,
+/// `Out`).
+pub mod cli;
+
+#[allow(unused_imports)]
+pub use cli::{Out, BIN};
+#[allow(unused_imports)]
+pub use world::World;
+
 use std::path::PathBuf;
 
 use rusqlite::params;

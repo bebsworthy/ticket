@@ -20,6 +20,8 @@
 //!   no conflict) and without moving `modified_at`;
 //! - `--keep-file` / `--keep-db` accept `<ID>:history.log`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -396,8 +398,7 @@ fn pulled_closed_to_closed_move_refreshes_to_the_movers_stamp() {
 /// Register the field-level `ticket.md` merge driver (TCK-0135) in `dir`
 /// with the built binary — the in-process `init_with` skips it.
 fn register_driver(dir: &Path) {
-    let command =
-        ticket::project::git_driver::driver_command(Path::new(env!("CARGO_BIN_EXE_ticket")));
+    let command = ticket::project::git_driver::driver_command(Path::new(common::BIN));
     git(
         dir,
         &[

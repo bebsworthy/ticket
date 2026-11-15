@@ -31,25 +31,20 @@
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+use common::ids;
 
-#[path = "common/ids.rs"]
-mod ids;
-
-/// One hermetic world: temp HOME + registry + project. Every binary
-/// invocation inside it exports the full guard set BEFORE the process
-/// starts.
+/// One hermetic world: a `common::World` (empty env; world HOME, registry
+/// and models dir) holding the project. Every binary invocation spawns
+/// through it, so the guard set is in place BEFORE the process starts.
 struct World {
-    _home: TempDir,
-    _registry: TempDir,
-    _project: TempDir,
-    registry_file: PathBuf,
+    base: common::World,
     root: PathBuf,
     /// TCK-0128: `<SC>-0001`… in args are placeholders for the hash ids
     /// `task new` printed (learned by [`run`]).
@@ -57,16 +52,10 @@ struct World {
 }
 
 fn world(shortcode: &str) -> World {
-    let home = tempdir().expect("home tempdir");
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_file = registry.path().join("projects.toml");
-    let root = project.path().to_path_buf();
+    let base = common::World::new();
+    let root = base.dir("project");
     let w = World {
-        _home: home,
-        _registry: registry,
-        _project: project,
-        registry_file,
+        base,
         root,
         ids: ids::Ids::new(),
     };
@@ -77,12 +66,8 @@ fn world(shortcode: &str) -> World {
 
 /// Run the binary in the world with extra env (the poison hooks).
 fn run(w: &World, extra_env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = Command::new(BIN);
+    let mut command = w.base.ticket();
     command
-        .env("HOME", w._home.path())
-        .env("TICKET_REGISTRY", &w.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
         .current_dir(&w.root)
         .args(args.iter().map(|arg| w.ids.real(arg)))
         .stdin(Stdio::null())
@@ -618,12 +603,8 @@ fn discussion_log_crash_window_heals_on_the_next_sync() {
     let file = first_ticket_md(&w);
     let log = file.with_file_name("discussion.jsonl");
     let ask = |extra_env: &[(&str, &str)], question: &str| -> Output {
-        let mut command = Command::new(BIN);
+        let mut command = w.base.ticket();
         command
-            .env("HOME", w._home.path())
-            .env("TICKET_REGISTRY", &w.registry_file)
-            .env("TICKET_EMBED_MODELS_DIR", w._home.path().join("models"))
-            .env_remove("TICKET_PROJECT")
             .current_dir(&w.root)
             .args(["task", &w.ids.real("KP8-0001"), "question", "add"])
             .stdin(Stdio::piped())

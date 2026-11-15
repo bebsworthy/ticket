@@ -1,37 +1,36 @@
 //! TCK-0012 tests through the real binary (exit codes are real).
-//! Hermeticity: every command runs with `$HOME` pointed at a tempdir
-//! (child-process env — the real home is never written; one explicit canary
-//! test below proves it) and inside tempdir projects. TTY behavior is
-//! exercised through `script(1)` (a real pty).
+//! Hermeticity: every command (and the `script(1)` driver) runs in a
+//! `common::World` — empty env, `$HOME` at the world home (the real home
+//! is never written; one explicit canary test below proves it) — inside
+//! world-local projects. TTY behavior is exercised through `script(1)` (a
+//! real pty).
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
+
+use common::World;
 
 #[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
 use std::process::{Command as StdCommand, Stdio};
 
-/// Binary runner with an injected `$HOME` (the zcode skill row writes
-/// under it) and a scrubbed environment.
-fn ticket(home: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("HOME", home.path())
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG");
-    cmd
+/// Binary runner in `world`: `$HOME` is the world home (the zcode skill
+/// row writes under it), `$TICKET_REGISTRY` the world registry (init tests
+/// register a project), everything else scrubbed.
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Binary runner with injected `$HOME` **and** `$TICKET_REGISTRY` (init
-/// tests register a project).
-fn ticket_with_registry(home: &TempDir, registry: &TempDir) -> Command {
-    let mut cmd = ticket(home);
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"));
-    cmd
+/// A fresh project dir inside `world`.
+fn project_in(world: &World) -> TempDir {
+    tempfile::tempdir_in(world.root()).unwrap()
 }
 
 fn read(path: &Path) -> String {
@@ -42,10 +41,10 @@ fn read(path: &Path) -> String {
 
 #[test]
 fn non_tty_defaults_to_zcode_and_prints_the_choices_it_made() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
 
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "install"])
         .assert()
@@ -55,7 +54,10 @@ fn non_tty_defaults_to_zcode_and_prints_the_choices_it_made() {
         .stdout(contains("instructions: agents (default for zcode)"))
         .stdout(contains(format!(
             "skill file: {}",
-            home.path().join(".agents/skills/ticket/SKILL.md").display()
+            world
+                .home()
+                .join(".agents/skills/ticket/SKILL.md")
+                .display()
         )))
         .stdout(contains("(created)"))
         .stdout(contains("instructions file:"))
@@ -65,7 +67,7 @@ fn non_tty_defaults_to_zcode_and_prints_the_choices_it_made() {
         .stderr(is_empty());
 
     assert_eq!(
-        std::fs::read(home.path().join(".agents/skills/ticket/SKILL.md")).unwrap(),
+        std::fs::read(world.home().join(".agents/skills/ticket/SKILL.md")).unwrap(),
         ticket::skill::SKILL_MD.as_bytes()
     );
     let agents_md = read(&project.path().join("AGENTS.md"));
@@ -76,10 +78,10 @@ fn non_tty_defaults_to_zcode_and_prints_the_choices_it_made() {
 #[test]
 fn non_tty_heuristics_detect_claude_and_cursor_from_marker_dirs() {
     // .claude/ → claude: project skill dir + CLAUDE.md.
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     std::fs::create_dir_all(project.path().join(".claude")).unwrap();
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "install"])
         .assert()
@@ -95,10 +97,10 @@ fn non_tty_heuristics_detect_claude_and_cursor_from_marker_dirs() {
     assert!(!project.path().join("AGENTS.md").exists());
 
     // .cursor/ → cursor: project skill dir + AGENTS.md.
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     std::fs::create_dir_all(project.path().join(".cursor")).unwrap();
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "install"])
         .assert()
@@ -114,10 +116,10 @@ fn non_tty_heuristics_detect_claude_and_cursor_from_marker_dirs() {
 
 #[test]
 fn full_flags_non_tty_complete_with_zero_prompts() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     // Full coverage in one shot: every row + both instruction files.
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "skill",
@@ -133,7 +135,7 @@ fn full_flags_non_tty_complete_with_zero_prompts() {
         .stdout(contains("(default:").not())
         .stderr(is_empty());
     for path in [
-        home.path().join(".agents/skills/ticket/SKILL.md"),
+        world.home().join(".agents/skills/ticket/SKILL.md"),
         project.path().join(".claude/skills/ticket/SKILL.md"),
         project.path().join(".cursor/skills/ticket/SKILL.md"),
         project.path().join("AGENTS.md"),
@@ -143,15 +145,15 @@ fn full_flags_non_tty_complete_with_zero_prompts() {
     }
 
     // Invalid values: exit 1 before anything is written.
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&home)
+    let world = World::new();
+    let project = project_in(&world);
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "install", "--agent", "bogus"])
         .assert()
         .code(1)
         .stderr(contains("unknown agent"));
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "install", "--instructions", "nope"])
         .assert()
@@ -167,9 +169,9 @@ fn full_flags_non_tty_complete_with_zero_prompts() {
 /// stdout, nothing on stderr.
 #[test]
 fn json_install_report_rides_the_envelope_on_stdout() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    let assert_cmd = ticket(&home)
+    let world = World::new();
+    let project = project_in(&world);
+    let assert_cmd = ticket(&world)
         .current_dir(project.path())
         .args([
             "--json",
@@ -193,12 +195,11 @@ fn json_install_report_rides_the_envelope_on_stdout() {
 
 #[test]
 fn init_hints_when_the_skill_is_missing_and_stops_after_install() {
-    let home = tempdir().unwrap();
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
 
     // Fresh init: success (exit 0) + the hint on stderr.
-    ticket_with_registry(&home, &registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "SKL"])
         .assert()
@@ -210,8 +211,8 @@ fn init_hints_when_the_skill_is_missing_and_stops_after_install() {
 
     // The hint stays advice: the JSON envelope carries no hint key, stdout
     // stays parseable, and the exit code stays 0.
-    let other = tempdir().unwrap();
-    let assert_cmd = ticket_with_registry(&home, &registry)
+    let other = project_in(&world);
+    let assert_cmd = ticket(&world)
         .current_dir(other.path())
         .args(["--json", "init", "SK2"])
         .assert()
@@ -222,7 +223,7 @@ fn init_hints_when_the_skill_is_missing_and_stops_after_install() {
     assert!(value["data"].get("warnings").is_none());
 
     // Install (claude → CLAUDE.md, so the detection reads CLAUDE.md) …
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "skill",
@@ -236,7 +237,7 @@ fn init_hints_when_the_skill_is_missing_and_stops_after_install() {
         .code(0);
 
     // … and a re-init in that project is hint-free.
-    ticket_with_registry(&home, &registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "SKL"])
         .assert()
@@ -247,27 +248,22 @@ fn init_hints_when_the_skill_is_missing_and_stops_after_install() {
 
 #[test]
 fn real_home_canary_no_skill_writes_outside_the_sandbox() {
-    // The one test that runs with the REAL $HOME: nothing may write the
-    // zcode skill row there. `init` gets an injected registry; the install
-    // targets claude only (project-local by design).
+    // The real $HOME never reaches the child (TCK-46ek: the world env
+    // carries the world home): nothing may write the zcode skill row in
+    // the real home. The install targets claude only (project-local by
+    // design).
     let real_home = PathBuf::from(std::env::var("HOME").expect("tests run with $HOME set"));
     let zcode_skill = real_home.join(".agents").join("skills").join("ticket");
     let before = std::fs::read(zcode_skill.join("SKILL.md")).ok();
 
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("ticket").unwrap();
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG")
+    let world = World::new();
+    let project = project_in(&world);
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "CNRY"])
         .assert()
         .code(0);
-    Command::cargo_bin("ticket")
-        .unwrap()
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG")
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "skill",
@@ -328,7 +324,7 @@ fn script_available() -> bool {
 /// Run the binary under a pty; returns (exit-ok, transcript bytes).
 #[cfg(unix)]
 fn run_under_pty(
-    home: &TempDir,
+    world: &World,
     current_dir: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
@@ -336,13 +332,9 @@ fn run_under_pty(
     if !script_available() {
         panic!("script(1) unavailable: cannot exercise the TTY path here");
     }
-    let bin = env!("CARGO_BIN_EXE_ticket");
-    let typescript = home.path().join("typescript.log");
-    let mut cmd = StdCommand::new("script");
-    cmd.args(script_argv(bin, args, &typescript))
-        .env("HOME", home.path())
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG")
+    let typescript = world.home().join("typescript.log");
+    let mut cmd = world.command("script");
+    cmd.args(script_argv(common::BIN, args, &typescript))
         .current_dir(current_dir);
     match stdin_bytes {
         Some(bytes) => {
@@ -377,13 +369,16 @@ fn run_under_pty(
 #[cfg(unix)]
 #[test]
 fn tty_with_yes_takes_defaults_without_prompting() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     let (ok, transcript) =
-        run_under_pty(&home, project.path(), &["skill", "install", "--yes"], None);
+        run_under_pty(&world, project.path(), &["skill", "install", "--yes"], None);
     assert!(ok, "exit 0 under the pty");
     // Defaults landed: zcode row under $HOME + AGENTS.md.
-    assert!(home.path().join(".agents/skills/ticket/SKILL.md").is_file());
+    assert!(world
+        .home()
+        .join(".agents/skills/ticket/SKILL.md")
+        .is_file());
     assert!(project.path().join("AGENTS.md").is_file());
     let text = String::from_utf8_lossy(&transcript);
     assert!(
@@ -395,12 +390,12 @@ fn tty_with_yes_takes_defaults_without_prompting() {
 #[cfg(unix)]
 #[test]
 fn tty_prompts_are_answerable_and_drive_the_choices() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     // Answer "claude" to the agent prompt, empty line (default) to the
     // instructions prompt.
     let (ok, transcript) = run_under_pty(
-        &home,
+        &world,
         project.path(),
         &["skill", "install"],
         Some(b"claude\n\n"),
@@ -419,7 +414,7 @@ fn tty_prompts_are_answerable_and_drive_the_choices() {
         .is_file());
     assert!(project.path().join("CLAUDE.md").is_file());
     assert!(!project.path().join("AGENTS.md").exists());
-    assert!(!home.path().join(".agents").exists());
+    assert!(!world.home().join(".agents").exists());
 }
 
 #[cfg(not(unix))]
@@ -432,11 +427,11 @@ fn tty_tests_require_unix() {
 
 #[test]
 fn uninstall_strips_only_the_block_through_the_binary() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
+    let world = World::new();
+    let project = project_in(&world);
     std::fs::write(project.path().join("AGENTS.md"), "existing notes\n").unwrap();
 
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "skill",
@@ -453,7 +448,7 @@ fn uninstall_strips_only_the_block_through_the_binary() {
     agents_md.push_str("trailing human words\n");
     std::fs::write(project.path().join("AGENTS.md"), &agents_md).unwrap();
 
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "uninstall"])
         .assert()
@@ -475,7 +470,7 @@ fn uninstall_strips_only_the_block_through_the_binary() {
         .is_file());
 
     // Idempotent: nothing left to strip.
-    ticket(&home)
+    ticket(&world)
         .current_dir(project.path())
         .args(["skill", "uninstall"])
         .assert()
@@ -485,10 +480,9 @@ fn uninstall_strips_only_the_block_through_the_binary() {
 
 #[test]
 fn install_from_a_subdirectory_targets_the_project_root() {
-    let home = tempdir().unwrap();
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket_with_registry(&home, &registry)
+    let world = World::new();
+    let project = project_in(&world);
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "SUB"])
         .assert()
@@ -496,7 +490,7 @@ fn install_from_a_subdirectory_targets_the_project_root() {
     let deep = project.path().join("docs").join("tasks").join("deep");
     std::fs::create_dir_all(&deep).unwrap();
 
-    ticket(&home)
+    ticket(&world)
         .current_dir(&deep)
         .args(["skill", "install", "--instructions", "agents"])
         .assert()

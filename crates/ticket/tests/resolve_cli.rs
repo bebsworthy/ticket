@@ -8,34 +8,36 @@
 //! end-to-end crash-window story (hand-edit → poisoned CLI write → sync
 //! exit 2 → resolve → sync clean exit 0), the JSON commands/resolutions
 //! payloads, and the TTY picker's f/d/s paths under a real pty (`script`).
+//! Hermeticity: every spawn (the binary and the `script` driver) runs in
+//! a `common::World` — empty env, world HOME/registry/models dir.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_TEST_POISON_MIRROR");
-    cmd
+use common::World;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry + initialized project.
-fn sandbox() -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+/// Fresh world + initialized project inside it.
+fn sandbox() -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -128,8 +130,8 @@ fn slug_of(title: &str) -> String {
 }
 
 /// A both-sides-changed conflict on `ticket.md`: returns (id, rel path).
-fn conflicted(registry: &TempDir, project: &TempDir, title: &str) -> (String, String) {
-    let id = new_ticket(registry, project, title);
+fn conflicted(world: &World, project: &TempDir, title: &str) -> (String, String) {
+    let id = new_ticket(world, project, title);
     edit_description(project, &id, "The hand side.\n");
     db_side_moves(project, &id);
     let rel = format!("docs/tasks/{id}-{}/ticket.md", slug_of(title));
@@ -163,10 +165,10 @@ fn lost_and_found(project: &TempDir) -> Vec<String> {
 /// two copy-pasteable commands — the byte-pinned listing.
 #[test]
 fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
-    let (registry, project) = sandbox();
-    let (id, rel) = conflicted(&registry, &project, "Both sides");
+    let (world, project) = sandbox();
+    let (id, rel) = conflicted(&world, &project, "Both sides");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -195,11 +197,11 @@ fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
 /// the report carries the import note, and a follow-up audit is clean.
 #[test]
 fn keep_file_by_exact_path_resolves_and_exits_0() {
-    let (registry, project) = sandbox();
-    let (id, rel) = conflicted(&registry, &project, "File keeper");
+    let (world, project) = sandbox();
+    let (id, rel) = conflicted(&world, &project, "File keeper");
     let dir = owned_dir(&project, &id);
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-file", &rel])
         .assert()
@@ -223,7 +225,7 @@ fn keep_file_by_exact_path_resolves_and_exits_0() {
 
     // Idempotent clean second run (the siblings' rows predate the imported
     // revision — the informational stale line, never attention).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -236,14 +238,14 @@ fn keep_file_by_exact_path_resolves_and_exits_0() {
 /// row and the file bytes are both untouched.
 #[test]
 fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Broken force");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Broken force");
     let dir = owned_dir(&project, &id);
     let hand_edit = b"---\nid: hand\n---\nNOT A VALID FRONTMATTER\n";
     std::fs::write(dir.join("ticket.md"), hand_edit).expect("hand edit");
     let revision_before = ticket_column(&project, &id, "revision");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "sync",
@@ -267,7 +269,7 @@ fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
         "file untouched"
     );
     // The conflict stands.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -278,11 +280,11 @@ fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
 /// the error pointing at `--keep-db`.
 #[test]
 fn keep_file_on_deleted_file_points_at_keep_db() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Deleted file");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Deleted file");
     std::fs::remove_file(owned_dir(&project, &id).join("spec.md")).expect("hand delete");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-file", &*format!("{id}:spec.md")])
         .assert()
@@ -299,11 +301,11 @@ fn keep_file_on_deleted_file_points_at_keep_db() {
 /// BEFORE the canonical render lands, exit 0, follow-up audit clean.
 #[test]
 fn keep_db_by_id_basename_archives_and_regenerates() {
-    let (registry, project) = sandbox();
-    let (id, _rel) = conflicted(&registry, &project, "Db keeper");
+    let (world, project) = sandbox();
+    let (id, _rel) = conflicted(&world, &project, "Db keeper");
     let dir = owned_dir(&project, &id);
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-db", &*format!("{id}:ticket.md")])
         .assert()
@@ -334,7 +336,7 @@ fn keep_db_by_id_basename_archives_and_regenerates() {
     assert!(!text.contains("The hand side."));
     assert!(text.contains("release: 9"), "canonical from DB truth");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -346,13 +348,13 @@ fn keep_db_by_id_basename_archives_and_regenerates() {
 /// landed — archive-before-overwrite, tested as order, not just outcome.
 #[test]
 fn keep_db_archives_before_the_canonical_write_lands() {
-    let (registry, project) = sandbox();
-    let (id, rel) = conflicted(&registry, &project, "Ordered");
+    let (world, project) = sandbox();
+    let (id, rel) = conflicted(&world, &project, "Ordered");
     let dir = owned_dir(&project, &id);
     let hand_bytes = std::fs::read(dir.join("ticket.md")).unwrap();
 
     // The canonical write aborts (SIGABRT) inside write_mirror_file.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-db", &rel])
         .env("TICKET_TEST_POISON_MIRROR", "ticket.md")
@@ -383,14 +385,14 @@ fn keep_db_archives_before_the_canonical_write_lands() {
 /// archived and regenerated in one run.
 #[test]
 fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Glob target");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Glob target");
     edit_description(&project, &id, "Globbed hand edit.\n");
     std::fs::write(owned_dir(&project, &id).join("spec.md"), "# Hand spec\n")
         .expect("spec hand edit");
     db_side_moves(&project, &id);
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-db", &*format!("{id}:*")])
         .assert()
@@ -419,12 +421,12 @@ fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
 /// back regenerated, nothing to archive, and the next audit is clean.
 #[test]
 fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Half gone");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Half gone");
     let dir = owned_dir(&project, &id);
     std::fs::remove_file(dir.join("spec.md")).expect("hand delete");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-db", &*format!("{id}:spec.md")])
         .assert()
@@ -434,7 +436,7 @@ fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
         ));
     assert!(dir.join("spec.md").is_file(), "back from the database");
     assert!(lost_and_found(&project).is_empty(), "nothing to archive");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -446,11 +448,11 @@ fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
 /// Both flags in one run: each names its side per path.
 #[test]
 fn keep_file_and_keep_db_compose_in_one_run() {
-    let (registry, project) = sandbox();
-    let (a, rel_a) = conflicted(&registry, &project, "Compose file");
-    let (b, _rel_b) = conflicted(&registry, &project, "Compose db");
+    let (world, project) = sandbox();
+    let (a, rel_a) = conflicted(&world, &project, "Compose file");
+    let (b, _rel_b) = conflicted(&world, &project, "Compose db");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "sync",
@@ -475,10 +477,10 @@ fn keep_file_and_keep_db_compose_in_one_run() {
 /// "1" of the exit trichotomy; 0 = clean, 2 = conflicts remain).
 #[test]
 fn unknown_path_lists_candidates_and_exits_1() {
-    let (registry, project) = sandbox();
-    let (_id, rel) = conflicted(&registry, &project, "Candidate lister");
+    let (world, project) = sandbox();
+    let (_id, rel) = conflicted(&world, &project, "Candidate lister");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-file", "TCK-0099:*"])
         .assert()
@@ -495,12 +497,12 @@ fn unknown_path_lists_candidates_and_exits_1() {
 /// mirror write → sync exit 2 → resolve → sync clean exit 0.
 #[test]
 fn e2e_crash_window_hand_edit_sync_resolve_clean() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "E2e flow");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "E2e flow");
     let dir = owned_dir(&project, &id);
 
     // The CLI write commits to the DB, then dies before the file write.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .env("TICKET_TEST_POISON_MIRROR", "ticket.md")
@@ -510,7 +512,7 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
 
     // The hand edit lands on the moved database — both sides changed.
     edit_description(&project, &id, "Recovered by force import.\n");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -521,7 +523,7 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
         .stdout(contains("      resolve: ticket sync --keep-file"));
 
     // Resolve for the file side, then the world is consistent.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--keep-file", &*format!("{id}:ticket.md")])
         .assert()
@@ -539,7 +541,7 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
         )
         .unwrap();
     assert_eq!(desc, "Recovered by force import.\n");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -554,10 +556,10 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
 /// byte-identical to the markdown listing lines.
 #[test]
 fn json_conflicts_carry_the_machine_actionable_commands() {
-    let (registry, project) = sandbox();
-    let (id, rel) = conflicted(&registry, &project, "Json commands");
+    let (world, project) = sandbox();
+    let (id, rel) = conflicted(&world, &project, "Json commands");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync"])
         .assert()
@@ -576,7 +578,7 @@ fn json_conflicts_carry_the_machine_actionable_commands() {
         serde_json::json!(&*format!("ticket sync --keep-db  {id}:ticket.md"))
     );
     // Identical to the markdown listing's strings.
-    let markdown = ticket(&registry)
+    let markdown = ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -596,10 +598,10 @@ fn json_conflicts_carry_the_machine_actionable_commands() {
 /// counts, exit 0 — and the imported content is searchable (FTS ran).
 #[test]
 fn json_resolutions_after_keep_file_and_fts_ran() {
-    let (registry, project) = sandbox();
-    let (_id, rel) = conflicted(&registry, &project, "Json resolve");
+    let (world, project) = sandbox();
+    let (_id, rel) = conflicted(&world, &project, "Json resolve");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync", "--keep-file", &rel])
         .assert()
@@ -617,7 +619,7 @@ fn json_resolutions_after_keep_file_and_fts_ran() {
         envelope["data"]["counts"],
         serde_json::json!({"conflicts": 0, "missing": 0, "extra": 0, "clean": 1})
     );
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "\"hand side\""])
         .assert()
@@ -664,13 +666,13 @@ fn script_available() -> bool {
 /// gotcha — see CONVENTIONS).
 #[cfg(unix)]
 fn run_under_pty(
-    registry: &TempDir,
+    world: &World,
     current_dir: &std::path::Path,
     args: &[&str],
     stdin_bytes: &[u8],
 ) -> (bool, Vec<u8>) {
     use std::io::Write as _;
-    use std::process::{Command as StdCommand, Stdio};
+    use std::process::Stdio;
 
     if !script_available() {
         panic!("script(1) unavailable: cannot exercise the TTY picker here");
@@ -679,18 +681,12 @@ fn run_under_pty(
     // of one process (one pid) and would clobber a shared log path.
     static CALL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let bin = env!("CARGO_BIN_EXE_ticket");
-    let typescript = std::env::temp_dir().join(format!(
+    let typescript = world.root().join(format!(
         "tck0018-typescript-{}-{call}.log",
         std::process::id()
     ));
-    let mut cmd = StdCommand::new("script");
-    cmd.args(script_argv(bin, args, &typescript))
-        .env("HOME", std::env::temp_dir())
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("RUST_LOG")
-        .env_remove("TICKET_TEST_POISON_MIRROR")
+    let mut cmd = world.command("script");
+    cmd.args(script_argv(common::BIN, args, &typescript))
         .current_dir(current_dir)
         .stdin(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn script");
@@ -716,10 +712,10 @@ fn run_under_pty(
 #[cfg(unix)]
 #[test]
 fn tty_picker_f_keeps_the_file() {
-    let (registry, project) = sandbox();
-    let (id, _rel) = conflicted(&registry, &project, "Picked file");
+    let (world, project) = sandbox();
+    let (id, _rel) = conflicted(&world, &project, "Picked file");
 
-    let (ok, transcript) = run_under_pty(&registry, project.path(), &["sync"], b"f\n");
+    let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"f\n");
     let text = String::from_utf8_lossy(&transcript);
     assert!(
         text.contains(&*format!(
@@ -747,10 +743,10 @@ fn tty_picker_f_keeps_the_file() {
 #[cfg(unix)]
 #[test]
 fn tty_picker_d_keeps_the_db() {
-    let (registry, project) = sandbox();
-    let (id, _rel) = conflicted(&registry, &project, "Picked db");
+    let (world, project) = sandbox();
+    let (id, _rel) = conflicted(&world, &project, "Picked db");
 
-    let (ok, transcript) = run_under_pty(&registry, project.path(), &["sync"], b"d\n");
+    let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"d\n");
     let text = String::from_utf8_lossy(&transcript);
     assert!(text.contains("keep [f]ile · keep [d]b · [s]kip"), "{text}");
     assert!(ok, "resolved inside the picker → exit 0:\n{text}");
@@ -772,11 +768,11 @@ fn tty_picker_d_keeps_the_db() {
 #[cfg(unix)]
 #[test]
 fn tty_picker_s_skips_and_leaves_the_conflict() {
-    let (registry, project) = sandbox();
-    let (id, rel) = conflicted(&registry, &project, "Picked skip");
+    let (world, project) = sandbox();
+    let (id, rel) = conflicted(&world, &project, "Picked skip");
     let hand_bytes = std::fs::read(owned_dir(&project, &id).join("ticket.md")).unwrap();
 
-    let (ok, transcript) = run_under_pty(&registry, project.path(), &["sync"], b"s\n");
+    let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"s\n");
     let text = String::from_utf8_lossy(&transcript);
     assert!(text.contains("keep [f]ile · keep [d]b · [s]kip"), "{text}");
     assert!(

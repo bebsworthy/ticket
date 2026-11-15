@@ -23,9 +23,11 @@
 
 #![cfg(feature = "embeddings")]
 
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::Value;
 use tempfile::{tempdir, TempDir};
@@ -39,8 +41,6 @@ use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{encode_vec, NewEmbeddingChunk, NewTheme, NewTicket};
-
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 
 // --- fixture pin (same committed model tests/embed.rs pins) ----------------------
 
@@ -137,31 +137,30 @@ fn seed_production_layout(root: &Path) {
 /// A temp HOME + registry + initialized project (the injectable seam;
 /// no process-env mutation).
 struct Sandbox {
-    _home: TempDir,
-    _project: TempDir,
+    /// The hermetic world (TCK-46ek): the API twin spawns `ticket serve`
+    /// through it over this same in-process-initialized project.
+    world: common::World,
     registry_path: PathBuf,
     project_path: PathBuf,
 }
 
 fn sandbox(shortcode: &str) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let project = tempdir().expect("project tempdir");
-    let project_path = project.path().to_path_buf();
-    let registry_path = home.path().join("registry").join("projects.toml");
+    let world = common::World::new();
+    let project_path = world.dir("project");
+    let registry_path = world.registry_path();
     let mut registry = Registry::at(&registry_path).expect("registry create");
     init_with(
         shortcode,
         Some(project_path.to_str().expect("utf8 path")),
         None,
         false,
-        home.path(),
+        &world.home(),
         &std::env::temp_dir(),
         &mut registry,
     )
     .expect("init");
     Sandbox {
-        _home: home,
-        _project: project,
+        world,
         registry_path,
         project_path,
     }
@@ -319,8 +318,7 @@ impl SimilarWorld {
 
 // --- TCK-0128: hash ids ---------------------------------------------------------
 
-#[path = "common/ids.rs"]
-mod ids;
+use common::ids;
 
 thread_local! {
     /// Each test runs on its own thread: the placeholder map of the test
@@ -969,40 +967,32 @@ fn hundred_ticket_query_is_instant_on_the_fixture_scale() {
 
 // --- binary-level feature-on surface ----------------------------------------------
 
-/// Hermetic binary env (exports BEFORE the first invocation — the
-/// twice-bitten rule): injected HOME + registry + models dir, cwd
-/// inside the temp project, TICKET_PROJECT cleared.
-fn binary_world() -> (TempDir, TempDir, TempDir, PathBuf, PathBuf) {
-    let home = tempdir().expect("home");
-    let project = tempdir().expect("project");
-    let models = tempdir().expect("models");
-    seed_production_layout(models.path());
-    let registry_file = home.path().join("registry/projects.toml");
-    let mut cmd = Command::new(BIN);
-    cmd.env("HOME", home.path())
-        .env_remove("TICKET_PROJECT")
-        .env("TICKET_REGISTRY", &registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", models.path())
-        .current_dir(project.path())
-        .args(["init", "BIN"]);
-    let status = cmd.status().expect("init");
-    assert!(status.success(), "fixture init failed: {status}");
-    let project_path = project.path().to_path_buf();
-    (home, project, models, registry_file, project_path)
+/// Hermetic binary world (TCK-46ek: `common::World` — empty env plus
+/// the world's HOME + registry) with an explicit production-layout models
+/// dir, cwd inside the world's project.
+fn binary_world() -> (common::World, PathBuf, PathBuf) {
+    let world = common::World::new();
+    let models = world.dir("prod-models");
+    seed_production_layout(&models);
+    let project_path = world.dir("project");
+    let out = run_binary(&world, &project_path, &models, &["init", "BIN"]);
+    assert!(out.status.success(), "fixture init failed: {out:?}");
+    (world, models, project_path)
 }
 
-fn run_binary(home: &Path, project: &Path, models: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = Command::new(BIN);
-    let output = cmd
-        .env("HOME", home)
-        .env_remove("TICKET_PROJECT")
-        .env("TICKET_REGISTRY", home.join("registry/projects.toml"))
+fn run_binary(
+    world: &common::World,
+    project: &Path,
+    models: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    world
+        .ticket()
         .env("TICKET_EMBED_MODELS_DIR", models)
         .current_dir(project)
         .args(args)
         .output()
-        .expect("spawn ticket");
-    output
+        .expect("spawn ticket")
 }
 
 #[test]
@@ -1014,8 +1004,9 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
         help.contains("similar"),
         "feature-on help lists similar: {help}"
     );
-    let similar_help = Command::new(BIN)
-        .current_dir(std::env::temp_dir())
+    let help_world = common::World::new();
+    let similar_help = help_world
+        .ticket()
         .args(["similar", "--help"])
         .output()
         .expect("similar --help");
@@ -1027,14 +1018,10 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
     // through the BINARY (production pin present via the seeded
     // production-layout fixture bytes; the sha-verified download path
     // is never triggered by `similar`).
-    let (home, _project, models, registry_file, project_path) = binary_world();
+    let (world, models, project_path) = binary_world();
+    let registry_file = world.registry_path();
     for title in ["Binary target", "Binary near", "Binary far"] {
-        let out = run_binary(
-            home.path(),
-            &project_path,
-            models.path(),
-            &["task", "new", title],
-        );
+        let out = run_binary(&world, &project_path, &models, &["task", "new", title]);
         assert!(
             out.status.success(),
             "task new failed: {}",
@@ -1077,12 +1064,7 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
     seed(&r("BIN-0002"), &[0.6, 0.8, 0.0]);
     seed(&r("BIN-0003"), &[0.0, 0.0, 1.0]);
 
-    let out = run_binary(
-        home.path(),
-        &project_path,
-        models.path(),
-        &["similar", &r("BIN-0001")],
-    );
+    let out = run_binary(&world, &project_path, &models, &["similar", &r("BIN-0001")]);
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -1102,9 +1084,9 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
 
     // --limit window + the JSON envelope shape.
     let out = run_binary(
-        home.path(),
+        &world,
         &project_path,
-        models.path(),
+        &models,
         &["--json", "similar", &r("BIN-0001"), "--limit", "1"],
     );
     assert!(out.status.success());
@@ -1119,12 +1101,9 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
     // update patch whitelist is {title,status,theme,release} — a title
     // change bumps the revision.)
     let patch = br#"{"title":"Moved after build"}"#;
-    let mut cmd = Command::new(BIN);
-    let out = cmd
-        .env("HOME", home.path())
-        .env_remove("TICKET_PROJECT")
-        .env("TICKET_REGISTRY", registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", models.path())
+    let out = world
+        .ticket()
+        .env("TICKET_EMBED_MODELS_DIR", &models)
         .current_dir(&project_path)
         .args(["task", &r("BIN-0002"), "update"])
         .stdin(Stdio::piped())
@@ -1143,12 +1122,7 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
         })
         .expect("update");
     assert!(out.status.success(), "update failed");
-    let out = run_binary(
-        home.path(),
-        &project_path,
-        models.path(),
-        &["similar", &r("BIN-0001")],
-    );
+    let out = run_binary(&world, &project_path, &models, &["similar", &r("BIN-0001")]);
     assert_eq!(out.status.code(), Some(2), "stale index → exit 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1164,12 +1138,9 @@ fn binary_similar_visible_in_help_and_live_query_round_trip() {
 
 /// `--help` through the real binary (no project context needed).
 fn run_binary_help() -> String {
-    // From the temp dir (TCK-0104 hermeticity: never the crate dir).
-    let out = Command::new(BIN)
-        .current_dir(std::env::temp_dir())
-        .arg("--help")
-        .output()
-        .expect("--help");
+    // In a hermetic world (TCK-0104/TCK-46ek: never the crate dir).
+    let world = common::World::new();
+    let out = world.ticket().arg("--help").output().expect("--help");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -1177,13 +1148,11 @@ fn run_binary_help() -> String {
 
 /// A running `ticket serve` inside the seeded world, with the models
 /// dir injected (the handler resolves the models root through the env).
-/// Keeps every tempdir alive for the server's lifetime.
+/// Its SPA and models dirs live in the seeded world, which outlives it.
 struct SimilarServe {
     port: u16,
     child: std::process::Child,
     _stderr: BufReader<std::process::ChildStderr>,
-    _models: TempDir,
-    _spa: TempDir,
 }
 
 impl Drop for SimilarServe {
@@ -1194,19 +1163,16 @@ impl Drop for SimilarServe {
 }
 
 fn spawn_serve(world: &SimilarWorld) -> SimilarServe {
-    let spa = tempdir().expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
+    let spa = world.sb.world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
     // The handler resolves the models root through the env with the
     // PRODUCTION pin — give the server the production cache layout
     // (fixture bytes; presence is all `similar` checks).
-    let models = tempdir().expect("serve models tempdir");
-    seed_production_layout(models.path());
-    let mut cmd = Command::new(BIN);
-    cmd.env("HOME", world.sb._home.path())
-        .env_remove("TICKET_PROJECT")
-        .env("TICKET_REGISTRY", &world.sb.registry_path)
-        .env("TICKET_EMBED_MODELS_DIR", models.path())
-        .env("TICKET_SPA_DIR", spa.path())
+    let models = world.sb.world.dir("serve-models");
+    seed_production_layout(&models);
+    let mut cmd = world.sb.world.ticket();
+    cmd.env("TICKET_EMBED_MODELS_DIR", &models)
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&world.sb.project_path)
         .args(["serve", "--port", "0", "--no-open"])
         .stdout(Stdio::piped())
@@ -1229,8 +1195,6 @@ fn spawn_serve(world: &SimilarWorld) -> SimilarServe {
         port,
         child,
         _stderr: reader,
-        _models: models,
-        _spa: spa,
     }
 }
 

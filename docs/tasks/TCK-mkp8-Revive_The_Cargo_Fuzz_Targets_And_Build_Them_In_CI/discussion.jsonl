@@ -1,1 +1,2 @@
 {"v":1,"eid":"a92853ced6ebdc50","at":"2026-11-15T11:47:13Z","n":0,"op":"question.add","id":"q-jxbz970","by":"Boyd","text":"Fuzz CI cadence and cost: how often should the nightly fuzz build and run go?","suggestions":["Build on PRs/pushes touching fuzz/ or crates/ticket/src (paths filter); 60 s/target run weekly + workflow_dispatch (recommended default)","Build on every push/PR; run nightly","Build only in the scheduled workflow; no PR gate"]}
+{"v":1,"eid":"baf99274d99c7f6a","at":"2026-11-15T17:16:30Z","n":0,"op":"question.approve","id":"q-jxbz970","by":"Boyd","suggestion":1}

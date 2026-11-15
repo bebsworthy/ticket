@@ -3,14 +3,17 @@
 //! remove lifecycle, the list table and `--json` envelopes, the empty-stdin
 //! error, and the store-path invariance observable from outside (revision
 //! line byte-identical across comment ops; the mirror tree untouched).
-//! Hermeticity: `$TICKET_REGISTRY` at a tempdir (child-process env), tempdir
-//! projects.
+//! Hermeticity (TCK-46ek): every spawn runs in a `common::World` (empty env plus the
+//! world HOME, registry and models dir), projects are tempdirs inside it.
+
+mod common;
 
 use assert_cmd::Command;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-#[path = "common/ids.rs"]
-mod ids;
+use common::World;
+
+use common::ids;
 
 thread_local! {
     /// TCK-0128: this test's placeholder ↔ real id map. `run` learns every
@@ -20,37 +23,25 @@ thread_local! {
     static IDS: ids::Ids = ids::Ids::new();
 }
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", shortcode])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn run(
-    registry: &TempDir,
-    project: &TempDir,
-    args: &[&str],
-    stdin: &str,
-) -> assert_cmd::assert::Assert {
+fn run(world: &World, project: &TempDir, args: &[&str], stdin: &str) -> assert_cmd::assert::Assert {
     let args: Vec<String> = IDS.with(|ids| args.iter().map(|arg| ids.real(arg)).collect());
     let stdin = IDS.with(|ids| ids.real(stdin));
-    let mut cmd = ticket(registry);
+    let mut cmd = ticket(world);
     cmd.current_dir(project.path())
         .args(&args)
         .write_stdin(stdin);
@@ -85,23 +76,11 @@ fn stderr_of(result: &assert_cmd::assert::Assert) -> String {
 }
 
 /// New ticket + desc content; returns nothing (ids are TCK-0001…).
-fn seed_ticket(registry: &TempDir, project: &TempDir, desc: &str, spec: &str) {
-    run(registry, project, &["task", "new", "Comment flows"], "").code(0);
-    run(
-        registry,
-        project,
-        &["task", "TCK-0001", "desc", "set"],
-        desc,
-    )
-    .code(0);
+fn seed_ticket(world: &World, project: &TempDir, desc: &str, spec: &str) {
+    run(world, project, &["task", "new", "Comment flows"], "").code(0);
+    run(world, project, &["task", "TCK-0001", "desc", "set"], desc).code(0);
     if !spec.is_empty() {
-        run(
-            registry,
-            project,
-            &["task", "TCK-0001", "spec", "set"],
-            spec,
-        )
-        .code(0);
+        run(world, project, &["task", "TCK-0001", "spec", "set"], spec).code(0);
     }
 }
 
@@ -131,11 +110,11 @@ const DESC: &str = "alpha beta\n\ngamma delta\n";
 
 #[test]
 fn add_prints_the_block_and_show_renders_the_section() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "spec body\n");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "spec body\n");
 
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task",
@@ -163,7 +142,7 @@ fn add_prints_the_block_and_show_renders_the_section() {
     assert!(stdout.contains(" · drifted=false)\n\nCross-check matches, so no hint.  · open · "));
     assert_eq!(stderr_of(&out), "", "matching --src-text is silent");
 
-    let show = run(&registry, &project, &["task", "TCK-0001"], "").code(0);
+    let show = run(&world, &project, &["task", "TCK-0001"], "").code(0);
     let show = stdout_of(&show);
     assert!(show.contains("open comments: 1 · revision: "));
     assert!(show.contains("## Comments on description"));
@@ -181,13 +160,13 @@ fn add_prints_the_block_and_show_renders_the_section() {
 
 #[test]
 fn add_on_multibyte_documents_anchors_by_char() {
-    let (registry, project) = sandbox("TCK");
+    let (world, project) = sandbox("TCK");
     let doc = "日本語テキスト\n👍 done\n";
-    seed_ticket(&registry, &project, doc, "");
+    seed_ticket(&world, &project, doc, "");
 
     // Chars, not bytes: line 1 has 7 chars → C3..C5 extracts 語テ.
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C3", "--to",
@@ -199,7 +178,7 @@ fn add_on_multibyte_documents_anchors_by_char() {
     assert!(stdout_of(&out).contains("> \"語テ\"  (L1-C3 → L1-C5 · @"));
     // Emoji = one char.
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L2-C1", "--to",
@@ -211,7 +190,7 @@ fn add_on_multibyte_documents_anchors_by_char() {
     assert!(stdout_of(&out).contains("> \"👍\"  (L2-C1 → L2-C2 · @"));
     // Off-by-one in CHARS names the char bounds (line 1: 7 chars, 1..=8).
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C9", "--to",
@@ -229,11 +208,11 @@ fn add_on_multibyte_documents_anchors_by_char() {
 /// never stdout, and stays exit-neutral (0, not 2).
 #[test]
 fn add_src_text_mismatch_hint_rides_stderr_and_exits_0() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "");
 
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task",
@@ -259,11 +238,11 @@ fn add_src_text_mismatch_hint_rides_stderr_and_exits_0() {
 
 #[test]
 fn empty_stdin_is_an_error() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "");
     for stdin in ["", "\n   "] {
         let out = run(
-            &registry,
+            &world,
             &project,
             &[
                 "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1",
@@ -276,7 +255,7 @@ fn empty_stdin_is_an_error() {
     }
     // edit via empty --text too.
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -286,7 +265,7 @@ fn empty_stdin_is_an_error() {
     )
     .code(0);
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "edit", "c-000001", "--text", "  ",
@@ -301,10 +280,10 @@ fn empty_stdin_is_an_error() {
 
 #[test]
 fn close_reopen_edit_remove_flows() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "spec body\n");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "spec body\n");
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "spec", "--from", "L1-C1", "--to",
@@ -315,7 +294,7 @@ fn close_reopen_edit_remove_flows() {
     .code(0);
 
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000001"],
         "",
@@ -324,7 +303,7 @@ fn close_reopen_edit_remove_flows() {
     assert_eq!(stdout_of(&out), "c-000001 closed (spec @L1-C1→L1-C10)\n");
     // Closing again is a usage error naming the state.
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000001"],
         "",
@@ -333,7 +312,7 @@ fn close_reopen_edit_remove_flows() {
     assert!(stderr_of(&out).contains("already closed"));
 
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "reopen", "c-000001"],
         "",
@@ -343,19 +322,19 @@ fn close_reopen_edit_remove_flows() {
 
     // Show's closed collapse: close it again, the show collapses.
     run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000001"],
         "",
     )
     .code(0);
-    let show = stdout_of(&run(&registry, &project, &["task", "TCK-0001"], "").code(0));
+    let show = stdout_of(&run(&world, &project, &["task", "TCK-0001"], "").code(0));
     assert!(show.contains("closed comments on spec: 1 (c-000001)"));
     assert!(show.contains("open comments: 0"));
 
     // Edit (stdin), edit (--text), remove.
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "edit", "c-000001"],
         "edited over stdin",
@@ -363,7 +342,7 @@ fn close_reopen_edit_remove_flows() {
     .code(0);
     assert!(stdout_of(&out).contains("edited over stdin  · closed · "));
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task",
@@ -380,20 +359,20 @@ fn close_reopen_edit_remove_flows() {
     assert!(stdout_of(&out).contains("edited by flag  · closed · "));
 
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "remove", "c-000001"],
         "",
     )
     .code(0);
     assert_eq!(stdout_of(&out), "c-000001 removed (spec @L1-C1→L1-C10)\n");
-    let show = stdout_of(&run(&registry, &project, &["task", "TCK-0001"], "").code(0));
+    let show = stdout_of(&run(&world, &project, &["task", "TCK-0001"], "").code(0));
     assert!(!show.contains("## Comments on"));
     assert!(show.contains("open comments: 0"));
     // Hidden from list; --all shows it.
     let list = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &["task", "TCK-0001", "comment", "list"],
             "",
@@ -406,7 +385,7 @@ fn close_reopen_edit_remove_flows() {
     );
     let list = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &["task", "TCK-0001", "comment", "list", "--all"],
             "",
@@ -417,7 +396,7 @@ fn close_reopen_edit_remove_flows() {
 
     // Ops on the removed comment: NotFound.
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000001"],
         "",
@@ -434,10 +413,10 @@ fn close_reopen_edit_remove_flows() {
 
 #[test]
 fn list_table_filters_and_json_envelope() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "spec body\n");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "spec body\n");
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -447,7 +426,7 @@ fn list_table_filters_and_json_envelope() {
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "spec", "--from", "L1-C1", "--to",
@@ -457,7 +436,7 @@ fn list_table_filters_and_json_envelope() {
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000002"],
         "",
@@ -466,7 +445,7 @@ fn list_table_filters_and_json_envelope() {
 
     let list = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &["task", "TCK-0001", "comment", "list"],
             "",
@@ -481,7 +460,7 @@ fn list_table_filters_and_json_envelope() {
     );
     let open = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &["task", "TCK-0001", "comment", "list", "--status", "open"],
             "",
@@ -491,7 +470,7 @@ fn list_table_filters_and_json_envelope() {
     assert!(open.contains("c-000001") && !open.contains("c-000002"));
     let spec = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &[
                 "task", "TCK-0001", "comment", "list", "--target", "spec", "--status", "all",
@@ -505,7 +484,7 @@ fn list_table_filters_and_json_envelope() {
     // JSON: envelope + full rows.
     let json = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &[
                 "--json", "task", "TCK-0001", "comment", "list", "--status", "open",
@@ -522,7 +501,7 @@ fn list_table_filters_and_json_envelope() {
     assert_eq!(value["data"]["rows"][0]["drifted"], false);
 
     // show --json carries the comments array.
-    let json = stdout_of(&run(&registry, &project, &["--json", "task", "TCK-0001"], "").code(0));
+    let json = stdout_of(&run(&world, &project, &["--json", "task", "TCK-0001"], "").code(0));
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["data"]["comments"].as_array().unwrap().len(), 2);
     assert_eq!(value["data"]["open_comments"], 1);
@@ -530,7 +509,7 @@ fn list_table_filters_and_json_envelope() {
     // add --json emits the SPEC §4.2 object.
     let json = stdout_of(
         &run(
-            &registry,
+            &world,
             &project,
             &[
                 "--json", "task", "TCK-0001", "comment", "add", "--target", "desc", "--from",
@@ -550,10 +529,10 @@ fn list_table_filters_and_json_envelope() {
 
 #[test]
 fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "spec body\n");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "spec body\n");
 
-    let show_before = stdout_of(&run(&registry, &project, &["task", "TCK-0001"], "").code(0));
+    let show_before = stdout_of(&run(&world, &project, &["task", "TCK-0001"], "").code(0));
     let revision_line = show_before
         .lines()
         .find(|line| line.contains("revision: "))
@@ -566,7 +545,7 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
     assert_eq!(tree_before.len(), 5, "mirror generated one ticket's files");
 
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -576,21 +555,21 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-000001"],
         "",
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "reopen", "c-000001"],
         "",
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "edit", "c-000001", "--text", "edited",
@@ -599,14 +578,14 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
     )
     .code(0);
     run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "remove", "c-000001"],
         "",
     )
     .code(0);
 
-    let show_after = stdout_of(&run(&registry, &project, &["task", "TCK-0001"], "").code(0));
+    let show_after = stdout_of(&run(&world, &project, &["task", "TCK-0001"], "").code(0));
     let revision_after = show_after
         .lines()
         .find(|line| line.contains("revision: "))
@@ -633,7 +612,7 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
     // modified_at DID move (the meta line's modified segment) — compare via
     // --json where full precision is visible.
     let json = |args: &[&str]| {
-        let out = stdout_of(&run(&registry, &project, args, "").code(0));
+        let out = stdout_of(&run(&world, &project, args, "").code(0));
         serde_json::from_str::<serde_json::Value>(&out).unwrap()
     };
     let modified = json(&["--json", "task", "TCK-0001"])["data"]["ticket"]["modified_at"]
@@ -641,7 +620,7 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
         .unwrap()
         .to_string();
     run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -672,10 +651,10 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
 /// op exits 1 with the error on stderr and nothing on stdout.
 #[test]
 fn guard_errors_exit_1_on_stderr_via_the_binary() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "");
     let out = run(
-        &registry,
+        &world,
         &project,
         &["task", "TCK-0001", "comment", "close", "c-999999"],
         "",
@@ -687,9 +666,9 @@ fn guard_errors_exit_1_on_stderr_via_the_binary() {
         stderr_of(&out)
     );
     assert!(stdout_of(&out).is_empty(), "{}", stdout_of(&out));
-    run(&registry, &project, &["task", "TCK-0001", "delete"], "").code(0);
+    run(&world, &project, &["task", "TCK-0001", "delete"], "").code(0);
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -707,8 +686,8 @@ fn guard_errors_exit_1_on_stderr_via_the_binary() {
 
 #[test]
 fn validation_errors_name_the_real_bounds_via_the_binary() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "");
+    let (world, project) = sandbox("TCK");
+    seed_ticket(&world, &project, DESC, "");
 
     let probes: [(&[&str], &str); 5] = [
         (
@@ -748,7 +727,7 @@ fn validation_errors_name_the_real_bounds_via_the_binary() {
         ),
     ];
     for (args, message) in probes {
-        let out = run(&registry, &project, args, "x").code(1);
+        let out = run(&world, &project, args, "x").code(1);
         assert!(
             stderr_of(&out).contains(message),
             "{args:?}: {}",
@@ -757,9 +736,9 @@ fn validation_errors_name_the_real_bounds_via_the_binary() {
     }
 
     // An empty-desc ticket names the description.
-    run(&registry, &project, &["task", "new", "Empty desc"], "").code(0);
+    run(&world, &project, &["task", "new", "Empty desc"], "").code(0);
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "task", "TCK-0002", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
@@ -775,7 +754,7 @@ fn validation_errors_name_the_real_bounds_via_the_binary() {
     );
     // JSON mode carries the error envelope.
     let out = run(
-        &registry,
+        &world,
         &project,
         &[
             "--json", "task", "TCK-0002", "comment", "add", "--target", "desc", "--from", "L1-C1",

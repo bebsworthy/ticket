@@ -1,34 +1,42 @@
 //! TCK-0003 end-to-end tests through the real binary (exit codes are
-//! real). Hermeticity: every command gets `$TICKET_REGISTRY` pointed at a
-//! tempdir (child-process env — parallel-safe, the real home registry is
-//! never touched) and runs with `current_dir` inside tempdir projects.
+//! real). Hermeticity: every command runs in a `common::World` (empty
+//! env; world HOME, registry and models dir — parallel-safe, the real home
+//! registry is never touched) with `current_dir` inside world-local
+//! project dirs.
+
+mod common;
 
 use std::path::PathBuf;
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"));
-    cmd
+use common::World;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry tempdir + project tempdir.
-fn sandbox() -> (TempDir, TempDir, PathBuf) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
+/// Fresh world + a project tempdir inside it.
+fn sandbox() -> (World, TempDir, PathBuf) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
     let path = project.path().to_path_buf();
-    (registry, project, path)
+    (world, project, path)
+}
+
+/// A fresh scratch dir inside `world`.
+fn scratch(world: &World) -> TempDir {
+    tempfile::tempdir_in(world.root()).unwrap()
 }
 
 #[test]
 fn init_fresh_then_list_show_unregister_register_roundtrip() {
-    let (registry, _project, path) = sandbox();
+    let (world, _project, path) = sandbox();
 
     // Fresh init: exit 0, markdown summary, files on disk.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
         .assert()
@@ -41,7 +49,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
     assert!(path.join("docs").join("tasks").is_dir());
 
     // Re-run: no-op, exit 0.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
         .assert()
@@ -49,14 +57,14 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .stdout(contains("already initialized"));
 
     // project list: table row with shortcode, path, 0 tickets; --json row.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "list"])
         .assert()
         .code(0)
         .stdout(contains("| TCK |"))
         .stdout(contains("| 0 |"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "list", "--json"])
         .assert()
@@ -67,7 +75,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
     // project show from a NESTED subdirectory (walk-up resolution).
     let deep = path.join("src").join("deep");
     std::fs::create_dir_all(&deep).unwrap();
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&deep)
         .args(["project", "show"])
         .assert()
@@ -77,7 +85,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .stdout(contains("themes: 9"));
 
     // unregister: exit 0, registry only — files stay on disk.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "unregister", "TCK"])
         .assert()
@@ -86,7 +94,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .stdout(contains("untouched"));
     assert!(path.join(".ticket").join("config.toml").is_file());
     assert!(path.join(".ticket").join("ticket.db").is_file());
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "list"])
         .assert()
@@ -94,19 +102,19 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .stdout(contains("no projects registered"));
 
     // register <path>: adopts the existing .ticket; list shows it again.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "register"])
         .assert()
         .code(0)
         .stdout(contains("registered project TCK"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "register", path.to_str().unwrap()])
         .assert()
         .code(0)
         .stdout(contains("registered project TCK"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "list"])
         .assert()
@@ -114,7 +122,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .stdout(contains("| TCK |"));
 
     // unregister unknown code: exit 1, NotFound.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "unregister", "NOPE"])
         .assert()
@@ -124,15 +132,15 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
 
 #[test]
 fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
-    let (registry, _project, path) = sandbox();
-    ticket(&registry)
+    let (world, _project, path) = sandbox();
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
         .assert()
         .code(0);
 
     // Mismatched shortcode → Conflict, markdown mode (stderr).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "OTH"])
         .assert()
@@ -142,7 +150,7 @@ fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
         .stderr(contains("OTH"));
 
     // Mismatched task-dir → Conflict, JSON envelope on stdout.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK", "--task-dir", "other/tasks", "--json"])
         .assert()
@@ -152,8 +160,8 @@ fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
         .stderr(is_empty());
 
     // Registry shortcode bound to another path → Conflict naming both.
-    let other = tempdir().unwrap();
-    ticket(&registry)
+    let other = scratch(&world);
+    ticket(&world)
         .current_dir(other.path())
         .args(["init", "TCK"])
         .assert()
@@ -161,7 +169,7 @@ fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
         .stderr(contains("already registered to another path"));
 
     // Invalid shortcode charset → invalid kind, envelope.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(other.path())
         .args(["init", "tck", "--json"])
         .assert()
@@ -172,15 +180,16 @@ fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
 
 #[test]
 fn init_refuses_the_real_home_directory_canary() {
-    // Canary against the actual $HOME of the machine running the tests:
+    // Canary against the child's $HOME (TCK-46ek: the world home — the
+    // guard reads $HOME, and a hermetic child never sees the real one):
     // refusal happens before any file operation, so nothing is created.
     // The CWD is a temp project dir (TCK-0104 hermeticity: never the
-    // crate dir); only `--path` aims at the real home.
-    let (registry, _project, path) = sandbox();
-    let home = std::env::var("HOME").expect("tests run with $HOME set");
+    // crate dir); only `--path` aims at the home.
+    let (world, _project, path) = sandbox();
+    let home = world.home();
 
     // Explicit home path string.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .arg("init")
         .arg("TCK")
@@ -192,41 +201,41 @@ fn init_refuses_the_real_home_directory_canary() {
         .stderr(contains("home"));
 
     // Literal "~" and "~/~" (no shell expansion — the binary expands them).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK", "--path", "~"])
         .assert()
         .code(1)
         .stderr(contains("home"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK", "--path", "~/."])
         .assert()
         .code(1)
         .stderr(contains("home"));
 
-    // Nothing landed in the real home or the registry.
+    // Nothing landed in the home or the registry.
     assert!(!PathBuf::from(&home).join(".ticket").exists());
-    assert!(!registry.path().join("projects.toml").exists());
+    assert!(!world.registry_path().exists());
 }
 
 #[test]
 fn resolution_overrides_and_errors_through_the_binary() {
-    let (registry, _p, a) = sandbox();
-    let b = tempdir().unwrap();
-    ticket(&registry)
+    let (world, _p, a) = sandbox();
+    let b = scratch(&world);
+    ticket(&world)
         .current_dir(&a)
         .args(["init", "AAA"])
         .assert()
         .code(0);
-    ticket(&registry)
+    ticket(&world)
         .current_dir(b.path())
         .args(["init", "BBB"])
         .assert()
         .code(0);
 
     // `--project BBB` wins over the CWD (which sits inside project AAA).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&a)
         .args(["--project", "BBB", "project", "show"])
         .assert()
@@ -238,7 +247,7 @@ fn resolution_overrides_and_errors_through_the_binary() {
 
     // Unknown code → exit 1, error lists registered projects (markdown on
     // stderr, JSON envelope on stdout).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&a)
         .args(["--project", "ZZZ", "project", "show"])
         .assert()
@@ -246,7 +255,7 @@ fn resolution_overrides_and_errors_through_the_binary() {
         .stderr(contains("unknown project code"))
         .stderr(contains("AAA"))
         .stderr(contains("BBB"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&a)
         .args(["--project", "ZZZ", "project", "show", "--json"])
         .assert()
@@ -255,9 +264,8 @@ fn resolution_overrides_and_errors_through_the_binary() {
 
     // No project anywhere (bare tempdir, --project unset — the env var is
     // scrubbed so a developer machine cannot leak one in): hint at init.
-    let nowhere = tempdir().unwrap();
-    ticket(&registry)
-        .env_remove("TICKET_PROJECT")
+    let nowhere = scratch(&world);
+    ticket(&world)
         .current_dir(nowhere.path())
         .args(["project", "show"])
         .assert()
@@ -268,15 +276,15 @@ fn resolution_overrides_and_errors_through_the_binary() {
 
 #[test]
 fn registry_entry_with_missing_config_points_at_project_register() {
-    let (registry, _project, path) = sandbox();
-    ticket(&registry)
+    let (world, _project, path) = sandbox();
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
         .assert()
         .code(0);
     std::fs::remove_dir_all(path.join(".ticket")).unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["--project", "TCK", "project", "show"])
         .assert()
@@ -284,7 +292,7 @@ fn registry_entry_with_missing_config_points_at_project_register() {
         .stderr(contains("project register"));
 
     // `project register` on the now-config-less path points back at init.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "register"])
         .assert()
@@ -294,8 +302,8 @@ fn registry_entry_with_missing_config_points_at_project_register() {
 
 #[test]
 fn init_task_dir_flag_is_honored_and_validated() {
-    let (registry, _project, path) = sandbox();
-    ticket(&registry)
+    let (world, _project, path) = sandbox();
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK", "--task-dir", "notes/tickets"])
         .assert()
@@ -306,8 +314,8 @@ fn init_task_dir_flag_is_honored_and_validated() {
     assert!(config.contains("task_dir = \"notes/tickets\""));
 
     // Escaping task_dir → invalid, nothing created.
-    let other = tempdir().unwrap();
-    ticket(&registry)
+    let other = scratch(&world);
+    ticket(&world)
         .current_dir(other.path())
         .args(["init", "ESC", "--task-dir", "../escape"])
         .assert()
@@ -322,16 +330,15 @@ fn concurrent_binary_init_of_different_projects_keeps_both_entries() {
     // racing on DIFFERENT projects against one shared registry must BOTH
     // exit 0 and BOTH registrations must survive (the registry save
     // reload-merges under the registry lock).
-    let registry = tempdir().unwrap();
-    let reg_path = registry.path().join("projects.toml");
-    let a = tempdir().unwrap();
-    let b = tempdir().unwrap();
-    let bin = env!("CARGO_BIN_EXE_ticket");
+    let world = World::new();
+    let reg_path = world.registry_path();
+    let a = scratch(&world);
+    let b = scratch(&world);
     let spawn = |dir: &TempDir, code: &'static str| {
-        std::process::Command::new(bin)
+        world
+            .ticket()
             .args(["init", code])
             .current_dir(dir.path())
-            .env("TICKET_REGISTRY", &reg_path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -362,14 +369,13 @@ fn concurrent_binary_init_of_different_projects_keeps_both_entries() {
 /// TCK-0010-style test-only crash point.
 #[test]
 fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
-    let (registry, _project, path) = sandbox();
-    let bin = env!("CARGO_BIN_EXE_ticket");
+    let (world, _project, path) = sandbox();
 
     // Killed init: abort after the temp file is written, before the rename.
-    let status = std::process::Command::new(bin)
+    let status = world
+        .ticket()
         .args(["init", "TCK"])
         .current_dir(&path)
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
         .env("TICKET_TEST_POISON_CONFIG", "1")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -386,7 +392,7 @@ fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
     );
 
     // Plain re-run recovers: exit 0, whole config on disk, project usable.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
         .assert()
@@ -398,7 +404,7 @@ fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
         "whole config:\n{text}"
     );
     assert!(text.contains("version = "));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(&path)
         .args(["project", "show"])
         .assert()

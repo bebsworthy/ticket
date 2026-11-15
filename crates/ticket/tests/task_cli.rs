@@ -1,43 +1,45 @@
 //! TCK-0004 end-to-end tests through the real binary (real exit codes).
-//! Hermeticity: `$TICKET_REGISTRY` pointed at a tempdir (child-process env),
-//! commands run inside tempdir projects; the real home registry is never
-//! touched. Per the ARCHITECTURE §6 tier rule these pin the wiring (argv,
+//! Hermeticity (TCK-46ek): every spawn runs in a `common::World` — an
+//! empty env plus the world's HOME, registry and models dir — with the
+//! project a tempdir inside it; nothing of the developer's shell (actor,
+//! git identity, `TICKET_*`) reaches the child. Per the ARCHITECTURE §6 tier rule these pin the wiring (argv,
 //! stdin, exit codes, streams, envelopes, the real non-TTY child); output
 //! bytes live in `task_commands.rs`.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
+
+use common::World;
 
 use ticket::hashes::{doc_hash, revision};
 use ticket::model::Ticket;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env_remove("TICKET_PROJECT");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry tempdir + initialized project; returns (registry, project).
-fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+/// Fresh world + initialized project inside it; returns (world, project).
+fn sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", shortcode])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
 fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
 
-fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn create_one(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -62,8 +64,8 @@ fn table_count(project: &TempDir, table: &str) -> i64 {
 
 #[test]
 fn new_prints_the_bare_id_alone_on_stdout_line_1() {
-    let (registry, project) = sandbox("TCK");
-    let out = ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "Implement the smurf"])
         .assert()
@@ -82,16 +84,16 @@ fn new_prints_the_bare_id_alone_on_stdout_line_1() {
     assert!(text.contains("theme: - · release: -"));
 
     // TCK-0128: random hash ids, distinct per ticket.
-    let second = create_one(&registry, &project, "Second");
-    let third = create_one(&registry, &project, "Third");
+    let second = create_one(&world, &project, "Second");
+    let third = create_one(&world, &project, "Third");
     assert!(ticket::ids::is_hash_id("TCK", &second) && ticket::ids::is_hash_id("TCK", &third));
     assert!(second != id && third != id && second != third);
 }
 
 #[test]
 fn new_json_envelope_carries_id_and_ticket() {
-    let (registry, project) = sandbox("TCK");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", "new", "Json born"])
         .assert()
@@ -110,9 +112,9 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
     // re-checked against independently recomputed values (the public
     // functions). The edit/description write path is the same store
     // function, covered store-level in tests/hashes.rs.
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Hash me");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Hash me");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -162,8 +164,8 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
 
 #[test]
 fn new_honors_flags_and_rejects_unknown_status_or_theme() {
-    let (registry, project) = sandbox("TCK");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "task",
@@ -182,7 +184,7 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
         .stdout(contains("theme: cli · release: 2"));
 
     // Invalid status → Invalid, exit 1, nothing written.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "Bad status", "--status", "Doing"])
         .assert()
@@ -191,7 +193,7 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
         .stderr(contains("invalid status \"Doing\""))
         .stderr(contains("idea|backlog|todo|doing|done|canceled"));
     // Unknown theme likewise.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "Bad theme", "--theme", "no-such"])
         .assert()
@@ -203,7 +205,7 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
         "failed creates wrote nothing"
     );
     // JSON envelope on the error path.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", "new", "Bad status", "--status", "bogus"])
         .assert()
@@ -216,8 +218,8 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
 
 #[test]
 fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
-    let (registry, project) = sandbox("TCK");
-    let created = ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let created = ticket(&world)
         .current_dir(project.path())
         .args([
             "task",
@@ -236,7 +238,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         .unwrap()
         .to_string();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"title":"Renamed","status":"done","release":4}"#)
@@ -249,7 +251,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         .stdout(contains(format!("# {id} · Renamed      [DONE]")));
 
     // null clears the optional fields.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"theme":null,"release":null}"#)
@@ -258,7 +260,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         .stdout(contains("changed: release: 4 -> (none)"));
 
     // JSON envelope: ticket + changed array.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", &id, "move", "todo"])
         .assert()
@@ -270,11 +272,11 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
 
 #[test]
 fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Guarded");
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Guarded");
 
     // Unknown keys name themselves and point content at desc/spec.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"desc":"x","spec":"y"}"#)
@@ -285,21 +287,21 @@ fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
         .stderr(contains("content fields belong to desc/spec commands"));
 
     // Wrong types.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"title":5}"#)
         .assert()
         .code(1)
         .stderr(contains("field \"title\" must be a string, got an integer"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"release":"2"}"#)
         .assert()
         .code(1)
         .stderr(contains("must be an integer or null"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"title":null}"#)
@@ -308,7 +310,7 @@ fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
         .stderr(contains("title cannot be null"));
 
     // Empty stdin is an explicit error, not a no-op.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin("")
@@ -330,15 +332,15 @@ fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
 
 #[test]
 fn move_rejects_unknown_status_and_updates() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Mover");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Mover");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "bogus"])
         .assert()
         .code(1)
         .stderr(contains("invalid status \"bogus\""));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -351,9 +353,9 @@ fn move_rejects_unknown_status_and_updates() {
 
 #[test]
 fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Show me");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Show me");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id])
         .assert()
@@ -362,7 +364,7 @@ fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
         .stdout(contains("## Description"))
         .stdout(contains("(no description)"))
         .stdout(contains("open questions: 0 · open comments: 0"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "--json"])
         .assert()
@@ -371,7 +373,7 @@ fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
         .stdout(contains(r#""deleted":false"#));
 
     // Unknown ticket.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", "TCK-zzzz"])
         .assert()
@@ -381,10 +383,10 @@ fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
 
 #[test]
 fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Editable");
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Editable");
     // assert_cmd runs the child with stdin not a TTY.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "edit"])
         .assert()
@@ -392,7 +394,7 @@ fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
         .stdout(is_empty())
         .stderr(contains("desc set"));
     // JSON envelope on the error path still carries the invalid code.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", &id, "edit"])
         .assert()
@@ -409,22 +411,22 @@ fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
 /// on stderr.
 #[test]
 fn delete_restore_exit_codes_and_streams() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Keep me");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Keep me");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "delete"])
         .assert()
         .code(0)
         .stdout(contains(format!("deleted {id}")))
         .stderr(is_empty());
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "restore"])
         .assert()
         .code(0)
         .stdout(contains(" -> (none)"));
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "restore"])
         .assert()
@@ -439,12 +441,12 @@ fn delete_restore_exit_codes_and_streams() {
 /// `--yes-purge` without `--purge` as a usage error.
 #[test]
 fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
-    let (registry, project) = sandbox("TCK");
-    let id = create_one(&registry, &project, "Doomed");
-    let other = create_one(&registry, &project, "Survivor");
+    let (world, project) = sandbox("TCK");
+    let id = create_one(&world, &project, "Doomed");
+    let other = create_one(&world, &project, "Survivor");
 
     // Non-TTY without --yes-purge: never prompts; exit 1 with the hint.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "delete", "--purge"])
         .assert()
@@ -453,7 +455,7 @@ fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
         .stderr(contains("--yes-purge"));
     assert_eq!(table_count(&project, "tickets"), 2, "nothing purged yet");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "delete", "--purge", "--yes-purge"])
         .assert()
@@ -461,7 +463,7 @@ fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
         .stdout(contains(format!("purged {id}")));
     assert_eq!(table_count(&project, "tickets"), 1);
     // --yes-purge without --purge is a clap usage error (exit 2).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &other, "delete", "--yes-purge"])
         .assert()
@@ -473,18 +475,13 @@ fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
 
 #[test]
 fn concurrent_task_new_processes_allocate_unique_ids() {
-    let (registry, project) = sandbox("TCK");
-    let bin = env!("CARGO_BIN_EXE_ticket");
-    let reg = registry.path().join("projects.toml");
+    let (world, project) = sandbox("TCK");
     let spawn = |prefix: &'static str| {
-        let dir = project.path().to_path_buf();
-        let reg = reg.clone();
+        let mut command = world.ticket();
+        command.current_dir(project.path());
         std::thread::spawn(move || {
-            let output = std::process::Command::new(bin)
+            let output = command
                 .args(["task", "new", prefix])
-                .current_dir(&dir)
-                .env("TICKET_REGISTRY", &reg)
-                .env_remove("TICKET_PROJECT")
                 .output()
                 .expect("spawn ticket task new");
             assert!(output.status.success(), "process failed: {prefix}");
@@ -534,8 +531,7 @@ fn concurrent_task_new_processes_allocate_unique_ids() {
 /// `was: TST-0001` … `TST-0003`, adopted by `ticket sync` (adoption records
 /// the aliases). The `old → new` map is the constant [`MIGRATED_MAP`].
 struct Migrated {
-    home: TempDir,
-    registry: TempDir,
+    world: World,
     project: TempDir,
 }
 
@@ -548,17 +544,7 @@ const MIGRATED_MAP: [(&str, &str); 3] = [
 
 impl Migrated {
     fn cmd(&self) -> Command {
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(self.project.path())
-            .env("HOME", self.home.path())
-            .env(
-                "TICKET_REGISTRY",
-                self.registry.path().join("projects.toml"),
-            )
-            .env("TICKET_EMBED_MODELS_DIR", self.home.path().join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE");
-        cmd
+        self.world.cli(self.project.path()).cmd()
     }
 
     /// Run with argv, exit `code`, return (stdout, stderr).
@@ -585,10 +571,10 @@ impl Migrated {
 }
 
 fn migrated_world() -> Migrated {
+    let base = World::new();
     let world = Migrated {
-        home: tempdir().unwrap(),
-        registry: tempdir().unwrap(),
-        project: tempdir().unwrap(),
+        project: tempfile::tempdir_in(base.root()).unwrap(),
+        world: base,
     };
     world.run(&["init", "TST"], None, 0);
     let first = MIGRATED_MAP[0].1;

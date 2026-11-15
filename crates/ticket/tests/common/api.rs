@@ -6,66 +6,50 @@
 //! normalization), and error envelopes (code+message) on a shared
 //! invalid-input matrix.
 //!
-//! Hermeticity: every server lives in tempdir projects with an injected
-//! `$TICKET_REGISTRY`, `$TICKET_SPA_DIR` and `$HOME`, `--port 0`
-//! (ephemeral) and `--no-open`. Nothing touches the real home or the
-//! repo's own dogfood project.
+//! Hermeticity (TCK-46ek): every CLI run and server spawns through
+//! [`World::command`] — an empty env plus the world's `$HOME`,
+//! `$TICKET_REGISTRY` and models dir — with an injected `$TICKET_SPA_DIR`,
+//! `--port 0` (ephemeral) and `--no-open`. Nothing touches the real home
+//! or the repo's own dogfood project.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
-use tempfile::{tempdir, TempDir};
 
-/// The test binary (built by cargo for integration tests).
-pub const BIN: &str = env!("CARGO_BIN_EXE_ticket");
+use super::world::World;
 
 // --- twin builders ----------------------------------------------------------------
 
-/// A CLI twin: registry + initialized project, run through the real
-/// binary. Both tempdirs are kept alive for the twin's lifetime.
+/// A CLI twin: an initialized project inside its own [`World`], run
+/// through the real binary. The world lives as long as the twin.
 pub struct CliProject {
     pub root: PathBuf,
-    pub registry_file: PathBuf,
-    _registry: TempDir,
-    _project: TempDir,
+    pub world: World,
 }
 
-/// Init a fresh CLI twin project under its own temp registry.
+/// Init a fresh CLI twin project in a fresh world.
 pub fn cli_project(shortcode: &str) -> CliProject {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_file = registry.path().join("projects.toml");
-    run_cli(&registry_file, project.path(), ["init", shortcode], None);
-    CliProject {
-        root: project.path().to_path_buf(),
-        registry_file,
-        _registry: registry,
-        _project: project,
-    }
+    let world = World::new();
+    let root = world.dir("project");
+    run_cli(&world, &root, ["init", shortcode], None);
+    CliProject { root, world }
 }
 
-/// Run one CLI command in `cwd` against `registry`; panics unless the
-/// exit code is `expect_code`. Returns the raw `Output` (stdout carries
-/// the `--json` envelope when the caller passes the flag).
-pub fn run_cli<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>) -> Output
+/// Run one CLI command in `cwd` inside `world` (hermetic env: see
+/// [`World::command`]). Returns the raw `Output` (stdout carries the
+/// `--json` envelope when the caller passes the flag).
+pub fn run_cli<I, S>(world: &World, cwd: &Path, args: I, stdin: Option<&str>) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    assert!(world.contains(cwd), "run_cli cwd outside the world");
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", registry)
-        .env_remove("TICKET_PROJECT")
         .current_dir(cwd)
         .args(args.into_iter().map(|arg| arg.as_ref().to_string()));
     command
@@ -87,12 +71,12 @@ where
 }
 
 /// [`run_cli`] asserting the exit code.
-pub fn cli_expect<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>, code: i32)
+pub fn cli_expect<I, S>(world: &World, cwd: &Path, args: I, stdin: Option<&str>, code: i32)
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let output = run_cli(registry, cwd, args, stdin);
+    let output = run_cli(world, cwd, args, stdin);
     assert_eq!(
         output.status.code(),
         Some(code),
@@ -102,17 +86,15 @@ where
     );
 }
 
-/// A running API twin: `ticket serve` inside its own tempdir project,
-/// ephemeral port parsed from the startup log. `Drop` kills the child.
+/// A running API twin: `ticket serve` inside its own world's project,
+/// ephemeral port parsed from the startup log. `Drop` kills the child
+/// (fields drop in order: the child is reaped before the world goes).
 pub struct ApiServer {
     pub port: u16,
     pub root: PathBuf,
-    pub registry_file: PathBuf,
     child: Child,
     _stderr: BufReader<ChildStderr>,
-    _project: TempDir,
-    _registry: TempDir,
-    _spa: TempDir,
+    pub world: World,
 }
 
 impl Drop for ApiServer {
@@ -122,17 +104,16 @@ impl Drop for ApiServer {
     }
 }
 
-/// Spawn an API twin serving a fresh project registered under its own
-/// temp registry (`--port 0`, `--no-open`, injected SPA dir).
+/// Spawn an API twin serving a fresh project registered in its world's
+/// registry (`--port 0`, `--no-open`, injected SPA dir).
 pub fn api_server(shortcode: &str) -> ApiServer {
     api_server_pair(shortcode, None).0
 }
 
 /// [`api_server`] plus (optionally) a SECOND project registered in the
 /// same registry — the multi-project switcher fixture. Returns the
-/// server (serving the primary) and the other project's root (kept
-/// alive via `TempDir::into_path` — no auto-cleanup, the registry entry
-/// must stay resolvable for the server's lifetime).
+/// server (serving the primary) and the other project's root (inside the
+/// server's world, so it stays resolvable for the server's lifetime).
 pub fn api_server_pair(shortcode: &str, other: Option<&str>) -> (ApiServer, Option<PathBuf>) {
     api_server_full(shortcode, other, &[])
 }
@@ -149,28 +130,20 @@ fn api_server_full(
     other: Option<&str>,
     env: &[(&str, &str)],
 ) -> (ApiServer, Option<PathBuf>) {
-    let registry = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let spa = tempdir().expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html>spa</html>").expect("spa index");
-    let registry_file = registry.path().join("projects.toml");
-    run_cli(&registry_file, project.path(), ["init", shortcode], None);
+    let world = World::new();
+    let project = world.dir("project");
+    let spa = world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
+    run_cli(&world, &project, ["init", shortcode], None);
     let other_root = other.map(|code| {
-        let second = tempdir().expect("second project tempdir").keep();
-        run_cli(&registry_file, &second, ["init", code], None);
+        let second = world.dir("second");
+        run_cli(&world, &second, ["init", code], None);
         second
     });
 
-    let mut command = {
-        let mut c = Command::new(BIN);
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("TICKET_ACTOR");
-        c
-    };
+    let mut command = world.ticket();
     command
-        .env("TICKET_REGISTRY", &registry_file)
-        .env("TICKET_SPA_DIR", spa.path())
+        .env("TICKET_SPA_DIR", &spa)
         .current_dir(&project)
         .args(["serve", "--port", "0", "--no-open"])
         .envs(env.iter().copied())
@@ -201,13 +174,10 @@ fn api_server_full(
     (
         ApiServer {
             port,
-            root: project.path().to_path_buf(),
-            registry_file,
+            root: project,
             child,
             _stderr: reader,
-            _project: project,
-            _registry: registry,
-            _spa: spa,
+            world,
         },
         other_root,
     )
@@ -589,85 +559,4 @@ pub fn assert_error_envelopes_equal(cli_envelope: &str, api_body: &str, what: &s
         cli["error"]["message"], api["error"]["message"],
         "{what}: messages differ\ncli: {cli}\napi: {api}"
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{cli_project, dump_db, normalize_timestamps};
-
-    /// The normalizer's whole job (and the bug that made it dead code
-    /// until TCK-0023: the trailing `Z` must END the timestamp, not fail
-    /// a separator check).
-    #[test]
-    fn canonical_timestamps_normalize() {
-        assert_eq!(
-            normalize_timestamps("date=\"2026-08-25T21:48:17Z\""),
-            "date=\"<TS>\""
-        );
-        assert_eq!(normalize_timestamps("x2026-01-02T03:04:05Zy"), "x<TS>y");
-    }
-
-    #[test]
-    fn near_misses_stay_literal() {
-        // Date-shaped but not canonical (missing Z, bad separators,
-        // short fields) must not be touched.
-        assert_eq!(
-            normalize_timestamps("2026-08-25 21:48:17"),
-            "2026-08-25 21:48:17"
-        );
-        assert_eq!(
-            normalize_timestamps("2026-08-25T21:48Z"),
-            "2026-08-25T21:48Z"
-        );
-        assert_eq!(normalize_timestamps("v1.2.3"), "v1.2.3");
-    }
-
-    /// The mirror_state hash exemption must key off the row's `path`
-    /// COLUMN (ticket.md/questions.md → `<HASH>`; spec.md stays raw).
-    /// Keying on the `hash` CELL was dead code — the cell is a sha256
-    /// digest, never a path — so the rendered hashes were compared raw
-    /// and flaked parity on a wall-clock second straddle.
-    #[test]
-    fn mirror_hash_exemption_keys_off_the_path_column() {
-        // Hermetic twin project via the existing sandbox helper: `init`
-        // gives us the real mirror_state schema; the planted rows are
-        // then fully deterministic.
-        let project = cli_project("TCK");
-        let hash = "ab".repeat(32); // sha256-shaped: no timestamp shape to normalize
-        let conn = rusqlite::Connection::open(project.root.join(".ticket/ticket.db"))
-            .expect("open twin db");
-        for name in ["ticket.md", "questions.md", "spec.md"] {
-            conn.execute(
-                "INSERT OR REPLACE INTO mirror_state \
-                 (path, hash, generated_at, ticket_revision) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![
-                    format!("docs/tasks/TCK-0001-example/{name}"),
-                    hash,
-                    "2026-08-25T21:48:17Z",
-                    "0123456789abcdef"
-                ],
-            )
-            .expect("plant mirror_state row");
-        }
-        drop(conn);
-        let dump = dump_db(&project.root);
-        for name in ["ticket.md", "questions.md", "spec.md"] {
-            let needle = format!(r#"path="docs/tasks/TCK-0001-example/{name}""#);
-            let line = dump
-                .lines()
-                .find(|line| line.contains(&needle))
-                .unwrap_or_else(|| panic!("no {name} row in the dump:\n{dump}"));
-            if name == "spec.md" {
-                assert!(
-                    line.contains(&format!(r#"hash="{hash}""#)),
-                    "spec.md hash must stay raw: {line}"
-                );
-            } else {
-                assert!(
-                    line.contains(r#"hash="<HASH>""#),
-                    "{name} hash must blank: {line}"
-                );
-            }
-        }
-    }
 }

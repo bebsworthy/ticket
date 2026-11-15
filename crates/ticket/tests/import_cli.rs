@@ -6,37 +6,33 @@
 //! sync's exit codes (0 imports/adoptions only · 2 any conflict), the JSON
 //! arrays, adoption through the binary, and the help-wording fix.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::{contains, is_match};
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_TEST_POISON_MIRROR");
-    cmd
+use common::World;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
 /// Fresh registry + initialized project.
-fn sandbox() -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox() -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -125,12 +121,12 @@ fn edit_field(project: &TempDir, id: &str, field: &str, value: &str) {
 /// run clean. Exit 0 — an import is a success.
 #[test]
 fn hand_edited_description_imports_on_the_next_cli_op() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Acceptance carrier");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Acceptance carrier");
     edit_description(&project, &id, "Hand-written description.\nSecond line.\n");
 
     let dir = owned_dir(&project, &id);
-    let mut cmd = ticket(&registry);
+    let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -154,12 +150,12 @@ fn hand_edited_description_imports_on_the_next_cli_op() {
     assert!(text.contains("status: doing"));
 
     // Idempotence: the second run is clean and silent.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "todo"])
         .assert()
         .code(0);
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -171,11 +167,11 @@ fn hand_edited_description_imports_on_the_next_cli_op() {
 /// import line, no `warnings`, exit 0.
 #[test]
 fn json_single_op_import_rides_data_notes_exit_0() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Json import");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Json import");
     edit_description(&project, &id, "Json-visible description.\n");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", &id, "move", "doing"])
         .assert()
@@ -208,15 +204,15 @@ fn json_single_op_import_rides_data_notes_exit_0() {
 /// validation.
 #[test]
 fn frontmatter_edits_import_with_validation() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     // `mirror-sync` is a seeded theme (the dogfood registry).
-    let id = new_ticket(&registry, &project, "Frontmatter target");
+    let id = new_ticket(&world, &project, "Frontmatter target");
     edit_field(&project, &id, "status", "backlog");
     edit_field(&project, &id, "theme", "mirror-sync");
     edit_field(&project, &id, "release", "4");
     edit_field(&project, &id, "title", "Frontmatter retitled");
 
-    let mut cmd = ticket(&registry);
+    let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin("imported under new metadata\n")
@@ -239,7 +235,7 @@ fn frontmatter_edits_import_with_validation() {
     // `closed` is lifecycle-managed, never imported: a status import to a
     // Closed status sets it through the normal pipeline.
     edit_field(&project, &id, "status", "done");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -251,13 +247,13 @@ fn frontmatter_edits_import_with_validation() {
 /// exit 2, `ticket sync` reports it.
 #[test]
 fn invalid_theme_import_fails_as_conflict_file_preserved() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Theme invalid");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Theme invalid");
     edit_field(&project, &id, "theme", "no-such-theme");
     let dir = owned_dir(&project, &id);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -279,8 +275,8 @@ fn invalid_theme_import_fails_as_conflict_file_preserved() {
 /// DB changed too → no import; conflict recorded; the file keeps its bytes.
 #[test]
 fn both_sides_changed_conflicts_with_file_untouched() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Both changed");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Both changed");
     edit_description(&project, &id, "The hand side.\n");
     edit_field(&project, &id, "title", "Hand title");
     // DB-side change whose regeneration never lands (the foreign-tool
@@ -295,7 +291,7 @@ fn both_sides_changed_conflicts_with_file_untouched() {
     let dir = owned_dir(&project, &id);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync"])
         .assert()
@@ -327,8 +323,8 @@ fn both_sides_changed_conflicts_with_file_untouched() {
 /// line (serde_yaml's location suffix).
 #[test]
 fn unparsable_file_conflicts_naming_the_line() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Broken yaml");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Broken yaml");
     let dir = owned_dir(&project, &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     // An unknown key on file line 7 (`---`, id, blank, title, blank,
@@ -337,7 +333,7 @@ fn unparsable_file_conflicts_naming_the_line() {
     std::fs::write(dir.join("ticket.md"), edited).unwrap();
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -355,15 +351,15 @@ fn unparsable_file_conflicts_naming_the_line() {
 /// run of the tool ever writes invalid YAML out.
 #[test]
 fn control_char_title_conflicts_never_invalid_yaml() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Ctrl boundary");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Ctrl boundary");
     let dir = owned_dir(&project, &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let edited = text.replace("title: Ctrl boundary\n", "title: \"bad \\x01 title\"\n");
     std::fs::write(dir.join("ticket.md"), edited).unwrap();
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -375,7 +371,7 @@ fn control_char_title_conflicts_never_invalid_yaml() {
         "never overwritten — we never emit the invalid YAML"
     );
     // And the CREATE boundary refuses it outright.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "also \u{1} bad"])
         .assert()
@@ -387,9 +383,9 @@ fn control_char_title_conflicts_never_invalid_yaml() {
 
 #[test]
 fn sync_batch_imports_and_reports_then_exits_0() {
-    let (registry, project) = sandbox();
-    let a = new_ticket(&registry, &project, "Batch one");
-    let b = new_ticket(&registry, &project, "Batch two");
+    let (world, project) = sandbox();
+    let a = new_ticket(&world, &project, "Batch one");
+    let b = new_ticket(&world, &project, "Batch two");
     edit_description(&project, &a, "Batch description one.\n");
     edit_field(&project, &b, "status", "doing");
 
@@ -397,7 +393,7 @@ fn sync_batch_imports_and_reports_then_exits_0() {
     // imports and exits 0. TCK-0128: the audit walks `(created_at, id)`
     // order — the two creations may land in different seconds, or tie on
     // the random id — so the numbers are 1 and 2 in either order.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -418,7 +414,7 @@ fn sync_batch_imports_and_reports_then_exits_0() {
     // Phase B: a fresh edit composes with --json — the arrays ride the
     // envelope with the line counts.
     edit_field(&project, &b, "release", "7");
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync"])
         .assert()
@@ -446,7 +442,7 @@ fn sync_batch_imports_and_reports_then_exits_0() {
 /// rename, `adopted:` lines, exit 0.
 #[test]
 fn sync_adopts_a_hand_authored_backlog() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     let mk = |dir_name: &str, id: &str, title: &str, desc: &str| {
         let dir = task_dir(&project).join(dir_name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -474,7 +470,7 @@ fn sync_adopts_a_hand_authored_backlog() {
         "desc thirty one\n",
     );
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -508,7 +504,7 @@ fn sync_adopts_a_hand_authored_backlog() {
         .join("TCK-0007-Seventh_Hand_Ticket")
         .is_dir());
     assert!(!task_dir(&project).join("TCK-0007-seventh").exists());
-    let out = ticket(&registry)
+    let out = ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "After adoption"])
         .assert()
@@ -525,7 +521,7 @@ fn sync_adopts_a_hand_authored_backlog() {
     assert_ne!(next, "TCK-0031");
     // Adopted content is searchable immediately (FTS through the normal
     // create pipeline).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["search", "thirty"])
         .assert()
@@ -536,15 +532,15 @@ fn sync_adopts_a_hand_authored_backlog() {
 /// --repair stays missing-only and composes with the new engine.
 #[test]
 fn repair_composes_with_imports_and_conflicts() {
-    let (registry, project) = sandbox();
-    let importee = new_ticket(&registry, &project, "Import me");
-    let conflicted = new_ticket(&registry, &project, "Conflict me");
-    let missing = new_ticket(&registry, &project, "Missing dir");
+    let (world, project) = sandbox();
+    let importee = new_ticket(&world, &project, "Import me");
+    let conflicted = new_ticket(&world, &project, "Conflict me");
+    let missing = new_ticket(&world, &project, "Missing dir");
     edit_description(&project, &importee, "Repair composition.\n");
     edit_field(&project, &conflicted, "theme", "nope");
     std::fs::remove_dir_all(owned_dir(&project, &missing)).unwrap();
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--repair"])
         .assert()
@@ -569,9 +565,9 @@ fn repair_composes_with_imports_and_conflicts() {
 #[test]
 fn sync_help_names_import_and_adoption_and_the_resolution_flags() {
     // Hermetic CWD (TCK-0104): never the crate dir (see cli_exec.rs).
-    let nowhere = tempdir().unwrap();
-    let out = ticket(&registry_unused())
-        .current_dir(nowhere.path())
+    let world = World::new();
+    let out = ticket(&world)
+        .current_dir(world.dir("nowhere"))
         .arg("sync")
         .arg("--help")
         .assert()
@@ -606,9 +602,4 @@ fn sync_help_names_import_and_adoption_and_the_resolution_flags() {
         !text.contains("auto-import and conflict flags land with TCK-0018"),
         "auto-import is NOT deferred anymore: {text}"
     );
-}
-
-/// A registry tempdir for the help probe (init is not needed for --help).
-fn registry_unused() -> TempDir {
-    tempdir().unwrap()
 }

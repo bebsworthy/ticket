@@ -17,13 +17,16 @@
 //! - the registered binary is gone → the guard's `git merge-file`;
 //! - init: fresh / re-run / fresh clone / non-git directory.
 //!
-//! Every test skips when `git` is not on PATH. Hermetic: HOME, registry
-//! and model cache are temp; git runs with `GIT_CONFIG_NOSYSTEM=1`,
-//! `GIT_CONFIG_GLOBAL=/dev/null` and its `GIT_*` overrides removed; every
-//! binary and git CWD lies inside the temp world. Git writes mtime = now
+//! Every test skips when `git` is not on PATH. Hermetic (TCK-46ek): each
+//! clone lives in its own `common::World` (own HOME, registry and model
+//! dir); ticket and git spawn from the world's empty env
+//! (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, no `GIT_*`
+//! overrides, no identity); every binary and git CWD lies inside it. Git writes mtime = now
 //! and the check pass only reads files touched more than two seconds after
 //! their generation, so scenarios sleep three seconds between generating a
 //! file and git rewriting it (CONVENTIONS, TCK-0134).
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -31,7 +34,6 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 use serde_json::Value;
-use tempfile::TempDir;
 
 fn git_available() -> bool {
     std::process::Command::new("git")
@@ -54,32 +56,37 @@ fn settle() {
     std::thread::sleep(Duration::from_secs(3));
 }
 
+/// The scenario: scratch space plus a factory of clones.
 struct World {
-    _tmp: TempDir,
     base: PathBuf,
+    _scratch: common::World,
 }
 
+/// One clone in its own `common::World` (own HOME and registry). `root`
+/// (canonical) does not exist until the clone or `pair` makes it.
 struct Side {
     base: PathBuf,
     root: PathBuf,
-    home: PathBuf,
+    world: common::World,
 }
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        World { _tmp: tmp, base }
+        let scratch = common::World::new();
+        let base = scratch.root().canonicalize().unwrap();
+        World {
+            base,
+            _scratch: scratch,
+        }
     }
 
     fn side(&self, name: &str) -> Side {
-        let root = self.base.join(name);
-        let home = self.base.join(format!("{name}-home"));
-        std::fs::create_dir_all(&home).unwrap();
+        let world = common::World::new();
+        let base = world.root().canonicalize().unwrap();
         Side {
-            base: self.base.clone(),
-            root,
-            home,
+            root: base.join(name),
+            base,
+            world,
         }
     }
 
@@ -118,19 +125,7 @@ impl Side {
             self.root.starts_with(&self.base),
             "CWD inside the temp world"
         );
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("TICKET_REGISTRY", self.home.join("projects.toml"))
-            .env("TICKET_EMBED_MODELS_DIR", self.home.join("models"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_WORKTREE")
-            .env_remove("TICKET_TEST_POISON_MIRROR")
-            .env_remove("TICKET_TEST_POISON_PREFLIGHT")
-            .env_remove("RUST_LOG");
-        cmd
+        self.world.cli(&self.root).cmd()
     }
 
     fn run(&self, args: &[&str], code: i32) -> Output {
@@ -183,17 +178,9 @@ impl Side {
             self.base.clone()
         };
         assert!(cwd.starts_with(&self.base), "git CWD inside the temp world");
-        std::process::Command::new("git")
+        self.world
+            .command("git")
             .current_dir(&cwd)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("LC_ALL", "C")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_OBJECT_DIRECTORY")
             .args([
                 "-c",
                 "user.name=Test",
@@ -752,7 +739,7 @@ fn the_driver_binary_exits_0_or_1_and_touches_no_project() {
     assert_eq!(out.status.code(), Some(1));
     // No project, no registry, no database appeared.
     assert!(!side.root.join(".ticket").exists());
-    assert!(!side.home.join("projects.toml").exists());
+    assert!(!side.world.registry_path().exists());
 }
 
 // --- TCK-0137: the assignee through git ------------------------------------------

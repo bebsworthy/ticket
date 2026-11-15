@@ -77,7 +77,12 @@ fn request_bytes(
     common::api::request_bytes(port, method, &api_r(path), headers, body)
 }
 
-fn run_cli<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>) -> std::process::Output
+fn run_cli<I, S>(
+    world: &common::World,
+    cwd: &Path,
+    args: I,
+    stdin: Option<&str>,
+) -> std::process::Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -85,7 +90,7 @@ where
     let real = |text: &str| CLI_IDS.with(|ids| ids.real(text));
     let args: Vec<String> = args.into_iter().map(|arg| real(arg.as_ref())).collect();
     let stdin = stdin.map(real);
-    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let out = common::api::run_cli(world, cwd, &args, stdin.as_deref());
     let creates = args
         .windows(2)
         .any(|pair| pair[0] == "task" && pair[1] == "new");
@@ -104,12 +109,12 @@ where
     out
 }
 
-fn cli_expect<I, S>(registry: &Path, cwd: &Path, args: I, stdin: Option<&str>, code: i32)
+fn cli_expect<I, S>(world: &common::World, cwd: &Path, args: I, stdin: Option<&str>, code: i32)
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let output = run_cli(registry, cwd, args, stdin);
+    let output = run_cli(world, cwd, args, stdin);
     assert_eq!(
         output.status.code(),
         Some(code),
@@ -265,7 +270,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // theme add (the tickets reference it)
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["theme", "add", "Ops", "--description", "ops work"],
         None,
@@ -280,7 +285,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // create
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task",
@@ -301,7 +306,7 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"title":"Parity ticket one","theme":"ops","release":3}"#),
     );
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "new", "Parity ticket two"],
         None,
@@ -317,7 +322,7 @@ fn cli_and_api_produce_identical_worlds() {
     // spec set (with the FTS needle) + desc set
     let spec = "Line one carries parityneedle text.\nLine two.\n";
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "spec", "set"],
         Some(spec),
@@ -334,7 +339,7 @@ fn cli_and_api_produce_identical_worlds() {
     );
     let desc = "Short description.\n";
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "desc", "set"],
         Some(desc),
@@ -352,7 +357,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // comment on the spec
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task", "TCK-0001", "comment", "add", "--target", "spec", "--from", "L1-C1", "--to",
@@ -371,7 +376,7 @@ fn cli_and_api_produce_identical_worlds() {
     // question → approve → answer → resolve → reopen
     let jsonl = r#"{"question":"Ship parity?","suggestions":[{"text":"yes"},{"text":"no"}]}"#;
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "question", "add"],
         Some(jsonl),
@@ -384,7 +389,7 @@ fn cli_and_api_produce_identical_worlds() {
         Some(jsonl),
     );
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task",
@@ -405,7 +410,7 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"suggestion":1}"#),
     );
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task",
@@ -426,7 +431,7 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"text":"Yes, ship it."}"#),
     );
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "question", "resolve", "q-000001"],
         None,
@@ -439,7 +444,7 @@ fn cli_and_api_produce_identical_worlds() {
         None,
     );
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "question", "reopen", "q-000001"],
         None,
@@ -454,7 +459,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // link
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "link", "add", "blocks", "TCK-0002"],
         None,
@@ -477,7 +482,7 @@ fn cli_and_api_produce_identical_worlds() {
     let api_asset = api.root.join("parity-asset.txt");
     std::fs::write(&api_asset, asset_bytes).expect("write api asset source");
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task",
@@ -501,7 +506,7 @@ fn cli_and_api_produce_identical_worlds() {
     );
     // Byte routes agree (and both verify against the row sha).
     let cli_out = run_cli(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         [
             "task",
@@ -530,7 +535,7 @@ fn cli_and_api_produce_identical_worlds() {
     assert_eq!(fetched.body, asset_bytes);
     // The list route rides along (metadata only, no bytes).
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "asset", "list"],
         None,
@@ -540,7 +545,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // theme rename
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["theme", "rename", "ops", "--name", "Operations"],
         None,
@@ -556,7 +561,7 @@ fn cli_and_api_produce_identical_worlds() {
     // status moves (TCK-0002 → doing → done)
     for status in ["doing", "done"] {
         cli_expect(
-            &cli.registry_file,
+            &cli.world,
             &cli.root,
             ["task", "TCK-0002", "move", status],
             None,
@@ -572,7 +577,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // comment close (the lifecycle's other half)
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "comment", "close", "c-000001"],
         None,
@@ -588,7 +593,7 @@ fn cli_and_api_produce_identical_worlds() {
     // spec append (the comment re-anchors through the store's write path)
     let more = "Line three after append.\n";
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "spec", "append"],
         Some(more),
@@ -605,7 +610,7 @@ fn cli_and_api_produce_identical_worlds() {
     );
 
     // sync audit: both twins converge clean (the mirror invariance).
-    cli_expect(&cli.registry_file, &cli.root, ["sync", "--json"], None, 0);
+    cli_expect(&cli.world, &cli.root, ["sync", "--json"], None, 0);
     let audit = expect_ok(port, "GET", "/api/projects/TCK/sync", None);
     assert_eq!(
         audit["data"]["counts"]["conflicts"],
@@ -616,7 +621,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // FTS parity: identical search results (score + hits) on both twins.
     let cli_search = run_cli(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["search", "parityneedle", "--json"],
         None,
@@ -745,7 +750,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
     let api = api_server("TCK");
     let port = api.port;
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "new", "Matrix ticket"],
         None,
@@ -759,7 +764,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
     );
     let spec = "Line one carries parityneedle text.\nLine two.\n";
     cli_expect(
-        &cli.registry_file,
+        &cli.world,
         &cli.root,
         ["task", "TCK-0001", "spec", "set"],
         Some(spec),
@@ -911,7 +916,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
 
     for entry in matrix {
         let args: Vec<&str> = entry.cli_args.iter().map(String::as_str).collect();
-        let cli_run = run_cli(&cli.registry_file, &cli.root, args, entry.cli_stdin);
+        let cli_run = run_cli(&cli.world, &cli.root, args, entry.cli_stdin);
         assert_eq!(
             cli_run.status.code(),
             Some(1),
@@ -931,5 +936,87 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &reply.body_str(),
             entry.what,
         );
+    }
+}
+
+/// The harness's own normalizer/dump checks (TCK-46ek: moved here from
+/// `common/api.rs`, where every suite declaring `mod common;` ran them).
+mod harness {
+    use super::common::api::{cli_project, dump_db, normalize_timestamps};
+
+    /// The normalizer's whole job (and the bug that made it dead code
+    /// until TCK-0023: the trailing `Z` must END the timestamp, not fail
+    /// a separator check).
+    #[test]
+    fn canonical_timestamps_normalize() {
+        assert_eq!(
+            normalize_timestamps("date=\"2026-08-25T21:48:17Z\""),
+            "date=\"<TS>\""
+        );
+        assert_eq!(normalize_timestamps("x2026-01-02T03:04:05Zy"), "x<TS>y");
+    }
+
+    #[test]
+    fn near_misses_stay_literal() {
+        // Date-shaped but not canonical (missing Z, bad separators,
+        // short fields) must not be touched.
+        assert_eq!(
+            normalize_timestamps("2026-08-25 21:48:17"),
+            "2026-08-25 21:48:17"
+        );
+        assert_eq!(
+            normalize_timestamps("2026-08-25T21:48Z"),
+            "2026-08-25T21:48Z"
+        );
+        assert_eq!(normalize_timestamps("v1.2.3"), "v1.2.3");
+    }
+
+    /// The mirror_state hash exemption must key off the row's `path`
+    /// COLUMN (ticket.md/questions.md → `<HASH>`; spec.md stays raw).
+    /// Keying on the `hash` CELL was dead code — the cell is a sha256
+    /// digest, never a path — so the rendered hashes were compared raw
+    /// and flaked parity on a wall-clock second straddle.
+    #[test]
+    fn mirror_hash_exemption_keys_off_the_path_column() {
+        // Hermetic twin project via the existing sandbox helper: `init`
+        // gives us the real mirror_state schema; the planted rows are
+        // then fully deterministic.
+        let project = cli_project("TCK");
+        let hash = "ab".repeat(32); // sha256-shaped: no timestamp shape to normalize
+        let conn = rusqlite::Connection::open(project.root.join(".ticket/ticket.db"))
+            .expect("open twin db");
+        for name in ["ticket.md", "questions.md", "spec.md"] {
+            conn.execute(
+                "INSERT OR REPLACE INTO mirror_state \
+                 (path, hash, generated_at, ticket_revision) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    format!("docs/tasks/TCK-0001-example/{name}"),
+                    hash,
+                    "2026-08-25T21:48:17Z",
+                    "0123456789abcdef"
+                ],
+            )
+            .expect("plant mirror_state row");
+        }
+        drop(conn);
+        let dump = dump_db(&project.root);
+        for name in ["ticket.md", "questions.md", "spec.md"] {
+            let needle = format!(r#"path="docs/tasks/TCK-0001-example/{name}""#);
+            let line = dump
+                .lines()
+                .find(|line| line.contains(&needle))
+                .unwrap_or_else(|| panic!("no {name} row in the dump:\n{dump}"));
+            if name == "spec.md" {
+                assert!(
+                    line.contains(&format!(r#"hash="{hash}""#)),
+                    "spec.md hash must stay raw: {line}"
+                );
+            } else {
+                assert!(
+                    line.contains(r#"hash="<HASH>""#),
+                    "{name} hash must blank: {line}"
+                );
+            }
+        }
     }
 }

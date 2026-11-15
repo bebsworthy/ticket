@@ -5,49 +5,46 @@
 //! help sentence (Q-012), the delete guard's exit code and stream (its
 //! tombstone/purge/re-add rules live in `theme_commands.rs`), and the
 //! registry validation on ticket writes (exact unknown-theme errors for
-//! `task new --theme` and `update {"theme": …}`). Hermeticity: tempdir
-//! registry + projects via `$TICKET_REGISTRY` child-process env (the
-//! `task_cli.rs` convention).
+//! `task new --theme` and `update {"theme": …}`). Hermeticity: every spawn
+//! runs in a `common::World` (empty env; world HOME, registry and models
+//! dir) with the project a tempdir inside it.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT");
-    cmd
+use common::World;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry tempdir + initialized project; returns (registry, project).
-fn sandbox() -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+/// Fresh world + initialized project inside it; returns (world, project).
+fn sandbox() -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
 /// Run one ticket command inside `project`.
-fn run(registry: &TempDir, project: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
-    ticket(registry)
+fn run(world: &World, project: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
+    ticket(world)
         .current_dir(project.path())
         .args(args)
         .assert()
 }
 
 /// `task new …` and return the new id (TCK-0128: ids are random).
-fn new_id(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
-    let out = run(registry, project, args)
+fn new_id(world: &World, project: &TempDir, args: &[&str]) -> String {
+    let out = run(world, project, args)
         .code(0)
         .get_output()
         .stdout
@@ -64,8 +61,8 @@ fn new_id(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
 
 #[test]
 fn theme_list_on_fresh_project_shows_the_nine_seeded_themes() {
-    let (registry, project) = sandbox();
-    run(&registry, &project, &["theme", "list"])
+    let (world, project) = sandbox();
+    run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(concat!(
             "| slug | name | description | color | tickets |\n",
@@ -84,14 +81,14 @@ fn theme_list_on_fresh_project_shows_the_nine_seeded_themes() {
 
 #[test]
 fn theme_list_json_envelope_is_deterministic() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     run(
-        &registry,
+        &world,
         &project,
         &["task", "new", "Themed", "--theme", "cli"],
     )
     .code(0);
-    let first = run(&registry, &project, &["--json", "theme", "list"])
+    let first = run(&world, &project, &["--json", "theme", "list"])
         .code(0)
         .stdout(contains(concat!(
             "{\"ok\":true,\"data\":[",
@@ -103,7 +100,7 @@ fn theme_list_json_envelope_is_deterministic() {
         .stdout
         .clone();
 
-    let second = run(&registry, &project, &["--json", "theme", "list"])
+    let second = run(&world, &project, &["--json", "theme", "list"])
         .code(0)
         .get_output()
         .stdout
@@ -117,9 +114,9 @@ fn theme_list_json_envelope_is_deterministic() {
 
 #[test]
 fn theme_add_flow_with_derivation_description_and_color() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     run(
-        &registry,
+        &world,
         &project,
         &[
             "theme",
@@ -135,7 +132,7 @@ fn theme_add_flow_with_derivation_description_and_color() {
     .stdout("theme added: cli-ux (Cli UX)\n");
 
     // Uppercase hex folded, slug derived, row visible in the table.
-    run(&registry, &project, &["theme", "list"])
+    run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(contains(
             "| cli-ux | Cli UX | Look and feel | #a1b2c3 | 0 |",
@@ -143,7 +140,7 @@ fn theme_add_flow_with_derivation_description_and_color() {
 
     // JSON envelope of add.
     run(
-        &registry,
+        &world,
         &project,
         &["--json", "theme", "add", "Web portal", "--slug", "portal"],
     )
@@ -156,9 +153,9 @@ fn theme_add_flow_with_derivation_description_and_color() {
 
 #[test]
 fn theme_add_error_matrix() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     // Punctuation-only name derives nothing → ask for --slug.
-    run(&registry, &project, &["theme", "add", "!!! ,,, ???"])
+    run(&world, &project, &["theme", "add", "!!! ,,, ???"])
         .code(1)
         .stdout(is_empty())
         .stderr(contains(
@@ -167,7 +164,7 @@ fn theme_add_error_matrix() {
         .stderr(contains("pass an explicit --slug"));
     // Explicit slug matrix: leading dash, uppercase, too long, bad charset.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Bad one", "--slug=-nope"], // '=' form: a bare
                                                       // "-nope" value would be eaten as flags by the arg parser
@@ -177,14 +174,14 @@ fn theme_add_error_matrix() {
         "invalid slug \"-nope\": must match ^[a-z0-9][a-z0-9-]*$",
     ));
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Bad two", "--slug", "Nope"],
     )
     .code(1)
     .stderr(contains("invalid slug \"Nope\""));
     run(
-        &registry,
+        &world,
         &project,
         &[
             "theme",
@@ -197,7 +194,7 @@ fn theme_add_error_matrix() {
     .code(1)
     .stderr(contains("at most 32 characters"));
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Bad four", "--slug", "no spaces"],
     )
@@ -205,7 +202,7 @@ fn theme_add_error_matrix() {
     .stderr(contains("invalid slug \"no spaces\""));
     // 32 chars + trailing dash are legal.
     run(
-        &registry,
+        &world,
         &project,
         &[
             "theme",
@@ -219,7 +216,7 @@ fn theme_add_error_matrix() {
     .stdout("theme added: a234567890123456789012345678901- (Edge ok)\n");
     // Bad color.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Bad color", "--color", "#12345"],
     )
@@ -227,7 +224,7 @@ fn theme_add_error_matrix() {
     .stderr(contains("invalid color \"#12345\": must be #rrggbb"));
     // Derived-slug-too-long asks for --slug.
     run(
-        &registry,
+        &world,
         &project,
         &[
             "theme",
@@ -238,7 +235,7 @@ fn theme_add_error_matrix() {
     .code(1)
     .stderr(contains("pass an explicit --slug"));
     // JSON error envelope: code invalid.
-    run(&registry, &project, &["--json", "theme", "add", "!!!"])
+    run(&world, &project, &["--json", "theme", "add", "!!!"])
         .code(1)
         .stderr(is_empty())
         .stdout(contains("\"code\":\"invalid\""));
@@ -246,16 +243,16 @@ fn theme_add_error_matrix() {
 
 #[test]
 fn theme_add_collision_conflicts_with_suggestions() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Mirror sync 2", "--slug", "mirror-sync-2"],
     )
     .code(0);
     // Collide by explicit slug; the seed `mirror-sync` is the suggestion.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Mirror sync two", "--slug", "mirror-sync-2"],
     )
@@ -266,13 +263,13 @@ fn theme_add_collision_conflicts_with_suggestions() {
     ))
     .stderr(contains("similar: mirror-sync"));
     // Exact-seed collision without similar slugs points at the registry.
-    run(&registry, &project, &["theme", "add", "Core"])
+    run(&world, &project, &["theme", "add", "Core"])
         .code(1)
         .stderr(contains("theme \"core\" already exists (name: \"Core\")"))
         .stderr(contains("see `ticket theme list`"));
     // JSON envelope carries code conflict + suggestions.
     run(
-        &registry,
+        &world,
         &project,
         &[
             "--json",
@@ -293,9 +290,9 @@ fn theme_add_collision_conflicts_with_suggestions() {
 
 #[test]
 fn theme_rename_flow_help_sentence_and_errors() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     // The mandated help sentence (Q-012, kept visible).
-    run(&registry, &project, &["theme", "rename", "--help"])
+    run(&world, &project, &["theme", "rename", "--help"])
         .code(0)
         .stdout(contains(
             "The slug is the stable identity and never changes",
@@ -305,7 +302,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
         ));
 
     run(
-        &registry,
+        &world,
         &project,
         &[
             "theme",
@@ -326,7 +323,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
         "changed: description: (none) -> All CLI surfaces\n",
         "changed: color: (none) -> #00ff00\n",
     ));
-    run(&registry, &project, &["theme", "list"])
+    run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(contains(
             "| cli | Command line | All CLI surfaces | #00ff00 | 0 |",
@@ -334,7 +331,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
 
     // Clearing via empty strings.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "rename", "cli", "--description", "", "--color", ""],
     )
@@ -343,7 +340,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
     .stdout(contains("changed: color: #00ff00 -> (none)"));
 
     // No fields → Invalid restating the slug rule.
-    run(&registry, &project, &["theme", "rename", "cli"])
+    run(&world, &project, &["theme", "rename", "cli"])
         .code(1)
         .stdout(is_empty())
         .stderr(contains("error: nothing to change"))
@@ -352,7 +349,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
         ));
     // Unknown slug → NotFound.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "rename", "ghost", "--name", "Nope"],
     )
@@ -360,20 +357,16 @@ fn theme_rename_flow_help_sentence_and_errors() {
     .stderr(contains("error: theme \"ghost\" not found"));
     // Bad color mid-rename.
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "rename", "cli", "--color", "red"],
     )
     .code(1)
     .stderr(contains("invalid color \"red\""));
     // Empty name rejected.
-    run(
-        &registry,
-        &project,
-        &["theme", "rename", "cli", "--name", " "],
-    )
-    .code(1)
-    .stderr(contains("theme name cannot be empty"));
+    run(&world, &project, &["theme", "rename", "cli", "--name", " "])
+        .code(1)
+        .stderr(contains("theme name cannot be empty"));
 }
 
 // --- delete ---------------------------------------------------------------------
@@ -383,13 +376,13 @@ fn theme_rename_flow_help_sentence_and_errors() {
 /// Conflict that exits 1 with the error on stderr and nothing on stdout.
 #[test]
 fn theme_delete_guard_exits_1_on_stderr() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     let one = new_id(
-        &registry,
+        &world,
         &project,
         &["task", "new", "One", "--theme", "search"],
     );
-    run(&registry, &project, &["theme", "delete", "search"])
+    run(&world, &project, &["theme", "delete", "search"])
         .code(1)
         .stdout(is_empty())
         .stderr(contains(
@@ -400,18 +393,18 @@ fn theme_delete_guard_exits_1_on_stderr() {
 
 #[test]
 fn theme_delete_unreferenced_and_delete_help_documents_recovery() {
-    let (registry, project) = sandbox();
-    run(&registry, &project, &["theme", "delete", "--help"])
+    let (world, project) = sandbox();
+    run(&world, &project, &["theme", "delete", "--help"])
         .code(0)
         .stdout(contains("recoverable only by re-adding"))
         .stdout(contains("blocked while tickets reference it"));
-    run(&registry, &project, &["theme", "add", "Scratch"])
+    run(&world, &project, &["theme", "add", "Scratch"])
         .code(0)
         .stdout("theme added: scratch (Scratch)\n");
-    run(&registry, &project, &["theme", "delete", "scratch"])
+    run(&world, &project, &["theme", "delete", "scratch"])
         .code(0)
         .stdout("theme deleted: scratch\n");
-    run(&registry, &project, &["theme", "list"])
+    run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(predicates::str::contains("| scratch |").not());
 }
@@ -420,10 +413,10 @@ fn theme_delete_unreferenced_and_delete_help_documents_recovery() {
 
 #[test]
 fn ticket_writes_validate_against_the_registry_with_exact_errors() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     // `task new --theme X`: exact error.
     run(
-        &registry,
+        &world,
         &project,
         &["task", "new", "Bad theme", "--theme", "no-such"],
     )
@@ -434,12 +427,8 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
              (`ticket theme list` shows the registry)",
     ));
     // `update {"theme": X}`: same validation, same error.
-    let ok = new_id(
-        &registry,
-        &project,
-        &["task", "new", "Ok", "--theme", "cli"],
-    );
-    ticket(&registry)
+    let ok = new_id(&world, &project, &["task", "new", "Ok", "--theme", "cli"]);
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &ok, "update"])
         .write_stdin(r#"{"theme": "also-nope"}"#)
@@ -451,7 +440,7 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
         ));
     // After a theme is deleted, ticket writes referencing it fail the same
     // way (registry is the single source of truth).
-    run(&registry, &project, &["theme", "delete", "cli"])
+    run(&world, &project, &["theme", "delete", "cli"])
         .code(1)
         .stderr(contains("referenced by 1 ticket(s)"))
         .stderr(contains(format!("- {ok} · Ok")));
@@ -463,10 +452,10 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
 /// overwritten by an op (the op's own pre-pass imports it first).
 #[test]
 fn theme_ops_mirror_the_registry_file() {
-    let (registry, project) = sandbox();
+    let (world, project) = sandbox();
     let dir = project.path().join("docs/tasks/_themes");
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "add", "Mirror me", "--color", "#AA00BB"],
     )
@@ -483,7 +472,7 @@ fn theme_ops_mirror_the_registry_file() {
         "the first op writes every theme"
     );
     run(
-        &registry,
+        &world,
         &project,
         &["theme", "rename", "mirror-me", "--name", "Mirrored"],
     )
@@ -498,13 +487,13 @@ fn theme_ops_mirror_the_registry_file() {
             .replace("Mirrored", "Edited"),
     )
     .unwrap();
-    run(&registry, &project, &["sync"])
+    run(&world, &project, &["sync"])
         .code(0)
         .stdout(contains("_themes/mirror-me.toml · name changed"));
-    run(&registry, &project, &["theme", "list"])
+    run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(contains("| mirror-me | Edited |"));
-    run(&registry, &project, &["theme", "delete", "mirror-me"]).code(0);
+    run(&world, &project, &["theme", "delete", "mirror-me"]).code(0);
     assert!(!file.exists(), "the file goes with the theme");
-    run(&registry, &project, &["sync"]).code(0);
+    run(&world, &project, &["sync"]).code(0);
 }

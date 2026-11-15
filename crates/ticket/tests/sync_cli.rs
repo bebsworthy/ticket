@@ -8,13 +8,15 @@
 //! conflict path), `--repair` behavior, extra-directory detection, and
 //! rename-under-conflict. The resolution matrix is `resolve_cli.rs`.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-#[path = "common/ids.rs"]
-mod ids;
+use common::ids;
+use common::World;
 
 thread_local! {
     /// TCK-0128: this test's placeholder map (each test runs on its own
@@ -28,32 +30,24 @@ fn r(text: &str) -> String {
     IDS.with(|ids| ids.real(text))
 }
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_TEST_POISON_MIRROR");
-    cmd
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-/// Fresh registry + initialized project.
-fn sandbox() -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+/// Fresh world + initialized project inside it.
+fn sandbox() -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", "TCK"])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
-fn new_ticket(registry: &TempDir, project: &TempDir, title: &str) -> String {
-    let out = ticket(registry)
+fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
         .assert()
@@ -127,7 +121,7 @@ const NO_FRONTMATTER: &str = "ticket.md frontmatter must start with a '---' line
 /// stderr, stdout must still carry the command's output, exit code 2.
 #[allow(clippy::too_many_arguments)] // a probe table row, not an API
 fn assert_drift_survival(
-    registry: &TempDir,
+    world: &World,
     project: &TempDir,
     id: &str,
     args: &[&str],
@@ -147,7 +141,7 @@ fn assert_drift_survival(
     std::fs::write(&file, hand_edit).expect("hand edit");
     assert_eq!(ticket_column(project, id, db_column), db_before);
 
-    let mut cmd = ticket(registry);
+    let mut cmd = ticket(world);
     cmd.current_dir(project.path())
         .args(["task", id])
         .args(args);
@@ -173,12 +167,12 @@ fn assert_drift_survival(
 
 #[test]
 fn hand_edit_survives_update_move_link_and_desc_set() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Hand edited");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Hand edited");
 
     // update (metadata)
     assert_drift_survival(
-        &registry,
+        &world,
         &project,
         &id,
         &["update"],
@@ -189,7 +183,7 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
     );
     // move (status)
     assert_drift_survival(
-        &registry,
+        &world,
         &project,
         &id,
         &["move", "doing"],
@@ -200,7 +194,7 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
     );
     // desc set (content)
     let file = owned_dir(&project, &id).join("ticket.md");
-    let mut cmd = ticket(&registry);
+    let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "desc", "set"])
         .write_stdin("Fresh description.\n")
@@ -227,8 +221,8 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
 
     // link add (touches both endpoints; drift warning for ours, the other
     // side still regenerates — `related` renders on both endpoints)
-    let other = new_ticket(&registry, &project, "Link partner");
-    let mut cmd = ticket(&registry);
+    let other = new_ticket(&world, &project, "Link partner");
+    let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "link", "add", "related", &other])
         .assert()
@@ -261,12 +255,12 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
 /// the file and suggesting `ticket sync`, exit 2.
 #[test]
 fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Json drift");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Json drift");
     let file = owned_dir(&project, &id).join("ticket.md");
     std::fs::write(&file, b"hand edited").expect("hand edit");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", &id, "move", "doing"])
         .assert()
@@ -298,14 +292,14 @@ fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
 
 #[test]
 fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "File deleted");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "File deleted");
     let dir = owned_dir(&project, &id);
     std::fs::remove_file(dir.join("spec.md")).expect("delete spec.md");
 
     // Audit: the absent file is a conflict (spec: "file absent → drifted";
     // deleted-with-recorded-hash is the named TCK-0018 case).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -317,7 +311,7 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
         .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 0"));
 
     // Mutation guard: the deletion conflicts for writes too; siblings fine.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "move", "doing"])
         .assert()
@@ -332,7 +326,7 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
     assert!(dir.join("ticket.md").is_file());
 
     // And --repair does NOT resurrect it (deleted ≠ missing).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--repair"])
         .assert()
@@ -345,12 +339,12 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
 
 #[test]
 fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Dir deleted");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Dir deleted");
     let dir = owned_dir(&project, &id);
     std::fs::remove_dir_all(&dir).expect("delete dir");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -361,7 +355,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
         .stdout(contains("conflicts: 0 · missing: 1 · extra: 0 · clean: 0"));
 
     // Repair recreates the whole directory and lands CLEAN → exit 0.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--repair"])
         .assert()
@@ -377,7 +371,7 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
     assert!(md.contains("status: todo"), "rendered from DB truth: {md}");
 
     // A second audit stays clean and silent.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -389,16 +383,16 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
 /// bytes untouched, exit stays 2.
 #[test]
 fn repair_fixes_missing_but_leaves_drift_standing() {
-    let (registry, project) = sandbox();
-    let drifted = new_ticket(&registry, &project, "Drifted stays");
-    let missing = new_ticket(&registry, &project, "Missing fixed");
+    let (world, project) = sandbox();
+    let drifted = new_ticket(&world, &project, "Drifted stays");
+    let missing = new_ticket(&world, &project, "Missing fixed");
     let hand_edit = b"precious\n";
     let drifted_dir = owned_dir(&project, &drifted);
     std::fs::write(drifted_dir.join("ticket.md"), hand_edit).expect("hand edit");
     let missing_dir = owned_dir(&project, &missing);
     std::fs::remove_dir_all(&missing_dir).expect("dir gone");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--repair"])
         .assert()
@@ -419,15 +413,15 @@ fn repair_fixes_missing_but_leaves_drift_standing() {
 
 #[test]
 fn extra_dirs_are_flagged_and_user_files_ignored() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Live ticket");
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Live ticket");
     // Purge-orphan simulation: stash a to-be-purged ticket's dir outside
     // the task dir, purge, put it back (the crash/manual class).
-    let doomed = new_ticket(&registry, &project, "Purge me");
+    let doomed = new_ticket(&world, &project, "Purge me");
     let dir = owned_dir(&project, &doomed);
     let stash = project.path().join("stash");
     std::fs::rename(&dir, &stash).expect("stash");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &doomed, "delete", "--purge", "--yes-purge"])
         .assert()
@@ -440,7 +434,7 @@ fn extra_dirs_are_flagged_and_user_files_ignored() {
     std::fs::write(task_dir(&project).join("README.md"), b"user notes\n").expect("readme");
     std::fs::create_dir_all(task_dir(&project).join("my-notes")).expect("user dir");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -479,7 +473,7 @@ sync audit · TCK
     assert!(task_dir(&project).join("README.md").is_file());
     assert!(task_dir(&project).join("my-notes").is_dir());
     // Repair never removes extras either.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--repair"])
         .assert()
@@ -489,23 +483,23 @@ sync audit · TCK
 
 #[test]
 fn tombstones_audit_only_with_all() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Live ticket");
-    let dead = new_ticket(&registry, &project, "Dead ticket");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Live ticket");
+    let dead = new_ticket(&world, &project, "Dead ticket");
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &dead, "delete"])
         .assert()
         .code(0);
     std::fs::remove_dir_all(owned_dir(&project, &dead)).expect("dir gone");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
         .code(0)
         .stdout("sync audit · TCK\n  conflicts: 0 · missing: 0 · extra: 0 · clean: 1\n");
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync", "--all"])
         .assert()
@@ -520,11 +514,11 @@ fn tombstones_audit_only_with_all() {
 
 #[test]
 fn sync_json_carries_the_audit_payload() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Json audited");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Json audited");
     std::fs::write(owned_dir(&project, &id).join("ticket.md"), b"hand edit").expect("hand edit");
 
-    let output = ticket(&registry)
+    let output = ticket(&world)
         .current_dir(project.path())
         .args(["--json", "sync"])
         .assert()
@@ -566,12 +560,12 @@ fn sync_json_carries_the_audit_payload() {
 
 #[test]
 fn stray_temp_files_are_reported_but_never_removed() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Crashed once");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Crashed once");
     let dir = owned_dir(&project, &id);
     std::fs::write(dir.join(".tmpXyZ9"), b"half").expect("stray");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()
@@ -589,9 +583,9 @@ fn stray_temp_files_are_reported_but_never_removed() {
 /// candidates. The full resolution matrix lives in `resolve_cli.rs`.
 #[test]
 fn conflict_flag_with_unknown_path_errors_listing_candidates() {
-    let (registry, project) = sandbox();
-    new_ticket(&registry, &project, "Conflict later");
-    ticket(&registry)
+    let (world, project) = sandbox();
+    new_ticket(&world, &project, "Conflict later");
+    ticket(&world)
         .current_dir(project.path())
         .args([
             "sync",
@@ -610,12 +604,12 @@ fn conflict_flag_with_unknown_path_errors_listing_candidates() {
 
 #[test]
 fn title_change_under_drift_renames_but_preserves_the_hand_edit() {
-    let (registry, project) = sandbox();
-    let id = new_ticket(&registry, &project, "Old title here");
+    let (world, project) = sandbox();
+    let id = new_ticket(&world, &project, "Old title here");
     let old_dir = owned_dir(&project, &id);
     std::fs::write(old_dir.join("ticket.md"), b"hand edited\n").expect("hand edit");
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["task", &id, "update"])
         .write_stdin(r#"{"title":"New title here"}"#)
@@ -636,7 +630,7 @@ fn title_change_under_drift_renames_but_preserves_the_hand_edit() {
     );
     assert!(new_dir.join("spec.md").is_file(), "siblings rewritten");
     // The audit still sees the conflict at the new path.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["sync"])
         .assert()

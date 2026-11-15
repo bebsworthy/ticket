@@ -5,7 +5,8 @@
 //! Measured wall times are printed for the journal; a failure means
 //! investigate-and-fix, never a silent ceiling bump.
 //!
-//! The 10k-ticket fixture is GENERATED into a tempdir by the helper
+//! The 10k-ticket fixture is GENERATED into a hermetic `common::World`
+//! (TCK-46ek: every spawn gets its empty-env allowlist) by the helper
 //! below (never committed; realistic bodies = lorem + duplicated
 //! real-spec sample lines; comments/questions on 20%, a blocked-by link
 //! on 10%) and shared by all
@@ -23,12 +24,12 @@
 //! Wall times include process spawn and SQLite open — what a real agent
 //! pays per call.
 
+mod common;
+
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-
-use tempfile::{tempdir, TempDir};
 
 use ticket::comments::Anchor;
 use ticket::model::TicketStatus;
@@ -37,7 +38,6 @@ use ticket::project::registry::Registry;
 use ticket::project::resolution::resolve_with;
 use ticket::store::{ContentTarget, LinkKind, NewQuestion, NewTicket};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ticket");
 const TICKETS: usize = 10_000;
 
 /// The budgets: (measured ceiling, the ±3× assertion ceiling).
@@ -65,11 +65,9 @@ fn perf_adopt_all_under_budget() {
             .clone()
     };
 
-    let home = tempdir().expect("adopt home");
-    let registry = tempdir().expect("adopt registry");
-    let project = tempdir().expect("adopt project");
-    let registry_file = registry.path().join("projects.toml");
-    let root = project.path().to_path_buf();
+    let world = common::World::new();
+    let registry_file = world.registry_path();
+    let root = world.dir("project");
     let mut reg = Registry::at(&registry_file).expect("adopt registry create");
     let root_str = root.to_string_lossy().into_owned();
     init_with(
@@ -77,7 +75,7 @@ fn perf_adopt_all_under_budget() {
         Some(root_str.as_str()),
         None,
         false,
-        home.path(),
+        &world.home(),
         &std::env::temp_dir(),
         &mut reg,
     )
@@ -89,11 +87,8 @@ fn perf_adopt_all_under_budget() {
     copy_tree(&source_task_dir, &task_dir);
 
     let started = Instant::now();
-    let output = Command::new(BIN)
-        .env("HOME", home.path())
-        .env("TICKET_REGISTRY", &registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
+    let output = world
+        .ticket()
         .current_dir(&root)
         .args(["sync", "--json"])
         .stdin(Stdio::null())
@@ -166,11 +161,9 @@ const LOREM: &[&str] = &[
     "In reprehenderit in voluptate velit esse cillum dolore eu fugiat.",
 ];
 
-/// The shared fixture world (tempdirs kept alive for the process).
+/// The shared fixture world (kept alive for the process).
 struct Fixture {
-    _home: TempDir,
-    _registry: TempDir,
-    _project: TempDir,
+    world: common::World,
     registry_file: PathBuf,
     root: PathBuf,
     /// TCK-0128: the id of fixture ticket #5000 (`show`'s target) — hash
@@ -183,11 +176,9 @@ fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let started = Instant::now();
-        let home = tempdir().expect("home tempdir");
-        let registry = tempdir().expect("registry tempdir");
-        let project = tempdir().expect("project tempdir");
-        let registry_file = registry.path().join("projects.toml");
-        let root = project.path().to_path_buf();
+        let world = common::World::new();
+        let registry_file = world.registry_path();
+        let root = world.dir("project");
         let mut reg = Registry::at(&registry_file).expect("registry create");
         let root_str = root.to_string_lossy().into_owned();
         init_with(
@@ -195,7 +186,7 @@ fn fixture() -> &'static Fixture {
             Some(root_str.as_str()),
             None,
             false,
-            home.path(),
+            &world.home(),
             &std::env::temp_dir(),
             &mut reg,
         )
@@ -314,9 +305,7 @@ fn fixture() -> &'static Fixture {
             started.elapsed()
         );
         let fixture = Fixture {
-            _home: home,
-            _registry: registry,
-            _project: project,
+            world,
             registry_file,
             root,
             mid_id,
@@ -327,14 +316,9 @@ fn fixture() -> &'static Fixture {
         // steady-state per-call costs, so the fixture pays that once here
         // (the same way a real project's next command after a bulk import
         // would).
-        let warm = Command::new(BIN)
-            .env("HOME", fixture._home.path())
-            .env("TICKET_REGISTRY", &fixture.registry_file)
-            .env(
-                "TICKET_EMBED_MODELS_DIR",
-                fixture._home.path().join("models"),
-            )
-            .env_remove("TICKET_PROJECT")
+        let warm = fixture
+            .world
+            .ticket()
             .current_dir(&fixture.root)
             .args(["list"])
             .stdin(Stdio::null())
@@ -361,11 +345,9 @@ fn fixture() -> &'static Fixture {
 fn timed(args: &[&str]) -> (Duration, i32) {
     let f = fixture();
     let started = Instant::now();
-    let output = Command::new(BIN)
-        .env("HOME", f._home.path())
-        .env("TICKET_REGISTRY", &f.registry_file)
-        .env("TICKET_EMBED_MODELS_DIR", f._home.path().join("models"))
-        .env_remove("TICKET_PROJECT")
+    let output = f
+        .world
+        .ticket()
         .current_dir(&f.root)
         .args(args)
         .stdin(Stdio::null())

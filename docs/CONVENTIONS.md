@@ -57,14 +57,19 @@ discover a new gotcha, add it here under its area.
   `eval "$(just dev-env)"`.
 - Never run the binary with any directory inside the repo as CWD: the
   walk-up finds the dogfood project, and a linked worktree of this repo
-  redirects to the main checkout's live database. Binary-level tests set
-  `current_dir` to a temp dir (the `ticket()` helper in `cli_exec.rs`) and
-  remove `TICKET_WORKTREE` from the child env.
-- Binary-level tests must not inherit the developer's git identity: spawn
-  helpers set `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and
-  remove `TICKET_ACTOR`. Tests that need an actor (claims, plan streams) set
-  `TICKET_ACTOR` explicitly. In-process tests resolve through
-  `resolve_with`, which has no actor.
+  redirects to the main checkout's live database.
+- Binary-level tests spawn only through `tests/common/` (`world.rs`,
+  `cli.rs`): `World::new()` owns a temp root with its own `home/`,
+  `registry/projects.toml` and `models/`; `world.cli(cwd)` (cwd must be
+  inside the world) runs `ticket`, `world.command(prog)` any other child
+  (`sh`, `script`, git). The child env is `env_clear()` plus an allowlist
+  (`PATH`, `TMPDIR`, `HOME`, `TICKET_REGISTRY`, `TICKET_EMBED_MODELS_DIR`,
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `LC_ALL=C`), so no
+  actor, git identity, `TICKET_*` or `XDG_*` leaks in. Anything else is an
+  explicit opt-in (`.actor()`, `.env()`: poison hooks, `TICKET_WORKTREE`,
+  `TICKET_PROJECT`); never widen the allowlist. Guards in `cli_exec.rs` pin
+  the env and forbid naming the binary outside `common/`. In-process tests
+  resolve through `resolve_with`, which has no actor.
 - No network in tests. The embedding download is mocked locally.
 
 ## Tests

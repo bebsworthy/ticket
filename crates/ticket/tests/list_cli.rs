@@ -1,42 +1,38 @@
 //! TCK-0009 end-to-end `ticket list` tests through the real binary (real
 //! exit codes): table output, filters, the truncation hint, `--json`
-//! envelope, and the invalid-status error on stderr. Hermeticity follows
-//! the task_cli.rs convention: `$TICKET_REGISTRY` pointed at a tempdir,
-//! commands run inside tempdir projects.
+//! envelope, and the invalid-status error on stderr. Hermeticity
+//! (TCK-46ek): every spawn runs in a `common::World` (empty env plus the
+//! world HOME, registry and models dir), projects are tempdirs inside it.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-#[path = "common/ids.rs"]
-mod ids;
+use common::World;
 
-fn ticket(registry: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        // TCK-0137: hermetic actor (no developer git identity).
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("TICKET_ACTOR")
-        .env_remove("TICKET_PROJECT");
-    cmd
+use common::ids;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (TempDir, TempDir) {
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&registry)
+fn sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
         .current_dir(project.path())
         .args(["init", shortcode])
         .assert()
         .code(0);
-    (registry, project)
+    (world, project)
 }
 
 /// Run a create; returns stdout (line 1 is the new id for `task new`).
-fn create(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
-    let out = ticket(registry)
+fn create(world: &World, project: &TempDir, args: &[&str]) -> String {
+    let out = ticket(world)
         .current_dir(project.path())
         .args(args)
         .assert()
@@ -53,17 +49,17 @@ fn stdout(assert: assert_cmd::assert::Assert) -> String {
 
 #[test]
 fn list_renders_the_table_in_board_order() {
-    let (registry, project) = sandbox("TCK");
+    let (world, project) = sandbox("TCK");
     let ids = ids::Ids::new();
     for title in ["Third", "First", "Second"] {
         ids.learn_output(&create(
-            &registry,
+            &world,
             &project,
             &["task", "new", title, "--theme", "core", "--release", "1"],
         ));
     }
     let out = ids.fake(&stdout(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .arg("list")
             .assert()
@@ -89,7 +85,7 @@ fn list_renders_the_table_in_board_order() {
     );
     // TCK-0122: reorder the column; the default list follows the board,
     // `--sort created` keeps creation order (positions still shown).
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["order", "todo", "set"])
         .write_stdin(ids.real("TCK-0003\n"))
@@ -97,7 +93,7 @@ fn list_renders_the_table_in_board_order() {
         .code(0)
         .stdout(contains("order · todo · 3 moved"));
     let out = ids.fake(&stdout(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .arg("list")
             .assert()
@@ -115,7 +111,7 @@ fn list_renders_the_table_in_board_order() {
     // the same second follow the hash order, so the expectation is built
     // from the rows' stamps. `num` stays a hidden alias of `created`.
     let json: serde_json::Value = serde_json::from_str(&stdout(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["list", "--json"])
             .assert()
@@ -135,7 +131,7 @@ fn list_renders_the_table_in_board_order() {
         .collect();
     by_created.sort();
     let created = stdout(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["list", "--sort", "created"])
             .assert()
@@ -157,7 +153,7 @@ fn list_renders_the_table_in_board_order() {
         assert!(fake.contains(row), "{fake}");
     }
     let alias = stdout(
-        ticket(&registry)
+        ticket(&world)
             .current_dir(project.path())
             .args(["list", "--sort", "num"])
             .assert()
@@ -168,14 +164,14 @@ fn list_renders_the_table_in_board_order() {
 
 #[test]
 fn list_filters_and_all_compose_through_the_binary() {
-    let (registry, project) = sandbox("TCK");
+    let (world, project) = sandbox("TCK");
     create(
-        &registry,
+        &world,
         &project,
         &["task", "new", "Open one", "--theme", "cli"],
     );
     create(
-        &registry,
+        &world,
         &project,
         &[
             "task",
@@ -187,10 +183,10 @@ fn list_filters_and_all_compose_through_the_binary() {
             "cli",
         ],
     );
-    create(&registry, &project, &["task", "new", "Doomed one"]);
+    create(&world, &project, &["task", "new", "Doomed one"]);
 
     // Default scope hides the closed ticket.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .arg("list")
         .assert()
@@ -200,7 +196,7 @@ fn list_filters_and_all_compose_through_the_binary() {
         .stdout(contains("Closed one").not());
 
     // --status closed selects it; --all shows everything.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--status", "closed"])
         .assert()
@@ -208,7 +204,7 @@ fn list_filters_and_all_compose_through_the_binary() {
         .stdout(contains("Closed one"))
         .stdout(contains("Open one").not());
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--all"])
         .assert()
@@ -216,7 +212,7 @@ fn list_filters_and_all_compose_through_the_binary() {
         .stdout(contains("Closed one"));
 
     // --theme composes with the default scope.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--theme", "cli"])
         .assert()
@@ -227,22 +223,18 @@ fn list_filters_and_all_compose_through_the_binary() {
 
 #[test]
 fn list_prints_the_truncation_hint_when_the_limit_cuts() {
-    let (registry, project) = sandbox("TCK");
+    let (world, project) = sandbox("TCK");
     for n in 1..=3 {
-        create(
-            &registry,
-            &project,
-            &["task", "new", &format!("Ticket {n}")],
-        );
+        create(&world, &project, &["task", "new", &format!("Ticket {n}")]);
     }
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--limit", "2"])
         .assert()
         .code(0)
         .stdout(contains("…(2 of 3 — use --limit/--status to narrow)"));
     // 0 = unlimited → no hint.
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--limit", "0"])
         .assert()
@@ -252,9 +244,9 @@ fn list_prints_the_truncation_hint_when_the_limit_cuts() {
 
 #[test]
 fn list_json_envelope_and_invalid_status_error() {
-    let (registry, project) = sandbox("TCK");
-    create(&registry, &project, &["task", "new", "One"]);
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    create(&world, &project, &["task", "new", "One"]);
+    ticket(&world)
         .current_dir(project.path())
         .args(["--json", "list"])
         .assert()
@@ -264,7 +256,7 @@ fn list_json_envelope_and_invalid_status_error() {
         ))
         .stdout(contains(r#""shown":1,"total":1,"truncated":false}"#));
 
-    ticket(&registry)
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--status", "bogus"])
         .assert()
@@ -278,8 +270,8 @@ fn list_json_envelope_and_invalid_status_error() {
 
 #[test]
 fn list_open_closed_conflict_is_a_clap_usage_error() {
-    let (registry, project) = sandbox("TCK");
-    ticket(&registry)
+    let (world, project) = sandbox("TCK");
+    ticket(&world)
         .current_dir(project.path())
         .args(["list", "--open", "--closed"])
         .assert()

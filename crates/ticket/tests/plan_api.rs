@@ -14,9 +14,8 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use common::api::{api_server_with_env, cli_project, dump_db, normalize_timestamps, BIN};
+use common::api::{api_server_with_env, cli_project, dump_db, normalize_timestamps};
 use common::ids::Ids;
 use serde_json::Value;
 
@@ -24,43 +23,25 @@ const ACTOR: &str = "agent-p";
 
 /// One CLI step as `ACTOR`; returns (exit code, stdout).
 fn cli(
-    registry: &Path,
+    world: &common::World,
     cwd: &Path,
     ids: &Ids,
     args: &[&str],
     stdin: Option<&str>,
 ) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|arg| ids.real(arg)).collect();
-    let mut cmd = Command::new(BIN);
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("TICKET_ACTOR", ACTOR)
-        .env("TICKET_REGISTRY", registry)
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE")
-        .current_dir(cwd)
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn ticket");
-    {
-        use std::io::Write;
-        let mut pipe = child.stdin.take().expect("stdin");
-        if let Some(text) = stdin {
-            pipe.write_all(ids.real(text).as_bytes())
-                .expect("write stdin");
-        }
-    }
-    let out = child.wait_with_output().expect("ticket finished");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let out = world
+        .cli(cwd)
+        .actor(ACTOR)
+        .stdin(stdin.map(|text| ids.real(text)).unwrap_or_default())
+        .run(&args);
     if args
         .windows(2)
         .any(|pair| pair[0] == "task" && pair[1] == "new")
     {
-        ids.learn_output(&stdout);
+        ids.learn_output(&out.stdout);
     }
-    (out.status.code().unwrap_or(-1), stdout)
+    (out.code, out.stdout)
 }
 
 /// The world-independent form of a payload: ids back to placeholders,
@@ -101,9 +82,8 @@ fn plan_routes_match_the_cli() {
     let twin = cli_project("TCK");
     let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let (cli_ids, api_ids) = (Ids::new(), Ids::new());
-    let run = |args: &[&str], stdin: Option<&str>| {
-        cli(&twin.registry_file, &twin.root, &cli_ids, args, stdin)
-    };
+    let run =
+        |args: &[&str], stdin: Option<&str>| cli(&twin.world, &twin.root, &cli_ids, args, stdin);
     let call = |method: &str, path: &str, body: Option<&str>| {
         let body = body.map(|text| api_ids.real(text));
         let reply =

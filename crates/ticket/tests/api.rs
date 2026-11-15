@@ -75,7 +75,7 @@ fn request(
 /// [`common::api::run_cli`] with placeholder translation; a successful
 /// `task new` learns the created id.
 fn run_cli<I, S>(
-    registry: &std::path::Path,
+    world: &common::World,
     cwd: &std::path::Path,
     args: I,
     stdin: Option<&str>,
@@ -86,7 +86,7 @@ where
 {
     let args: Vec<String> = args.into_iter().map(|arg| r(arg.as_ref())).collect();
     let stdin = stdin.map(r);
-    let out = common::api::run_cli(registry, cwd, &args, stdin.as_deref());
+    let out = common::api::run_cli(world, cwd, &args, stdin.as_deref());
     let creates = args
         .windows(2)
         .any(|pair| pair[0] == "task" && pair[1] == "new");
@@ -798,7 +798,7 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
     // recently closed first; `--sort num` (the hidden alias of `created`)
     // is creation order.
     let cli = run_cli(
-        &server.registry_file,
+        &server.world,
         &server.root,
         ["--json", "list", "--closed"],
         None,
@@ -810,7 +810,7 @@ fn closed_scoped_lists_keep_the_newest_closes_in_the_window() {
         ["TCK-0001", "TCK-0004", "TCK-0003", "TCK-0002", "TCK-0005"]
     );
     let cli = run_cli(
-        &server.registry_file,
+        &server.world,
         &server.root,
         ["--json", "list", "--closed", "--sort", "num"],
         None,
@@ -922,12 +922,7 @@ fn list_rows_carry_badge_counts() {
     assert_eq!(row(&closed, &r("TCK-0002"))["open_blockers"], json!(0));
 
     // The CLI twin's --json rows are the same shape.
-    let cli = run_cli(
-        &server.registry_file,
-        &server.root,
-        ["--json", "list"],
-        None,
-    );
+    let cli = run_cli(&server.world, &server.root, ["--json", "list"], None);
     assert_eq!(cli.status.code(), Some(0));
     let envelope: Value = serde_json::from_slice(&cli.stdout).expect("cli list envelope");
     let cli_row = row(&envelope["data"], &r("TCK-0001"));
@@ -1486,12 +1481,7 @@ fn sync_get_conflict_reasons_name_post_and_match_the_cli_report() {
     // The CLI's own report on the SAME world: `ticket sync --json` cannot
     // import the both-sides file (exit 2), so the world stands and its
     // reason must equal the GET reason byte-for-byte.
-    let cli = run_cli(
-        &server.registry_file,
-        &server.root,
-        ["sync", "--json"],
-        None,
-    );
+    let cli = run_cli(&server.world, &server.root, ["sync", "--json"], None);
     assert_eq!(
         cli.status.code(),
         Some(2),
@@ -2388,19 +2378,13 @@ fn writes_over_an_unadopted_backlog_refuse_until_sync() {
 
     // A committed ticket directory the server's (empty) database never saw
     // — the fresh-clone shape: made in a scratch project, copied over.
-    let scratch_registry = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let registry_file = scratch_registry.path().join("projects.toml");
-    let init = common::api::run_cli(&registry_file, scratch.path(), ["init", "TCK"], None);
+    let scratch_world = common::World::new();
+    let scratch = scratch_world.dir("scratch");
+    let init = common::api::run_cli(&scratch_world, &scratch, ["init", "TCK"], None);
     assert!(init.status.success(), "{init:?}");
-    let made = common::api::run_cli(
-        &registry_file,
-        scratch.path(),
-        ["task", "new", "Planted"],
-        None,
-    );
+    let made = common::api::run_cli(&scratch_world, &scratch, ["task", "new", "Planted"], None);
     assert!(made.status.success(), "{made:?}");
-    let planted = std::fs::read_dir(scratch.path().join("docs/tasks"))
+    let planted = std::fs::read_dir(scratch.join("docs/tasks"))
         .unwrap()
         .flatten()
         .find(|entry| entry.path().is_dir())
@@ -2437,7 +2421,7 @@ fn writes_over_an_unadopted_backlog_refuse_until_sync() {
 
     // CLI parity: the same refusal, exit 2.
     let cli = common::api::run_cli(
-        &server.registry_file,
+        &server.world,
         &server.root,
         ["task", "new", "Refused"],
         None,

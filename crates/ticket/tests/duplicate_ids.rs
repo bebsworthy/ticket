@@ -18,6 +18,8 @@
 //! every scenario runs for both. The hint's `<NEXT-ID>` is a freshly drawn
 //! hash id (shape + freedom are asserted, never a value).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -25,40 +27,34 @@ use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use serde_json::Value;
-use tempfile::{tempdir, TempDir};
+use tempfile::TempDir;
 
-/// Hermetic process world: HOME, registry and model cache all in temp.
+/// Hermetic process world (TCK-46ek): a `common::World` — empty env plus
+/// its own HOME, registry and model dir; every project root inside it.
 struct World {
-    home: TempDir,
-    registry: TempDir,
+    base: common::World,
 }
 
 impl World {
     fn new() -> World {
         World {
-            home: tempdir().unwrap(),
-            registry: tempdir().unwrap(),
+            base: common::World::new(),
         }
     }
 
+    /// A fresh scratch dir inside the world.
+    fn tempdir(&self) -> TempDir {
+        tempfile::tempdir_in(self.base.root()).unwrap()
+    }
+
     fn ticket(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-        cmd.current_dir(cwd)
-            .env("HOME", self.home.path())
-            .env(
-                "TICKET_REGISTRY",
-                self.registry.path().join("projects.toml"),
-            )
-            .env("TICKET_EMBED_MODELS_DIR", self.home.path().join("models"))
-            .env_remove("TICKET_PROJECT")
-            .env_remove("TICKET_TEST_POISON_MIRROR");
-        cmd
+        self.base.cli(cwd).cmd()
     }
 
     /// `init KITE` + Alpha/Beta/Gamma in a fresh root; returns the root
     /// and the three base directory names (`<hash id>-Alpha`, …).
     fn base_project(&self) -> (TempDir, Vec<String>) {
-        let root = tempdir().unwrap();
+        let root = self.tempdir();
         self.ticket(root.path())
             .args(["init", "KITE"])
             .assert()

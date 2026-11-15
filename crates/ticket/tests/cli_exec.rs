@@ -1,34 +1,29 @@
 //! End-to-end tests through the real binary (exit codes are real): help
 //! surface, `version`, stub behavior + envelope, parse-error exits.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::contains;
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::render::MD_FMT_VERSION;
 
-/// Hermetic world for every invocation (TCK-0104): a temp CWD, `HOME`,
-/// registry and models dir. From the crate dir the walk-up would resolve
-/// the repo's own dogfood project — and inside a linked git worktree of
-/// the repo, redirect to the MAIN checkout's live project. One world per
-/// test process (never mutated by these parse/help/feature-gate probes).
-fn world() -> &'static std::path::Path {
-    static WORLD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    WORLD
-        .get_or_init(|| tempfile::tempdir().expect("tempdir"))
-        .path()
+/// Hermetic world for every invocation (TCK-0104, TCK-46ek): the shared
+/// [`common::World`] — empty env plus its own `HOME`, registry and models
+/// dir, cwd at the world root. From the crate dir the walk-up would
+/// resolve the repo's own dogfood project — and inside a linked git
+/// worktree of the repo, redirect to the MAIN checkout's live project. One
+/// world per test process (never mutated by these parse/help/feature-gate
+/// probes).
+fn world() -> &'static common::World {
+    static WORLD: std::sync::OnceLock<common::World> = std::sync::OnceLock::new();
+    WORLD.get_or_init(common::World::new)
 }
 
 fn ticket() -> Command {
     let world = world();
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.current_dir(world)
-        .env("HOME", world)
-        .env("TICKET_REGISTRY", world.join("projects.toml"))
-        .env("TICKET_EMBED_MODELS_DIR", world.join("models"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE");
-    cmd
+    world.cli(world.root()).cmd()
 }
 
 #[test]
@@ -166,13 +161,10 @@ fn root_json_flag_reaches_the_envelope() {
     // (TCK-0102): run from a temp dir with a temp HOME/registry — from the
     // crate dir the walk-up resolved the repo's own dogfood project (and,
     // in a git worktree, silently created an empty DB there).
-    let world = tempfile::tempdir().expect("tempdir");
-    ticket()
-        .current_dir(world.path())
-        .env("HOME", world.path())
-        .env("TICKET_REGISTRY", world.path().join("projects.toml"))
-        .env("TICKET_EMBED_MODELS_DIR", world.path().join("models"))
-        .env_remove("TICKET_PROJECT")
+    let world = common::World::new();
+    world
+        .cli(world.root())
+        .cmd()
         .arg("--json")
         .arg("task")
         .arg("PRJ-0001")
@@ -213,12 +205,10 @@ fn task_alias_t_reports_missing_project_not_stub() {
     // Hermetic since the dogfood cutover (the repo root itself is a live
     // `.ticket/` project — the bare walk-up probe would resolve it): an
     // empty temp registry plus a temp CWD leaves nothing to find.
-    let registry = tempfile::tempdir().unwrap();
-    let nowhere = tempfile::tempdir().unwrap();
-    ticket()
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
-        .env_remove("TICKET_PROJECT")
-        .current_dir(nowhere.path())
+    let world = common::World::new();
+    world
+        .cli(&world.dir("nowhere"))
+        .cmd()
         .args(["t", "PRJ-0001"])
         .assert()
         .code(1)
@@ -285,11 +275,11 @@ fn ticket_project_env_folds_into_the_binary() {
     // With `task <ID>` live (TCK-0004), resolution makes the folded value
     // observable: an unregistered code fails by code, and an explicit
     // --project wins over the environment.
-    let registry = tempfile::tempdir().unwrap();
-    ticket()
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+    let world = common::World::new();
+    world
+        .cli(world.root())
         .env("TICKET_PROJECT", "FROM_ENV")
-        .env_remove("RUST_LOG")
+        .cmd()
         .arg("--json")
         .arg("task")
         .arg("PRJ-0001")
@@ -298,9 +288,10 @@ fn ticket_project_env_folds_into_the_binary() {
         .stdout(contains("\"code\":\"not-found\""))
         .stdout(contains("FROM_ENV"));
     // Explicit --project beats the environment value.
-    ticket()
-        .env("TICKET_REGISTRY", registry.path().join("projects.toml"))
+    world
+        .cli(world.root())
         .env("TICKET_PROJECT", "FROM_ENV")
+        .cmd()
         .arg("--json")
         .arg("--project")
         .arg("EXPLICIT")
@@ -315,10 +306,109 @@ fn ticket_project_env_folds_into_the_binary() {
 
 #[test]
 fn no_rust_log_means_silent_stderr() {
-    ticket()
-        .env_remove("RUST_LOG")
-        .arg("version")
-        .assert()
-        .success()
-        .stderr("");
+    // The world env never carries RUST_LOG (TCK-46ek allowlist).
+    ticket().arg("version").assert().success().stderr("");
+}
+
+// --- TCK-46ek: harness guards --------------------------------------------------------
+// They live here (not in `common/`) so they run once, not in every suite
+// that declares `mod common;`.
+
+/// `World::command` hands a child exactly the allowlist — nothing of the
+/// developer's shell — with `HOME` inside the world root.
+#[test]
+fn world_command_env_is_exactly_the_allowlist() {
+    let world = common::World::new();
+    let out = world
+        .command("/usr/bin/env")
+        .output()
+        .expect("spawn /usr/bin/env");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).expect("utf8 env");
+    let mut got: Vec<(&str, &str)> = text
+        .lines()
+        .map(|line| line.split_once('=').unwrap_or((line, "")))
+        .collect();
+    got.sort();
+    let mut keys: Vec<&str> = got.iter().map(|(key, _)| *key).collect();
+    keys.dedup();
+    let mut want: Vec<&str> = common::world::ALLOWLIST
+        .iter()
+        .copied()
+        .filter(|key| !matches!(*key, "PATH" | "TMPDIR") || std::env::var_os(key).is_some())
+        .collect();
+    want.sort();
+    assert_eq!(keys, want, "child env:\n{text}");
+    let home = got
+        .iter()
+        .find(|(key, _)| *key == "HOME")
+        .map(|(_, value)| std::path::PathBuf::from(value))
+        .expect("HOME set");
+    assert!(
+        world.contains(&home),
+        "HOME {} outside the world",
+        home.display()
+    );
+    assert_eq!(home, world.home());
+}
+
+/// No `.actor()` means no actor: neither the developer's `TICKET_ACTOR`
+/// nor their git `user.name` reaches the child, so a claim refuses.
+#[test]
+fn cli_without_actor_has_no_identity() {
+    let world = common::World::new();
+    let project = world.dir("project");
+    world.cli(&project).run(["init", "TCK"]).ok();
+    let id = world.cli(&project).run(["task", "new", "Claim me"]);
+    id.ok();
+    let id = id.stdout.lines().next().expect("id line").to_string();
+    let out = world.cli(&project).run(["--json", "task", &id, "claim"]);
+    out.code(1);
+    let envelope = out.json();
+    assert_eq!(envelope["ok"], false, "{}", out.stdout);
+    let message = envelope["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("no actor identity"), "{}", out.stdout);
+    // And the opt-in works: the same claim as an explicit actor succeeds.
+    world
+        .cli(&project)
+        .actor("agent-a")
+        .run(["task", &id, "claim"])
+        .ok();
+}
+
+/// Every binary spawn goes through `tests/common/` (World + Cli): outside
+/// it no suite names the binary directly.
+#[test]
+fn no_suite_spawns_the_binary_outside_common() {
+    // Built by concatenation so this file does not match itself.
+    let needles = [
+        concat!("cargo", "_bin("),
+        concat!("CARGO_BIN", "_EXE_ticket"),
+    ];
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut stack = vec![tests.clone()];
+    let mut offenders = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read tests dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path != tests.join("common") && path != tests.join("fixtures") {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read suite");
+                for needle in needles {
+                    if text.contains(needle) {
+                        offenders.push(format!("{} ({needle})", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "spawn the binary through common::World / common::cli instead:\n{}",
+        offenders.join("\n")
+    );
 }

@@ -36,28 +36,21 @@ use ticket::cli::{Cli, Commands};
 use common::api::{api_server, request, run_cli};
 use common::ids::Ids;
 
-/// Hermetic world for every invocation (TCK-0104): a temp CWD, `HOME`,
-/// registry and models dir. From the crate dir the walk-up would resolve
-/// the repo's own dogfood project — and inside a linked git worktree of
-/// the repo, redirect to the MAIN checkout's live project. One world per
-/// test process (never mutated by these parse/help/feature-gate probes).
-fn world() -> &'static std::path::Path {
-    static WORLD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    WORLD
-        .get_or_init(|| tempfile::tempdir().expect("tempdir"))
-        .path()
+/// Hermetic world for every invocation (TCK-0104, TCK-46ek): the shared
+/// [`common::World`] — empty env plus its own `HOME`, registry and models
+/// dir, cwd at the world root. From the crate dir the walk-up would
+/// resolve the repo's own dogfood project — and inside a linked git
+/// worktree of the repo, redirect to the MAIN checkout's live project. One
+/// world per test process (never mutated by these parse/help/feature-gate
+/// probes).
+fn world() -> &'static common::World {
+    static WORLD: std::sync::OnceLock<common::World> = std::sync::OnceLock::new();
+    WORLD.get_or_init(common::World::new)
 }
 
 fn ticket() -> Command {
     let world = world();
-    let mut cmd = Command::cargo_bin("ticket").expect("cargo builds the ticket binary");
-    cmd.current_dir(world)
-        .env("HOME", world)
-        .env("TICKET_REGISTRY", world.join("projects.toml"))
-        .env("TICKET_EMBED_MODELS_DIR", world.join("models"))
-        .env_remove("TICKET_PROJECT")
-        .env_remove("TICKET_WORKTREE");
-    cmd
+    world.cli(world.root()).cmd()
 }
 
 #[test]
@@ -162,12 +155,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
         "Import drops hand edits quietly",
         "Unrelated cookbook recipe",
     ] {
-        let out = run_cli(
-            &server.registry_file,
-            &server.root,
-            ["task", "new", title],
-            None,
-        );
+        let out = run_cli(&server.world, &server.root, ["task", "new", title], None);
         assert!(
             out.status.success(),
             "task new failed: {}",
@@ -287,7 +275,7 @@ fn api_similar_fts_default_limit_is_five() {
         .collect();
     for title in &titles {
         let out = run_cli(
-            &server.registry_file,
+            &server.world,
             &server.root,
             ["task", "new", title.as_str()],
             None,
