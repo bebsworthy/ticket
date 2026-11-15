@@ -1857,3 +1857,189 @@ fn run_repair(resolved: &ResolvedProject, audit: &Audit) -> Result<Vec<String>, 
     }
     Ok(created)
 }
+
+#[cfg(test)]
+mod tests {
+    //! TCK-r5p0: the store-free report helpers.
+    use super::*;
+    use crate::mirror::DuplicateId;
+    use crate::model::TicketStatus;
+    use crate::store::{NewTicket, Store};
+
+    fn tickets(n: usize) -> (tempfile::TempDir, Vec<Ticket>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap().with_id_seed(7);
+        let tickets = (0..n)
+            .map(|i| {
+                store
+                    .create_ticket(
+                        "TCK",
+                        NewTicket {
+                            title: format!("T{i}"),
+                            status: TicketStatus::Todo,
+                            theme: None,
+                            release: None,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        (tmp, tickets)
+    }
+
+    fn entry(ticket: &Ticket, state: &'static str, files: &[(&str, FileAudit)]) -> TicketAudit {
+        let rel_dir = format!("docs/tasks/{}-Slug", ticket.id);
+        TicketAudit {
+            ticket: ticket.clone(),
+            files: files
+                .iter()
+                .map(|(name, verdict)| (format!("{rel_dir}/{name}"), *verdict))
+                .collect(),
+            rel_dir,
+            dir_gone: false,
+            state,
+            assets: Vec::new(),
+            duplicate: false,
+            outdated: false,
+            log: mirror::discussion::LogState::Absent,
+            view_absent: false,
+        }
+    }
+
+    fn tombstone(mut ticket: Ticket) -> Ticket {
+        ticket.deleted_at = Some("2026-11-01T00:00:00Z".into());
+        ticket
+    }
+
+    fn record(path: &str) -> ConflictRecord {
+        ConflictRecord {
+            path: path.into(),
+            file_hash: String::new(),
+            db_rev: String::new(),
+            reason: "r".into(),
+            duplicate: None,
+            regressed: None,
+        }
+    }
+
+    fn dir_of(ticket: &Ticket) -> String {
+        format!("docs/tasks/{}-Slug", ticket.id)
+    }
+
+    #[test]
+    fn file_verdicts_follow_mirror_files_order_and_default_missing() {
+        let (_tmp, t) = tickets(1);
+        // Listed out of order, history.log unlisted (a legacy ticket).
+        let listed = entry(
+            &t[0],
+            "conflict",
+            &[
+                ("questions.md", FileAudit::Clean),
+                ("spec.md", FileAudit::Drifted),
+                ("ticket.md", FileAudit::Clean),
+            ],
+        );
+        assert_eq!(
+            file_verdicts(&listed),
+            [
+                FileAudit::Clean,
+                FileAudit::Drifted,
+                FileAudit::Clean,
+                FileAudit::Missing
+            ]
+        );
+        let bare = entry(&t[0], "missing", &[]);
+        assert_eq!(file_verdicts(&bare), [FileAudit::Missing; 4]);
+        // Matched by `/<name>` suffix: a longer name ending the same way
+        // does not count.
+        let lookalike = entry(&t[0], "clean", &[("not-spec.md", FileAudit::Drifted)]);
+        assert_eq!(file_verdicts(&lookalike)[1], FileAudit::Missing);
+    }
+
+    #[test]
+    fn report_scope_hides_quiet_tombstones_unless_all() {
+        let (_tmp, t) = tickets(3);
+        let audit = Audit {
+            tickets: vec![
+                entry(&t[0], "clean", &[]),
+                entry(&tombstone(t[1].clone()), "clean", &[]),
+                entry(&tombstone(t[2].clone()), "conflict", &[]),
+            ],
+            ..Audit::default()
+        };
+        let ids = |audit: &Audit| -> Vec<String> {
+            audit.tickets.iter().map(|e| e.ticket.id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&report_scope(&audit, false)),
+            vec![t[0].id.clone(), t[2].id.clone()],
+            "a tombstone stays only while it needs a human"
+        );
+        assert_eq!(ids(&report_scope(&audit, true)), ids(&audit));
+    }
+
+    #[test]
+    fn uncounted_conflicts_matrix() {
+        let (_tmp, t) = tickets(5);
+        let file = |ticket: &Ticket, name: &str| format!("{}/{name}", dir_of(ticket));
+        let audit = Audit {
+            tickets: vec![entry(&t[0], "conflict", &[]), entry(&t[1], "clean", &[])],
+            extra: vec![format!("{}-Stray", t[2].id)],
+            duplicates: vec![DuplicateId {
+                id: t[3].id.clone(),
+                dirs: Vec::new(),
+                registered: None,
+                next_free_id: String::new(),
+            }],
+            ..Audit::default()
+        };
+        let duplicate_record = ConflictRecord {
+            duplicate: audit.duplicates.first().cloned(),
+            ..record(&file(&t[4], "spec.md"))
+        };
+        let cases: Vec<(&str, Vec<ConflictRecord>, usize)> = vec![
+            ("none", vec![], 0),
+            (
+                "a conflict-state ticket is counted",
+                vec![record(&file(&t[0], "spec.md"))],
+                0,
+            ),
+            (
+                "an extra dir is counted",
+                vec![record(&file(&t[2], "ticket.md"))],
+                0,
+            ),
+            (
+                "a duplicated id is counted",
+                vec![record(&file(&t[3], "ticket.md"))],
+                0,
+            ),
+            ("a duplicate record is skipped", vec![duplicate_record], 0),
+            (
+                "a clean ticket's records count once per ticket",
+                vec![
+                    record(&file(&t[1], "spec.md")),
+                    record(&file(&t[1], "ticket.md")),
+                ],
+                1,
+            ),
+            (
+                "an unknown ticket's record counts",
+                vec![record(&file(&t[4], "spec.md"))],
+                1,
+            ),
+            (
+                "an id-less path counts per path",
+                vec![
+                    record("docs/tasks/notes/a.md"),
+                    record("docs/tasks/notes/b.md"),
+                    record("docs/tasks/notes/a.md"),
+                ],
+                2,
+            ),
+        ];
+        for (name, conflicts, expected) in cases {
+            assert_eq!(uncounted_conflicts(&audit, &conflicts), expected, "{name}");
+        }
+    }
+}

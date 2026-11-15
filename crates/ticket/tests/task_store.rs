@@ -177,6 +177,60 @@ fn concurrent_creates_produce_no_duplicate_ids() {
     assert_eq!(nums, (1..=50).collect::<Vec<_>>(), "duplicates or gaps");
 }
 
+/// TCK-r5p0: two handles seeded alike draw the SAME id stream, so whichever
+/// commits second always finds the other's row under its own `BEGIN
+/// IMMEDIATE` and must redraw — a guaranteed collision, whatever the
+/// interleaving (the barrier only adds real lock contention).
+#[test]
+fn same_seed_handles_racing_redraw_on_every_collision() {
+    let tmp = tempdir().unwrap();
+    Store::open(tmp.path()).unwrap(); // create + migrate before racing
+    let root = tmp.path().to_path_buf();
+    // The premise: each handle owns an identical stream.
+    let first = || {
+        let probe = tempdir().unwrap();
+        Store::open(probe.path())
+            .unwrap()
+            .with_id_seed(7)
+            .create_ticket("TCK", new_ticket("probe"))
+            .unwrap()
+            .id
+    };
+    assert_eq!(first(), first(), "same seed, same first draw");
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let spawn = |prefix: &'static str| {
+        let root = root.clone();
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            let store = Store::open(&root).unwrap().with_id_seed(7);
+            barrier.wait();
+            (0..10)
+                .map(|i| {
+                    store
+                        .create_ticket("TCK", new_ticket(&format!("{prefix}-{i}")))
+                        .unwrap_or_else(|err| panic!("same-seed create: {err}"))
+                        .id
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let a = spawn("a");
+    let b = spawn("b");
+    let mut ids = a.join().unwrap();
+    ids.extend(b.join().unwrap());
+    assert_eq!(ids.len(), 20);
+    let mut distinct = ids.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        20,
+        "a same-seed collision was not redrawn: {ids:?}"
+    );
+    assert!(ids.iter().all(|id| is_hash_id("TCK", id)), "{ids:?}");
+}
+
 /// The gap choice, documented (TCK-0004 spec "Tests"): allocation and
 /// INSERT share one `BEGIN IMMEDIATE` transaction, so an insert failure
 /// rolls the counter back too — the would-be number was never *assigned*,

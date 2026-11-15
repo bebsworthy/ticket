@@ -619,3 +619,77 @@ fn new_ticket_dirs(resolved: &ResolvedProject) -> Result<Vec<String>, TicketErro
     names.sort();
     Ok(names)
 }
+
+#[cfg(test)]
+mod tests {
+    //! TCK-r5p0: [`touched_after`]'s slack boundary and fallbacks.
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    const GENERATED: &str = "2026-01-01T00:00:00Z";
+
+    fn touched_at(mtime: SystemTime, generated_at: &str) -> bool {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ticket.md");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+        touched_after(&std::fs::metadata(&path).unwrap(), generated_at)
+    }
+
+    #[test]
+    fn touched_after_matrix() {
+        let generated = chrono::NaiveDateTime::parse_from_str(GENERATED, TS_FORMAT)
+            .unwrap()
+            .and_utc()
+            .timestamp() as u64;
+        let at = |secs: u64, millis: u64| {
+            UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_millis(millis)
+        };
+        let slack = MOVE_MTIME_SLACK_SECS as u64;
+        let cases = [
+            ("well before", at(generated - 100, 0), GENERATED, false),
+            ("at generation", at(generated, 0), GENERATED, false),
+            (
+                "at the slack edge",
+                at(generated + slack, 0),
+                GENERATED,
+                false,
+            ),
+            (
+                "sub-second past the edge truncates to it",
+                at(generated + slack, 900),
+                GENERATED,
+                false,
+            ),
+            (
+                "one second past the slack",
+                at(generated + slack + 1, 0),
+                GENERATED,
+                true,
+            ),
+            (
+                "unparsable generated_at",
+                at(generated, 0),
+                "yesterday",
+                true,
+            ),
+            (
+                "fractional generated_at is not TS_FORMAT",
+                at(generated, 0),
+                "2026-01-01T00:00:00.5Z",
+                true,
+            ),
+            (
+                "pre-epoch mtime",
+                UNIX_EPOCH - Duration::from_secs(10),
+                GENERATED,
+                true,
+            ),
+        ];
+        for (name, mtime, generated_at, expected) in cases {
+            assert_eq!(touched_at(mtime, generated_at), expected, "{name}");
+        }
+    }
+}

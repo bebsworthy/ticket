@@ -1936,3 +1936,47 @@ fn kind_of(value: &Value) -> &'static str {
         Value::Object(_) => "an object",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! TCK-r5p0: every branch of [`parse_position`].
+    use super::*;
+    use crate::store::BoardPosition;
+
+    #[test]
+    fn parse_position_matrix() {
+        let ok = [
+            (json!("top"), BoardPosition::Top),
+            (json!("bottom"), BoardPosition::Bottom),
+            (
+                json!({"after": "TCK-k3v9"}),
+                BoardPosition::After("TCK-k3v9".into()),
+            ),
+            (
+                json!({"before": "TCK-k3v9"}),
+                BoardPosition::Before("TCK-k3v9".into()),
+            ),
+        ];
+        for (value, expected) in ok {
+            assert_eq!(parse_position(&value).unwrap(), expected, "{value}");
+        }
+        let bad = [
+            (json!("middle"), "unknown word \"middle\""),
+            (json!("Top"), "unknown word \"Top\""),
+            (json!(3), "not a word or object"),
+            (json!(null), "not a word or object"),
+            (json!(["top"]), "not a word or object"),
+            (json!({}), "exactly one key"),
+            (json!({"after": "A-1", "before": "B-2"}), "exactly one key"),
+            (json!({"after": 7}), "the id must be a string"),
+            (json!({"after": "  "}), "non-empty string"),
+            (json!({"beside": "TCK-k3v9"}), "unknown key \"beside\""),
+        ];
+        for (value, reason) in bad {
+            let err = parse_position(&value).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Invalid, "{value}");
+            assert!(err.message.contains(reason), "{value}: {}", err.message);
+            assert!(err.message.contains("expected \"top\""), "{}", err.message);
+        }
+    }
+}

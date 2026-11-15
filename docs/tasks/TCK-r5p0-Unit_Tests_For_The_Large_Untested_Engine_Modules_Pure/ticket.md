@@ -3,9 +3,9 @@ id: TCK-r5p0
 
 title: 'Unit tests for the large untested engine modules (pure deciders first)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:49:14Z
+status: done
+closed: 2026-11-15T19:01:39Z
+status_changed: 2026-11-15T19:01:39Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1245184
+rank:
 ---
 
 # Description

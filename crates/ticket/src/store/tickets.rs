@@ -2221,3 +2221,243 @@ pub(crate) fn respace_column(conn: &Connection, status: &str) -> Result<Vec<Stri
     }
     Ok(changed)
 }
+
+#[cfg(test)]
+mod tests {
+    //! TCK-r5p0: every branch of [`draw_ticket_id`] — scripted draws and
+    //! planted rows on an in-memory, fully migrated database.
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// The 64 draw bits whose suffix starts with `prefix` (zero bits —
+    /// `0` characters — after it).
+    fn bits(prefix: &str) -> u64 {
+        prefix.bytes().enumerate().fold(0u64, |acc, (i, ch)| {
+            let index = crate::ids::CROCKFORD
+                .iter()
+                .position(|&c| c == ch)
+                .expect("a Crockford character") as u64;
+            acc | (index << (59 - 5 * i))
+        })
+    }
+
+    enum Vacant {
+        Free,
+        /// Conflict for these ids (an `<ID>-*` directory exists).
+        Taken(&'static [&'static str]),
+        /// An I/O failure probing this id.
+        Fails(&'static str),
+    }
+
+    struct Case {
+        name: &'static str,
+        /// Scripted suffix prefixes; the last one repeats once exhausted.
+        draws: Vec<&'static str>,
+        rows: &'static [&'static str],
+        /// (old_id, new_id)
+        aliases: &'static [(&'static str, &'static str)],
+        vacant: Vacant,
+        expect: Result<&'static str, ErrorKind>,
+        /// How many draws the allocation consumed.
+        consumed: usize,
+    }
+
+    fn run(case: &Case) -> (Result<String, TicketError>, usize) {
+        let mut conn = Connection::open_in_memory().unwrap();
+        super::super::schema::migrate(&mut conn).unwrap();
+        for id in case.rows {
+            conn.execute(
+                "INSERT INTO tickets (id, num, title, status, created_at, modified_at, \
+                 desc_hash, spec_hash, revision) \
+                 VALUES (?1, 1, 't', 'todo', 'x', 'x', '', '', '')",
+                params![id],
+            )
+            .unwrap();
+        }
+        for (old, new) in case.aliases {
+            conn.execute(
+                "INSERT INTO ticket_aliases (old_id, new_id, migrated_at) VALUES (?1, ?2, 'x')",
+                params![old, new],
+            )
+            .unwrap();
+        }
+        let next = Cell::new(0usize);
+        let draw = || -> Result<u64, TicketError> {
+            let index = next.get();
+            next.set(index + 1);
+            Ok(bits(case.draws[index.min(case.draws.len() - 1)]))
+        };
+        let vacant = |id: &str| -> Result<(), TicketError> {
+            match &case.vacant {
+                Vacant::Free => Ok(()),
+                Vacant::Taken(ids) if ids.contains(&id) => {
+                    Err(TicketError::new(ErrorKind::Conflict, "dir exists"))
+                }
+                Vacant::Fails(bad) if *bad == id => {
+                    Err(TicketError::new(ErrorKind::Io, "disk on fire"))
+                }
+                _ => Ok(()),
+            }
+        };
+        let result = draw_ticket_id(&conn, "TCK", &vacant, &draw);
+        (result, next.get())
+    }
+
+    #[test]
+    fn draw_ticket_id_matrix() {
+        let digits = |n: usize| vec!["1234"; n];
+        let then = |mut v: Vec<&'static str>, last: &'static str| {
+            v.push(last);
+            v
+        };
+        let cases = [
+            Case {
+                name: "first draw free",
+                draws: vec!["k3v9"],
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9"),
+                consumed: 1,
+            },
+            Case {
+                name: "all-digit suffix rejected (legacy shape)",
+                draws: vec!["1234", "k3v9"],
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9"),
+                consumed: 2,
+            },
+            Case {
+                name: "existing row rejected",
+                draws: vec!["k3v9", "m4wa"],
+                rows: &["TCK-k3v9"],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-m4wa"),
+                consumed: 2,
+            },
+            Case {
+                name: "alias new_id rejected",
+                draws: vec!["k3v9", "m4wa"],
+                rows: &[],
+                aliases: &[("TCK-0001", "TCK-k3v9")],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-m4wa"),
+                consumed: 2,
+            },
+            Case {
+                name: "alias old_id rejected",
+                draws: vec!["k3v9", "m4wa"],
+                rows: &[],
+                aliases: &[("TCK-k3v9", "TCK-zzzz")],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-m4wa"),
+                consumed: 2,
+            },
+            Case {
+                name: "vacant Conflict redraws",
+                draws: vec!["k3v9", "m4wa"],
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Taken(&["TCK-k3v9"]),
+                expect: Ok("TCK-m4wa"),
+                consumed: 2,
+            },
+            Case {
+                name: "vacant non-Conflict error propagates",
+                draws: vec!["k3v9", "m4wa"],
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Fails("TCK-k3v9"),
+                expect: Err(ErrorKind::Io),
+                consumed: 1,
+            },
+            Case {
+                name: "7 rejects keep the base length",
+                draws: then(digits(7), "k3v9x"),
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9"),
+                consumed: 8,
+            },
+            Case {
+                name: "8 rejects widen by one",
+                draws: then(digits(ID_DRAW_WIDEN_EVERY), "k3v9xy"),
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9x"),
+                consumed: 9,
+            },
+            Case {
+                name: "16 rejects widen by two",
+                draws: then(digits(2 * ID_DRAW_WIDEN_EVERY), "k3v9xyz"),
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9xy"),
+                consumed: 17,
+            },
+            Case {
+                name: "a free draw on the last attempt still wins",
+                draws: then(digits(ID_DRAW_ATTEMPTS - 1), "k3v9xyzw"),
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Ok("TCK-k3v9xyz"),
+                consumed: ID_DRAW_ATTEMPTS,
+            },
+            Case {
+                name: "gives up after ID_DRAW_ATTEMPTS draws",
+                draws: digits(1),
+                rows: &[],
+                aliases: &[],
+                vacant: Vacant::Free,
+                expect: Err(ErrorKind::Conflict),
+                consumed: ID_DRAW_ATTEMPTS,
+            },
+        ];
+        for case in &cases {
+            let (result, consumed) = run(case);
+            match (&result, case.expect) {
+                (Ok(id), Ok(expected)) => assert_eq!(id, expected, "{}", case.name),
+                (Err(err), Err(kind)) => {
+                    assert_eq!(err.kind, kind, "{}: {}", case.name, err.message);
+                    if kind == ErrorKind::Conflict {
+                        assert!(
+                            err.message.contains("could not allocate"),
+                            "{}: {}",
+                            case.name,
+                            err.message
+                        );
+                    }
+                }
+                _ => panic!("{}: got {result:?}, want {:?}", case.name, case.expect),
+            }
+            assert_eq!(consumed, case.consumed, "{}: draws consumed", case.name);
+        }
+    }
+
+    /// The base length follows the row count (tombstones included):
+    /// 724 rows make the 725th ticket draw five characters.
+    #[test]
+    fn draw_ticket_id_base_length_follows_the_row_count() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        super::super::schema::migrate(&mut conn).unwrap();
+        for n in 0..724 {
+            conn.execute(
+                "INSERT INTO tickets (id, num, title, status, created_at, modified_at, \
+                 desc_hash, spec_hash, revision, deleted_at) \
+                 VALUES (?1, ?2, 't', 'todo', 'x', 'x', '', '', '', 'x')",
+                params![format!("OLD-{n:04}"), n],
+            )
+            .unwrap();
+        }
+        let id = draw_ticket_id(&conn, "TCK", &|_| Ok(()), &|| Ok(bits("k3v9x"))).unwrap();
+        assert_eq!(id, "TCK-k3v9x");
+    }
+}

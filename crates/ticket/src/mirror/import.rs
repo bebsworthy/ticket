@@ -2787,4 +2787,175 @@ mod tests {
         assert!(records[0].path.ends_with("/ticket.md"));
         assert!(records[0].holds());
     }
+
+    /// TCK-r5p0: steps 1-3 of [`decide_drifted_file`] (R1 is above).
+    #[test]
+    fn steps_1_to_3_matrix() {
+        let (_tmp, ticket) = ticket();
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        let fresh = |name: &str| row(&ticket, name, b"generated\n");
+        let stale = |name: &str| MirrorState {
+            ticket_revision: "an-older-revision".into(),
+            ..row(&ticket, name, b"generated\n")
+        };
+        let base = |name: &str| MirrorState {
+            ticket_revision: "the-pass-start-revision".into(),
+            ..row(&ticket, name, b"generated\n")
+        };
+        enum Want {
+            Conflict(&'static str),
+            Import(&'static str),
+        }
+        /// (name, rows, file bytes, base_revision, expected)
+        type Case<'a> = (&'a str, Vec<MirrorState>, &'a [u8], &'a str, Want);
+        let cases: Vec<Case> = vec![
+            (
+                "1: a parse error wins with no row",
+                vec![],
+                b"\xff\xfe spec",
+                &ticket.revision,
+                Want::Conflict("spec.md is not valid UTF-8"),
+            ),
+            (
+                "1: a parse error wins over a stale row",
+                vec![stale("spec.md")],
+                b"\xff\xfe spec",
+                &ticket.revision,
+                Want::Conflict("spec.md is not valid UTF-8"),
+            ),
+            (
+                "2: no row at all",
+                vec![],
+                b"edit\n",
+                &ticket.revision,
+                Want::Conflict("no recorded generation state"),
+            ),
+            (
+                "2: only a sibling file's row",
+                vec![fresh("ticket.md")],
+                b"edit\n",
+                &ticket.revision,
+                Want::Conflict("no recorded generation state"),
+            ),
+            (
+                "3: the database moved since every recorded row",
+                vec![stale("spec.md")],
+                b"edit\n",
+                &ticket.revision,
+                Want::Conflict("both sides changed"),
+            ),
+            (
+                "3: a row at base_revision authorises",
+                vec![stale("spec.md"), base("spec.md")],
+                b"edit\n",
+                "the-pass-start-revision",
+                Want::Import("edit\n"),
+            ),
+            (
+                "3: a row at the current revision authorises",
+                vec![stale("spec.md"), fresh("spec.md")],
+                b"edit\n",
+                "the-pass-start-revision",
+                Want::Import("edit\n"),
+            ),
+            (
+                "clean edit imports the canonicalised text",
+                vec![fresh("spec.md")],
+                b"\xef\xbb\xbfline one\r\nline two",
+                &ticket.revision,
+                Want::Import("line one\nline two\n"),
+            ),
+        ];
+        for (name, states, bytes, base_revision, want) in cases {
+            let decision = decide_drifted_file(
+                &ticket,
+                &states,
+                &rel_dir,
+                "spec.md",
+                bytes,
+                base_revision,
+                &[],
+            )
+            .unwrap();
+            match (decision, want) {
+                (DriftDecision::Conflict(record), Want::Conflict(reason)) => {
+                    assert!(record.reason.contains(reason), "{name}: {}", record.reason);
+                    assert_eq!(record.path, format!("{rel_dir}/spec.md"), "{name}");
+                    assert_eq!(record.file_hash, file_hash(bytes), "{name}");
+                    assert_eq!(record.db_rev, ticket.revision, "{name}");
+                    assert_eq!(record.regressed, None, "{name}");
+                }
+                (DriftDecision::ImportSpecMd(text), Want::Import(expected)) => {
+                    assert_eq!(text, expected, "{name}");
+                }
+                (decision, _) => panic!("{name}: unexpected {decision:?}"),
+            }
+        }
+        // The caller routes: ticket.md / history.log never come here alone.
+        let err = decide_drifted_file(
+            &ticket,
+            &[],
+            &rel_dir,
+            "ticket.md",
+            b"x",
+            &ticket.revision,
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+    }
+
+    /// TCK-r5p0: a `ticket.md` parse error blames `ticket.md` alone, even
+    /// when `history.log` drifted with it.
+    #[test]
+    fn a_ticket_md_parse_error_names_only_ticket_md() {
+        let (_tmp, ticket) = ticket();
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        let states = vec![
+            row(&ticket, "ticket.md", b"generated\n"),
+            row(&ticket, super::super::HISTORY_LOG, b"generated\n"),
+        ];
+        let unit = TicketUnit {
+            rel_dir: &rel_dir,
+            ticket_md: b"no frontmatter here\n",
+            ticket_md_drifted: true,
+            log_drifted: Some(b"todo@2026-08-02T09:00:00Z\n"),
+            log_clean: false,
+        };
+        let UnitDecision::Conflict(records) = decide_ticket_unit(
+            &ticket,
+            &states,
+            &unit,
+            &ticket.revision,
+            &UnitPriors::default(),
+        )
+        .unwrap() else {
+            panic!("expected a parse conflict");
+        };
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].path, format!("{rel_dir}/ticket.md"));
+        assert!(!records[0].reason.is_empty());
+        assert_eq!(records[0].file_hash, file_hash(unit.ticket_md));
+    }
+
+    /// TCK-r5p0 (TCK-0137): the same moves under different actors are
+    /// neither lost nor new.
+    #[test]
+    fn an_actor_only_history_difference_is_fine() {
+        let entry = |status: &str, at: &str, actor: Option<&str>| StatusEntry {
+            status: status.into(),
+            at: at.into(),
+            actor: actor.map(str::to_string),
+        };
+        let db = [
+            entry("backlog", "2026-08-01T09:00:00Z", Some("alice")),
+            entry("todo", "2026-08-02T09:00:00Z", None),
+        ];
+        let file = [
+            entry("backlog", "2026-08-01T09:00:00Z", None),
+            entry("todo", "2026-08-02T09:00:00Z", Some("bob")),
+        ];
+        assert!(matches!(history_verdict(&file, &db), HistoryVerdict::Fine));
+        assert!(matches!(history_verdict(&db, &file), HistoryVerdict::Fine));
+    }
 }
