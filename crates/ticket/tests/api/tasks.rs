@@ -751,7 +751,7 @@ fn stale_writes_are_409_ok_false_and_claims_need_an_actor() {
 }
 
 #[test]
-fn claim_routes_match_the_cli() {
+fn claim_routes_answer_200_409_and_unclaim() {
     let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "server-agent")]);
     let port = server.port;
     let id = create(port, "Claim me")["ticket"]["id"]

@@ -3,9 +3,9 @@ id: TCK-0pk8
 
 title: 'API error-status coverage: 413, unknown/cross project writes, plan routes, /similar'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:19Z
+status: done
+closed: 2026-11-15T21:05:51Z
+status_changed: 2026-11-15T21:05:51Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 917504
+rank:
 ---
 
 # Description

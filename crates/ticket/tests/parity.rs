@@ -6,8 +6,16 @@
 //! spawned API server — and the worlds are compared: SQLite dumps equal
 //! modulo timestamps (and the revision hashes that embed them), mirror
 //! trees byte-equal under the same normalization, search (FTS) results
-//! equal, sync audits both clean. A second test runs the shared
-//! invalid-input matrix through both surfaces and asserts the error
+//! equal, sync audits both clean. TCK-0pk8 extended the scenario to every
+//! other write the CLI and API share: claim → unclaim, desc append,
+//! comment reopen → edit → remove, a field update, link remove, asset
+//! remove, theme add → delete, delete → restore, and board order
+//! (`order <status> set` ↔ PATCH `position`). Purge stays in
+//! `api/tasks.rs` (its confirmation body has no CLI twin); the plan
+//! routes have their own parity in `plan_api.rs`.
+//!
+//! A second test runs the shared invalid-input matrix (including a stale
+//! `expect_revision` 409) through both surfaces and asserts the error
 //! envelopes (code + message) are identical — the one-message-table
 //! requirement, end to end.
 //!
@@ -20,10 +28,14 @@ mod common;
 use std::path::Path;
 
 use common::api::{
-    api_server, assert_error_envelopes_equal, assert_worlds_equal, cli_project, Reply,
+    api_server_with_env, assert_error_envelopes_equal, assert_worlds_equal, cli_project, Reply,
 };
+use common::cli::Out;
 use common::ids::Ids;
 use serde_json::Value;
+
+/// Both twins' actor (claims need one; authored rows carry it).
+const ACTOR: &str = "parity-agent";
 
 // TCK-0128: ids are random hash ids, so the two twins allocate DIFFERENT
 // ids for the same scenario. Each world keeps its own placeholder map
@@ -79,34 +91,33 @@ fn request_bytes(
     common::api::request_bytes(port, method, &api_r(path), headers, body)
 }
 
-fn run_cli<I, S>(
-    world: &common::World,
-    cwd: &Path,
-    args: I,
-    stdin: Option<&str>,
-) -> std::process::Output
+/// One CLI step as [`ACTOR`] (the API twin runs as the same actor).
+fn run_cli<I, S>(world: &common::World, cwd: &Path, args: I, stdin: Option<&str>) -> Out
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
     let real = |text: &str| CLI_IDS.with(|ids| ids.real(text));
     let args: Vec<String> = args.into_iter().map(|arg| real(arg.as_ref())).collect();
-    let stdin = stdin.map(real);
-    let out = common::api::run_cli(world, cwd, &args, stdin.as_deref());
+    let mut cli = world.cli(cwd).actor(ACTOR);
+    if let Some(text) = stdin {
+        cli = cli.stdin(real(text));
+    }
+    let out = cli.run(&args);
     let creates = args
         .windows(2)
         .any(|pair| pair[0] == "task" && pair[1] == "new");
-    if creates && out.status.success() {
+    if creates && out.code == 0 {
         CLI_IDS.with(|ids| {
-            ids.learn_output(&String::from_utf8_lossy(&out.stdout));
+            ids.learn_output(&out.stdout);
         });
     }
     // TCK-0131: comment/question ids are random — learn them on add.
     let adds = args
         .windows(2)
         .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
-    if adds && out.status.success() {
-        CLI_IDS.with(|ids| ids.learn_new_ids(&String::from_utf8_lossy(&out.stdout)));
+    if adds && out.code == 0 {
+        CLI_IDS.with(|ids| ids.learn_new_ids(&out.stdout));
     }
     out
 }
@@ -118,11 +129,9 @@ where
 {
     let output = run_cli(world, cwd, args, stdin);
     assert_eq!(
-        output.status.code(),
-        Some(code),
+        output.code, code,
         "cli step failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        output.stdout, output.stderr,
     );
 }
 
@@ -152,7 +161,7 @@ fn expect_ok(port: u16, method: &str, path: &str, body: Option<&str>) -> Value {
 #[test]
 fn cli_and_api_produce_identical_worlds() {
     let cli = cli_project("TCK");
-    let api = api_server("TCK");
+    let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let port = api.port;
 
     // theme add (the tickets reference it)
@@ -406,7 +415,7 @@ fn cli_and_api_produce_identical_worlds() {
         ],
         None,
     );
-    assert_eq!(cli_out.status.code(), Some(0), "cli asset get");
+    assert_eq!(cli_out.code, 0, "cli asset get");
     assert_eq!(
         std::fs::read(cli.root.join("out.txt")).expect("cli bytes"),
         asset_bytes
@@ -496,6 +505,202 @@ fn cli_and_api_produce_identical_worlds() {
         )),
     );
 
+    // TCK-0pk8: the remaining shared writes — claim → unclaim, desc
+    // append, comment reopen → edit → remove, a field update, link
+    // remove, asset remove, theme add → delete, delete → restore, and
+    // board order.
+    for verb in ["claim", "unclaim"] {
+        cli_expect(&cli.world, &cli.root, ["task", "TCK-0001", verb], None, 0);
+        expect_ok(
+            port,
+            "POST",
+            &format!("/api/projects/TCK/tasks/TCK-0001/{verb}"),
+            None,
+        );
+    }
+    let appended = "Appended description line.\n";
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "desc", "append"],
+        Some(appended),
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0001/desc/append",
+        Some(&format!(
+            r#"{{"content":{}}}"#,
+            serde_json::to_string(appended).unwrap()
+        )),
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "comment", "reopen", "c-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "PATCH",
+        "/api/projects/TCK/tasks/TCK-0001/comments/c-000001",
+        Some(r#"{"status":"open"}"#),
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        [
+            "task",
+            "TCK-0001",
+            "comment",
+            "edit",
+            "c-000001",
+            "--text",
+            "edited note",
+        ],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "PATCH",
+        "/api/projects/TCK/tasks/TCK-0001/comments/c-000001",
+        Some(r#"{"text":"edited note"}"#),
+    );
+    let fields = r#"{"title":"Parity ticket one, renamed","release":4}"#;
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "update"],
+        Some(fields),
+        0,
+    );
+    expect_ok(
+        port,
+        "PATCH",
+        "/api/projects/TCK/tasks/TCK-0001",
+        Some(fields),
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "comment", "remove", "c-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "DELETE",
+        "/api/projects/TCK/tasks/TCK-0001/comments/c-000001",
+        None,
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "link", "remove", "blocks", "TCK-0002"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "DELETE",
+        "/api/projects/TCK/tasks/TCK-0001/links",
+        Some(r#"{"kind":"blocks","other":"TCK-0002"}"#),
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "asset", "remove", "a-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "DELETE",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000001",
+        None,
+    );
+    cli_expect(&cli.world, &cli.root, ["theme", "add", "Spare"], None, 0);
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/themes",
+        Some(r#"{"name":"Spare"}"#),
+    );
+    cli_expect(&cli.world, &cli.root, ["theme", "delete", "spare"], None, 0);
+    expect_ok(port, "DELETE", "/api/projects/TCK/themes/spare", None);
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0002", "delete"],
+        None,
+        0,
+    );
+    expect_ok(port, "DELETE", "/api/projects/TCK/tasks/TCK-0002", None);
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0002", "restore"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0002/restore",
+        None,
+    );
+    // Board order: two fresh tickets share a column; the later one moves
+    // to the top (`order <status> set` ↔ PATCH `position`).
+    for title in ["Parity ticket three", "Parity ticket four"] {
+        cli_expect(&cli.world, &cli.root, ["task", "new", title], None, 0);
+        expect_ok(
+            port,
+            "POST",
+            "/api/projects/TCK/tasks",
+            Some(&format!(r#"{{"title":"{title}"}}"#)),
+        );
+    }
+    let column = expect_ok(port, "GET", "/api/projects/TCK/tasks/TCK-0004", None)["data"]["ticket"]
+        ["status"]
+        .as_str()
+        .expect("status")
+        .to_string();
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["order", &column, "set"],
+        Some("TCK-0004\n"),
+        0,
+    );
+    expect_ok(
+        port,
+        "PATCH",
+        "/api/projects/TCK/tasks/TCK-0004",
+        Some(r#"{"position":"top"}"#),
+    );
+    let board = expect_ok(
+        port,
+        "GET",
+        &format!("/api/projects/TCK/tasks?status={column}"),
+        None,
+    );
+    let position = |placeholder: &str| -> i64 {
+        board["data"]["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"].as_str().map(api_fake).as_deref() == Some(placeholder))
+            .and_then(|row| row["board_position"].as_i64())
+            .unwrap_or_else(|| panic!("no board_position for {placeholder}: {board}"))
+    };
+    assert!(
+        position("TCK-0004") < position("TCK-0003"),
+        "the reorder moved nothing: {board}"
+    );
+
     // sync audit: both twins converge clean (the mirror invariance).
     cli_expect(&cli.world, &cli.root, ["sync", "--json"], None, 0);
     let audit = expect_ok(port, "GET", "/api/projects/TCK/sync", None);
@@ -513,7 +718,7 @@ fn cli_and_api_produce_identical_worlds() {
         ["search", "parityneedle", "--json"],
         None,
     );
-    assert_eq!(cli_search.status.code(), Some(0));
+    assert_eq!(cli_search.code, 0);
     let api_search = request(
         port,
         "GET",
@@ -522,7 +727,7 @@ fn cli_and_api_produce_identical_worlds() {
         None,
     );
     assert_eq!(api_search.status, 200);
-    let cli_body: Value = serde_json::from_slice(&cli_search.stdout).expect("cli search json");
+    let cli_body: Value = serde_json::from_str(&cli_search.stdout).expect("cli search json");
     let api_body: Value = serde_json::from_slice(&api_search.body).expect("api search json");
     assert_eq!(cli_body["ok"], serde_json::json!(true));
     assert_eq!(
@@ -543,7 +748,7 @@ fn cli_and_api_produce_identical_worlds() {
 
 #[test]
 fn asset_byte_route_serves_allowlist_headers_and_etag() {
-    let api = api_server("TCK");
+    let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let port = api.port;
     expect_ok(
         port,
@@ -640,7 +845,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
 #[test]
 fn invalid_input_matrix_matches_between_cli_and_api() {
     let cli = cli_project("TCK");
-    let api = api_server("TCK");
+    let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let port = api.port;
     cli_expect(
         &cli.world,
@@ -797,6 +1002,15 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             404,
         ),
         case(
+            "stale expect_revision",
+            &["task", "TCK-0001", "update", "--json"],
+            Some(r#"{"title":"Stale","expect_revision":"0000000000000000"}"#),
+            "PATCH",
+            "/api/projects/TCK/tasks/TCK-0001",
+            Some(r#"{"title":"Stale","expect_revision":"0000000000000000"}"#),
+            409,
+        ),
+        case(
             "restore a live ticket",
             &["task", "TCK-0001", "restore", "--json"],
             None,
@@ -811,12 +1025,9 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
         let args: Vec<&str> = entry.cli_args.iter().map(String::as_str).collect();
         let cli_run = run_cli(&cli.world, &cli.root, args, entry.cli_stdin);
         assert_eq!(
-            cli_run.status.code(),
-            Some(1),
-            "{}: cli should exit 1, got {:?} ({})",
-            entry.what,
-            cli_run.status.code(),
-            String::from_utf8_lossy(&cli_run.stderr)
+            cli_run.code, 1,
+            "{}: cli should exit 1, got {} ({})",
+            entry.what, cli_run.code, cli_run.stderr
         );
         let reply = request(port, entry.method, &entry.path, &[], entry.body);
         assert_eq!(
@@ -825,11 +1036,28 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             entry.what
         );
         assert_error_envelopes_equal(
-            &cli_fake(&String::from_utf8_lossy(&cli_run.stdout)),
-            &api_fake(&reply.body_str()),
+            &mask_current_revision(&cli_fake(&cli_run.stdout)),
+            &mask_current_revision(&api_fake(&reply.body_str())),
             entry.what,
         );
     }
+}
+
+/// The stale-revision message names the ticket's CURRENT revision, which
+/// embeds each twin's own timestamps: mask the `(now <rev>)` value (the
+/// expected revision and the rest of the message still compare raw).
+fn mask_current_revision(envelope: &str) -> String {
+    let mut out = String::new();
+    let mut rest = envelope;
+    while let Some(at) = rest.find("(now ") {
+        out.push_str(&rest[..at + "(now ".len()]);
+        rest = &rest[at + "(now ".len()..];
+        let len = rest.find(')').unwrap_or(0);
+        out.push_str("<REV>");
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The harness's own normalizer/dump checks (TCK-46ek: moved here from
