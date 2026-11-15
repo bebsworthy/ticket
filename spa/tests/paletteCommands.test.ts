@@ -15,7 +15,7 @@ import { palette } from "../src/lib/palette.svelte.ts";
 import { setThemeMode, theme } from "../src/lib/theme.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { mountInto, navigate, ok } from "./helpers.ts";
+import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -30,7 +30,7 @@ const THEMES = [
 ];
 
 function apiFetch(input: RequestInfo | URL): Promise<Response> {
-  const path = new URL(String(input), "http://spa.local").pathname;
+  const path = apiUrl(input).pathname;
   if (path === "/api/projects") return Promise.resolve(ok(PROJECTS));
   if (path === "/api/themes") return Promise.resolve(ok(THEMES));
   if (path === "/api/search") return Promise.resolve(ok([]));

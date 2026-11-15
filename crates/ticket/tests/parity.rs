@@ -47,7 +47,10 @@ fn request(
 ) -> Reply {
     let body = body.map(api_r);
     let reply = common::api::request(port, method, &api_r(path), headers, body.as_deref());
-    if method == "POST" && path.split('?').next() == Some("/api/tasks") && reply.status == 200 {
+    if method == "POST"
+        && path.split('?').next() == Some("/api/projects/TCK/tasks")
+        && reply.status == 200
+    {
         if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
             API_IDS.with(|ids| {
                 ids.learn(id);
@@ -271,7 +274,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/themes",
+        "/api/projects/TCK/themes",
         Some(r#"{"name":"Ops","description":"ops work"}"#),
     );
 
@@ -294,7 +297,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         Some(r#"{"title":"Parity ticket one","theme":"ops","release":3}"#),
     );
     cli_expect(
@@ -307,7 +310,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         Some(r#"{"title":"Parity ticket two"}"#),
     );
 
@@ -323,7 +326,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        "/api/projects/TCK/tasks/TCK-0001/spec",
         Some(&format!(
             r#"{{"content":{}}}"#,
             serde_json::to_string(spec).unwrap()
@@ -340,7 +343,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/desc",
+        "/api/projects/TCK/tasks/TCK-0001/desc",
         Some(&format!(
             r#"{{"content":{}}}"#,
             serde_json::to_string(desc).unwrap()
@@ -361,7 +364,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/comments",
+        "/api/projects/TCK/tasks/TCK-0001/comments",
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first four chars"}"#),
     );
 
@@ -374,7 +377,12 @@ fn cli_and_api_produce_identical_worlds() {
         Some(jsonl),
         0,
     );
-    expect_ok(port, "POST", "/api/tasks/TCK-0001/questions", Some(jsonl));
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0001/questions",
+        Some(jsonl),
+    );
     cli_expect(
         &cli.registry_file,
         &cli.root,
@@ -393,7 +401,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/approve",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve",
         Some(r#"{"suggestion":1}"#),
     );
     cli_expect(
@@ -414,7 +422,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/answer",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer",
         Some(r#"{"text":"Yes, ship it."}"#),
     );
     cli_expect(
@@ -427,7 +435,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/resolve",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/resolve",
         None,
     );
     cli_expect(
@@ -440,7 +448,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/questions/q-000001/reopen",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/reopen",
         None,
     );
 
@@ -455,7 +463,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/links",
+        "/api/projects/TCK/tasks/TCK-0001/links",
         Some(r#"{"kind":"blocks","other":"TCK-0002"}"#),
     );
 
@@ -488,7 +496,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/assets?filename=parity-asset.txt&caption=parity%20shot",
+        "/api/projects/TCK/tasks/TCK-0001/assets?filename=parity-asset.txt&caption=parity%20shot",
         Some(std::str::from_utf8(asset_bytes).expect("utf8 asset")),
     );
     // Byte routes agree (and both verify against the row sha).
@@ -514,7 +522,7 @@ fn cli_and_api_produce_identical_worlds() {
     let fetched = request(
         port,
         "GET",
-        "/api/tasks/TCK-0001/assets/a-000001",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000001",
         &[],
         None,
     );
@@ -528,7 +536,7 @@ fn cli_and_api_produce_identical_worlds() {
         None,
         0,
     );
-    expect_ok(port, "GET", "/api/tasks/TCK-0001/assets", None);
+    expect_ok(port, "GET", "/api/projects/TCK/tasks/TCK-0001/assets", None);
 
     // theme rename
     cli_expect(
@@ -541,7 +549,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "PATCH",
-        "/api/themes/ops",
+        "/api/projects/TCK/themes/ops",
         Some(r#"{"name":"Operations"}"#),
     );
 
@@ -557,7 +565,7 @@ fn cli_and_api_produce_identical_worlds() {
         expect_ok(
             port,
             "PATCH",
-            "/api/tasks/TCK-0002",
+            "/api/projects/TCK/tasks/TCK-0002",
             Some(&format!(r#"{{"status":"{status}"}}"#)),
         );
     }
@@ -573,7 +581,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "PATCH",
-        "/api/tasks/TCK-0001/comments/c-000001",
+        "/api/projects/TCK/tasks/TCK-0001/comments/c-000001",
         Some(r#"{"status":"closed"}"#),
     );
 
@@ -589,7 +597,7 @@ fn cli_and_api_produce_identical_worlds() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks/TCK-0001/spec/append",
+        "/api/projects/TCK/tasks/TCK-0001/spec/append",
         Some(&format!(
             r#"{{"content":{}}}"#,
             serde_json::to_string(more).unwrap()
@@ -598,7 +606,7 @@ fn cli_and_api_produce_identical_worlds() {
 
     // sync audit: both twins converge clean (the mirror invariance).
     cli_expect(&cli.registry_file, &cli.root, ["sync", "--json"], None, 0);
-    let audit = expect_ok(port, "GET", "/api/sync", None);
+    let audit = expect_ok(port, "GET", "/api/projects/TCK/sync", None);
     assert_eq!(
         audit["data"]["counts"]["conflicts"],
         serde_json::json!(0),
@@ -614,7 +622,13 @@ fn cli_and_api_produce_identical_worlds() {
         None,
     );
     assert_eq!(cli_search.status.code(), Some(0));
-    let api_search = request(port, "GET", "/api/search?q=parityneedle", &[], None);
+    let api_search = request(
+        port,
+        "GET",
+        "/api/projects/TCK/search?q=parityneedle",
+        &[],
+        None,
+    );
     assert_eq!(api_search.status, 200);
     let cli_body: Value = serde_json::from_slice(&cli_search.stdout).expect("cli search json");
     let api_body: Value = serde_json::from_slice(&api_search.body).expect("api search json");
@@ -636,7 +650,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         Some(r#"{"title":"Asset route probe"}"#),
     );
 
@@ -647,7 +661,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request_bytes(
         port,
         "POST",
-        "/api/tasks/TCK-0001/assets?filename=shot.png",
+        "/api/projects/TCK/tasks/TCK-0001/assets?filename=shot.png",
         &[],
         Some(png),
     );
@@ -662,7 +676,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request(
         port,
         "GET",
-        "/api/tasks/TCK-0001/assets/a-000001",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000001",
         &[],
         None,
     );
@@ -677,7 +691,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request(
         port,
         "GET",
-        "/api/tasks/TCK-0001/assets/a-000001",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000001",
         &[("If-None-Match", &format!("\"{sha}\""))],
         None,
     );
@@ -689,7 +703,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request_bytes(
         port,
         "POST",
-        "/api/tasks/TCK-0001/assets?filename=evil.svg",
+        "/api/projects/TCK/tasks/TCK-0001/assets?filename=evil.svg",
         &[],
         Some(svg),
     );
@@ -697,7 +711,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request(
         port,
         "GET",
-        "/api/tasks/TCK-0001/assets/a-000002",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000002",
         &[],
         None,
     );
@@ -713,7 +727,7 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     let reply = request_bytes(
         port,
         "POST",
-        "/api/tasks/TCK-0001/assets?filename=empty.bin",
+        "/api/projects/TCK/tasks/TCK-0001/assets?filename=empty.bin",
         &[],
         Some(&[]),
     );
@@ -740,7 +754,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
     expect_ok(
         port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         Some(r#"{"title":"Matrix ticket"}"#),
     );
     let spec = "Line one carries parityneedle text.\nLine two.\n";
@@ -754,7 +768,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
     expect_ok(
         port,
         "PUT",
-        "/api/tasks/TCK-0001/spec",
+        "/api/projects/TCK/tasks/TCK-0001/spec",
         Some(&format!(
             r#"{{"content":{}}}"#,
             serde_json::to_string(spec).unwrap()
@@ -803,7 +817,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["task", "TCK-0099", "--json"],
             None,
             "GET",
-            "/api/tasks/TCK-0099",
+            "/api/projects/TCK/tasks/TCK-0099",
             None,
             404,
         ),
@@ -812,7 +826,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["task", "TCK-0001", "update", "--json"],
             Some(r#"{"bogus":1}"#),
             "PATCH",
-            "/api/tasks/TCK-0001",
+            "/api/projects/TCK/tasks/TCK-0001",
             Some(r#"{"bogus":1}"#),
             422,
         ),
@@ -821,7 +835,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["task", "TCK-0001", "update", "--json"],
             Some(r#"{"status":"nope"}"#),
             "PATCH",
-            "/api/tasks/TCK-0001",
+            "/api/projects/TCK/tasks/TCK-0001",
             Some(r#"{"status":"nope"}"#),
             422,
         ),
@@ -832,7 +846,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             ],
             None,
             "POST",
-            "/api/tasks/TCK-0001/links",
+            "/api/projects/TCK/tasks/TCK-0001/links",
             Some(r#"{"kind":"bogus","other":"TCK-0002"}"#),
             422,
         ),
@@ -841,7 +855,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["task", "TCK-0001", "question", "add", "--json"],
             Some(r#"{"question":""}"#),
             "POST",
-            "/api/tasks/TCK-0001/questions",
+            "/api/projects/TCK/tasks/TCK-0001/questions",
             Some(r#"{"question":""}"#),
             422,
         ),
@@ -850,7 +864,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["search", "x", "--scope", "bogus", "--json"],
             None,
             "GET",
-            "/api/search?q=x&scope=bogus",
+            "/api/projects/TCK/search?q=x&scope=bogus",
             None,
             422,
         ),
@@ -859,7 +873,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["search", &cap_plain, "--json"],
             None,
             "GET",
-            &format!("/api/search?{cap_query}"),
+            &format!("/api/projects/TCK/search?{cap_query}"),
             None,
             422,
         ),
@@ -871,7 +885,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             ],
             Some("text"),
             "POST",
-            "/api/tasks/TCK-0001/comments",
+            "/api/projects/TCK/tasks/TCK-0001/comments",
             Some(r#"{"target":"spec","from":"X1-Y2","to":"L1-C2","text":"text"}"#),
             422,
         ),
@@ -880,7 +894,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["theme", "rename", "nope", "--name", "X", "--json"],
             None,
             "PATCH",
-            "/api/themes/nope",
+            "/api/projects/TCK/themes/nope",
             Some(r#"{"name":"X"}"#),
             404,
         ),
@@ -889,7 +903,7 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             &["task", "TCK-0001", "restore", "--json"],
             None,
             "POST",
-            "/api/tasks/TCK-0001/restore",
+            "/api/projects/TCK/tasks/TCK-0001/restore",
             None,
             422,
         ),

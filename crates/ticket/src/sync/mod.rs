@@ -1476,8 +1476,8 @@ fn not_imported_yet(path: String, bytes: &[u8], ticket: &Ticket) -> ConflictReco
         path,
         file_hash: file_hash(bytes),
         db_rev: ticket.revision.clone(),
-        reason: "hand edit not imported yet — a mutating pass (ticket sync, or POST /api/sync) \
-                 imports it"
+        reason: "hand edit not imported yet — a mutating pass (ticket sync, or POST \
+                 /api/projects/{CODE}/sync) imports it"
             .to_string(),
         duplicate: None,
         regressed: None,

@@ -137,10 +137,10 @@ api() {
 }
 
 step "human approves $Q1"
-api POST "/api/tasks/$ID/questions/$Q1/approve" '{"suggestion":1}'
+api POST "/api/projects/E2E/tasks/$ID/questions/$Q1/approve" '{"suggestion":1}'
 
 step "human answers $Q2"
-api POST "/api/tasks/$ID/questions/$Q2/answer" '{"text":"Blue, obviously."}'
+api POST "/api/projects/E2E/tasks/$ID/questions/$Q2/answer" '{"text":"Blue, obviously."}'
 
 # The server may go away now; the walk is CLI-side from here.
 kill "$SERVE_PID" 2>/dev/null

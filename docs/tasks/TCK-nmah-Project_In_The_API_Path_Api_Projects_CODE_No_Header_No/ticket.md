@@ -1,11 +1,11 @@
 ---
 id: TCK-nmah
 
-title: 'Asset links open in the wrong project — bytes URL can''t carry X-Ticket-Project'
+title: 'Project in the API path — /api/projects/{CODE}/…, no header, no default-project fallback'
 
-status: todo
-closed:
-status_changed: 2026-11-14T19:06:35Z
+status: done
+closed: 2026-11-15T00:02:29Z
+status_changed: 2026-11-15T00:02:29Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-2fpe]
 
 parent:
 
-rank: 9814016
+rank:
 ---
 
 # Description

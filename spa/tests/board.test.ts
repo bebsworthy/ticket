@@ -17,7 +17,7 @@ import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { BadgeCounts, Ticket } from "../src/api/types.ts";
 import { compactAge } from "../src/lib/questions.ts";
-import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -102,7 +102,7 @@ let listWindow: { total: number; shown: number } | null = null;
 let listOverride: Ticket[] | null = null;
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   if (path === "/api/events") {
     return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));

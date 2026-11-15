@@ -308,7 +308,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       ok: true,
       data: { rows, total: rows.length, shown: rows.length },
     });
-    await page.route(r("**/api/tasks/QST-0002/questions*"), async (route) => {
+    await page.route(r("**/api/projects/*/tasks/QST-0002/questions*"), async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       if (request.method() === "GET" && url.searchParams.get("status") !== null) {
@@ -341,7 +341,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const answered = cli(["task", r("QST-0002"), "question", "list", "--status", "answered"]);
     expect(answered).toContain(r("q-000004"));
     expect(answered).toContain("2 (2 approved)");
-    await page.unroute(r("**/api/tasks/QST-0002/questions*"));
+    await page.unroute(r("**/api/projects/*/tasks/QST-0002/questions*"));
   });
 
   test("answer composer: fresh answer needs no confirm; overwrite asks and obeys", async ({ page }) => {
@@ -446,8 +446,8 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // Run 2 F2: setup-time fetches used to fire before the project
     // context was published, so /SCD surfaces rendered the PRIMARY's
     // data — foreign rows whose detail links then 404'd. The request
-    // layer now derives X-Ticket-Project from the route at request
-    // time; a full-page load of the SECONDARY project must see only
+    // layer derives the API path's project from the route at request
+    // time (TCK-nmah: `/api/projects/<CODE>/…`, no server default); a full-page load of the SECONDARY project must see only
     // its own world.
     const failures: Array<{ url: string; status: number }> = [];
     page.on("response", (response) => {

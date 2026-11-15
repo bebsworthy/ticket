@@ -13,7 +13,7 @@ import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { boardCommands, drainBoardCommands, requestBoardCommand } from "../src/lib/boardCommands.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { mountInto, navigate, ok } from "./helpers.ts";
+import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -49,7 +49,7 @@ const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005",
 const listCalls: string[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   if (path === "/api/events") {
     return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));

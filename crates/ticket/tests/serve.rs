@@ -334,16 +334,23 @@ fn health_returns_the_house_envelope() {
     assert_eq!(reply.header("content-type"), "application/json");
     let body = reply.json();
     assert_eq!(body["ok"], Value::Bool(true));
+    // TCK-nmah: health is global — versions plus the informational boot
+    // project; identity and counts moved to `/api/projects/{CODE}`.
+    assert_eq!(body["data"]["served"], Value::String("TCK".to_string()));
+    assert!(body["data"].get("project").is_none(), "{body}");
+    let versions = &body["data"]["versions"];
+    assert!(versions["app"].is_string());
+    assert!(versions["md_fmt"].is_u64());
+
+    let reply = http_get(server.port, "/api/projects/TCK");
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
     assert_eq!(body["data"]["project"], Value::String("TCK".to_string()));
     assert_eq!(body["data"]["tickets"], Value::from(0));
     assert!(body["data"]["themes"].is_u64());
-    // TCK-0020 merged shape: identity + versions alongside the counts.
     assert!(body["data"]["root"].is_string());
     assert!(body["data"]["task_dir"].is_string());
-    let versions = &body["data"]["versions"];
-    assert!(versions["app"].is_string());
-    assert!(versions["schema"].is_u64());
-    assert!(versions["md_fmt"].is_u64());
+    assert!(body["data"]["schema"].is_u64());
 }
 
 // --- /api ------------------------------------------------------------------
@@ -353,7 +360,8 @@ fn unknown_api_routes_are_envelope_404s() {
     let server = spawn_serve(&[], &[], true);
     for (method, path) in [
         ("GET", "/api/nope"),
-        ("POST", "/api/tasks/1/wat"),
+        ("POST", "/api/projects/TCK/tasks/1/wat"),
+        ("GET", "/api/tasks"),
         ("GET", "/api"),
     ] {
         let reply = http_request(server.port, method, path);
@@ -374,10 +382,10 @@ fn method_misses_on_known_api_routes_are_envelope_405s() {
     // the house envelope with 405.
     let server = spawn_serve(&[], &[], true);
     for (method, path) in [
-        ("PUT", "/api/tasks"),
+        ("PUT", "/api/projects/TCK/tasks"),
         ("PATCH", "/api/health"),
-        ("DELETE", "/api/search"),
-        ("GET", "/api/tasks/TCK-0001/restore"),
+        ("DELETE", "/api/projects/TCK/search"),
+        ("GET", "/api/projects/TCK/tasks/TCK-0001/restore"),
     ] {
         let reply = http_request(server.port, method, path);
         assert_eq!(reply.status, 405, "{method} {path}");

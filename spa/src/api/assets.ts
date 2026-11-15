@@ -7,14 +7,20 @@
 // file) — so it does its own fetch + envelope unwrap, importing the same
 // error classes so callers see one error vocabulary.
 
-import { getActiveProject } from "./project.ts";
-import { request } from "./envelope.ts";
+import { projectApiPath, request } from "./envelope.ts";
 import { ApiError, ConflictError } from "./envelope.ts";
 import type { AssetRow } from "./types.ts";
 
-/** The URL of one asset's bytes (the sniffed-mime, ETag'd byte route). */
-export function assetBytesUrl(ticket: string, assetId: string): string {
-  return `/api/tasks/${ticket}/assets/${assetId}`;
+/** The URL of one asset's bytes (the sniffed-mime, ETag'd byte route).
+ * The project is in the path (TCK-nmah): `<img src>`, `<a href>` and a new
+ * tab load it with no custom header, so the URL alone must name it. */
+export function assetBytesUrl(
+  ticket: string,
+  assetId: string,
+  code?: string | null,
+): string {
+  const path = `/api/tasks/${ticket}/assets/${assetId}`;
+  return code === undefined ? projectApiPath(path) : projectApiPath(path, code);
 }
 
 interface EnvelopeLike {
@@ -35,16 +41,13 @@ export async function assetUpload(
   filename: string,
   caption?: string,
 ): Promise<{ asset: AssetRow; path: string; reference: string }> {
-  const headers: Record<string, string> = {};
-  const project = getActiveProject();
-  if (project) headers["X-Ticket-Project"] = project;
   const query = new URLSearchParams({ filename });
   if (caption !== undefined && caption !== "") query.set("caption", caption);
+  const url = projectApiPath(`/api/tasks/${ticket}/assets?${query}`);
   let response: Response;
   try {
-    response = await fetch(`/api/tasks/${ticket}/assets?${query}`, {
+    response = await fetch(url, {
       method: "POST",
-      headers,
       body: bytes instanceof Blob ? bytes : new Uint8Array(bytes),
     });
   } catch (cause) {

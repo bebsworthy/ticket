@@ -30,7 +30,7 @@ import {
   visibleComments,
 } from "../src/lib/commentDoc.ts";
 import type { CommentView } from "../src/api/types.ts";
-import { jsonResponse, mountInto, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 // --- the fixture (the tricky-cases set; one spelling, reused everywhere) ----------------
 
@@ -592,6 +592,7 @@ describe("CommentableDoc component", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    navigate("/TST/t/TST-0001"); // API paths name the route's project
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
   });
@@ -804,7 +805,7 @@ describe("CommentableDoc component", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(call[0]).toBe("/api/tasks/TST-0001/comments");
+    expect(call[0]).toBe("/api/projects/TST/tasks/TST-0001/comments");
     expect(JSON.parse(String(call[1].body))).toEqual({
       target: "desc",
       from: "L3-C9",

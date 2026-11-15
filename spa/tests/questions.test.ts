@@ -13,7 +13,7 @@ import Questions from "../src/routes/Questions.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { QuestionView, Ticket } from "../src/api/types.ts";
-import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 import {
   absoluteStamp,
   ageAgo,
@@ -288,7 +288,7 @@ function resetWorld(): void {
 }
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const method = init?.method ?? "GET";
   if (path === `/api/tasks/${ID}` && method === "GET") {
@@ -873,7 +873,7 @@ describe("the inbox route", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (init?.method === "POST") {
           localPosts.push({ path: url.pathname, body: String(init.body) });
           const qid = url.pathname.split("/")[5]!;

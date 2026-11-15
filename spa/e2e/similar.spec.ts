@@ -29,7 +29,7 @@ interface TaskRow {
 async function taskRows(request: unknown): Promise<TaskRow[]> {
   const get = (url: string) =>
     (request as { get: (url: string) => Promise<APIResponse> }).get(url) as Promise<APIResponse>;
-  for (const url of ["/api/tasks", "/api/tasks?status=done"]) {
+  for (const url of ["/api/projects/KITE/tasks", "/api/projects/KITE/tasks?status=done"]) {
     const response = await get(url);
     expect(response.ok()).toBeTruthy();
     const body = (await response.json()) as { data: { rows: TaskRow[] } };
@@ -73,7 +73,7 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     expect(rows.length).toBeGreaterThanOrEqual(2);
     const [host, sibling] = [rows[0]!, rows[1]!];
     const code = host.id.split("-")[0] ?? "KITE";
-    await page.route(`**/api/tasks/${host.id}/similar`, (route) =>
+    await page.route(`**/api/projects/*/tasks/${host.id}/similar`, (route) =>
       route.fulfill({
         status: 200,
         contentType: "application/json",

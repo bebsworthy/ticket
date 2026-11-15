@@ -2177,21 +2177,17 @@ fn spawn_watcher(hub: Arc<EventHub>) {
 
 // --- the endpoint ---------------------------------------------------------------
 
-/// `GET /api/events` (X-Ticket-Project respected): the per-project SSE
+/// `GET /api/projects/{code}/events`: the per-project SSE
 /// feed. Headers per the spec (`text/event-stream` from the responder,
 /// `Cache-Control: no-cache` added here), a `hello` with the snapshot
 /// tag + fallback contract, `Last-Event-ID` ring replay + forced
 /// reconcile, live broadcast forwarding with lag→`gap`, and a clean end
 /// on server shutdown.
-pub(super) async fn events_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let code = match super::api::project_code(&headers) {
-        Ok(code) => code,
-        Err(err) => return super::api::error_response(err),
-    };
-    let project = match state.project(code.as_deref()) {
-        Ok(project) => project,
-        Err(err) => return super::api::error_response(err),
-    };
+pub(super) async fn events_endpoint(
+    State(state): State<AppState>,
+    super::api::ProjectPath(project): super::api::ProjectPath,
+    headers: HeaderMap,
+) -> Response {
     let (root, shortcode, start) = {
         let resolved = project
             .lock()

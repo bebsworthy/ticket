@@ -110,7 +110,7 @@ interface CommentRow {
 }
 
 async function apiComments(id: string): Promise<CommentRow[]> {
-  const response = await fetch(`${base}/api/tasks/${id}`);
+  const response = await fetch(`${base}/api/projects/CMT/tasks/${id}`);
   expect(response.ok).toBeTruthy();
   const body = (await response.json()) as { data: { comments: CommentRow[] } };
   return body.data.comments;
@@ -295,7 +295,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     expect(numeric.src_text).toBe("num &#38; more");
 
     const captured: Array<Record<string, string>> = [];
-    await page.route("**/api/tasks/*/comments", async (route) => {
+    await page.route("**/api/projects/*/tasks/*/comments", async (route) => {
       const request = route.request();
       if (request.method() === "POST") {
         captured.push(request.postDataJSON() as Record<string, string>);
@@ -340,7 +340,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await page.getByTestId("comment-composer-save").click();
       await expect(composer).toHaveCount(0);
     }
-    await page.unroute("**/api/tasks/*/comments");
+    await page.unroute("**/api/projects/*/tasks/*/comments");
     expect(captured).toHaveLength(battery.length);
     for (let i = 0; i < battery.length; i++) {
       const [needle, expected] = battery[i] as [string, CommentRow];
@@ -542,7 +542,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     page,
   }) => {
     const captured: Array<Record<string, string>> = [];
-    await page.route("**/api/tasks/*/comments", async (route) => {
+    await page.route("**/api/projects/*/tasks/*/comments", async (route) => {
       const request = route.request();
       if (request.method() === "POST") {
         captured.push(request.postDataJSON() as Record<string, string>);
@@ -580,7 +580,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     // Save restores commenting (the lock note clears with it).
     await page.getByTestId("editor-save").click();
     await expect(page.getByTestId("comments-locked")).toHaveCount(0, { timeout: 5000 });
-    await page.unroute("**/api/tasks/*/comments");
+    await page.unroute("**/api/projects/*/tasks/*/comments");
   });
 
   test("(g) reading presence (TCK-0061): paragraph band, per-pane thread chip jumps to the first thread", async ({

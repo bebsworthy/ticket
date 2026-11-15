@@ -15,7 +15,7 @@ import { palette } from "../src/lib/palette.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { CommentView, Ticket } from "../src/api/types.ts";
-import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world -----------------------------------------------------------------
 
@@ -63,7 +63,7 @@ let briefRequested = 0;
 let briefGate: { resolve: (response: Response) => void } | null = null;
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const method = init?.method ?? "GET";
   if (path === `/api/tasks/${ID}` && method === "GET") {

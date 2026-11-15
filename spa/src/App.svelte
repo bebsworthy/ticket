@@ -1,6 +1,6 @@
 <script lang="ts">
   // The app shell (TCK-0023): owns the three cross-cutting concerns the
-  // routes share — the active project context (X-Ticket-Project), the SSE
+  // routes share — the active project context (the API path prefix), the SSE
   // feed lifecycle (one ProjectFeed, restarted on project switch), and the
   // fallback/sync banners (TCK-0021 client contract). Below the header it
   // switches on the parsed route; `{#key route}` remounts on every

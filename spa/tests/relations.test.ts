@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { flushSync } from "svelte";
-import { jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 import type { Ticket } from "../src/api/types.ts";
 import { router } from "../src/lib/router.svelte.ts";
 
@@ -59,7 +59,7 @@ const mutations: Array<{ method: string; path: string; body: string }> = [];
 let addMode: "ok" | "cycle" | "duplicate" = "ok";
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const method = init?.method ?? "GET";
   if (path === "/api/tasks") {
@@ -142,6 +142,7 @@ async function waitFor(predicate: () => void): Promise<void> {
 }
 
 beforeEach(() => {
+  navigate("/TCK/t/TCK-0001"); // API paths name the route's project
   vi.stubGlobal("fetch", vi.fn(apiFetch));
   changed = 0;
   mutations.length = 0;
@@ -466,7 +467,7 @@ describe("RelationsPanel", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks/TCK-0042") {
           showCalls.push(url.pathname);
           return Promise.resolve(ok({ ticket: ticketRow("TCK-0042", "Needle not in title") }));
@@ -496,7 +497,7 @@ describe("RelationsPanel", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks") {
           listCalls.push(`${url.searchParams.getAll("status")[0]}:${url.searchParams.get("q")}`);
         }
@@ -571,7 +572,7 @@ describe("RelationsPanel", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks/TCK-0042") {
           return Promise.resolve(ok({ ticket: ghost }));
         }
@@ -606,7 +607,7 @@ describe("RelationsPanel", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks" && url.searchParams.getAll("theme").length > 0) {
           themeCalls.push(url.searchParams.getAll("theme")[0] as string);
           return Promise.resolve(
@@ -662,7 +663,7 @@ describe("RelationsPanel", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks") {
           const q = url.searchParams.get("q") ?? "";
           wireQueries.push(q);

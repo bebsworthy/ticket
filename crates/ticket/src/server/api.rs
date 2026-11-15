@@ -65,8 +65,8 @@ use crate::{brief, comments, questions, theme};
 
 use super::AppState;
 
-/// Where [`api_router`] is mounted (routing-error messages re-attach it —
-/// `nest` rewrites the request `Uri` to the nested remainder).
+/// Where [`api_router`] is mounted (routing-error messages read the
+/// `OriginalUri`, since `nest` rewrites the request `Uri`).
 const API_MOUNT: &str = "/api";
 
 /// Request-body ceiling (16 MiB — content payloads are JSON strings, but
@@ -74,13 +74,27 @@ const API_MOUNT: &str = "/api";
 /// mistake, answered with the house envelope, never a raw axum 413).
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
-/// The `/api` router (TCK-0020 route table, spec-exact modulo axum 0.8's
-/// `{param}` spelling for the spec's `:param`).
-#[allow(clippy::too_many_lines)]
+/// The `/api` router (SPEC §7 "Routes and project selection", TCK-nmah):
+/// two global routes, and every project-scoped route nested under
+/// `/projects/{code}` ([`project_router`]). Nothing outside that prefix
+/// touches a project's store; there is no default project.
 pub fn api_router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
         .route("/projects", axum::routing::get(projects_list))
+        .nest("/projects/{code}", project_router())
+        .fallback(route_not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// The project-scoped route table (TCK-0020's, minus the two global
+/// routes), mounted at `/api/projects/{code}`. Every handler takes the
+/// project through [`ProjectPath`]; its own path params follow `code`
+/// positionally (the leading `_` in each `Path` tuple).
+#[allow(clippy::too_many_lines)]
+fn project_router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(project_info))
         .route("/tasks", axum::routing::get(tasks_list).post(tasks_create))
         .route(
             "/tasks/{id}",
@@ -236,7 +250,7 @@ fn raw_error_response(status: StatusCode, code: &str, message: String, details: 
 /// without it, Back/Forward replays a cached envelope after a mutation and
 /// the SPA shows stale JSON. This function is the single choke point —
 /// success, error, and routing 404/405 envelopes all pass through it. The
-/// SSE stream (`/api/events`) sets its own `no-cache` (streams are never
+/// SSE stream (`/api/projects/{code}/events`) sets its own `no-cache` (streams are never
 /// replayed), and assets keep their existing headers (hashed names are
 /// immutable by content) — only JSON mutability semantics change.
 fn json_response(status: StatusCode, body: String) -> Response {
@@ -251,19 +265,47 @@ fn json_response(status: StatusCode, body: String) -> Response {
         .into_response()
 }
 
-/// The `X-Ticket-Project` selection, when present. Shared with the SSE
-/// endpoint ([`super::events`]).
-pub(super) fn project_code(headers: &HeaderMap) -> Result<Option<String>, TicketError> {
-    let Some(value) = headers.get("x-ticket-project") else {
-        return Ok(None);
-    };
-    let text = value.to_str().map_err(|_| {
-        TicketError::new(
-            ErrorKind::Invalid,
-            "the X-Ticket-Project header is not valid UTF-8",
-        )
-    })?;
-    Ok(Some(text.to_string()))
+/// One project's shared handle — what [`ProjectPath`] resolves.
+pub(super) type SharedProject = Arc<Mutex<ResolvedProject>>;
+
+/// The project a project-scoped route names: the `{code}` segment of
+/// `/api/projects/{code}/…` (TCK-nmah). The ONLY project selector the API
+/// has — no header, no default: a request that names no project never
+/// reaches a project route. Shared with the SSE endpoint
+/// ([`super::events`]).
+pub(super) struct ProjectPath(pub(super) SharedProject);
+
+impl axum::extract::FromRequestParts<AppState> for ProjectPath {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|err| {
+                error_response(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("invalid project path: {err}"),
+                ))
+            })?;
+        let code = params
+            .iter()
+            .find(|(key, _)| *key == "code")
+            .map(|(_, value)| value.to_string())
+            .ok_or_else(|| {
+                error_response(TicketError::new(
+                    ErrorKind::NotFound,
+                    "this route names no project — project routes live under \
+                     /api/projects/{CODE}/",
+                ))
+            })?;
+        state
+            .project(&code)
+            .map(ProjectPath)
+            .map_err(error_response)
+    }
 }
 
 /// Lock the addressed project and run one command core on it. The cores
@@ -271,13 +313,11 @@ pub(super) fn project_code(headers: &HeaderMap) -> Result<Option<String>, Ticket
 /// [`tokio::task::spawn_blocking`] — the async workers never block on a
 /// lock or a disk write. The per-project mutex serializes requests to the
 /// same connection (SPEC §7: one connection per project).
-async fn run_core<T, F>(state: &AppState, headers: &HeaderMap, f: F) -> Result<T, TicketError>
+async fn run_core<T, F>(project: SharedProject, f: F) -> Result<T, TicketError>
 where
     F: FnOnce(&mut ResolvedProject) -> Result<T, TicketError> + Send + 'static,
     T: Send + 'static,
 {
-    let code = project_code(headers)?;
-    let project: Arc<Mutex<ResolvedProject>> = state.project(code.as_deref())?;
     let job = tokio::task::spawn_blocking(move || {
         let mut resolved = project
             .lock()
@@ -300,11 +340,11 @@ where
 }
 
 /// [`run_core`] + envelope: the shape every thin handler reduces to.
-async fn respond_with<F>(state: &AppState, headers: &HeaderMap, f: F) -> Response
+async fn respond_with<F>(project: SharedProject, f: F) -> Response
 where
     F: FnOnce(&mut ResolvedProject) -> Result<Output, TicketError> + Send + 'static,
 {
-    match run_core(state, headers, f).await {
+    match run_core(project, f).await {
         Ok(out) => output_response(&out),
         Err(err) => error_response(err),
     }
@@ -506,11 +546,26 @@ fn query_uint(value: &str, name: &str) -> Result<usize, TicketError> {
 
 // --- health / projects ---------------------------------------------------------------
 
-/// `GET /api/health` — the merged TCK-0019/TCK-0020 shape (LOGGED):
-/// project identity + live counts (reads, no side effects — TCK-0019) +
-/// the version triple the ticket's acceptance names (app, schema, md_fmt).
-async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match run_core(&state, &headers, |resolved| {
+/// `GET /api/health` — global (TCK-nmah): the version pair plus
+/// `served`, the shortcode `ticket serve` booted in. `served` is
+/// informational only; no route defaults to it. Project identity and
+/// counts moved to `GET /api/projects/{code}` ([`project_info`]).
+async fn health(State(state): State<AppState>) -> Response {
+    let data = json!({
+        "served": state.served(),
+        "versions": {
+            "app": env!("CARGO_PKG_VERSION"),
+            "md_fmt": MD_FMT_VERSION,
+        },
+    });
+    json_response(StatusCode::OK, envelope::success_json(&data))
+}
+
+/// `GET /api/projects/{code}` — one project's identity and live counts
+/// (reads, no side effects): what `/api/health` reported for the selected
+/// project before TCK-nmah.
+async fn project_info(ProjectPath(project): ProjectPath) -> Response {
+    match run_core(project, |resolved| {
         let tickets = resolved.store.ticket_count()?;
         let themes = resolved.store.theme_count()?;
         let schema = resolved.store.schema_version()?;
@@ -520,11 +575,7 @@ async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
             "task_dir": resolved.task_dir,
             "tickets": tickets,
             "themes": themes,
-            "versions": {
-                "app": env!("CARGO_PKG_VERSION"),
-                "schema": schema,
-                "md_fmt": MD_FMT_VERSION,
-            },
+            "schema": schema,
         }))
     })
     .await
@@ -536,25 +587,26 @@ async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
 
 /// `GET /api/projects` — the registry listing for the SPA switcher, from
 /// the very core `ticket project list` uses (counts per project, `null`
-/// when a registered database cannot be opened).
-async fn projects_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let registry = match Registry::load_default() {
-        Ok(registry) => registry,
-        Err(err) => return error_response(err),
-    };
-    match run_core(&state, &headers, move |_resolved| {
+/// when a registered database cannot be opened). Global: it resolves no
+/// project, so it opens none of the cached connections.
+async fn projects_list() -> Response {
+    let job = tokio::task::spawn_blocking(|| {
+        let registry = Registry::load_default()?;
         project_commands::list_with(&registry)
-    })
-    .await
-    {
-        Ok(out) => output_response(&out),
-        Err(err) => error_response(err),
+    });
+    match job.await {
+        Ok(Ok(out)) => output_response(&out),
+        Ok(Err(err)) => error_response(err),
+        Err(join) => error_response(TicketError::new(
+            ErrorKind::Io,
+            format!("the request worker failed: {join}"),
+        )),
     }
 }
 
 // --- tasks --------------------------------------------------------------------------
 
-/// `GET /api/tasks?status=&theme=&release=&q=&limit=` — `list`'s filter
+/// `GET /api/projects/{code}/tasks?status=&theme=&release=&q=&limit=` — `list`'s filter
 /// surface (status/theme repeatable like the flags, group words included)
 /// plus `q`, an API-only title-substring convenience filter (spec-named,
 /// no CLI twin — logged for adjudication), and `limit` (absent → the
@@ -566,11 +618,7 @@ async fn projects_list(State(state): State<AppState>, headers: HeaderMap) -> Res
 /// (`closed_at` DESC, `num` DESC) — the board's closed-column order — so
 /// the window keeps the newest closes; every other scope stays `num` ASC
 /// like the CLI.
-async fn tasks_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
@@ -618,11 +666,7 @@ async fn tasks_list(
         parent,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
-    match run_core(&state, &headers, move |resolved| {
-        task::list_with(resolved, &query)
-    })
-    .await
-    {
+    match run_core(project, move |resolved| task::list_with(resolved, &query)).await {
         Ok(mut out) => {
             if let Some(needle) = needle {
                 filter_rows_by_text(&mut out.data, &needle, window);
@@ -633,16 +677,12 @@ async fn tasks_list(
     }
 }
 
-/// `GET /api/history?status=&theme=&release=&parent=&q=` (TCK-0119) — the
+/// `GET /api/projects/{code}/history?status=&theme=&release=&parent=&q=` (TCK-0119) — the
 /// history timeline's feed: every live ticket matching the list filters
 /// with its status history ([`task::history::history_with`]). Unlike
 /// `/api/tasks` there is no window and no status word means EVERY status;
 /// `q` is the same title/id match, applied after the core fetch.
-async fn history_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn history_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
@@ -671,7 +711,7 @@ async fn history_list(
         release,
         parent,
     };
-    match run_core(&state, &headers, move |resolved| {
+    match run_core(project, move |resolved| {
         task::history::history_with(resolved, &query)
     })
     .await
@@ -783,15 +823,11 @@ fn row_matches_text(id: &str, was: Option<&str>, title: &str, needle: &str) -> b
         && (id.starts_with(needle) || was.as_deref().is_some_and(|was| was.starts_with(needle)))
 }
 
-/// `POST /api/tasks {title,status?,theme?,release?}` — validated by the
+/// `POST /api/projects/{code}/tasks {title,status?,theme?,release?}` — validated by the
 /// CLI's own patch parser (`task::parse_patch`: strict whitelist, shared
 /// messages) plus the create-only rules: title required and non-empty,
 /// release a non-negative u32 (the clap surface's range).
-async fn tasks_create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn tasks_create(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -809,7 +845,7 @@ async fn tasks_create(
         Ok(init) => init,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         task::new_with_parent(
             resolved,
             &init.title,
@@ -822,7 +858,7 @@ async fn tasks_create(
     .await
 }
 
-/// The parsed `POST /api/tasks` body (see [`tasks_create`]).
+/// The parsed `POST /api/projects/{code}/tasks` body (see [`tasks_create`]).
 #[derive(Debug)]
 struct NewTicketBody {
     title: String,
@@ -846,7 +882,7 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
         .ok_or_else(|| {
             TicketError::new(
                 ErrorKind::Invalid,
-                "title is required (a non-empty string) — POST /api/tasks takes \
+                "title is required (a non-empty string) — POST /api/projects/{CODE}/tasks takes \
              {title,status?,theme?,release?}",
             )
         })?;
@@ -873,7 +909,7 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
     })
 }
 
-/// Split `parent` off a `POST /api/tasks` body: `null`/absent → none, a
+/// Split `parent` off a `POST /api/projects/{code}/tasks` body: `null`/absent → none, a
 /// non-empty string → the id, anything else Invalid. Bodies that are not a
 /// JSON object pass through untouched (the shared parser owns that error).
 fn take_create_parent(text: &str) -> Result<(String, Option<String>), TicketError> {
@@ -893,48 +929,42 @@ fn take_create_parent(text: &str) -> Result<(String, Option<String>), TicketErro
     Ok((Value::Object(map).to_string(), parent))
 }
 
-/// `GET /api/tasks/{id}` — the full `task show` payload (meta, desc,
+/// `GET /api/projects/{code}/tasks/{id}` — the full `task show` payload (meta, desc,
 /// spec, links, counts, comments).
 async fn task_show(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
-        task::show_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| task::show_with(resolved, &id)).await
 }
 
-/// `PATCH /api/tasks/{id}` — the raw body IS the merge-patch the CLI
+/// `PATCH /api/projects/{code}/tasks/{id}` — the raw body IS the merge-patch the CLI
 /// pipes over stdin; `update_with` parses it with the shared validator
 /// (whitelist, unknown-field and type errors byte-identical to the CLI).
 async fn task_update(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         task::update_with(resolved, &id, bytes.as_slice())
     })
     .await
 }
 
-/// `DELETE /api/tasks/{id}` — soft delete by default. `?purge=1` runs
+/// `DELETE /api/projects/{code}/tasks/{id}` — soft delete by default. `?purge=1` runs
 /// the destructive purge behind the same confirmation rule the CLI's
 /// typed prompt and `--yes-purge` enforce (LOGGED): the request must
 /// carry `{"confirm":"purge <ID>"}` matching EXACTLY (the CLI's
 /// `purge_confirmation_matches` is reused, trailing newline tolerated as
 /// on a terminal); anything else is 422 and nothing is destroyed.
 async fn task_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -985,7 +1015,7 @@ async fn task_delete(
     } else if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         // `yes_purge` carries the already-confirmed state; the read_line
         // hook is never reached on this path (purge confirmed above or
         // not requested).
@@ -1001,11 +1031,10 @@ async fn task_delete(
     .await
 }
 
-/// `POST /api/tasks/{id}/restore` — no body.
+/// `POST /api/projects/{code}/tasks/{id}/restore` — no body.
 async fn task_restore(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1015,20 +1044,16 @@ async fn task_restore(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
-        task::restore_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| task::restore_with(resolved, &id)).await
 }
 
-/// `POST /api/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
+/// `POST /api/projects/{code}/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
 /// server's actor (its `TICKET_ACTOR`, else the project's git
 /// `user.name`) takes the ticket; a held ticket is 409 `ok:false`
 /// `conflict`. Empty body.
 async fn task_claim(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1038,17 +1063,13 @@ async fn task_claim(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
-        task::claim_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| task::claim_with(resolved, &id)).await
 }
 
-/// `POST /api/tasks/{id}/unclaim` (TCK-0137) — `task <ID> unclaim`.
+/// `POST /api/projects/{code}/tasks/{id}/unclaim` (TCK-0137) — `task <ID> unclaim`.
 async fn task_unclaim(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1058,59 +1079,36 @@ async fn task_unclaim(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
-        task::unclaim_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| task::unclaim_with(resolved, &id)).await
 }
 
 // --- content (desc / spec) ------------------------------------------------------------
 
-/// `GET /api/tasks/{id}/desc|spec` — `{target,hash,content}` (the `get`
+/// `GET /api/projects/{code}/tasks/{id}/desc|spec` — `{target,hash,content}` (the `get`
 /// payload: stored canonical bytes inside `content`).
 async fn task_desc_get(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    content_run(
-        state,
-        headers,
-        id,
-        ContentTarget::Desc,
-        ContentOp::Get,
-        None,
-    )
-    .await
+    content_run(project, id, ContentTarget::Desc, ContentOp::Get, None).await
 }
 
 async fn task_spec_get(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    content_run(
-        state,
-        headers,
-        id,
-        ContentTarget::Spec,
-        ContentOp::Get,
-        None,
-    )
-    .await
+    content_run(project, id, ContentTarget::Spec, ContentOp::Get, None).await
 }
 
-/// `PUT /api/tasks/{id}/desc|spec {content}` — the set op. The empty
+/// `PUT /api/projects/{code}/tasks/{id}/desc|spec {content}` — the set op. The empty
 /// guard stays on (the API has no `--allow-empty`; LOGGED).
 async fn task_desc_set(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     content_run(
-        state,
-        headers,
+        project,
         id,
         ContentTarget::Desc,
         ContentOp::Set,
@@ -1120,14 +1118,12 @@ async fn task_desc_set(
 }
 
 async fn task_spec_set(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     content_run(
-        state,
-        headers,
+        project,
         id,
         ContentTarget::Spec,
         ContentOp::Set,
@@ -1137,14 +1133,12 @@ async fn task_spec_set(
 }
 
 async fn task_desc_append(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     content_run(
-        state,
-        headers,
+        project,
         id,
         ContentTarget::Desc,
         ContentOp::Append,
@@ -1154,14 +1148,12 @@ async fn task_desc_append(
 }
 
 async fn task_spec_append(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     content_run(
-        state,
-        headers,
+        project,
         id,
         ContentTarget::Spec,
         ContentOp::Append,
@@ -1173,8 +1165,7 @@ async fn task_spec_append(
 /// The shared content handler: `request` present for set/append (the
 /// `{content}` wrapper), absent for get.
 async fn content_run(
-    state: AppState,
-    headers: HeaderMap,
+    project: SharedProject,
     id: String,
     target: ContentTarget,
     op: ContentOp,
@@ -1190,7 +1181,7 @@ async fn content_run(
             Err(err) => return error_response(err),
         },
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         task::content_expecting_with(
             resolved,
             &id,
@@ -1217,13 +1208,12 @@ struct ContentBody {
 
 // --- comments -----------------------------------------------------------------------
 
-/// `GET /api/tasks/{id}/comments?status=&target=` — the `comment list`
+/// `GET /api/projects/{code}/tasks/{id}/comments?status=&target=` — the `comment list`
 /// filter surface (`all` omitted: removed comments stay hidden, like the
 /// CLI default — logged).
 async fn comments_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -1237,20 +1227,19 @@ async fn comments_list(
         (Ok(status), Ok(target)) => (status, target),
         (Err(err), _) | (_, Err(err)) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         comments::list_with(resolved, &id, target.as_deref(), status.as_deref(), false)
     })
     .await
 }
 
-/// `POST /api/tasks/{id}/comments {target,from,to,text[,src_text]}` —
+/// `POST /api/projects/{code}/tasks/{id}/comments {target,from,to,text[,src_text]}` —
 /// anchors validated against the current document inside the core
 /// (shared messages); `src_text` mismatch is extraction-wins, like the
 /// CLI hint.
 async fn comment_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1261,7 +1250,7 @@ async fn comment_add(
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         comments::add_with(
             resolved,
             &id,
@@ -1285,12 +1274,11 @@ struct CommentAddBody {
     src_text: Option<String>,
 }
 
-/// `PATCH /api/tasks/{id}/comments/{cid}` — `{text}` (edit) XOR
+/// `PATCH /api/projects/{code}/tasks/{id}/comments/{cid}` — `{text}` (edit) XOR
 /// `{status:"open"|"closed"}` (reopen/close); exactly one, or 422.
 async fn comment_patch(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, cid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, cid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1303,7 +1291,7 @@ async fn comment_patch(
     };
     match (body.text, body.status) {
         (Some(text), None) => {
-            respond_with(&state, &headers, move |resolved| {
+            respond_with(project, move |resolved| {
                 comments::edit_with(resolved, &id, &cid, &text)
             })
             .await
@@ -1325,7 +1313,7 @@ async fn comment_patch(
                     )
                 }
             };
-            respond_with(&state, &headers, move |resolved| {
+            respond_with(project, move |resolved| {
                 comments::set_status_with(resolved, &id, &cid, reopen)
             })
             .await
@@ -1345,11 +1333,10 @@ struct CommentPatchBody {
     status: Option<String>,
 }
 
-/// `DELETE /api/tasks/{id}/comments/{cid}` — soft, no body.
+/// `DELETE /api/projects/{code}/tasks/{id}/comments/{cid}` — soft, no body.
 async fn comment_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, cid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, cid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1359,7 +1346,7 @@ async fn comment_delete(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         comments::remove_with(resolved, &id, &cid)
     })
     .await
@@ -1367,12 +1354,11 @@ async fn comment_delete(
 
 // --- questions ----------------------------------------------------------------------
 
-/// `GET /api/tasks/{id}/questions?status=open|answered|resolved` (open is
+/// `GET /api/projects/{code}/tasks/{id}/questions?status=open|answered|resolved` (open is
 /// the default, like the CLI).
 async fn questions_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -1386,20 +1372,19 @@ async fn questions_list(
         Ok(status) => status,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::list_with(resolved, &id, status.as_deref())
     })
     .await
 }
 
-/// `POST /api/tasks/{id}/questions` — one object
+/// `POST /api/projects/{code}/tasks/{id}/questions` — one object
 /// `{question,suggestions?:[{text}]}` or an array of them (batch). The
 /// body is re-serialized as the CLI's JSONL and fed to the SAME batch
 /// parser, so validation and error strings (`line N: …`) are identical.
 async fn question_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1410,7 +1395,7 @@ async fn question_add(
         Ok(jsonl) => jsonl,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::add_with(resolved, &id, &jsonl)
     })
     .await
@@ -1442,9 +1427,8 @@ fn question_jsonl(bytes: &[u8]) -> Result<String, TicketError> {
 /// `POST …/questions/{qid}/approve {suggestion}` — 1-based, like the CLI
 /// flag (LOGGED).
 async fn question_approve(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1456,7 +1440,7 @@ async fn question_approve(
         Err(err) => return error_response(err),
     };
     let suggestion = body.suggestion;
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::approve_with(resolved, &id, &qid, suggestion)
     })
     .await
@@ -1470,9 +1454,8 @@ struct ApproveBody {
 
 /// `POST …/questions/{qid}/answer {text}`.
 async fn question_answer(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1483,7 +1466,7 @@ async fn question_answer(
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::answer_with(resolved, &id, &qid, &body.text)
     })
     .await
@@ -1497,9 +1480,8 @@ struct AnswerBody {
 
 /// `POST …/questions/{qid}/resolve` — no body.
 async fn question_resolve(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1509,7 +1491,7 @@ async fn question_resolve(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::resolve_with(resolved, &id, &qid)
     })
     .await
@@ -1517,9 +1499,8 @@ async fn question_resolve(
 
 /// `POST …/questions/{qid}/reopen` — no body (TCK-0106).
 async fn question_reopen(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, qid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1529,23 +1510,19 @@ async fn question_reopen(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         questions::reopen_with(resolved, &id, &qid)
     })
     .await
 }
 
-/// `GET /api/questions?status=open|answered|resolved` (TCK-0027) — the
+/// `GET /api/projects/{code}/questions?status=open|answered|resolved` (TCK-0027) — the
 /// PROJECT-WIDE inbox join: every ticket's questions (server-side join
 /// with the ticket id + title), oldest first, one call for the inbox.
 /// `status` is repeatable like the flags (`?status=open&status=answered`
 /// is the inbox's pair); absent = the CLI default `open`. Strict query,
 /// shared invalid-status error, house `{rows,total,shown}` envelope.
-async fn questions_inbox(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn questions_inbox(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
@@ -1554,7 +1531,7 @@ async fn questions_inbox(
         return error_response(err);
     }
     let statuses = parsed.many("status");
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         let raw: Vec<&str> = statuses.iter().map(String::as_str).collect();
         questions::list_project_with(resolved, &raw)
     })
@@ -1563,30 +1540,27 @@ async fn questions_inbox(
 
 // --- links --------------------------------------------------------------------------
 
-/// `POST /api/tasks/{id}/links {kind,other}` — `link add` (shared
+/// `POST /api/projects/{code}/tasks/{id}/links {kind,other}` — `link add` (shared
 /// invalid-kind error, shared cycle warning semantics).
 async fn link_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
-    link_run(state, headers, id, request, LinkAction::Add).await
+    link_run(project, id, request, LinkAction::Add).await
 }
 
-/// `DELETE /api/tasks/{id}/links {kind,other}` — `link remove`.
+/// `DELETE /api/projects/{code}/tasks/{id}/links {kind,other}` — `link remove`.
 async fn link_remove(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
-    link_run(state, headers, id, request, LinkAction::Remove).await
+    link_run(project, id, request, LinkAction::Remove).await
 }
 
 async fn link_run(
-    state: AppState,
-    headers: HeaderMap,
+    project: SharedProject,
     id: String,
     request: Request,
     action: LinkAction,
@@ -1603,7 +1577,7 @@ async fn link_run(
         Some(kind) => kind,
         None => return error_response(invalid_link_kind(&body.kind)),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         task::link_with(resolved, &id, action, kind, &body.other)
     })
     .await
@@ -1616,40 +1590,32 @@ struct LinkBody {
     other: String,
 }
 
-/// `GET /api/tasks/{id}/chain` (TCK-0028) — the transitive blocked-by path
+/// `GET /api/projects/{code}/tasks/{id}/chain` (TCK-0028) — the transitive blocked-by path
 /// for the sidebar's chain line: `data.chain` is the blocker ids from the
 /// direct blocker to the terminal root (first-found DFS, ascending id
 /// order, cycle-safe; empty when unblocked).
 async fn task_chain(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
-        task::chain_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| task::chain_with(resolved, &id)).await
 }
 
-/// `GET /api/tasks/{id}/brief` (TCK-0064) — the paste-ready agent briefing:
+/// `GET /api/projects/{code}/tasks/{id}/brief` (TCK-0064) — the paste-ready agent briefing:
 /// `data = {id, revision, brief}` where `brief` is the exact markdown the
 /// CLI's `task <ID> brief --json` prints (one Rust core, byte parity by
 /// construction). Unknown or soft-deleted ids answer the shared 404
 /// envelope (`require_live`).
 async fn task_brief(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
-        brief::brief_with(resolved, &id)
-    })
-    .await
+    respond_with(project, move |resolved| brief::brief_with(resolved, &id)).await
 }
 
 // --- similar (TCK-0030 core, TCK-0060 fallback + panel feed) --------------------------
 
-/// `GET /api/tasks/{id}/similar?limit=` — the similar panel's feed: the
+/// `GET /api/projects/{code}/tasks/{id}/similar?limit=` — the similar panel's feed: the
 /// `ticket similar` embeddings core on `spawn_blocking` where available
 /// (`data.engine: "embeddings"`, cosine-ranked rows with the CLI's Shares
 /// cell), with a handler-level fallback to [`similar_fts_with`]
@@ -1663,9 +1629,8 @@ async fn task_brief(
 /// `limit` follows the CLI: absent → the engine's default (10 cosine /
 /// 5 fts), `0` → unlimited.
 async fn task_similar(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -1682,7 +1647,7 @@ async fn task_similar(
         Ok(limit) => limit,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         similar_api_with(resolved, &id, limit)
     })
     .await
@@ -1732,29 +1697,27 @@ fn similar_api_with(
 
 // --- assets (TCK-0087, SPEC §5.3) --------------------------------------------------
 
-/// `GET /api/tasks/{id}/assets` — the metadata list (no bytes); the CLI
+/// `GET /api/projects/{code}/tasks/{id}/assets` — the metadata list (no bytes); the CLI
 /// `asset list` core renders it.
 async fn assets_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         asset_core::list_with(resolved, &id)
     })
     .await
 }
 
-/// `POST /api/tasks/{id}/assets?filename=<name>` — the body IS the bytes
+/// `POST /api/projects/{code}/tasks/{id}/assets?filename=<name>` — the body IS the bytes
 /// (no multipart; the raw-body pattern). `filename` is required (the API
 /// has no source path to derive one from — it is `--name`'s twin) and
 /// `caption` optional; both ride the same sanitization/sniffing the CLI
 /// core applies. `MAX_BODY` is the 16 MiB cap, matching the CLI's — parity
 /// by construction. Oversize answers 422 (`Invalid`), the house envelope.
 async fn asset_upload(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -1770,7 +1733,7 @@ async fn asset_upload(
             return error_response(TicketError::new(
                 ErrorKind::Invalid,
                 "the filename query parameter is required — POST the raw bytes to \
-                 /api/tasks/{id}/assets?filename=<name> (the body is the file; no multipart)",
+                 /api/projects/{CODE}/tasks/{id}/assets?filename=<name> (the body is the file; no multipart)",
             ))
         }
         Err(err) => return error_response(err),
@@ -1780,7 +1743,7 @@ async fn asset_upload(
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         asset_core::add_with(
             resolved,
             &id,
@@ -1802,16 +1765,16 @@ fn inline_eligible(mime: &str) -> bool {
     )
 }
 
-/// `GET /api/tasks/{id}/assets/{aid}` — the bytes, streamed from the
+/// `GET /api/projects/{code}/tasks/{id}/assets/{aid}` — the bytes, streamed from the
 /// mirror file after the row's sha256 verifies them. `ETag: <sha256>` with
 /// `If-None-Match` → 304; `X-Content-Type-Options: nosniff`; the sniffed
 /// mime inline for the allowlist, everything else
 /// `application/octet-stream` + `Content-Disposition: attachment`.
 /// NOT the envelope — a raw-byte channel (the `desc get` philosophy).
 async fn asset_bytes(
-    State(state): State<AppState>,
+    ProjectPath(project): ProjectPath,
     headers: HeaderMap,
-    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+    axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
 ) -> Response {
     #[derive(Debug)]
     struct AssetBytes {
@@ -1820,7 +1783,7 @@ async fn asset_bytes(
         filename: String,
         sha256: String,
     }
-    let loaded = run_core(&state, &headers, move |resolved| {
+    let loaded = run_core(project, move |resolved| {
         asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
         let id = resolved.store.resolve_ticket_id(&id)?; // TCK-0128 alias
         let asset = resolved.store.get_asset(&id, &aid)?;
@@ -1906,13 +1869,12 @@ async fn asset_bytes(
         .into_response()
 }
 
-/// `PATCH /api/tasks/{id}/assets/{aid}` — the caption only; strict JSON
+/// `PATCH /api/projects/{code}/tasks/{id}/assets/{aid}` — the caption only; strict JSON
 /// `{"caption": "<text>"}` (`null` clears). The caption core is the CLI
 /// twin's seam, so the events and the drift guard ride along.
 async fn asset_caption(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -1927,43 +1889,35 @@ async fn asset_caption(
         Ok(patch) => patch,
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         asset_core::set_caption_with(resolved, &id, &aid, patch.caption)
     })
     .await
 }
 
-/// `DELETE /api/tasks/{id}/assets/{aid}` — the CLI `asset remove` core
+/// `DELETE /api/projects/{code}/tasks/{id}/assets/{aid}` — the CLI `asset remove` core
 /// (soft delete + mirror-file removal, byte-identical errors).
 async fn asset_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path((id, aid)): axum::extract::Path<(String, String)>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         asset_core::remove_with(resolved, &id, &aid)
     })
     .await
 }
 
-/// `GET /api/themes` — the registry table rows for the manager (TCK-0028):
+/// `GET /api/projects/{code}/themes` — the registry table rows for the manager (TCK-0028):
 /// the `theme list` rows plus `usage` (non-deleted referrer count); the
 /// CLI-pinned `tickets` (live + tombstoned, the delete-guard number)
 /// stays alongside it.
-async fn themes_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond_with(&state, &headers, |resolved| {
-        theme::list_usage_with(resolved)
-    })
-    .await
+async fn themes_list(ProjectPath(project): ProjectPath) -> Response {
+    respond_with(project, |resolved| theme::list_usage_with(resolved)).await
 }
 
-/// `POST /api/themes {name,slug?,description?,color?}` — the `theme add`
+/// `POST /api/projects/{code}/themes {name,slug?,description?,color?}` — the `theme add`
 /// surface (empty strings mean "not set", like the flags).
-async fn theme_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn theme_add(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -1978,10 +1932,7 @@ async fn theme_add(
         description: optional_text(body.description),
         color: optional_text(body.color),
     };
-    respond_with(&state, &headers, move |resolved| {
-        theme::add_with(resolved, input)
-    })
-    .await
+    respond_with(project, move |resolved| theme::add_with(resolved, input)).await
 }
 
 #[derive(Deserialize)]
@@ -1993,13 +1944,12 @@ struct ThemeAddBody {
     color: Option<String>,
 }
 
-/// `PATCH /api/themes/{slug} {name?,description?,color?}` — `theme
+/// `PATCH /api/projects/{code}/themes/{slug} {name?,description?,color?}` — `theme
 /// rename`'s clearable fields: JSON `null` or `""` clears, a string
 /// sets, an absent key keeps (the CLI's `--description ""` rule).
 async fn theme_rename(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, slug)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -2025,7 +1975,7 @@ async fn theme_rename(
         description: clearable_text(body.description),
         color: clearable_text(body.color),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         theme::rename_with(resolved, &slug, patch)
     })
     .await
@@ -2039,17 +1989,13 @@ struct ThemePatchBody {
     color: Option<Value>,
 }
 
-/// `DELETE /api/themes/{slug}` — the delete guard (referrer count) lives
+/// `DELETE /api/projects/{code}/themes/{slug}` — the delete guard (referrer count) lives
 /// in the store core, shared.
 async fn theme_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, slug)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(&state, &headers, move |resolved| {
-        theme::delete_with(resolved, &slug)
-    })
-    .await
+    respond_with(project, move |resolved| theme::delete_with(resolved, &slug)).await
 }
 
 /// Flag normalization shared with `theme add`'s CLI wrapper: an empty
@@ -2074,10 +2020,10 @@ fn clearable_text(value: Option<Value>) -> Option<Option<String>> {
 
 // --- search -------------------------------------------------------------------------
 
-/// `GET /api/search?q=&scope=&limit=` — the search core (translation,
+/// `GET /api/projects/{code}/search?q=&scope=&limit=` — the search core (translation,
 /// grouping, term cap) with an explicit limit (0 = unlimited; default
 /// the CLI's fixed 10). Term-cap and scope errors are the shared ones.
-async fn search(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+async fn search(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
@@ -2110,7 +2056,7 @@ async fn search(State(state): State<AppState>, headers: HeaderMap, request: Requ
         Ok(limit) => limit.unwrap_or(SEARCH_DEFAULT_LIMIT),
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         crate::search::search_with_limited(resolved, &query, scope, limit)
     })
     .await
@@ -2118,19 +2064,16 @@ async fn search(State(state): State<AppState>, headers: HeaderMap, request: Requ
 
 // --- plan (TCK-0138) -------------------------------------------------------------------
 
-/// `GET /api/plan` — `ticket plan --json`'s data: every stream with its
+/// `GET /api/projects/{code}/plan` — `ticket plan --json`'s data: every stream with its
 /// computed state, the waves, the unplanned todo tickets.
-async fn plan_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond_with(&state, &headers, |resolved| {
-        crate::plan::plan_show_with(resolved)
-    })
-    .await
+async fn plan_get(ProjectPath(project): ProjectPath) -> Response {
+    respond_with(project, |resolved| crate::plan::plan_show_with(resolved)).await
 }
 
-/// `PUT /api/plan` — `ticket plan set`: the body IS the plan text (the
+/// `PUT /api/projects/{code}/plan` — `ticket plan set`: the body IS the plan text (the
 /// markdown `plan set` reads on stdin). Warnings ride `data.warnings`
 /// (status-neutral, as on the CLI).
-async fn plan_put(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+async fn plan_put(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -2144,18 +2087,14 @@ async fn plan_put(State(state): State<AppState>, headers: HeaderMap, request: Re
             ))
         }
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         crate::plan::plan_set_with(resolved, &text)
     })
     .await
 }
 
-/// `DELETE /api/plan` — `ticket plan clear`. Empty body.
-async fn plan_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+/// `DELETE /api/projects/{code}/plan` — `ticket plan clear`. Empty body.
+async fn plan_delete(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -2163,18 +2102,14 @@ async fn plan_delete(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, |resolved| {
-        crate::plan::plan_clear_with(resolved)
-    })
-    .await
+    respond_with(project, |resolved| crate::plan::plan_clear_with(resolved)).await
 }
 
-/// `POST /api/plan/streams/{name}/claim` — `ticket plan claim <name>` as
+/// `POST /api/projects/{code}/plan/streams/{name}/claim` — `ticket plan claim <name>` as
 /// the server's actor; a claimed stream is 409 `ok:false` `conflict`.
 async fn plan_stream_claim(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(name): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -2184,17 +2119,16 @@ async fn plan_stream_claim(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         crate::plan::plan_claim_with(resolved, &name)
     })
     .await
 }
 
-/// `POST /api/plan/streams/{name}/release` — `ticket plan release <name>`.
+/// `POST /api/projects/{code}/plan/streams/{name}/release` — `ticket plan release <name>`.
 async fn plan_stream_release(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(name): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let bytes = match read_body(request).await {
@@ -2204,19 +2138,18 @@ async fn plan_stream_release(
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         crate::plan::plan_release_with(resolved, &name)
     })
     .await
 }
 
-/// `GET /api/plan/streams/{name}/next?brief=` — `ticket next --stream
+/// `GET /api/projects/{code}/plan/streams/{name}/next?brief=` — `ticket next --stream
 /// <name> [--brief]` (read-only: claiming is a write, so the API has no
-/// `claim` here — `POST /api/tasks/{id}/claim` the answer's id).
+/// `claim` here — `POST /api/projects/{code}/tasks/{id}/claim` the answer's id).
 async fn plan_stream_next(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Path(name): axum::extract::Path<String>,
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
     let parsed = match parse_query(request.uri()) {
@@ -2233,7 +2166,7 @@ async fn plan_stream_next(
         Ok(brief) => brief.unwrap_or(false),
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         crate::plan::next_stream_with(resolved, &name, brief, false)
     })
     .await
@@ -2241,16 +2174,12 @@ async fn plan_stream_next(
 
 // --- sync ---------------------------------------------------------------------------
 
-/// `GET /api/sync?all=` — the READ-ONLY audit ([`sync::audit_with`]):
+/// `GET /api/projects/{code}/sync?all=` — the READ-ONLY audit ([`sync::audit_with`]):
 /// classification, conflict records with the byte-pinned resolve
 /// commands, counts — a GET never imports, adopts, repairs, reindexes or
 /// resolves. Remaining conflicts/missing/extra surface as 409 (`ok:true`
 /// data envelope).
-async fn sync_audit(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
+async fn sync_audit(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
@@ -2265,13 +2194,10 @@ async fn sync_audit(
         Ok(all) => all.unwrap_or(false),
         Err(err) => return error_response(err),
     };
-    respond_with(&state, &headers, move |resolved| {
-        sync::audit_with(resolved, all)
-    })
-    .await
+    respond_with(project, move |resolved| sync::audit_with(resolved, all)).await
 }
 
-/// `POST /api/sync` — the mutating half (LOGGED shape):
+/// `POST /api/projects/{code}/sync` — the mutating half (LOGGED shape):
 /// `{keep_file?: <spec>|[<specs>], keep_db?: <spec>|[<specs>], repair?,
 /// reindex?, all?}`; an empty body is the plain auto-import/adopt pass.
 /// Spec forms are TCK-0018's (exact path, `<ID>:<basename>`, `<ID>:*`).
@@ -2281,7 +2207,7 @@ async fn sync_audit(
 /// overlap refusal); the LAST report answers. Resolution-path errors
 /// (unknown spec → NotFound, both-flags-same-path → Invalid) keep the
 /// CLI messages.
-async fn sync_run(State(state): State<AppState>, headers: HeaderMap, request: Request) -> Response {
+async fn sync_run(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -2301,7 +2227,7 @@ async fn sync_run(State(state): State<AppState>, headers: HeaderMap, request: Re
         body.reindex.unwrap_or(false),
         body.all.unwrap_or(false),
     );
-    respond_with(&state, &headers, move |resolved| {
+    respond_with(project, move |resolved| {
         let mut runs: Vec<(Option<String>, Option<String>)> = Vec::new();
         for index in 0..keep_file.len().max(keep_db.len()) {
             runs.push((keep_file.get(index).cloned(), keep_db.get(index).cloned()));
@@ -2359,29 +2285,34 @@ impl Specs {
 
 // --- routing misses -----------------------------------------------------------------
 
-/// The client-facing path for a routing error (the nested `/api` prefix
-/// is re-attached — `nest` rewrites the request `Uri`).
-fn full_api_path(nested_path: &str) -> String {
-    if nested_path == "/" {
-        API_MOUNT.to_string()
-    } else {
-        format!("{API_MOUNT}{nested_path}")
-    }
-}
+/// Where the project-scoped routes live — the hint a routing miss
+/// outside that prefix carries (old unprefixed paths like `/api/tasks`).
+const PROJECT_ROUTES_HINT: &str = "project routes live under /api/projects/{CODE}/";
 
 /// Unknown `/api` path → envelope 404 (SPA never sees raw axum errors).
+/// A miss outside `/api/projects/` adds [`PROJECT_ROUTES_HINT`]: an old
+/// unprefixed project route is never answered from any project.
 /// Honors `$TICKET_SERVE_SLOW_MS` like the TCK-0019 stub did (the drain
 /// test hook survives on whatever route is asked for).
-async fn route_not_found(State(state): State<AppState>, request: Request) -> Response {
+async fn route_not_found(
+    State(state): State<AppState>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    request: Request,
+) -> Response {
     if let Some(delay) = state.stub_delay {
         tokio::time::sleep(delay).await;
     }
     let method = request.method().clone();
-    let path = full_api_path(request.uri().path());
+    let path = uri.path().to_string();
+    let message = if path.starts_with(&format!("{API_MOUNT}/projects/")) {
+        format!("no such API route: {method} {path}")
+    } else {
+        format!("no such API route: {method} {path} — {PROJECT_ROUTES_HINT}")
+    };
     raw_error_response(
         StatusCode::NOT_FOUND,
         "not-found",
-        format!("no such API route: {method} {path}"),
+        message,
         json!({ "method": method.as_str(), "path": path }),
     )
 }
@@ -2389,12 +2320,16 @@ async fn route_not_found(State(state): State<AppState>, request: Request) -> Res
 /// Known `/api` path, unsupported method → envelope 405 (axum's
 /// `method_not_allowed_fallback`; the allowed-method set is not exposed
 /// to the handler, so no `Allow` header — logged).
-async fn method_not_allowed(State(state): State<AppState>, request: Request) -> Response {
+async fn method_not_allowed(
+    State(state): State<AppState>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    request: Request,
+) -> Response {
     if let Some(delay) = state.stub_delay {
         tokio::time::sleep(delay).await;
     }
     let method = request.method().clone();
-    let path = full_api_path(request.uri().path());
+    let path = uri.path().to_string();
     raw_error_response(
         StatusCode::METHOD_NOT_ALLOWED,
         "method-not-allowed",

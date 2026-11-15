@@ -1288,7 +1288,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
 
     // The twin: same data as the core (parity by construction — this
     // pins the wiring: route, handler, models-root env, envelope).
-    let (status, body, raw) = http_get(server.port, &r("/api/tasks/SIM-0001/similar"));
+    let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0001/similar"));
     assert_eq!(
         status, 409,
         "stale index → 409 ok:true (exit-2 mapping): {raw}"
@@ -1311,16 +1311,25 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
     );
 
     // ?limit= respected (strict query: unknown params are 422).
-    let (status, body, raw) = http_get(server.port, &r("/api/tasks/SIM-0001/similar?limit=2"));
+    let (status, body, raw) = http_get(
+        server.port,
+        &r("/api/projects/SIM/tasks/SIM-0001/similar?limit=2"),
+    );
     assert_eq!(status, 409, "still stale: {raw}");
     assert_eq!(body["data"]["shown"], Value::from(2));
     assert_eq!(body["data"]["rows"].as_array().expect("rows").len(), 2);
 
-    let (status, body, _) = http_get(server.port, &r("/api/tasks/SIM-0001/similar?bogus=1"));
+    let (status, body, _) = http_get(
+        server.port,
+        &r("/api/projects/SIM/tasks/SIM-0001/similar?bogus=1"),
+    );
     assert_eq!(status, 422);
     assert_eq!(body["error"]["code"], Value::from("invalid"));
 
-    let (status, _body, _) = http_get(server.port, &r("/api/tasks/SIM-0001/similar?limit=x"));
+    let (status, _body, _) = http_get(
+        server.port,
+        &r("/api/projects/SIM/tasks/SIM-0001/similar?limit=x"),
+    );
     assert_eq!(status, 422);
 
     // The knife-edge over HTTP too: delete without rebuild → absent.
@@ -1331,7 +1340,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
         .store
         .soft_delete_ticket(&r("SIM-0005"))
         .expect("delete");
-    let (status, body, raw) = http_get(server.port, &r("/api/tasks/SIM-0001/similar"));
+    let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0001/similar"));
     assert_eq!(status, 409, "{raw}");
     let ids: Vec<&str> = body["data"]["rows"]
         .as_array()
@@ -1346,7 +1355,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
     assert_eq!(body["data"]["total"], Value::from(2));
 
     // Unknown id → the shared 404 envelope.
-    let (status, body, _) = http_get(server.port, "/api/tasks/SIM-9999/similar");
+    let (status, body, _) = http_get(server.port, "/api/projects/SIM/tasks/SIM-9999/similar");
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], Value::from("not-found"));
 }
@@ -1357,7 +1366,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
 fn api_twin_answers_200_on_a_fresh_index() {
     let world = seeded_world();
     let server = spawn_serve(&world);
-    let (status, body, raw) = http_get(server.port, &r("/api/tasks/SIM-0001/similar"));
+    let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0001/similar"));
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
     assert_eq!(body["data"]["shown"], Value::from(3));
@@ -1387,7 +1396,7 @@ fn api_similar_falls_back_to_fts_for_a_never_built_target() {
     // the FTS core instead — 200 + engine "fts", never a 422.
     let world = seeded_world();
     let server = spawn_serve(&world);
-    let (status, body, raw) = http_get(server.port, &r("/api/tasks/SIM-0006/similar"));
+    let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0006/similar"));
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
     assert_eq!(body["data"]["engine"], Value::from("fts"));
@@ -1397,7 +1406,7 @@ fn api_similar_falls_back_to_fts_for_a_never_built_target() {
     assert_eq!(body["data"]["shown"], Value::from(0));
 
     // The never-fallback edge over the same server: unknown id → 404.
-    let (status, body, _) = http_get(server.port, "/api/tasks/SIM-9999/similar");
+    let (status, body, _) = http_get(server.port, "/api/projects/SIM/tasks/SIM-9999/similar");
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], Value::from("not-found"));
 }

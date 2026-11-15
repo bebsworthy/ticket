@@ -9,7 +9,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SimilarPanel from "../src/components/SimilarPanel.svelte";
-import { envelopeError, jsonResponse, mountInto, navigate, ok, settled } from "./helpers.ts";
+import { envelopeError, jsonResponse, mountInto, navigate, ok, settled, apiUrl } from "./helpers.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import type { LinkIds } from "../src/api/types.ts";
@@ -26,7 +26,7 @@ let linkMode: "ok" | "error" = "ok";
 let mutations: Array<{ method: string; path: string; body: string }> = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const method = init?.method ?? "GET";
   if (method === "POST" && url.pathname === `/api/tasks/${ID}/links`) {
     mutations.push({ method, path: url.pathname, body: String(init?.body) });

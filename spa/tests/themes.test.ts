@@ -10,7 +10,7 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Themes from "../src/routes/Themes.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { envelopeError, jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import { envelopeError, jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 interface Row {
   slug: string;
@@ -28,7 +28,7 @@ const deletes: string[] = [];
 let deleteMode: "ok" | "referenced" = "ok";
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const method = init?.method ?? "GET";
   if (path === "/api/themes" && method === "GET") {

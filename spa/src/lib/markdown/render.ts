@@ -56,6 +56,16 @@ export function safeUrl(url: string): boolean {
   return true; // relative, protocol-relative, fragment, query — no scheme
 }
 
+// Percent-decode an asset filename from a markdown URL; a malformed
+// escape keeps the raw text (it then simply misses the map).
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 export interface RenderDocumentOptions {
   /**
    * TCK-0088: filename → byte-route URL for the ticket's assets. An image
@@ -64,6 +74,8 @@ export interface RenderDocumentOptions {
    * the SPA serves the bytes from the API). A relative asset ref with NO
    * map entry renders nothing and warns — a dangling reference is a
    * missing file, and a silent 404 <img> would read as a rendering bug.
+   * Links (`[spec.pdf](assets/spec.pdf)`, TCK-nmah) rewrite through the
+   * same map; an unmapped one keeps its href (the label must render).
    */
   assetUrls?: Map<string, string>;
 }
@@ -138,7 +150,16 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           break;
         }
         case "link": {
-          const url = node.url ?? "#";
+          let url = node.url ?? "#";
+          // TCK-nmah (q-a513ak4): `[spec.pdf](assets/spec.pdf)` rewrites
+          // through the same filename → byte-route map as images (left
+          // as written otherwise, so the label still renders as a link).
+          const linkRef = /^assets\/([^/?#]+)$/.exec(url);
+          const linkName = linkRef?.[1];
+          if (linkName !== undefined && options?.assetUrls) {
+            const mapped = options.assetUrls.get(safeDecode(linkName));
+            if (mapped !== undefined && safeUrl(mapped)) url = mapped;
+          }
           if (safeUrl(url)) {
             const el = document.createElement("a");
             el.href = url;

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewTicketComposer from "../src/components/NewTicketComposer.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { envelopeError, mountInto, navigate, ok } from "./helpers.ts";
+import { envelopeError, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -44,12 +44,12 @@ let releaseHeld: ((response: Response) => void) | null = null;
 let themeRows: unknown[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const path = new URL(String(input), "http://spa.local").pathname;
+  const url = apiUrl(input);
+  const path = url.pathname;
   if (path === "/api/tasks" && (init?.method ?? "GET") === "POST") {
-    const headers = new Headers(init?.headers);
     posts.push({
       body: JSON.parse(String(init?.body ?? "{}")) as unknown,
-      project: headers.get("X-Ticket-Project") ?? undefined,
+      project: url.project ?? undefined,
     });
     if (postMode === "hold") {
       return new Promise((resolve) => {

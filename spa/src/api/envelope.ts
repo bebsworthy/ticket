@@ -5,8 +5,12 @@
 // byte-pinned resolve commands from `data.conflicts[].commands` (TCK-0020
 // ruling; the spec's older `details.commands` phrasing is superseded).
 //
-// The project context (`X-Ticket-Project`) is injected from the active
-// route by api/project.ts — resources never repeat it.
+// The project lives in the URL (TCK-nmah, SPEC §7 "Routes and project
+// selection"): resources pass PROJECT-RELATIVE paths (`/api/tasks/…`) and
+// `projectApiPath` — the one function that owns the prefix — rewrites them
+// to `/api/projects/<CODE>/…` from the active route (api/project.ts).
+// Global paths (`/api/projects`, `/api/health`) pass through. No header,
+// no server-side default.
 
 import { getActiveProject } from "./project.ts";
 import type {
@@ -97,6 +101,31 @@ interface EnvelopeLike {
   error?: ErrorBody;
 }
 
+/** True for the API's two global routes (and anything already under
+ * `/api/projects/`, which is the registry listing or an already-prefixed
+ * project path). */
+function isGlobalApiPath(path: string): boolean {
+  const bare = path.split("?", 1)[0] ?? path;
+  return bare === "/api/health" || bare === "/api/projects" || bare.startsWith("/api/projects/");
+}
+
+/**
+ * The URL for a project-relative API path (`/api/tasks/…` →
+ * `/api/projects/<CODE>/tasks/…`). The single owner of the project prefix:
+ * `request`, the asset byte URLs, the raw upload and the SSE feed all build
+ * through it. `code` defaults to the active route's project; a
+ * project-scoped path with no project is a programming error and throws
+ * rather than sending a projectless request.
+ */
+export function projectApiPath(path: string, code: string | null = getActiveProject()): string {
+  if (isGlobalApiPath(path)) return path;
+  if (!path.startsWith("/api/")) throw new Error(`not an API path: ${path}`);
+  if (code === null || code === "") {
+    throw new Error(`project-scoped API call outside a project route: ${path}`);
+  }
+  return `/api/projects/${encodeURIComponent(code)}/${path.slice("/api/".length)}`;
+}
+
 /** Low-level fetch with envelope unwrap (see module docs). */
 export async function request<T>(
   method: string,
@@ -104,13 +133,12 @@ export async function request<T>(
   body?: unknown,
 ): Promise<T> {
   const headers: Record<string, string> = {};
-  const project = getActiveProject();
-  if (project) headers["X-Ticket-Project"] = project;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  const url = projectApiPath(path);
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(url, {
       method,
       headers,
       // A string body is ALREADY wire JSON (taskUpdate's merge-patch —

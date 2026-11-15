@@ -57,7 +57,7 @@ test.describe("stale writes (spawned server, hermetic temp project)", () => {
   }
 
   async function served(id: string): Promise<{ title: string; description: string }> {
-    const response = await fetch(`${base}/api/tasks/${id}`);
+    const response = await fetch(`${base}/api/projects/STL/tasks/${id}`);
     const body = (await response.json()) as { data: { ticket: { title: string; description: string } } };
     return body.data.ticket;
   }
@@ -144,7 +144,7 @@ test.describe("stale writes (spawned server, hermetic temp project)", () => {
     await input.fill("Renamed in the SPA");
 
     cli(["task", r("STL-0002"), "update"], { input: JSON.stringify({ release: 9 }) });
-    await expect.poll(async () => (await fetch(`${base}/api/tasks/${r("STL-0002")}`)).ok).toBe(true);
+    await expect.poll(async () => (await fetch(`${base}/api/projects/STL/tasks/${r("STL-0002")}`)).ok).toBe(true);
 
     await input.press("Enter");
     await expect(

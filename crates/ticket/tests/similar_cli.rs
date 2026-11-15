@@ -179,7 +179,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "GET",
-        &tids.real("/api/tasks/SIM-0001/similar"),
+        &tids.real("/api/projects/SIM/tasks/SIM-0001/similar"),
         &[],
         None,
     );
@@ -226,7 +226,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "GET",
-        &tids.real("/api/tasks/SIM-0003/similar"),
+        &tids.real("/api/projects/SIM/tasks/SIM-0003/similar"),
         &[],
         None,
     );
@@ -237,7 +237,13 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     assert_eq!(body["data"]["shown"], serde_json::json!(0));
 
     // Unknown id → the shared 404 envelope; a 404 NEVER falls back.
-    let reply = request(server.port, "GET", "/api/tasks/SIM-zzzz/similar", &[], None);
+    let reply = request(
+        server.port,
+        "GET",
+        "/api/projects/SIM/tasks/SIM-zzzz/similar",
+        &[],
+        None,
+    );
     assert_eq!(reply.status, 404);
     assert_eq!(
         reply.json()["error"]["code"],
@@ -248,7 +254,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "GET",
-        &tids.real("/api/tasks/SIM-0001/similar?bogus=1"),
+        &tids.real("/api/projects/SIM/tasks/SIM-0001/similar?bogus=1"),
         &[],
         None,
     );
@@ -260,7 +266,7 @@ fn api_similar_route_on_default_build_falls_back_to_fts() {
     let reply = request(
         server.port,
         "POST",
-        &tids.real("/api/tasks/SIM-0001/similar"),
+        &tids.real("/api/projects/SIM/tasks/SIM-0001/similar"),
         &[],
         None,
     );
@@ -298,7 +304,10 @@ fn api_similar_fts_default_limit_is_five() {
         let reply = request(
             server.port,
             "GET",
-            &format!("/api/tasks/{}/similar{suffix}", tids.id("LIM-0001")),
+            &format!(
+                "/api/projects/LIM/tasks/{}/similar{suffix}",
+                tids.id("LIM-0001")
+            ),
             &[],
             None,
         );
@@ -326,7 +335,7 @@ fn api_similar_fts_default_limit_is_five() {
     let reply = request(
         server.port,
         "GET",
-        &tids.real("/api/tasks/LIM-0001/similar?limit=x"),
+        &tids.real("/api/projects/LIM/tasks/LIM-0001/similar?limit=x"),
         &[],
         None,
     );

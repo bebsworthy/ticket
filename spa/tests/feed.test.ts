@@ -285,7 +285,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("task created -> the registry counts refetch too (switcher + health, TCK-0053)", async () => {
+  it("task created -> the registry counts refetch too (the switcher rows, TCK-0053)", async () => {
     const board = probe("/api/tasks");
     const projects = probe("/api/projects");
     const health = probe("/api/health");
@@ -297,10 +297,10 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(board.calls()).toBe(2);
-    // The switcher's registry rows and Root's health both carry
-    // per-project ticket totals; themes is unrelated and stays home.
+    // The switcher's registry rows carry per-project ticket totals; health
+    // is global since TCK-nmah (no counts) and themes is unrelated.
     expect(projects.calls()).toBe(2);
-    expect(health.calls()).toBe(2);
+    expect(health.calls()).toBe(1);
     expect(themes.calls()).toBe(1);
     feed.stop();
   });
@@ -334,7 +334,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(projects.calls()).toBe(3); // initial + deleted + restored
-    expect(health.calls()).toBe(3);
+    expect(health.calls()).toBe(1); // global, no counts (TCK-nmah)
     feed.stop();
   });
 
@@ -455,11 +455,11 @@ function setHidden(hidden: boolean): void {
 /** A held stream that errors when its request aborts (as real fetch does),
  * recording each request's headers and signal. */
 function abortableFeed(chunksFor: (call: number) => string[], options: { retryMs?: number; pollMsDefault?: number } = {}) {
-  const requests: Array<{ headers: Record<string, string>; signal: AbortSignal }> = [];
+  const requests: Array<{ url: string; headers: Record<string, string>; signal: AbortSignal }> = [];
   const feed = new ProjectFeed({
-    fetchImpl: async (_url, init) => {
+    fetchImpl: async (url, init) => {
       const signal = init!.signal as AbortSignal;
-      requests.push({ headers: { ...(init!.headers as Record<string, string>) }, signal });
+      requests.push({ url: String(url), headers: { ...(init!.headers as Record<string, string>) }, signal });
       const encoder = new TextEncoder();
       const chunks = chunksFor(requests.length);
       const body = new ReadableStream<Uint8Array>({
@@ -557,7 +557,10 @@ describe("ProjectFeed: hidden tabs release the connection (TCK-0114)", () => {
     feed.start("KITE");
     await vi.advanceTimersByTimeAsync(10);
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.headers["X-Ticket-Project"]).toBe("KITE");
+    // TCK-nmah: the feed names its project in the path, with no header.
+    expect(requests[0]!.url).toBe("/api/projects/TCK/events");
+    expect(requests[1]!.url).toBe("/api/projects/KITE/events");
+    expect(Object.keys(requests[1]!.headers).map((name) => name.toLowerCase())).not.toContain("x-ticket-project");
     expect(feed.paused).toBe(false);
     expect(feed.connected).toBe(true);
     await vi.advanceTimersByTimeAsync(120_000);

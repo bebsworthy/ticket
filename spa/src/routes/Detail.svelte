@@ -75,7 +75,7 @@
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
-  import { assetUpload } from "../api/assets.ts";
+  import { assetBytesUrl, assetUpload } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
@@ -135,13 +135,15 @@
   );
   const themes = useQuery<ThemeRow[]>(key("/api/themes"), themesList);
   // TCK-0088: filename → byte-route URL for the description/spec
-  // renderer's canonical `assets/<name>` image references (they render on
-  // GitHub as mirror-relative links; here they rewrite to the API route).
+  // renderer's canonical `assets/<name>` image and link references (they
+  // render on GitHub as mirror-relative links; here they rewrite to the API
+  // route). One builder, `assetBytesUrl`, so the URL names the project
+  // (TCK-nmah: an <img src> sends no header).
   const assetUrls = $derived(
     new Map<string, string>(
       ((show.data?.assets ?? []) as AssetRow[]).map((asset) => [
         asset.filename,
-        `/api/tasks/${ticketId}/assets/${asset.id}`,
+        assetBytesUrl(ticketId, asset.id, projectCode),
       ]),
     ),
   );

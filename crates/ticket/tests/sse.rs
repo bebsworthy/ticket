@@ -1,4 +1,4 @@
-//! TCK-0021 end-to-end tests for the SSE change feed (`GET /api/events`)
+//! TCK-0021 end-to-end tests for the SSE change feed (`GET /api/projects/TCK/events`)
 //! through the real server binary, with a recorder SSE client over a
 //! plain socket (no EventSource, no pty — the journal's note). Hermetic:
 //! tempdir projects, injected `$TICKET_REGISTRY` + `$TICKET_SPA_DIR`,
@@ -53,7 +53,7 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 }
 
 /// [`common::api::request`] with placeholder translation; a successful
-/// `POST /api/tasks` learns the created id.
+/// `POST /api/projects/TCK/tasks` learns the created id.
 fn request(
     port: u16,
     method: &str,
@@ -63,7 +63,10 @@ fn request(
 ) -> Reply {
     let body = body.map(r);
     let reply = common::api::request(port, method, &r(path), headers, body.as_deref());
-    if method == "POST" && path.split('?').next() == Some("/api/tasks") && reply.status == 200 {
+    if method == "POST"
+        && path.split('?').next() == Some("/api/projects/TCK/tasks")
+        && reply.status == 200
+    {
         if let Some(id) = reply.json()["data"]["ticket"]["id"].as_str() {
             IDS.with(|ids| {
                 ids.learn(id);
@@ -395,12 +398,19 @@ struct SseClient {
 
 impl SseClient {
     fn connect(port: u16, extra_headers: &[(&str, &str)]) -> SseClient {
+        SseClient::connect_to(port, "TCK", extra_headers)
+    }
+
+    /// [`SseClient::connect`] on project `code`'s feed
+    /// (`/api/projects/{code}/events`, TCK-nmah).
+    fn connect_to(port: u16, code: &str, extra_headers: &[(&str, &str)]) -> SseClient {
         let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("read timeout");
         let mut writer = stream.try_clone().expect("clone for writing");
-        let mut request = String::from("GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        let mut request =
+            format!("GET /api/projects/{code}/events HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         for (name, value) in extra_headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -692,7 +702,7 @@ fn hello_contract_and_api_write_events() {
     let created = api(
         &server,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         json!({"title": "SSE one", "status": "todo"}),
     );
     let id = created.json()["data"]["id"]
@@ -712,7 +722,7 @@ fn hello_contract_and_api_write_events() {
     api(
         &server,
         "PATCH",
-        &format!("/api/tasks/{id}"),
+        &format!("/api/projects/TCK/tasks/{id}"),
         json!({"title": "SSE one renamed"}),
     );
     let frame = client
@@ -723,7 +733,7 @@ fn hello_contract_and_api_write_events() {
     api(
         &server,
         "PUT",
-        &format!("/api/tasks/{id}/desc"),
+        &format!("/api/projects/TCK/tasks/{id}/desc"),
         json!({"content": "line one\n"}),
     );
     let frame = client
@@ -737,7 +747,7 @@ fn hello_contract_and_api_write_events() {
     api(
         &server,
         "POST",
-        &format!("/api/tasks/{id}/comments"),
+        &format!("/api/projects/TCK/tasks/{id}/comments"),
         json!({"target": "desc", "from": "L1-C1", "to": "L1-C5", "text": "note"}),
     );
     let frame = client
@@ -756,7 +766,7 @@ fn hello_contract_and_api_write_events() {
     api(
         &server,
         "POST",
-        &format!("/api/tasks/{id}/questions"),
+        &format!("/api/projects/TCK/tasks/{id}/questions"),
         json!({"question": "ship it?", "suggestions": [{"text": "yes"}]}),
     );
     let frame = client
@@ -773,7 +783,7 @@ fn hello_contract_and_api_write_events() {
     api(
         &server,
         "POST",
-        "/api/themes",
+        "/api/projects/TCK/themes",
         json!({"name": "SSE Feature"}),
     );
     let frame = client
@@ -781,13 +791,18 @@ fn hello_contract_and_api_write_events() {
         .expect("theme created event");
     assert_eq!(frame.data_json()["id"], "sse-feature");
 
-    api(&server, "POST", "/api/tasks", json!({"title": "SSE two"}));
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/tasks",
+        json!({"title": "SSE two"}),
+    );
     let other = &r("TCK-0002");
     let _ = client.next_named("task", Duration::from_secs(2));
     api(
         &server,
         "POST",
-        &format!("/api/tasks/{id}/links"),
+        &format!("/api/projects/TCK/tasks/{id}/links"),
         json!({"kind": "related", "other": other}),
     );
     let mut linked = Vec::new();
@@ -806,7 +821,13 @@ fn hello_contract_and_api_write_events() {
     assert_eq!(linked, sorted(vec![id.clone(), other.to_string()]));
 
     // Non-GET on the events route: the house 405 envelope.
-    let reply = request(server.port, "POST", "/api/events", &[], Some("{}"));
+    let reply = request(
+        server.port,
+        "POST",
+        "/api/projects/TCK/events",
+        &[],
+        Some("{}"),
+    );
     assert_eq!(reply.status, 405);
     assert_eq!(reply.json()["error"]["code"], "method-not-allowed");
 }
@@ -996,7 +1017,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "PATCH",
-        &r("/api/tasks/TCK-0001/comments/c-000001"),
+        &r("/api/projects/TCK/tasks/TCK-0001/comments/c-000001"),
         json!({ "text": "api edited, rather longer" }),
     );
     let frame = client
@@ -1016,7 +1037,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "PATCH",
-        &r("/api/tasks/TCK-0001/comments/c-000001"),
+        &r("/api/projects/TCK/tasks/TCK-0001/comments/c-000001"),
         json!({ "status": "closed" }),
     );
     let frame = client
@@ -1031,7 +1052,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        &r("/api/tasks/TCK-0001/questions/q-000001/answer"),
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer"),
         json!({ "text": "api answer, sufficiently long" }),
     );
     let frame = client
@@ -1047,7 +1068,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        &r("/api/tasks/TCK-0001/questions/q-000001/resolve"),
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/resolve"),
         json!({}),
     );
     let frame = client
@@ -1057,7 +1078,7 @@ fn api_child_mutations_stay_single_events() {
     api(
         &server,
         "POST",
-        &r("/api/tasks/TCK-0001/questions/q-000001/reopen"),
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/reopen"),
         json!({}),
     );
     let frame = client
@@ -1298,7 +1319,7 @@ fn rapid_same_ticket_question_bursts_announce_every_op() {
     api(
         &server,
         "POST",
-        &r("/api/tasks/TCK-0001/questions/q-000004/approve"),
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000004/approve"),
         json!({"suggestion": 1}),
     );
     cli(
@@ -1386,8 +1407,18 @@ fn future_last_event_id_clamps_and_streams() {
     let mut seeding = SseClient::connect(server.port, &[]);
     let _ = seeding.next_frame(Duration::from_secs(2)); // hello (+ hub creation)
     drop(seeding);
-    api(&server, "POST", "/api/tasks", json!({ "title": "one" }));
-    api(&server, "POST", "/api/tasks", json!({ "title": "two" }));
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/tasks",
+        json!({ "title": "one" }),
+    );
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/tasks",
+        json!({ "title": "two" }),
+    );
     // Two events exist: the newest allocated seq is 2.
 
     let mut client = SseClient::connect(server.port, &[("last-event-id", "999999")]);
@@ -1412,7 +1443,12 @@ fn future_last_event_id_clamps_and_streams() {
 
     // The old failure mode: every live event sat at/below the future
     // floor and was Skip'ed forever. Now they flow.
-    api(&server, "POST", "/api/tasks", json!({ "title": "three" }));
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/tasks",
+        json!({ "title": "three" }),
+    );
     let frame = client
         .next_named("task", Duration::from_secs(2))
         .expect("live events flow after the clamp");
@@ -1445,7 +1481,7 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
         let reply = request(
             first.port,
             "POST",
-            "/api/tasks",
+            "/api/projects/TCK/tasks",
             &[("content-type", "application/json")],
             Some(&format!(r#"{{"title":"{title}"}}"#)),
         );
@@ -1492,7 +1528,7 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     let reply = request(
         second.port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         &[("content-type", "application/json")],
         Some(r#"{"title":"after restart"}"#),
     );
@@ -1520,7 +1556,7 @@ fn per_ticket_ordering_across_api_and_cli() {
     let created = api(
         &server,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         json!({"title": "ordering target"}),
     );
     let id = created.json()["data"]["id"]
@@ -1537,13 +1573,19 @@ fn per_ticket_ordering_across_api_and_cli() {
             api(
                 &server,
                 "PATCH",
-                &format!("/api/tasks/{id}"),
+                &format!("/api/projects/TCK/tasks/{id}"),
                 json!({"title": format!("v{round}")}),
             );
         } else {
             cli(&server, &["task", &id, "move", status], None);
         }
-        let shown = request(server.port, "GET", &format!("/api/tasks/{id}"), &[], None);
+        let shown = request(
+            server.port,
+            "GET",
+            &format!("/api/projects/TCK/tasks/{id}"),
+            &[],
+            None,
+        );
         let expected_rev = shown.json()["data"]["ticket"]["revision"]
             .as_str()
             .expect("revision")
@@ -1585,7 +1627,12 @@ fn hundred_rapid_writes_no_loss_and_replay() {
             cli(&server, &["task", "new", &title], None);
         } else {
             // API write (direct in-process events).
-            let created = api(&server, "POST", "/api/tasks", json!({ "title": title }));
+            let created = api(
+                &server,
+                "POST",
+                "/api/projects/TCK/tasks",
+                json!({ "title": title }),
+            );
             let _ = created;
         }
     }
@@ -1648,7 +1695,7 @@ fn last_event_id_reconnect_mid_stream() {
         api(
             &server,
             "POST",
-            "/api/tasks",
+            "/api/projects/TCK/tasks",
             json!({"title": format!("offline {index}")}),
         );
         let frame = first
@@ -1664,7 +1711,7 @@ fn last_event_id_reconnect_mid_stream() {
         api(
             &server,
             "POST",
-            "/api/tasks",
+            "/api/projects/TCK/tasks",
             json!({"title": format!("offline {index}")}),
         );
     }
@@ -1688,7 +1735,12 @@ fn last_event_id_reconnect_mid_stream() {
     assert_eq!(replayed, vec![r("TCK-0004"), r("TCK-0005")]);
 
     // The live tail continues after the replay.
-    api(&server, "POST", "/api/tasks", json!({"title": "back live"}));
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/tasks",
+        json!({"title": "back live"}),
+    );
     let frame = second
         .next_named("task", Duration::from_secs(2))
         .expect("live event after replay");
@@ -1759,11 +1811,12 @@ fn shutdown_drops_streams_cleanly() {
     );
 }
 
-/// `X-Ticket-Project` selects the feed: events are per project, two
-/// clients on the same project both converge, and the other project's
-/// writes stay invisible.
+/// The path selects the feed (`/api/projects/ALP/events`, TCK-nmah):
+/// events are per project, two clients on the same project both
+/// converge, and the other project's writes stay invisible. A stray
+/// `X-Ticket-Project` header selects nothing.
 #[test]
-fn project_header_selects_an_isolated_feed() {
+fn project_path_selects_an_isolated_feed() {
     // A second project in the server's registry.
     let registry = tempdir().expect("registry tempdir");
     let project = tempdir().expect("project tempdir");
@@ -1818,11 +1871,16 @@ fn project_header_selects_an_isolated_feed() {
     let alp_root = alp.keep();
     server.alp_root = Some(alp_root);
 
-    let mut one = SseClient::connect(server.port, &[("x-ticket-project", "ALP")]);
+    let mut one = SseClient::connect_to(server.port, "ALP", &[]);
     let hello = one.next_frame(Duration::from_secs(3)).expect("hello");
     assert_eq!(hello.data_json()["project"], "ALP");
-    let mut two = SseClient::connect(server.port, &[("x-ticket-project", "ALP")]);
-    let _ = two.next_frame(Duration::from_secs(3)).expect("hello");
+    let mut two = SseClient::connect_to(server.port, "ALP", &[("x-ticket-project", "TCK")]);
+    let hello = two.next_frame(Duration::from_secs(3)).expect("hello");
+    assert_eq!(
+        hello.data_json()["project"],
+        "ALP",
+        "the header selects nothing"
+    );
 
     // A CLI write IN ALP: both ALP clients see it within the budget.
     let alp_registry = server.registry_file.clone();
@@ -1844,7 +1902,7 @@ fn project_header_selects_an_isolated_feed() {
     let reply = request(
         server.port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         &[("content-type", "application/json")],
         Some(r#"{"title":"in tck"}"#),
     );
@@ -1860,10 +1918,23 @@ fn project_header_selects_an_isolated_feed() {
 #[test]
 fn unknown_project_is_the_house_not_found() {
     let server = spawn_server(&[]);
-    let mut client = SseClient::connect(server.port, &[("x-ticket-project", "NOPE")]);
+    let mut client = SseClient::connect_to(server.port, "NOPE", &[]);
     assert_eq!(client.status, 404);
     let reply_body = read_rest_as_json(&mut client);
     assert_eq!(reply_body["error"]["code"], "not-found");
+    assert!(reply_body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("NOPE"));
+}
+
+/// The old unprefixed feed is not routed (TCK-nmah): no default project.
+#[test]
+fn unprefixed_events_route_is_a_routing_404() {
+    let server = spawn_server(&[]);
+    let reply = request(server.port, "GET", "/api/events", &[], None);
+    assert_eq!(reply.status, 404, "{}", reply.body_str());
+    assert!(reply.body_str().contains("/api/projects/{CODE}/"));
 }
 
 /// Drain an error (non-streaming) response as JSON — the envelope is a
@@ -1883,7 +1954,7 @@ fn read_rest_as_json(client: &mut SseClient) -> Value {
 /// theme write — the exact case that left a CONNECTED theme manager stale
 /// forever — surfaces as an id-less `theme` synthetic within the watcher
 /// budget, for every mutation kind (rename = mass move, add/delete =
-/// count move). The client refetches `/api/themes`; no SPA change was
+/// count move). The client refetches `/api/projects/TCK/themes`; no SPA change was
 /// needed.
 #[test]
 fn external_theme_writes_reach_connected_views() {
@@ -2020,7 +2091,7 @@ fn external_asset_writes_reach_connected_views() {
     let reply = request(
         server.port,
         "PATCH",
-        &r("/api/tasks/TCK-0001/assets/a-000001"),
+        &r("/api/projects/TCK/tasks/TCK-0001/assets/a-000001"),
         &[],
         Some(r#"{"caption":"probed"}"#),
     );
@@ -2186,13 +2257,13 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
     api(
         &server,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         json!({"title": "Parity one"}),
     );
     api(
         &server,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         json!({"title": "Parity two"}),
     );
 
@@ -2205,7 +2276,7 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
     api(
         &server,
         "PATCH",
-        "/api/themes/core",
+        "/api/projects/TCK/themes/core",
         json!({"name": "Renamed live"}),
     );
     let frame = client
@@ -2221,7 +2292,7 @@ fn api_theme_and_link_writes_stay_single_events_with_fingerprints() {
     api(
         &server,
         "POST",
-        &r("/api/tasks/TCK-0001/links"),
+        &r("/api/projects/TCK/tasks/TCK-0001/links"),
         json!({"kind": "related", "other": &r("TCK-0002")}),
     );
     let mut linked = Vec::new();
@@ -2405,7 +2476,7 @@ fn a_pulled_head_move_and_new_directory_announce_a_task_event() {
     let reply = request(
         server.port,
         "GET",
-        &format!("/api/tasks/{pulled}"),
+        &format!("/api/projects/TCK/tasks/{pulled}"),
         &[],
         None,
     );
@@ -2457,7 +2528,7 @@ fn a_paused_head_switch_announces_a_sync_event() {
 
 // --- TCK-0138: the plan --------------------------------------------------------------
 
-/// An API `PUT /api/plan` announces one id-less `plan` event (the
+/// An API `PUT /api/projects/TCK/plan` announces one id-less `plan` event (the
 /// in-process emit; the watcher's fingerprint twin is deduped), and a
 /// CLI-subprocess `plan claim` / `plan clear` surfaces through the
 /// watcher's plan fingerprint as the same shape.
@@ -2468,18 +2539,18 @@ fn plan_writes_announce_plan_events() {
     let mut client = SseClient::connect(server.port, &[]);
     let _ = client.next_frame(Duration::from_secs(2)); // hello
 
-    // In-process: PUT /api/plan (the body is the plan text).
+    // In-process: PUT /api/projects/TCK/plan (the body is the plan text).
     let reply = request(
         server.port,
         "PUT",
-        "/api/plan",
+        "/api/projects/TCK/plan",
         &[],
         Some("## A\n- TCK-0001\n"),
     );
     assert_eq!(reply.status, 200, "{}", reply.body_str());
     let frame = client
         .next_named("plan", Duration::from_secs(2))
-        .expect("plan event for PUT /api/plan");
+        .expect("plan event for PUT /api/projects/TCK/plan");
     assert_eq!(
         frame.data_json(),
         json!({"type": "plan", "kind": "changed"})

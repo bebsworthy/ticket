@@ -7,13 +7,15 @@
 // "never re-formatted").
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, ConflictError, request, withQuery } from "../src/api/envelope.ts";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { ApiError, ConflictError, projectApiPath, request, withQuery } from "../src/api/envelope.ts";
 import { envelopeError, jsonResponse, navigate, ok } from "./helpers.ts";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  navigate("/"); // no project route: requests omit the header
+  navigate("/TCK"); // a project route: project paths gain /api/projects/TCK
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -49,20 +51,58 @@ describe("request: envelope unwrapping", () => {
     expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
   });
 
-  it("injects X-Ticket-Project derived from the active route (synchronously — the cold-load race fix)", async () => {
-    navigate("/TCK");
-    fetchMock.mockResolvedValue(ok({}));
-    await request("GET", "/api/tasks");
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
-    expect(init.headers).toMatchObject({ "X-Ticket-Project": "TCK" });
+  it("rewrites project paths to /api/projects/<CODE>/… from the active route (synchronously — the cold-load race fix)", async () => {
+    navigate("/ALP/t/ALP-0001");
+    fetchMock.mockImplementation(() => Promise.resolve(ok({})));
+    await request("GET", "/api/tasks?status=open");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/projects/ALP/tasks?status=open");
+    await request("PATCH", "/api/tasks/ALP-0001", "{}");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/projects/ALP/tasks/ALP-0001");
   });
 
-  it("omits the header when no project is active (root/notfound routes)", async () => {
+  it("leaves the global routes alone", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(ok({})));
+    await request("GET", "/api/projects");
+    await request("GET", "/api/health");
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(["/api/projects", "/api/health"]);
+    expect(projectApiPath("/api/projects/KITE/tasks")).toBe("/api/projects/KITE/tasks");
+  });
+
+  it("refuses a project-scoped call with no active project instead of sending it projectless", async () => {
+    navigate("/");
+    await expect(request("GET", "/api/tasks")).rejects.toThrow(/outside a project route/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Global routes still work on root (the picker).
+    fetchMock.mockResolvedValue(ok([]));
+    await request("GET", "/api/projects");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/projects");
+  });
+
+  it("an explicit code wins over the route; it is URL-encoded", () => {
+    expect(projectApiPath("/api/events", "KITE")).toBe("/api/projects/KITE/events");
+    expect(projectApiPath("/api/plan", "A B")).toBe("/api/projects/A%20B/plan");
+  });
+
+  it("no request sets a project header (the header is gone, TCK-nmah)", async () => {
     fetchMock.mockResolvedValue(ok({}));
-    await request("GET", "/api/tasks");
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
-    const headers = init.headers as Record<string, string>;
-    expect("X-Ticket-Project" in headers).toBe(false);
+    await request("POST", "/api/tasks", { title: "x" });
+    const headers = (fetchMock.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>;
+    expect(Object.keys(headers).map((name) => name.toLowerCase())).not.toContain("x-ticket-project");
+    // Grep-level: no SPA source spells the old header (vitest runs in
+    // spa/; import.meta.url is not a file URL under jsdom).
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(ts|svelte)$/.test(full)) files.push(full);
+      }
+    };
+    walk(resolve(process.cwd(), "src"));
+    expect(files.length).toBeGreaterThan(25);
+    for (const file of files) {
+      expect(readFileSync(file, "utf8").toLowerCase(), file).not.toContain("x-ticket-project");
+    }
   });
 
   it("throws ApiError {status, code, message, details} on ok:false", async () => {

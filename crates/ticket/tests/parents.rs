@@ -1117,7 +1117,7 @@ fn cli_and_api_parity_for_parent_ops() {
         let reply = request(port, method, &path, &[], body.as_deref());
         assert_eq!(reply.status, 200, "{method} {path}: {}", reply.body_str());
         let value = reply.json();
-        if method == "POST" && path == "/api/tasks" {
+        if method == "POST" && path == "/api/projects/TCK/tasks" {
             api_ids.learn(value["data"]["id"].as_str().unwrap());
         }
         value
@@ -1128,7 +1128,7 @@ fn cli_and_api_parity_for_parent_ops() {
             cli_json(&["task", "new", "Feature", "--status", "backlog"], None),
             api(
                 "POST",
-                "/api/tasks",
+                "/api/projects/TCK/tasks",
                 Some(r#"{"title":"Feature","status":"backlog"}"#),
             ),
         ),
@@ -1136,7 +1136,7 @@ fn cli_and_api_parity_for_parent_ops() {
             cli_json(&["task", "new", "Slice", "--parent", "TCK-0001"], None),
             api(
                 "POST",
-                "/api/tasks",
+                "/api/projects/TCK/tasks",
                 Some(r#"{"title":"Slice","parent":"TCK-0001"}"#),
             ),
         ),
@@ -1144,7 +1144,7 @@ fn cli_and_api_parity_for_parent_ops() {
             cli_json(&["task", "new", "Second"], None),
             api(
                 "POST",
-                "/api/tasks",
+                "/api/projects/TCK/tasks",
                 Some(r#"{"title":"Second","parent":null}"#),
             ),
         ),
@@ -1155,7 +1155,7 @@ fn cli_and_api_parity_for_parent_ops() {
             ),
             api(
                 "POST",
-                "/api/tasks/TCK-0003/links",
+                "/api/projects/TCK/tasks/TCK-0003/links",
                 Some(r#"{"kind":"parent","other":"TCK-0001"}"#),
             ),
         ),
@@ -1166,13 +1166,17 @@ fn cli_and_api_parity_for_parent_ops() {
             ),
             api(
                 "PATCH",
-                "/api/tasks/TCK-0002",
+                "/api/projects/TCK/tasks/TCK-0002",
                 Some(r#"{"status":"doing"}"#),
             ),
         ),
         (
             cli_json(&["task", "TCK-0001", "move", "done"], None),
-            api("PATCH", "/api/tasks/TCK-0001", Some(r#"{"status":"done"}"#)),
+            api(
+                "PATCH",
+                "/api/projects/TCK/tasks/TCK-0001",
+                Some(r#"{"status":"done"}"#),
+            ),
         ),
         (
             cli_json(
@@ -1181,7 +1185,7 @@ fn cli_and_api_parity_for_parent_ops() {
             ),
             api(
                 "DELETE",
-                "/api/tasks/TCK-0003/links",
+                "/api/projects/TCK/tasks/TCK-0003/links",
                 Some(r#"{"kind":"parent","other":"TCK-0001"}"#),
             ),
         ),
@@ -1220,29 +1224,39 @@ fn cli_and_api_parity_for_parent_ops() {
     assert_eq!(pairs[4].1["data"]["parent_hint"]["kind"], "match");
     assert_eq!(pairs[5].1["data"]["parent_hint"]["kind"], "open_children");
     // Read surfaces.
-    let rows = api("GET", "/api/tasks?parent=TCK-0001&status=open", None);
+    let rows = api(
+        "GET",
+        "/api/projects/TCK/tasks?parent=TCK-0001&status=open",
+        None,
+    );
     assert_eq!(rows["data"]["rows"][0]["id"], json!(api_ids.id("TCK-0002")));
     assert_eq!(
         rows["data"]["rows"][0]["parent"],
         json!(api_ids.id("TCK-0001"))
     );
     assert_eq!(rows["data"]["total"], 1);
-    let detail = api("GET", "/api/tasks/TCK-0001", None);
+    let detail = api("GET", "/api/projects/TCK/tasks/TCK-0001", None);
     assert_eq!(
         detail["data"]["children"],
         json!([{"id": api_ids.id("TCK-0002"), "title": "Slice", "status": "doing"}])
     );
-    let detail = api("GET", "/api/tasks/TCK-0002", None);
+    let detail = api("GET", "/api/projects/TCK/tasks/TCK-0002", None);
     assert_eq!(
         detail["data"]["parent"],
         json!({"id": api_ids.id("TCK-0001"), "title": "Feature", "status": "done"})
     );
-    let reply = request(port, "GET", "/api/tasks?parent=TCK-zzzz", &[], None);
+    let reply = request(
+        port,
+        "GET",
+        "/api/projects/TCK/tasks?parent=TCK-zzzz",
+        &[],
+        None,
+    );
     assert_eq!(reply.status, 404);
     let reply = request(
         port,
         "POST",
-        "/api/tasks",
+        "/api/projects/TCK/tasks",
         &[],
         Some(r#"{"title":"Bad","parent":7}"#),
     );

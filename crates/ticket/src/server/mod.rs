@@ -2,8 +2,9 @@
 //! SPA (SPEC §7, TCK-0019; M3). Binds **127.0.0.1 only** (loopback, no
 //! auth in v1), serves `spa/dist` assets with SPA history fallback, and
 //! shares one SQLite connection with the same write semantics the CLI
-//! uses. The JSON API itself is TCK-0020: `/api/health` plus 501 stubs
-//! today (see [`api`]). SSE change feed lands with TCK-0021.
+//! uses. The JSON API is [`api`]: global `/api/health` and `/api/projects`,
+//! everything else under `/api/projects/{CODE}/` (TCK-nmah); the SSE
+//! change feed is [`events`] (`/api/projects/{CODE}/events`).
 //!
 //! Process shape (spec):
 //!
@@ -68,22 +69,25 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 /// functions the CLI dispatch runs, not a parallel implementation (raw
 /// store calls bypass those hooks and drift; CONVENTIONS, M2 findings).
 ///
-/// ## Multi-project (TCK-0020 spec "Project selection")
+/// ## Multi-project (SPEC §7 "Routes and project selection", TCK-nmah)
 ///
-/// The server boots on the CWD-resolved primary (inserted into the cache
-/// at startup); other registry projects are opened on demand through the
-/// `X-Ticket-Project: CODE` header ([`AppState::project`]) using the
-/// normal resolution rules (`resolution::resolve_with` — registry entry
-/// must be backed by a matching config) and cached per shortcode.
-/// Cross-project writes are allowed (single human, local). Opening a
-/// project reads the registry the way every reader does (lock-free;
-/// only registry writers flock).
+/// Every project-scoped route names its project in the path,
+/// `/api/projects/{CODE}/…` ([`api`]'s `ProjectPath` extractor →
+/// [`AppState::project`]). The boot project (CWD-resolved) is inserted
+/// into the cache at startup but is **not a default**: no route answers
+/// from it unless the URL names it. Other registry projects open on
+/// demand through the normal resolution rules (`resolution::resolve_with`
+/// — registry entry must be backed by a matching config) and are cached
+/// per shortcode. Cross-project writes are allowed (single human, local).
+/// Opening a project reads the registry the way every reader does
+/// (lock-free; only registry writers flock).
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Per-shortcode cache of open projects, each with its one connection.
     projects: Arc<Mutex<HashMap<String, Arc<Mutex<ResolvedProject>>>>>,
-    /// The primary project's shortcode (CWD-resolved at boot).
-    primary: String,
+    /// The boot project's shortcode (CWD-resolved). Informational only
+    /// (`GET /api/health` `served`); never a default selection.
+    served: String,
     /// The boot working directory — the resolution start point when a
     /// request selects another project by code (the code path ignores it,
     /// but it keeps [`AppState`] self-contained for tests).
@@ -113,7 +117,7 @@ impl AppState {
         cache.insert(code.clone(), Arc::new(Mutex::new(primary)));
         Self {
             projects: Arc::new(Mutex::new(cache)),
-            primary: code,
+            served: code,
             boot_cwd,
             assets,
             stub_delay,
@@ -126,27 +130,21 @@ impl AppState {
         self.shutdown.clone()
     }
 
-    /// The project a request addresses: `code` (from `X-Ticket-Project`)
-    /// or the primary when absent/empty. Unknown codes surface
-    /// resolution's own NotFound (the shared message listing registered
-    /// projects). The store handle is cached per shortcode after the
-    /// first open; a poisoned lock recovers the same way every shared
-    /// lock in this codebase does.
-    pub(crate) fn project(
-        &self,
-        code: Option<&str>,
-    ) -> Result<Arc<Mutex<ResolvedProject>>, TicketError> {
-        let code = match code.filter(|value| !value.is_empty()) {
-            Some(code) => code,
-            None => {
-                // Fast path: the primary is always in the cache.
-                let cache = self
-                    .projects
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                return Ok(Arc::clone(&cache[&self.primary]));
-            }
-        };
+    /// The boot project's shortcode (`GET /api/health` `served`).
+    pub(crate) fn served(&self) -> &str {
+        &self.served
+    }
+
+    /// The project a request names: `code` from the
+    /// `/api/projects/{code}/…` path. Required — there is no fallback.
+    /// Matched case-insensitively (shortcodes are upper case, SPEC §4.1).
+    /// Unknown codes surface resolution's own NotFound (the shared message
+    /// naming the code and listing registered projects). The store handle
+    /// is cached per shortcode after the first open; a poisoned lock
+    /// recovers the same way every shared lock in this codebase does.
+    pub(crate) fn project(&self, code: &str) -> Result<Arc<Mutex<ResolvedProject>>, TicketError> {
+        let canonical = code.to_ascii_uppercase();
+        let code = canonical.as_str();
         let cached = {
             let cache = self
                 .projects

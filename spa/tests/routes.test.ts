@@ -12,7 +12,7 @@ import { canonicalPath, isPlainClick, navSection, parseRoute, router } from "../
 import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { envelopeError, jsonResponse, mountInto, navigate, ok, sseStream } from "./helpers.ts";
+import { envelopeError, jsonResponse, mountInto, navigate, ok, sseStream, apiUrl } from "./helpers.ts";
 
 // --- the mocked world -------------------------------------------------------------
 
@@ -101,7 +101,7 @@ const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
 const showCalls: string[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const respond = (body: unknown, status = 200) =>
     Promise.resolve(status === 409 ? jsonResponse(body, 409) : ok(body));
@@ -112,14 +112,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         jsonResponse({ ok: false, error: { code: "storage", message: "registry unavailable", details: null } }, 500),
       );
     }
-    return respond({
-      project: "TCK",
-      root: "/tmp/hermetic-x",
-      task_dir: "/tmp/hermetic-x/docs/tasks",
-      tickets: 4,
-      themes: 2,
-      versions: { app: "0.4.0", schema: 3, md_fmt: 2 },
-    });
+    return respond({ served: "TCK", versions: { app: "0.4.0", md_fmt: 2 } });
   }
   if (path === "/api/projects") {
     return respond([
@@ -452,16 +445,15 @@ describe("App route smoke (jsdom)", () => {
   });
 
   it("a COLD load of a non-primary project fires only that project's requests (the project-context race)", async () => {
-    // Two mocked projects answering DIFFERENT rows per X-Ticket-Project.
-    // The header must be derived from the route at REQUEST time (the
-    // route is module-initial state) — the setup-time fetches used to
+    // Two mocked projects answering DIFFERENT rows per path project
+    // (`/api/projects/<CODE>/…`). The code must be derived from the route
+    // at REQUEST time (the route is module-initial state) — the setup-time fetches used to
     // fire before any $effect could publish the project, so /ALP/q
     // rendered the PRIMARY's rows with foreign links (Run 2 F2).
     const calls: Array<{ path: string; project: string | null }> = [];
     const twoProjectFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = new URL(String(input), "http://spa.local");
-      const project =
-        ((init?.headers as Record<string, string> | undefined)?.["X-Ticket-Project"]) ?? null;
+      const url = apiUrl(input);
+      const project = url.project; // TCK-nmah: the path names it
       calls.push({ path: url.pathname + url.search, project });
       if (url.pathname === "/api/events") return Promise.resolve(sseStream());
       if (url.pathname === "/api/questions") {
@@ -495,11 +487,12 @@ describe("App route smoke (jsdom)", () => {
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/ALP/t/ALP-0001?tab=questions&focus=q-000001");
 
-    // EVERY request carried the route's project — none went header-less
-    // (the server's primary-default channel) or anywhere else.
+    // EVERY request carried the route's project — none went projectless
+    // or anywhere else.
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
-      expect(call.project, `${call.path} must carry the route's project`).toBe("ALP");
+      const global = call.path === "/api/projects" || call.path === "/api/health";
+      expect(call.project, `${call.path} must carry the route's project`).toBe(global ? null : "ALP");
     }
   });
 
@@ -513,9 +506,8 @@ describe("App route smoke (jsdom)", () => {
     // the nav badge alike). Keys carry the project code now; the warm
     // switch must fetch and render only the new project's world.
     const twoProjectFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = new URL(String(input), "http://spa.local");
-      const project =
-        ((init?.headers as Record<string, string> | undefined)?.["X-Ticket-Project"]) ?? null;
+      const url = apiUrl(input);
+      const project = url.project; // TCK-nmah: the path names it
       const respond = (body: unknown) => Promise.resolve(ok(body));
       const group = (id: string, title: string) => ({
         rows: [ticket(id, title, "todo")],
@@ -570,14 +562,7 @@ describe("App route smoke (jsdom)", () => {
         return respond({ rows, total: rows.length, shown: rows.length });
       }
       if (url.pathname === "/api/health") {
-        return respond({
-          project: "TCK",
-          root: "/tmp/hermetic-x",
-          task_dir: "/tmp/hermetic-x/docs/tasks",
-          tickets: 1,
-          themes: 1,
-          versions: { app: "0.4.0", schema: 3, md_fmt: 2 },
-        });
+        return respond({ served: "TCK", versions: { app: "0.4.0", md_fmt: 2 } });
       }
       if (url.pathname === "/api/projects") {
         return respond([
@@ -630,7 +615,7 @@ describe("App route smoke (jsdom)", () => {
   it("the questions inbox empty state teaches the loop", async () => {
     // Serve an empty inbox for this one mount.
     const emptyFetch = (input: RequestInfo | URL): Promise<Response> => {
-      const url = new URL(String(input), "http://spa.local");
+      const url = apiUrl(input);
       if (url.pathname === "/api/questions") {
         return Promise.resolve(ok({ rows: [], total: 0, shown: 0 }));
       }

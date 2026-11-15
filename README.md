@@ -139,8 +139,10 @@ Board (drag or keyboard between and within columns), ticket detail with
 markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents, themes, a status-history timeline, the work
 plan, and a ⌘K command palette. Every view updates live over SSE, including
-after CLI writes and `git pull`. The same server exposes a JSON API under
-`/api/*` with the CLI's envelope. It binds loopback only and has no auth.
+after CLI writes and `git pull`. The same server exposes a JSON API with the
+CLI's envelope: project routes live under `/api/projects/<CODE>/…` (no
+default project), plus the global `/api/projects` and `/api/health`. It
+binds loopback only and has no auth.
 
 ## Agent skill
 

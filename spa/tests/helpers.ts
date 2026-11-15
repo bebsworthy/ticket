@@ -75,7 +75,7 @@ export function mountInto<Props extends Record<string, any>, Exports extends Rec
 }
 
 /** Point the router at `path` synchronously — the jsdom stand-in for a
- * real navigation. The request layer derives `X-Ticket-Project` from the
+ * real navigation. The request layer derives the API path's project from the
  * active route (TCK-0027 Run 2 F2), so tests that mount components
  * directly navigate first instead of setting a module variable. */
 export function navigate(path: string): void {
@@ -93,4 +93,18 @@ export async function settled(predicate: () => void): Promise<void> {
     },
     { timeout: 2000 },
   );
+}
+
+/**
+ * The mock-side view of an API request URL (TCK-nmah): the SPA names the
+ * project in the path, `/api/projects/<CODE>/…`; mocks match on the
+ * project-relative path the resources pass (`/api/tasks/…`), with the code
+ * kept aside on `project` (null for the global routes).
+ */
+export function apiUrl(input: RequestInfo | URL): URL & { project: string | null } {
+  const url = new URL(String(input), "http://spa.local");
+  const match = /^\/api\/projects\/([^/]+)(\/.*)$/.exec(url.pathname);
+  const project = match ? decodeURIComponent(match[1]!) : null;
+  if (match) url.pathname = `/api${match[2]}`;
+  return Object.assign(url, { project });
 }

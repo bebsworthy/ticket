@@ -82,7 +82,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
 
   /** API GET of a served desc (byte-assertions against the real server). */
   async function descGet(id: string): Promise<{ hash: string; content: string }> {
-    const response = await fetch(`${base}/api/tasks/${id}/desc`);
+    const response = await fetch(`${base}/api/projects/EDT/tasks/${id}/desc`);
     expect(response.ok).toBeTruthy();
     const body = (await response.json()) as { data: { hash: string; content: string } };
     return body.data;
@@ -491,7 +491,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
   }) => {
     const title = () =>
       request
-        .get(r(`${base}/api/tasks/EDT-0004`))
+        .get(r(`${base}/api/projects/EDT/tasks/EDT-0004`))
         .then((response) => response.json() as Promise<{ data: { ticket: { title: string } } }>)
         .then((body) => body.data.ticket.title);
     expect(await title()).toBe("Link target");

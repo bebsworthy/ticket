@@ -1,6 +1,8 @@
 <script lang="ts">
-  // Root route (/) — no project in the URL: resolve the server's primary
-  // via GET /api/health and redirect to its board. Q2 (TCK-0036): when a
+  // Root route (/) — no project in the URL: read the project the server
+  // booted in (GET /api/health `served`) and redirect to its board, so
+  // every later API call names it in the path (TCK-nmah: the API itself
+  // has no default project). Q2 (TCK-0036): when a
   // human lands here (fresh install, or server restarted) the picker is
   // a welcome panel — project cards with counts, the init hint for new
   // ones. A failed health check falls back to this listing too.
@@ -26,7 +28,7 @@
   // Redirect once the primary resolves (replace, not push — "/" is not a
   // state the user should be able to go "back" into mid-redirect).
   $effect(() => {
-    if (status.data?.project) router.replace(`/${status.data.project}`);
+    if (status.data?.served) router.replace(`/${status.data.served}`);
   });
 
   function go(code: string): void {
@@ -38,9 +40,9 @@
   <h1 class="tk-page-title">ticket</h1>
   <p class="tagline" data-testid="root-tagline">Pick a project</p>
   {#if status.data}
+    {@const served = (projects.data ?? []).find((row) => row.shortcode === status.data?.served)}
     <p class="primary-note" data-testid="root-primary">
-      Serving <strong>{status.data.project}</strong> · {status.data.tickets} tickets ·{" "}
-      {status.data.themes} themes
+      Serving <strong>{status.data.served}</strong>{#if served && served.tickets !== null}{" "}· {served.tickets} tickets{/if}
     </p>
   {:else if status.error}
     <p class="error" data-testid="root-error">{(status.error as Error).message}</p>

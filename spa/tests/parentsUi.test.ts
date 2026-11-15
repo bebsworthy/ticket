@@ -18,7 +18,7 @@ import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
 import { suggestedStatus } from "../src/lib/parents.ts";
-import { mountInto, navigate, ok } from "./helpers.ts";
+import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 const IDS = ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"];
 const PARENT_OF: Record<string, string> = { "TCK-0002": "TCK-0001", "TCK-0003": "TCK-0001" };
@@ -100,7 +100,7 @@ function hintsFor(id: string, from: string, to: string): Record<string, unknown>
 }
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(String(input), "http://spa.local");
+  const url = apiUrl(input);
   const path = url.pathname;
   const method = init?.method ?? "GET";
   if (path === "/api/events") {
@@ -360,7 +360,7 @@ describe("RelationsPanel family (TCK-0116)", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), "http://spa.local");
+        const url = apiUrl(input);
         if (url.pathname === "/api/tasks/TCK-0002/links" && init?.method === "POST") {
           posts.push(JSON.parse(String(init.body)));
           const h = { parent: "TCK-0001", parent_status: "done", suggested_status: "todo", kind: "reopen", open_children: ["TCK-0002"] };

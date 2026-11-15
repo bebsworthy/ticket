@@ -93,7 +93,7 @@ describe("the Plan route", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.startsWith("/api/plan")) return ok(data);
+        if (url.startsWith("/api/projects/PLN/plan")) return ok(data);
         throw new Error(`unexpected fetch ${url}`);
       }),
     );

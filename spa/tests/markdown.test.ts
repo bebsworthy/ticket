@@ -231,13 +231,13 @@ describe("the anchor core (port spot checks)", () => {
 
 describe("renderDocument asset rewrites (TCK-0088)", () => {
   it("rewrites canonical assets/<name> image refs through the map", () => {
-    const urls = new Map([["shot.png", "/api/tasks/TCK-0001/assets/a-000001"]]);
+    const urls = new Map([["shot.png", "/api/projects/TCK/tasks/TCK-0001/assets/a-000001"]]);
     const { target, destroy } = mountInto(MarkdownView, {
       source: "![cap](assets/shot.png)",
       assetUrls: urls,
     });
     const img = target.querySelector(".md-render img");
-    expect(img?.getAttribute("src")).toBe("/api/tasks/TCK-0001/assets/a-000001");
+    expect(img?.getAttribute("src")).toBe("/api/projects/TCK/tasks/TCK-0001/assets/a-000001");
     expect(img?.getAttribute("alt")).toBe("cap");
     destroy();
   });
@@ -251,6 +251,21 @@ describe("renderDocument asset rewrites (TCK-0088)", () => {
     expect(target.querySelector('[data-testid="md-warnings"]')?.textContent).toContain(
       "unresolved asset reference",
     );
+    destroy();
+  });
+
+  it("asset LINKS rewrite through the same map (TCK-nmah, q-a513ak4)", () => {
+    const urls = new Map([["spec sheet.pdf", "/api/projects/ALP/tasks/ALP-0001/assets/a-000002"]]);
+    const { target, destroy } = mountInto(MarkdownView, {
+      source: "[the spec](assets/spec%20sheet.pdf) and [gone](assets/missing.pdf)",
+      assetUrls: urls,
+    });
+    const links = target.querySelectorAll<HTMLAnchorElement>(".md-render a");
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("href")).toBe("/api/projects/ALP/tasks/ALP-0001/assets/a-000002");
+    expect(links[0]?.target).toBe("_blank");
+    // Unmapped: the label still renders as a link, href as written.
+    expect(links[1]?.getAttribute("href")).toBe("assets/missing.pdf");
     destroy();
   });
 

@@ -121,7 +121,7 @@ Rust, `crates/ticket/src/`:
 | `actor.rs` | actor resolution and validation |
 | `discussion.rs` | the comment/question event log: line codec, content-addressed `eid`, hybrid clock, the fold |
 | `model/` | typed entities, the status-history fold |
-| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/history`) |
+| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
 | `comments.rs` · `questions.rs` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
@@ -138,7 +138,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations |
-| `server/` | `mod.rs` (serve, port, browser open) · `api.rs` (`/api/*`) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files) |
+| `server/` | `mod.rs` (serve, port, browser open) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -146,7 +146,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 
 | Area | Purpose |
 |---|---|
-| `src/api/` | typed fetch clients, envelope unwrapping |
+| `src/api/` | typed fetch clients, envelope unwrapping; `projectApiPath` (`envelope.ts`) is the one place that prefixes `/api/projects/<CODE>` |
 | `src/state/queries.svelte.ts` | the query cache; every project-scoped key goes through `projectKey(code, path)` |
 | `src/events/` | SSE subscription → cache invalidation |
 | `src/routes/` | `Root` (shell, router) · `Board` · `Detail` · `Questions` · `Themes` · `History` · `Plan` |
@@ -203,7 +203,14 @@ the hidden `ticket merge-file` with no project and no database: it merges
 is just a hand edit the next import applies. `history.log`,
 `discussion.jsonl` and `_purged.log` use git's built-in `merge=union`.
 
-**Serve and live updates.** `ticket serve` binds 127.0.0.1. Handlers run
+**Serve and live updates.** `ticket serve` binds 127.0.0.1. The project
+is in the URL: every project-scoped route, SSE included, is
+`/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
+(`server/api.rs`) into `AppState::project`'s per-shortcode cache; only
+`/api/health` and `/api/projects` are global. There is no project header
+and no default project — the boot project is just the first cache entry —
+so browser-loaded URLs (`<img src>`, links, new tabs) reach the right
+project like every `fetch`. Handlers run
 the cores on `spawn_blocking` under a per-project mutex. In-process writes
 publish to the project's event hub; a watcher also reconciles cheap
 fingerprints (ticket revisions, board order, themes, links, assets, the

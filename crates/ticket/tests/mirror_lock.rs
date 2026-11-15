@@ -398,7 +398,7 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     let (status, json) = http(
         server.port,
         "PATCH",
-        &format!("/api/tasks/{}", w.id),
+        &format!("/api/projects/KITE/tasks/{}", w.id),
         r#"{"title":"From the API"}"#,
     );
     let took = started.elapsed();
@@ -417,7 +417,12 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     );
 
     // Reads never take the lock.
-    let (status, _) = http(server.port, "GET", &format!("/api/tasks/{}", w.id), "");
+    let (status, _) = http(
+        server.port,
+        "GET",
+        &format!("/api/projects/KITE/tasks/{}", w.id),
+        "",
+    );
     assert_eq!(status, 200);
 
     FileExt::unlock(&held).expect("release");
@@ -425,7 +430,7 @@ fn an_api_write_behind_a_held_lock_answers_409_conflict_after_the_bounded_wait()
     let (status, json) = http(
         server.port,
         "PATCH",
-        &format!("/api/tasks/{}", w.id),
+        &format!("/api/projects/KITE/tasks/{}", w.id),
         r#"{"title":"From the API"}"#,
     );
     assert_eq!(status, 200, "{json}");

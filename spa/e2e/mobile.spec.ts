@@ -27,9 +27,11 @@ const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
-// 7895: unique among the fixture ports (7886-7893 are the other specs')
-// so a parallel desktop-suite run can never race this server's bind.
-const port = Number(process.env.TICKET_E2E_MOBILE_PORT ?? 7895);
+// 7885: unique among the fixture ports (7887-7899 are the other specs';
+// assets.spec.ts also defaulted to 7895, which raced this server's bind
+// when the desktop and mobile legs ran in parallel) so a parallel
+// desktop-suite run can never race this server's bind.
+const port = Number(process.env.TICKET_E2E_MOBILE_PORT ?? 7885);
 const base = `http://127.0.0.1:${port}`;
 
 // TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.

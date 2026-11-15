@@ -60,8 +60,10 @@ strsim = "0.11"
 # mime_guess 2.0.5). Default features off: `http1`+`tokio` are the minimum
 # for `axum::serve`, `json` for the /api envelope — SPEC §2.1 also names
 # tower-http, but the hand-rolled static handler does mime+cache with zero
-# extra deps (logged deviation, TCK-0019 journal).
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+# extra deps (logged deviation, TCK-0019 journal). `original-uri` (no extra
+# crates) lets routing-miss envelopes name the full path through two `nest`
+# levels (`/api` → `/projects/{code}`, TCK-nmah).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "original-uri"] }
 # Multi-thread runtime + ctrl_c/SIGTERM (signal) + TcpListener (net) +
 # shutdown deadline (time) + select!/#[tokio::test] (macros) — deliberately
 # NOT "full". `sync` added by TCK-0021: the SSE change feed's broadcast

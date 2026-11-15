@@ -203,7 +203,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
   test("id jump: an unknown id yields no row and no error (TCK-0094)", async ({ page }) => {
     await page.goto(`${base}/PAL`);
     await openPalette(page);
-    const probe = page.waitForResponse((response) => response.url().endsWith(r("/api/tasks/PAL-0099")));
+    const probe = page.waitForResponse((response) => response.url().endsWith(r("/api/projects/PAL/tasks/PAL-0099")));
     await page.getByTestId("palette-input").fill(r("PAL-0099"));
     expect((await probe).status()).toBe(404); // the exact-id probe ran and missed
     await expect(page.getByTestId("palette-empty")).toHaveText("No tickets match");

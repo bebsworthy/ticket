@@ -8,7 +8,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AssetsPanel from "../src/components/AssetsPanel.svelte";
-import { envelopeError, jsonResponse, mountInto, ok } from "./helpers.ts";
+import { envelopeError, jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { AssetRow } from "../src/api/types.ts";
 
@@ -51,6 +51,7 @@ function fetchPong(
 beforeEach(() => {
   toasts = [];
   resetQueries();
+  navigate(`/ASM/t/${ID}`); // the byte URLs name the route's project
 });
 
 afterEach(() => {
@@ -69,7 +70,8 @@ describe("AssetsPanel", () => {
   it("renders image thumbnails against the byte route with alt text", () => {
     const host = mount([asset()]);
     const img = host.querySelector<HTMLImageElement>("li img");
-    expect(img?.getAttribute("src")).toBe(`/api/tasks/${ID}/assets/a-000001`);
+    // TCK-nmah: the project is in the URL — an <img> sends no header.
+    expect(img?.getAttribute("src")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
     expect(img?.getAttribute("alt")).toBe("the bug");
     expect(host.textContent).toContain("shot.png");
     expect(host.textContent).toContain("1.2 KiB");
@@ -80,7 +82,7 @@ describe("AssetsPanel", () => {
     const host = mount([asset({ mime: "application/octet-stream", filename: "dump.bin" })]);
     expect(host.querySelector("li img")).toBeNull();
     const link = host.querySelector<HTMLAnchorElement>("li a.file");
-    expect(link?.getAttribute("href")).toBe(`/api/tasks/${ID}/assets/a-000001`);
+    expect(link?.getAttribute("href")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
     expect(link?.getAttribute("rel")).toContain("noopener");
     expect(host.textContent).toContain("dump.bin");
   });
@@ -110,7 +112,7 @@ describe("AssetsPanel", () => {
     flushSync();
     await vi.waitFor(() => expect(remove).toHaveBeenCalled());
     const call = remove.mock.calls[0]!;
-    expect(String(call[0])).toBe(`/api/tasks/${ID}/assets/a-000001`);
+    expect(String(call[0])).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
     expect(call[1]?.method).toBe("DELETE");
   });
 
@@ -135,7 +137,7 @@ describe("AssetsPanel", () => {
     await vi.waitFor(() => expect(patch).toHaveBeenCalled());
     const call = patch.mock.calls[0]!;
     expect(call[1]?.method).toBe("PATCH");
-    expect(String(call[0])).toBe(`/api/tasks/${ID}/assets/a-000001`);
+    expect(String(call[0])).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
     expect(call[1]?.body).toBe(JSON.stringify({ caption: null }));
   });
 

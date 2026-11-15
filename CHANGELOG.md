@@ -5,6 +5,21 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-nmah — the project is in the API path; assets open in the right
+  project.** Every project-scoped route moved under
+  `/api/projects/{CODE}/…` (tasks, assets, questions, themes, history,
+  plan, search, sync and the SSE feed `events`); `GET /api/projects` and
+  `GET /api/health` stay global, and the project identity and counts that
+  health used to report are `GET /api/projects/{CODE}`. The
+  `X-Ticket-Project` header and the silent fallback to the project
+  `ticket serve` started in are gone, so an asset thumbnail, "Open in new
+  tab", a download link or a markdown embed in a second project no longer
+  answers `not found in project <boot project>`. Ids must belong to the
+  path's project (404 otherwise); old unprefixed routes answer a routing
+  404 that points at the new prefix. Markdown links to `assets/<name>`
+  (not just images) now open the asset. **Breaking** for anyone scripting
+  the JSON API with `curl`: prefix project paths with
+  `/api/projects/<CODE>`. SPEC 0.9.12.
 - **TCK-h33c — `questions.md` no longer conflicts in git.** The generated
   question view is now local to each clone: `ticket init` (fresh and
   re-run) maintains a managed block in `<task_dir>/.gitignore` listing

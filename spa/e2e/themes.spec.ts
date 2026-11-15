@@ -184,8 +184,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
           );
         }
         // …and the server refuses the same name (both sides refuse).
-        const response = await page.request.post(`${base}/api/themes`, {
-          headers: { "X-Ticket-Project": "THM" },
+        const response = await page.request.post(`${base}/api/projects/THM/themes`, {
           data: { name: fixture.name },
         });
         expect(response.status()).toBe(422);
@@ -346,9 +345,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
       r("blocked by THM-0005 ← THM-0004 ← THM-0003"),
     );
     // The chain API shape, pinned alongside the UI:
-    const response = await page.request.get(r(`${base}/api/tasks/THM-0006/chain`), {
-      headers: { "X-Ticket-Project": "THM" },
-    });
+    const response = await page.request.get(r(`${base}/api/projects/THM/tasks/THM-0006/chain`));
     expect(response.status()).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
@@ -370,7 +367,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     await page.waitForTimeout(400); // the openPicker("") burst settles
     let requests = 0;
     const onRequest = (request: { url: () => string }): void => {
-      if (request.url().includes("/api/tasks?")) requests += 1;
+      if (request.url().includes("/api/projects/THM/tasks?")) requests += 1;
     };
     page.on("request", onRequest);
     // Six keystrokes inside one 200 ms window.

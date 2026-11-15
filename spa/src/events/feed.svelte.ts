@@ -10,10 +10,11 @@
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
-// Transport — LOGGED deviation: `EventSource` cannot send the
-// `X-Ticket-Project` header the endpoint selects projects by, so this hook
-// reads the stream with `fetch` + a TextDecoder instead (one transport for
-// the primary AND switched projects). The failure policy is the spec's
+// Transport — LOGGED deviation: the stream is read with `fetch` + a
+// TextDecoder rather than `EventSource` (originally because EventSource
+// could not send the old project header; since TCK-nmah the project is in
+// the path, `/api/projects/<CODE>/events`, and fetch stays because it can
+// send `Last-Event-ID` on a fresh connection and abort cleanly). The failure policy is the spec's
 // EventSource policy verbatim: on connection failure show the "live
 // updates paused" banner and poll-refetch every `fallback.poll_ms` (10 s)
 // while retrying the stream; a received `hello` clears the banner.
@@ -28,8 +29,7 @@
 //
 // Invalidation map (journal): task -> the ticket family + the board list
 // (+ the registry counts on created/deleted/restored, TCK-0053: the
-// switcher's /api/projects rows and Root's /api/health carry per-project
-// ticket totals, which a status move does not change); comment -> the
+// switcher's /api/projects rows carry per-project ticket totals, which a status move does not change); comment -> the
 // ticket family; question -> the ticket family + the board lists + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
 // TCK-0027); theme -> themes; link -> the ticket family + board;
@@ -44,6 +44,7 @@
 // — which also covers a blocker closing, the one status move that DOES
 // change another card's badge (its open-blocker count, TCK-0093).
 
+import { projectApiPath } from "../api/envelope.ts";
 import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
 
 /** The board lists only (TCK-0097): `/api/tasks?…` keys plus the bare
@@ -244,10 +245,10 @@ export class ProjectFeed {
     if (code === null || this.aborted) return;
     const controller = new AbortController();
     this.controller = controller;
-    const headers: Record<string, string> = { "X-Ticket-Project": code };
+    const headers: Record<string, string> = {};
     if (this.lastEventId !== null) headers["Last-Event-ID"] = this.lastEventId;
     try {
-      const response = await this.fetchImpl("/api/events", {
+      const response = await this.fetchImpl(projectApiPath("/api/events", code), {
         headers,
         signal: controller.signal,
       });
@@ -344,7 +345,6 @@ export class ProjectFeed {
         // if a new kind is ever added.
         if (event.kind === "created" || event.kind === "deleted" || event.kind === "restored") {
           invalidate("/api/projects");
-          invalidate("/api/health");
         }
         break;
       case "comment":

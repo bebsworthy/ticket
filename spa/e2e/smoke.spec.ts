@@ -26,7 +26,7 @@ interface TaskRow {
 async function firstTask(request: unknown): Promise<TaskRow> {
   const get = (url: string) =>
     (request as { get: (url: string) => Promise<APIResponse> }).get(url) as Promise<APIResponse>;
-  for (const url of ["/api/tasks", "/api/tasks?status=done"]) {
+  for (const url of ["/api/projects/KITE/tasks", "/api/projects/KITE/tasks?status=done"]) {
     const response = await get(url);
     expect(response.ok()).toBeTruthy();
     const body = (await response.json()) as { data: { rows: TaskRow[] } };
@@ -55,7 +55,7 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     // empty and all cards live in the collapsed-by-default Closed group —
     // expand it (expansion is per-browser-context localStorage, so this
     // leaks nothing into the other specs).
-    const openResponse = await request.get("/api/tasks");
+    const openResponse = await request.get("/api/projects/KITE/tasks");
     expect(openResponse.ok()).toBeTruthy();
     const openBody = (await openResponse.json()) as { data: { rows: TaskRow[] } };
     if (openBody.data.rows.length === 0) {
@@ -92,7 +92,7 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     const code = row.id.split("-")[0] ?? "KITE";
     const keepFile = `ticket sync --keep-file /tmp/e2e/docs/tasks/${row.id}-Stub/spec.md`;
     const keepDb = `ticket sync --keep-db  ${row.id}:spec.md`; // two spaces — byte-pinned
-    await page.route("**/api/sync", (route) =>
+    await page.route("**/api/projects/*/sync", (route) =>
       route.fulfill({
         status: 409,
         contentType: "application/json",

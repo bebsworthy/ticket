@@ -392,14 +392,13 @@ export interface ProjectRow {
   tickets: number | null;
 }
 
-/** `GET /api/health` data (TCK-0019+0020 merged shape). */
+/** `GET /api/health` data — global since TCK-nmah: the versions plus
+ * `served`, the project `ticket serve` booted in (informational; the API
+ * never defaults to it). Per-project identity and counts are
+ * `GET /api/projects/{CODE}`. */
 export interface HealthData {
-  project: string;
-  root: string;
-  task_dir: string;
-  tickets: number;
-  themes: number;
-  versions: { app: string; schema: number; md_fmt: number };
+  served: string;
+  versions: { app: string; md_fmt: number };
 }
 
 // --- assets (TCK-0086/0087) ------------------------------------------------------------

@@ -132,7 +132,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
   test("badges render from the fixture: blocked indicator + 2Q", async ({ page }) => {
     // TCK-0097: the badges ride the list rows — a board load makes no
-    // per-ticket `/api/tasks/<id>` request, whatever the card count.
+    // per-ticket `/api/projects/BRD/tasks/<id>` request, whatever the card count.
     const perCard: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
@@ -283,7 +283,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
   test("a failed PATCH (mocked 422) reverts the card and toasts the message", async ({ page }) => {
     await page.goto(`${base}/BRD`);
-    await page.route(r("**/api/tasks/BRD-0003"), (route) =>
+    await page.route(r("**/api/projects/*/tasks/BRD-0003"), (route) =>
       route.fulfill({
         status: 422,
         contentType: "application/json",
@@ -311,7 +311,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator(r('[data-status="doing"] [data-id="BRD-0003"]'))).toBeVisible();
     await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0003"]'))).toHaveCount(0);
     await expect(page.getByTestId("board-toast")).toContainText("invalid status");
-    await page.unroute(r("**/api/tasks/BRD-0003"));
+    await page.unroute(r("**/api/projects/*/tasks/BRD-0003"));
   });
 
   test("keyboard menu move (no pointer): Move to… sets the status", async ({ page }) => {
@@ -417,7 +417,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // A metadata PATCH through the detail API; the board shows the card.
     await page.goto(`${base}/BRD`);
     await expect(page.locator(r('[data-id="BRD-0002"]'))).toBeVisible();
-    const payload = (await (await request.get(r(`${base}/api/tasks/BRD-0002`))).json()).data.ticket;
+    const payload = (await (await request.get(r(`${base}/api/projects/BRD/tasks/BRD-0002`))).json()).data.ticket;
     expect(payload.priority).toBeUndefined(); // the field is gone (TCK-0080)
   });
 
@@ -527,11 +527,11 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // TCK-0128: the UI-minted hash id is learned from the API.
     await expect
       .poll(async () => {
-        const body = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+        const body = await (await request.get(`${base}/api/projects/BRD/tasks?q=Composer-born`)).json();
         return body.data.rows.length;
       })
       .toBe(1);
-    const born = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+    const born = await (await request.get(`${base}/api/projects/BRD/tasks?q=Composer-born`)).json();
     expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0006");
     await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0006"]'))).toBeVisible();
     // The create's SSE push refetches /api/projects, so the switcher bumps
@@ -541,7 +541,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // form's implicit Enter submission, or BRD-0007 would be minted too.
     await expect
       .poll(async () => {
-        const body = await (await request.get(`${base}/api/tasks?q=Composer-born`)).json();
+        const body = await (await request.get(`${base}/api/projects/BRD/tasks?q=Composer-born`)).json();
         return body.data.rows.map((row: { id: string }) => row.id);
       })
       .toEqual([r("BRD-0006")]);
@@ -567,7 +567,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
     await expect
-      .poll(async () => (await (await request.get(`${base}/api/tasks?q=Ghostly`)).json()).data.rows)
+      .poll(async () => (await (await request.get(`${base}/api/projects/BRD/tasks?q=Ghostly`)).json()).data.rows)
       .toHaveLength(0);
   });
 
@@ -580,7 +580,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     const title = page.getByTestId("composer-title");
     await expect(title).toBeFocused();
     const openTotal = async () =>
-      (await (await request.get(`${base}/api/tasks`)).json()).data.total as number;
+      (await (await request.get(`${base}/api/projects/BRD/tasks`)).json()).data.total as number;
     const before = await openTotal();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toBeVisible(); // stays for input
@@ -804,9 +804,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Enter");
     // TCK-0128: learn the UI-minted hash id (BRD-0010) from the API.
     await expect
-      .poll(async () => (await (await fetch(`${base}/api/tasks?q=Lane-born`)).json()).data.rows.length)
+      .poll(async () => (await (await fetch(`${base}/api/projects/BRD/tasks?q=Lane-born`)).json()).data.rows.length)
       .toBe(1);
-    const born = await (await fetch(`${base}/api/tasks?q=Lane-born`)).json();
+    const born = await (await fetch(`${base}/api/projects/BRD/tasks?q=Lane-born`)).json();
     expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0010");
     // BRD-0010 lands in backlog under the still-active theme filter.
     await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0010"]'))).toBeVisible();
@@ -852,7 +852,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await menu(r("BRD-0010"), "card-menu-delete");
     await expect(page.locator(r('[data-id="BRD-0010"]'))).toHaveCount(0);
     // Soft: the row is tombstoned (show still answers, flagged deleted).
-    expect((await (await request.get(r(`${base}/api/tasks/BRD-0010`))).json()).data.deleted).toBe(true);
+    expect((await (await request.get(r(`${base}/api/projects/BRD/tasks/BRD-0010`))).json()).data.deleted).toBe(true);
     await page.getByTestId("board-toast").filter({ hasText: r("deleted BRD-0010") }).getByRole("button").click();
     await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0010"]'))).toBeVisible({ timeout: 4000 });
   });

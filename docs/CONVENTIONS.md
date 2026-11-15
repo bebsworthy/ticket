@@ -197,6 +197,12 @@ discover a new gotcha, add it here under its area.
 
 ## Server and SPA
 
+- Project-scoped API paths are written project-relative (`/api/tasks/…`)
+  in `spa/src/api/*` and prefixed by `projectApiPath` alone; a URL the
+  browser loads itself (`<img src>`, `<a href>`) must be built through it
+  too (`assetBytesUrl`), never spelled by hand. Rust tests spell the full
+  `/api/projects/<CODE>/…` path; vitest mocks match on `apiUrl(input)`
+  (`tests/helpers.ts`), Playwright mocks on `**/api/projects/*/…`.
 - Every project-scoped SPA query key goes through `projectKey(code, path)`
   (`spa/src/state/queries.svelte.ts`); a key that bypasses it passes
   cold-load tests and shows another project's rows after a warm switch.
