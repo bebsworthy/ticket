@@ -52,20 +52,16 @@ fn kind_of(out: &Output) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Two ids in the order the engine lists children created in the same
-/// second: `(created_at, id)` — i.e. by id (TCK-0128 hash ids are random).
-fn by_id<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    if a < b {
-        (a, b)
-    } else {
-        (b, a)
-    }
-}
-
 /// A parent P (backlog) with children C1, C2 (backlog) — no message yet.
+/// C2 is created one (thread-local test-clock) second after C1, so the
+/// engine's `(created_at, id)` child order is always (C1, C2) — TCK-0128
+/// hash ids are random, so an id-based guess flakes across a second
+/// boundary (TCK-xbp7). The same-second id tie-break is pinned at store
+/// level (`store::links::same_second_children_list_in_id_order`).
 fn family(resolved: &mut ResolvedProject) -> (String, String, String) {
     let p = new(resolved, "Feature", TicketStatus::Backlog);
     let c1 = new(resolved, "Slice one", TicketStatus::Backlog);
+    ticket::clock::advance_for_tests(1);
     let c2 = new(resolved, "Slice two", TicketStatus::Backlog);
     set_parent(resolved, &c1, &p);
     set_parent(resolved, &c2, &p);
@@ -201,8 +197,7 @@ fn child_moves_suggest_the_most_advanced_open_status_in_both_directions() {
         )]
     );
     let data = payload(&out);
-    let (a, b) = by_id(&c1, &c2);
-    let open_children = [a, b];
+    let open_children = [&c1, &c2];
     assert_eq!(
         data["parent_hint"],
         json!({
@@ -335,7 +330,6 @@ fn closing_a_parent_with_open_children_warns_with_the_fix_commands() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let (p, c1, c2) = family(&mut resolved);
-    let (c1, c2) = by_id(&c1, &c2);
     let out = mv(&mut resolved, &p, TicketStatus::Done);
     let expected = format!(
         "warning: {p} closed with 2 open children: {c1}, {c2}.\n  \
@@ -509,10 +503,7 @@ fn list_rows_carry_the_parent_fields_and_filter_by_parent() {
             all: true,
             ..ListQuery::default()
         }),
-        {
-            let (a, b) = by_id(&c1, &c2);
-            vec![a.to_string(), b.to_string()]
-        }
+        vec![c1.clone(), c2.clone()]
     );
     let err = list_with(
         &resolved,
@@ -540,20 +531,14 @@ fn show_and_links_views_carry_parent_and_children() {
     let (p, c1, c2) = family(&mut resolved);
     mv(&mut resolved, &c2, TicketStatus::Canceled);
     let show = show_with(&mut resolved, &p).unwrap();
-    let (a, b) = by_id(&c1, &c2);
     assert!(show
         .markdown
-        .contains(&format!("\nchildren: {a}, {b} (1/2 done)\n")));
+        .contains(&format!("\nchildren: {c1}, {c2} (1/2 done)\n")));
     assert_eq!(show.data["parent"], Value::Null);
     let one = json!({"id": c1, "title": "Slice one", "status": "backlog"});
     let two = json!({"id": c2, "title": "Slice two", "status": "canceled"});
-    let children = if c1 < c2 {
-        json!([one, two])
-    } else {
-        json!([two, one])
-    };
-    assert_eq!(show.data["children"], children);
-    assert_eq!(show.data["links"]["children"], json!([a, b]));
+    assert_eq!(show.data["children"], json!([one, two]));
+    assert_eq!(show.data["links"]["children"], json!([c1, c2]));
     let show = show_with(&mut resolved, &c1).unwrap();
     assert!(show
         .markdown
@@ -762,8 +747,11 @@ fn adoption_with_a_parent_cycle_conflicts_on_one_ticket_md_only() {
     }
     let resolved = sb.resolved();
     // Directories adopt in name (= id) order: the second one conflicts.
-    let (first, second) = by_id(&a, &b);
-    let (first, second) = (first.to_string(), second.to_string());
+    let (first, second) = if a < b {
+        (a.clone(), b.clone())
+    } else {
+        (b.clone(), a.clone())
+    };
     let second_title = if second == b { "B" } else { "A" };
     for round in 0..2 {
         let out = sync_with(&resolved, false, false, false).unwrap();

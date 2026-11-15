@@ -3,9 +3,9 @@ id: TCK-xbp7
 
 title: 'Flaky: parents open_children order swaps under full-suite runs'
 
-status: todo
-closed:
-status_changed: 2026-11-15T23:21:06Z
+status: done
+closed: 2026-11-15T23:36:15Z
+status_changed: 2026-11-15T23:36:15Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 196608
+rank:
 ---
 
 # Description

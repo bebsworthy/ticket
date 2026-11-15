@@ -772,3 +772,38 @@ fn blocked_chain_walks_a_5000_deep_chain_without_recursion() {
         "the ring walks every consecutive hop and closes back to its smallest id"
     );
 }
+
+// --- parent family order ------------------------------------------------------
+
+/// TCK-xbp7: children created in the same second come out in id order —
+/// the `(created_at, id)` tie-break of `children_of` (SPEC §4.4). The
+/// rows are inserted with one literal `created_at`, largest id first, so
+/// neither the clock nor insertion order can produce the expected order.
+#[test]
+fn same_second_children_list_in_id_order() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    for (num, id) in [
+        (1, "TCK-aaaa"),
+        (2, "TCK-zzzz"),
+        (3, "TCK-mmmm"),
+        (4, "TCK-bbbb"),
+    ] {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO tickets (id, num, title, status, theme, release, created_at, \
+                 modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+                 deleted_at) VALUES (?1, ?2, ?1, 'todo', NULL, NULL, '2026-08-24T00:00:00Z', \
+                 '2026-08-24T00:00:00Z', NULL, 'd', 's', 'r', '', '', NULL)",
+                params![id, num],
+            )
+            .unwrap();
+    }
+    for child in ["TCK-zzzz", "TCK-mmmm", "TCK-bbbb"] {
+        store.parent_set(child, "TCK-aaaa").unwrap();
+    }
+    let family = store.parent_family("TCK-aaaa").unwrap().unwrap();
+    let children: Vec<&str> = family.children.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(children, ["TCK-bbbb", "TCK-mmmm", "TCK-zzzz"]);
+}
