@@ -19,7 +19,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh registry + initialized project.
-fn sandbox() -> (World, TempDir) {
+fn cli_sandbox() -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -30,7 +30,7 @@ fn sandbox() -> (World, TempDir) {
     (world, project)
 }
 
-fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
@@ -55,8 +55,8 @@ fn db(project: &TempDir) -> Connection {
 
 #[test]
 fn search_prints_the_header_and_table() {
-    let (world, project) = sandbox();
-    let t1 = new_ticket(&world, &project, "Zorglub integration PRJ-0042");
+    let (world, project) = cli_sandbox();
+    let t1 = cli_new_ticket(&world, &project, "Zorglub integration PRJ-0042");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
@@ -93,8 +93,8 @@ fn search_prints_the_header_and_table() {
 
 #[test]
 fn search_json_carries_the_spec_array() {
-    let (world, project) = sandbox();
-    let t1 = new_ticket(&world, &project, "Zorglub integration");
+    let (world, project) = cli_sandbox();
+    let t1 = cli_new_ticket(&world, &project, "Zorglub integration");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
@@ -127,8 +127,8 @@ fn search_json_carries_the_spec_array() {
 
 #[test]
 fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Anything");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Anything");
 
     // Markdown mode: error on stderr, nothing on stdout, exit 1.
     ticket(&world)
@@ -173,8 +173,8 @@ fn a_bad_fts5_query_is_exit_1_with_the_sqlite_message() {
 
 #[test]
 fn deleted_tickets_never_match_end_to_end() {
-    let (world, project) = sandbox();
-    let t1 = new_ticket(&world, &project, "Zorglub to delete");
+    let (world, project) = cli_sandbox();
+    let t1 = cli_new_ticket(&world, &project, "Zorglub to delete");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "delete"])
@@ -205,8 +205,8 @@ fn deleted_tickets_never_match_end_to_end() {
 /// all`) must mean "no constraint", not an empty intersection.
 #[test]
 fn column_filters_work_without_any_scope() {
-    let (world, project) = sandbox();
-    let t1 = new_ticket(&world, &project, "Zephyr probe");
+    let (world, project) = cli_sandbox();
+    let t1 = cli_new_ticket(&world, &project, "Zephyr probe");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
@@ -247,15 +247,15 @@ fn column_filters_work_without_any_scope() {
 /// excluded, the doc without it still matches.
 #[test]
 fn bare_minus_term_is_not_end_to_end() {
-    let (world, project) = sandbox();
-    let t1 = new_ticket(&world, &project, "Both terms");
+    let (world, project) = cli_sandbox();
+    let t1 = cli_new_ticket(&world, &project, "Both terms");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t1.as_str(), "desc", "set", "--allow-empty"])
         .write_stdin("flim sits next to other words\n")
         .assert()
         .code(0);
-    let t2 = new_ticket(&world, &project, "Flim only");
+    let t2 = cli_new_ticket(&world, &project, "Flim only");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", t2.as_str(), "desc", "set", "--allow-empty"])
@@ -300,8 +300,8 @@ fn bare_minus_term_is_not_end_to_end() {
 /// burning CPU; an at-cap chain runs normally.
 #[test]
 fn over_cap_or_chains_exit_1_naming_the_cap() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Cap probe");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Cap probe");
     let or_chain = |terms: usize| {
         (1..=terms)
             .map(|n| format!("zt{n:02}"))
@@ -328,8 +328,8 @@ fn over_cap_or_chains_exit_1_naming_the_cap() {
 
 #[test]
 fn sync_reindex_rebuilds_a_wiped_index() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Zorglub rebuild target");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Zorglub rebuild target");
     // Wipe the index behind the CLI's back (the corruption --reindex exists
     // to repair).
     db(&project).execute("DELETE FROM fts", ()).unwrap();
@@ -377,8 +377,8 @@ fn sync_reindex_rebuilds_a_wiped_index() {
 /// is never imported, Q-034.)
 #[test]
 fn sync_reindex_runs_under_conflict_but_still_exits_2() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Zorglub under drift");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Zorglub under drift");
     // Hand-edit the generated questions.md view (drift the audit finds and
     // the importer must refuse).
     let task_dir = project.path().join("docs/tasks");
@@ -417,8 +417,8 @@ fn sync_reindex_runs_under_conflict_but_still_exits_2() {
 /// wiped index stays wiped without --reindex.
 #[test]
 fn sync_without_reindex_leaves_the_index_alone() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Zorglub untouched");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Zorglub untouched");
     db(&project).execute("DELETE FROM fts", ()).unwrap();
     ticket(&world)
         .current_dir(project.path())

@@ -64,8 +64,25 @@ pub mod world;
 /// `Out`).
 pub mod cli;
 
+/// TCK-bwvx: the in-process engine sandbox (builder) and the shared
+/// ticket / directory helpers.
+pub mod sandbox;
+
+/// TCK-bwvx: the hermetic git runner (`git`, `commit_all`, `pull`,
+/// `require_git`).
+pub mod git;
+
+/// TCK-bwvx: two real git clones of one project (`TwoClones`).
+pub mod clones;
+
 #[allow(unused_imports)]
 pub use cli::{Out, BIN};
+#[allow(unused_imports)]
+pub use clones::TwoClones;
+#[allow(unused_imports)]
+pub use git::{commit_all, git, git_raw, pull, require_git};
+#[allow(unused_imports)]
+pub use sandbox::{copy_tree, new_ticket, new_ticket_as, owned_dir, owned_dir_in, Sandbox};
 #[allow(unused_imports)]
 pub use world::World;
 

@@ -27,13 +27,11 @@ use std::sync::Arc;
 use ticket::embed::commands::{index_build_with, index_status_with};
 use ticket::embed::model::{ensure_model, production_model, ModelSpec};
 use ticket::embed::runner::Embedder;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::resolve_with;
 use ticket::project::resolution::ResolvedProject;
 use ticket::store::{NewTicket, TicketFilter};
 
 mod common;
+use common::Sandbox;
 
 // --- fixture pin + spec --------------------------------------------------------
 
@@ -128,46 +126,6 @@ fn seed_models_root(root: &Path) {
 }
 
 // --- project helpers -----------------------------------------------------------
-
-/// A temp HOME + registry + initialized project (the injectable seam
-/// `tests/common` uses; no process-env mutation).
-struct Sandbox {
-    _home: tempfile::TempDir,
-    _project: tempfile::TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox(shortcode: &str) -> Sandbox {
-    let home = tempfile::tempdir().expect("home tempdir");
-    let project = tempfile::tempdir().expect("project tempdir");
-    let project_path = project.path().to_path_buf();
-    let registry_path = home.path().join("registry").join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        shortcode,
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
 
 /// One dumped chunk row: (source, chunk_idx, text, text_hash, vec bytes).
 type DumpedRow = (String, i64, String, String, Vec<u8>);
@@ -355,7 +313,7 @@ fn e2e_build_status_mutate_rebuild_and_untouchables() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string()); // offline: dead URL
-    let sb = sandbox("EMB");
+    let sb = Sandbox::builder().code("EMB").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     let e1 = store
@@ -493,7 +451,7 @@ fn soft_delete_removes_chunks_and_purge_cascades() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("DEL");
+    let sb = Sandbox::builder().code("DEL").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     let mut ids = Vec::new();
@@ -539,7 +497,7 @@ fn force_reembeds_everything_bit_identically() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("FRC");
+    let sb = Sandbox::builder().code("FRC").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     store
@@ -568,7 +526,7 @@ fn model_pin_bump_marks_every_stored_vector_stale() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("PIN");
+    let sb = Sandbox::builder().code("PIN").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     store
@@ -609,7 +567,7 @@ fn pipeline_identity_is_stored_and_old_scheme_rows_reembed() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("PLI");
+    let sb = Sandbox::builder().code("PLI").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     store
@@ -721,7 +679,7 @@ fn missing_model_dir_status_says_missing_and_build_refetches() {
     }
     let server = LoopbackServer::serve_by_path(bodies);
     let spec = fixture_spec(server.url_base());
-    let sb = sandbox("FET");
+    let sb = Sandbox::builder().code("FET").build();
     let resolved = sb.resolved();
     resolved
         .store
@@ -776,7 +734,7 @@ fn dead_url_base_with_populated_cache_proves_zero_network() {
     // Cached + dead URL: succeeds, therefore no request was attempted.
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
-    let sb = sandbox("OFF");
+    let sb = Sandbox::builder().code("OFF").build();
     let resolved = sb.resolved();
     resolved
         .store
@@ -804,7 +762,7 @@ fn hundred_ticket_fixture_build_completes_well_under_30s() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("CEN");
+    let sb = Sandbox::builder().code("CEN").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     let description = "A description with a couple of paragraphs.\n\n## Detail\n\nThe body \
@@ -853,7 +811,7 @@ fn soft_deleted_tickets_are_never_embedded() {
     let models = tempfile::tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let sb = sandbox("SDX");
+    let sb = Sandbox::builder().code("SDX").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     let alive = store

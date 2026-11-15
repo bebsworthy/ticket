@@ -25,26 +25,6 @@ use serde_json::Value;
 
 const NOTE: &str = "note: ignoring this git worktree's own database";
 
-fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-/// Skip the calling test when git is missing (these tests need a real
-/// `git worktree add`; the fabricated-layout coverage in `worktree.rs`
-/// runs everywhere).
-macro_rules! require_git {
-    () => {
-        if !git_available() {
-            eprintln!("skipping: `git` not found on PATH — TCK-0104 worktree CLI test needs it");
-            return;
-        }
-    };
-}
-
 /// The shared hermetic world plus this suite's repo helpers.
 struct World {
     inner: common::World,
@@ -191,7 +171,9 @@ fn stderr(out: &Output) -> String {
 
 #[test]
 fn sibling_worktree_writes_land_in_the_main_checkout() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "feature");
@@ -273,7 +255,9 @@ fn sibling_worktree_writes_land_in_the_main_checkout() {
 /// and leave `ticket sync` clean.
 #[test]
 fn concurrent_renames_from_two_worktrees_are_serialized() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let ids: Vec<String> = (0..6)
@@ -339,7 +323,9 @@ fn concurrent_renames_from_two_worktrees_are_serialized() {
 
 #[test]
 fn nested_worktree_under_dot_claude_resolves_to_the_main_checkout() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let nested = w.add_worktree(&main, &main.join(".claude/worktrees/x"), "nested");
@@ -359,7 +345,9 @@ fn nested_worktree_under_dot_claude_resolves_to_the_main_checkout() {
 
 #[test]
 fn worktree_with_a_different_shortcode_is_its_own_project() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "other");
@@ -380,7 +368,9 @@ fn worktree_with_a_different_shortcode_is_its_own_project() {
 
 #[test]
 fn ticket_worktree_local_restores_the_per_worktree_database() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "local");
@@ -431,7 +421,9 @@ fn ticket_worktree_local_restores_the_per_worktree_database() {
 
 #[test]
 fn bypassed_worktree_database_with_tickets_prints_one_note() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "legacy");
@@ -469,7 +461,9 @@ fn bypassed_worktree_database_with_tickets_prints_one_note() {
 
 #[test]
 fn submodule_style_git_file_does_not_redirect() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     // A submodule's `.git` file points at `<super>/.git/modules/<name>`,
@@ -487,7 +481,9 @@ fn submodule_style_git_file_does_not_redirect() {
 
 #[test]
 fn project_flag_and_env_are_unaffected_by_worktrees() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let w = World::new();
     let main = w.main_checkout();
     let wt = w.add_worktree(&main, &w.base.join("wt"), "flags");

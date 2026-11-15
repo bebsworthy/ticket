@@ -25,6 +25,7 @@
 //! pays per call.
 
 mod common;
+use common::copy_tree;
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -33,7 +34,6 @@ use std::time::{Duration, Instant};
 
 use ticket::comments::Anchor;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::resolve_with;
 use ticket::store::{ContentTarget, LinkKind, NewQuestion, NewTicket};
@@ -69,17 +69,7 @@ fn perf_adopt_all_under_budget() {
     let registry_file = world.registry_path();
     let root = world.dir("project");
     let mut reg = Registry::at(&registry_file).expect("adopt registry create");
-    let root_str = root.to_string_lossy().into_owned();
-    init_with(
-        "PRF",
-        Some(root_str.as_str()),
-        None,
-        false,
-        &world.home(),
-        &std::env::temp_dir(),
-        &mut reg,
-    )
-    .expect("adopt init");
+    common::sandbox::init_project(&world, &mut reg, "PRF", &root, None);
     let task_dir = resolve_with(None, &root, &reg)
         .expect("adopt resolve")
         .task_dir
@@ -112,24 +102,6 @@ fn perf_adopt_all_under_budget() {
         .unwrap_or_default();
     assert_eq!(adopted, TICKETS, "every fixture ticket adopts");
     assert_budget("adopt-all", elapsed, ADOPT);
-}
-
-/// Recursive copy (files and directories only — the fixture has nothing
-/// else). Read + write, like a git checkout — NOT `fs::copy`, which on
-/// APFS clones the file and leaves its data out of the page cache, so the
-/// timed run would measure cold disk reads instead of adoption.
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).expect("copy mkdir");
-    for entry in std::fs::read_dir(from).expect("copy readdir") {
-        let entry = entry.expect("copy entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("copy file type").is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            let bytes = std::fs::read(entry.path()).expect("copy read");
-            std::fs::write(&target, bytes).expect("copy write");
-        }
-    }
 }
 
 /// TCK-0134: a mutation right after git HEAD moved, with zero drift — the
@@ -180,17 +152,7 @@ fn fixture() -> &'static Fixture {
         let registry_file = world.registry_path();
         let root = world.dir("project");
         let mut reg = Registry::at(&registry_file).expect("registry create");
-        let root_str = root.to_string_lossy().into_owned();
-        init_with(
-            "PRF",
-            Some(root_str.as_str()),
-            None,
-            false,
-            &world.home(),
-            &std::env::temp_dir(),
-            &mut reg,
-        )
-        .expect("fixture init");
+        common::sandbox::init_project(&world, &mut reg, "PRF", &root, None);
 
         let resolved = resolve_with(None, &root, &reg).expect("fixture resolve");
         resolved.store.set_id_seed(0x0128_0031);

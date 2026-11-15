@@ -14,7 +14,7 @@ use ticket::skill::{
 };
 
 /// Fresh tempdir pair: (home, project root).
-fn sandbox() -> (TempDir, TempDir) {
+fn cli_sandbox() -> (TempDir, TempDir) {
     (
         tempdir().expect("home tempdir"),
         tempdir().expect("project tempdir"),
@@ -91,7 +91,7 @@ fn version_bump_replaces_a_v0_block_and_preserves_surroundings() {
 
 #[test]
 fn manual_edits_around_the_block_are_byte_preserved() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     install_with(
         project.path(),
         home.path(),
@@ -189,7 +189,7 @@ you must parse. Full help: `ticket --help` and every subcommand.
 #[test]
 fn non_tty_defaults_follow_the_heuristic_table_without_prompting() {
     // Neither marker → zcode (skill under HOME, AGENTS.md).
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let out = install_with(
         project.path(),
         home.path(),
@@ -205,7 +205,7 @@ fn non_tty_defaults_follow_the_heuristic_table_without_prompting() {
     assert!(out.markdown.contains("instructions: agents"));
 
     // .claude/ → claude (.claude/skills + CLAUDE.md).
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     fs::create_dir_all(project.path().join(".claude")).unwrap();
     install_with(
         project.path(),
@@ -222,7 +222,7 @@ fn non_tty_defaults_follow_the_heuristic_table_without_prompting() {
     assert!(!exists(&project.path().join("AGENTS.md")));
 
     // .cursor/ → cursor (.cursor/skills + AGENTS.md).
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     fs::create_dir_all(project.path().join(".cursor")).unwrap();
     install_with(
         project.path(),
@@ -241,7 +241,7 @@ fn non_tty_defaults_follow_the_heuristic_table_without_prompting() {
 
 #[test]
 fn detect_agent_directly() {
-    let (_, project) = sandbox();
+    let (_, project) = cli_sandbox();
     assert_eq!(detect_agent(project.path()), Agent::Zcode);
     fs::create_dir_all(project.path().join(".cursor")).unwrap();
     assert_eq!(detect_agent(project.path()), Agent::Cursor);
@@ -251,7 +251,7 @@ fn detect_agent_directly() {
 
 #[test]
 fn tty_prompts_per_missing_decision_and_honors_answers() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let mut seen: Vec<&'static str> = Vec::new();
     let mut prompt = |choice: &PromptChoice| -> String {
         seen.push(choice.kind);
@@ -286,7 +286,7 @@ fn tty_prompts_per_missing_decision_and_honors_answers() {
 #[test]
 fn yes_and_full_flags_suppress_prompts_even_on_a_tty() {
     // --yes: detection defaults, prompting machinery never engaged.
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     install_with(
         project.path(),
         home.path(),
@@ -298,7 +298,7 @@ fn yes_and_full_flags_suppress_prompts_even_on_a_tty() {
     assert!(exists(&home.path().join(".agents/skills/ticket/SKILL.md")));
 
     // Full flags on a TTY: nothing missing, nothing asked.
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let out = install_with(
         project.path(),
         home.path(),
@@ -315,7 +315,7 @@ fn yes_and_full_flags_suppress_prompts_even_on_a_tty() {
 
 #[test]
 fn invalid_flag_values_are_rejected_before_anything_is_written() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let err = install_with(
         project.path(),
         home.path(),
@@ -344,7 +344,7 @@ fn invalid_flag_values_are_rejected_before_anything_is_written() {
 fn install_refuses_the_home_directory_as_project_root() {
     // `cd ~; ticket skill install` outside any project: root falls back to
     // CWD = home — managing ~/AGENTS.md there is an accident, not a project.
-    let (home, _project) = sandbox();
+    let (home, _project) = cli_sandbox();
     let err = install_with(
         home.path(),
         home.path(),
@@ -378,7 +378,7 @@ fn install_refuses_the_home_directory_as_project_root() {
 fn install_in_home_with_instructions_none_only_writes_the_skill_file() {
     // The escape hatch: `~/.agents/skills/ticket/SKILL.md` is the correct
     // user-scope target for zcode even when invoked from home.
-    let (home, _project) = sandbox();
+    let (home, _project) = cli_sandbox();
     let out = install_with(
         home.path(),
         home.path(),
@@ -396,7 +396,7 @@ fn install_in_home_with_instructions_none_only_writes_the_skill_file() {
 
 #[test]
 fn double_install_writes_nothing_the_second_time() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let options = opts(Some("all"), Some("both"), false);
     install_with(
         project.path(),
@@ -441,7 +441,7 @@ fn double_install_writes_nothing_the_second_time() {
 
 #[test]
 fn json_install_report_shape() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     let out = install_with(
         project.path(),
         home.path(),
@@ -489,7 +489,7 @@ fn json_install_report_shape() {
 
 #[test]
 fn skill_file_written_is_the_embedded_skill() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     install_with(
         project.path(),
         home.path(),
@@ -507,7 +507,7 @@ fn skill_file_written_is_the_embedded_skill() {
 
 #[test]
 fn uninstall_strips_blocks_and_leaves_skill_files() {
-    let (home, project) = sandbox();
+    let (home, project) = cli_sandbox();
     install_with(
         project.path(),
         home.path(),
@@ -549,7 +549,7 @@ fn uninstall_strips_blocks_and_leaves_skill_files() {
 
 #[test]
 fn skill_installed_follows_block_presence_in_either_file() {
-    let (_, project) = sandbox();
+    let (_, project) = cli_sandbox();
     assert!(!skill_installed(project.path()));
     fs::write(project.path().join("CLAUDE.md"), "unrelated\n").unwrap();
     assert!(!skill_installed(project.path()));

@@ -5,20 +5,15 @@
 //! modes, and the command-level error surface. Hermeticity: tempdir
 //! home/registry/project per test (the `task_commands.rs` convention).
 
-use std::path::PathBuf;
-
-use tempfile::{tempdir, TempDir};
-
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{invalid_link_kind, LinkKind};
 use ticket::task::{link_with, links_with, new_with, LinkAction};
 
-#[path = "common/ids.rs"]
-mod ids;
+mod common;
+use common::Sandbox;
+
+use common::ids;
 
 /// TCK-0128: every sandbox draws ids from this seed, so the k-th ticket of
 /// every sandbox in a test carries the same hash id (two sandboxes compare
@@ -38,48 +33,7 @@ fn t(text: &str) -> String {
 
 // --- sandbox ------------------------------------------------------------------
 
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
 impl Sandbox {
-    fn new() -> Sandbox {
-        let home = tempdir().unwrap();
-        let registry_dir = tempdir().unwrap();
-        let project = tempdir().unwrap();
-        let registry_path = registry_dir.path().join("projects.toml");
-        let project_path = project.path().to_path_buf();
-        let mut registry = Registry::at(&registry_path).unwrap();
-        init_with(
-            "TCK",
-            Some(project_path.to_str().unwrap()),
-            None,
-            false,
-            home.path(),
-            &std::env::temp_dir(),
-            &mut registry,
-        )
-        .unwrap();
-        Sandbox {
-            _home: home,
-            _registry_dir: registry_dir,
-            _project: project,
-            registry_path,
-            project_path,
-        }
-    }
-
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).unwrap();
-        let resolved = resolve_with(None, &self.project_path, &registry).unwrap();
-        resolved.store.set_id_seed(SEED);
-        resolved
-    }
-
     /// `n` tickets TCK-0001..=n titled `Ticket k`.
     fn tickets(&self, n: usize) {
         let mut resolved = self.resolved();
@@ -101,7 +55,7 @@ impl Sandbox {
 
 #[test]
 fn link_add_remove_print_one_summary_line_with_stored_edges() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     sb.tickets(3);
     let mut resolved = sb.resolved();
 
@@ -166,7 +120,7 @@ fn link_add_remove_print_one_summary_line_with_stored_edges() {
 fn sugar_spellings_produce_identical_output() {
     // `A link add blocked-by B` ≡ `B link add blocks A` — byte-identical
     // markdown AND identical JSON, because both report the stored edge.
-    let sb_a = Sandbox::new();
+    let sb_a = Sandbox::builder().id_seed(SEED).build();
     sb_a.tickets(2);
     let mut a = sb_a.resolved();
     let out_a = link_with(
@@ -178,7 +132,7 @@ fn sugar_spellings_produce_identical_output() {
     )
     .unwrap();
 
-    let sb_b = Sandbox::new();
+    let sb_b = Sandbox::builder().id_seed(SEED).build();
     sb_b.tickets(2);
     let mut b = sb_b.resolved();
     let out_b = link_with(
@@ -210,7 +164,7 @@ fn sugar_spellings_produce_identical_output() {
 
 #[test]
 fn two_cycle_warns_once_with_the_spec_exact_line() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     sb.tickets(2);
     let mut resolved = sb.resolved();
     link_with(
@@ -272,7 +226,7 @@ fn two_cycle_warns_once_with_the_spec_exact_line() {
 
 #[test]
 fn four_cycle_and_dag() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     sb.tickets(4);
     let mut resolved = sb.resolved();
     for (a, b) in [
@@ -338,7 +292,7 @@ fn four_cycle_and_dag() {
 
 #[test]
 fn links_view_renders_titles_inline_and_aligned() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     sb.tickets(2);
     let mut resolved = sb.resolved();
     link_with(
@@ -381,7 +335,7 @@ fn links_view_renders_titles_inline_and_aligned() {
 
 #[test]
 fn links_view_truncates_long_titles_in_markdown_only() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     let mut resolved = sb.resolved();
     let long = "Drift detection between the database and the markdown mirror";
     for title in ["Anchor", long] {
@@ -413,7 +367,7 @@ fn links_view_truncates_long_titles_in_markdown_only() {
 
 #[test]
 fn links_on_an_unknown_ticket_is_not_found() {
-    let sb = Sandbox::new();
+    let sb = Sandbox::builder().id_seed(SEED).build();
     sb.tickets(1);
     let mut resolved = sb.resolved();
     let err = links_with(&mut resolved, "TCK-9999").unwrap_err();

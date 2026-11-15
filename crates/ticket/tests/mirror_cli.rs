@@ -8,6 +8,7 @@
 //! `mirror_state` goes stale: TCK-0011's detection surface).
 
 mod common;
+use common::{commit_all, git};
 
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
@@ -24,7 +25,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh registry + initialized project; `git_init` adds a git repository.
-fn sandbox(git_init: bool) -> (World, TempDir) {
+fn cli_sandbox(git_init: bool) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -33,17 +34,12 @@ fn sandbox(git_init: bool) -> (World, TempDir) {
         .assert()
         .code(0);
     if git_init {
-        let status = std::process::Command::new("git")
-            .current_dir(project.path())
-            .args(["init", "-q"])
-            .status()
-            .expect("git init");
-        assert!(status.success(), "git init failed");
+        git(project.path(), &["init", "-q"]);
     }
     (world, project)
 }
 
-fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
@@ -81,62 +77,10 @@ fn db(project: &TempDir) -> Connection {
 
 // --- rename paths ---------------------------------------------------------------------
 
-fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-/// Skip the calling test when git is missing (TCK-0136 rename tests).
-macro_rules! require_git {
-    () => {
-        if !git_available() {
-            eprintln!("skipping: `git` not found on PATH — this mirror rename test needs it");
-            return;
-        }
-    };
-}
-
-/// Run git in the project (identity + no signing via `-c`, repository
-/// overrides removed so it can only touch the temp repo); asserts success.
-fn git(project: &TempDir, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(project.path())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).expect("utf8 git output")
-}
-
 /// The index's raw bytes (absent → empty): "the index is untouched" is
 /// asserted byte-for-byte.
 fn index_bytes(project: &TempDir) -> Vec<u8> {
     std::fs::read(project.path().join(".git/index")).unwrap_or_default()
-}
-
-/// Commit the current tree as the baseline (the rename tests rename a
-/// committed directory, the real-world shape).
-fn commit_all(project: &TempDir, message: &str) {
-    git(project, &["add", "-A"]);
-    git(project, &["commit", "-q", "-m", message]);
 }
 
 /// (e) TCK-0136: a title change is a plain rename — no git call at all —
@@ -144,10 +88,12 @@ fn commit_all(project: &TempDir, message: &str) {
 /// blocks nor warns, and the index is left exactly as it was.
 #[test]
 fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
-    require_git!();
-    let (world, project) = sandbox(true);
-    let id = new_ticket(&world, &project, "Old title here");
-    commit_all(&project, "baseline");
+    if !common::require_git() {
+        return;
+    }
+    let (world, project) = cli_sandbox(true);
+    let id = cli_new_ticket(&world, &project, "Old title here");
+    commit_all(project.path(), "baseline");
     let index_before = index_bytes(&project);
     let index_lock = project.path().join(".git/index.lock");
     std::fs::write(&index_lock, "").unwrap();
@@ -178,9 +124,11 @@ fn git_repo_title_change_is_a_plain_rename_that_never_touches_the_index() {
 /// `git add -A` + commit time (`R` in `git show --name-status`).
 #[test]
 fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
-    require_git!();
-    let (world, project) = sandbox(true);
-    let id = new_ticket(&world, &project, "Before the move");
+    if !common::require_git() {
+        return;
+    }
+    let (world, project) = cli_sandbox(true);
+    let id = cli_new_ticket(&world, &project, "Before the move");
     // A realistic body so similarity detection has content to pair.
     ticket(&world)
         .current_dir(project.path())
@@ -188,12 +136,18 @@ fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
         .write_stdin("A description long enough to dominate the title line.\n\nSecond paragraph.\n")
         .assert()
         .code(0);
-    commit_all(&project, "baseline");
+    commit_all(project.path(), "baseline");
     update_title(&world, &project, &id, "After the move");
     // Nothing staged by ticket itself.
-    assert_eq!(git(&project, &["diff", "--cached", "--name-status"]), "");
-    commit_all(&project, "rename");
-    let status = git(&project, &["show", "--name-status", "--format=", "HEAD"]);
+    assert_eq!(
+        git(project.path(), &["diff", "--cached", "--name-status"]),
+        ""
+    );
+    commit_all(project.path(), "rename");
+    let status = git(
+        project.path(),
+        &["show", "--name-status", "--format=", "HEAD"],
+    );
     // TCK-h33c: the git-ignored questions.md view is never committed.
     assert!(!status.contains("questions.md"), "{status}");
     for name in ["ticket.md", "spec.md"] {
@@ -212,12 +166,14 @@ fn git_records_the_plain_rename_as_a_rename_at_commit_time() {
 /// 0 with no warning, none touches the index, and `ticket sync` is clean.
 #[test]
 fn concurrent_title_renames_all_succeed_without_touching_the_index() {
-    require_git!();
-    let (world, project) = sandbox(true);
+    if !common::require_git() {
+        return;
+    }
+    let (world, project) = cli_sandbox(true);
     let ids: Vec<String> = (0..8)
-        .map(|n| new_ticket(&world, &project, &format!("Ticket number {n}")))
+        .map(|n| cli_new_ticket(&world, &project, &format!("Ticket number {n}")))
         .collect();
-    commit_all(&project, "baseline");
+    commit_all(project.path(), "baseline");
     let index_before = index_bytes(&project);
 
     let children: Vec<_> = ids
@@ -268,8 +224,8 @@ fn concurrent_title_renames_all_succeed_without_touching_the_index() {
 
 #[test]
 fn non_git_title_change_is_a_plain_rename_without_warnings() {
-    let (world, project) = sandbox(false);
-    let id = new_ticket(&world, &project, "Before rename");
+    let (world, project) = cli_sandbox(false);
+    let id = cli_new_ticket(&world, &project, "Before rename");
     update_title(&world, &project, &id, "After rename");
     let task_dir = project.path().join("docs/tasks");
     assert!(!task_dir.join(r(&id, "TCK-0001-Before_Rename")).exists());
@@ -282,8 +238,8 @@ fn non_git_title_change_is_a_plain_rename_without_warnings() {
 
 #[test]
 fn hand_deleted_directory_is_regenerated_with_a_warning() {
-    let (world, project) = sandbox(false);
-    let id = new_ticket(&world, &project, "Survivor");
+    let (world, project) = cli_sandbox(false);
+    let id = cli_new_ticket(&world, &project, "Survivor");
     let dir = project.path().join(r(&id, "docs/tasks/TCK-0001-Survivor"));
     std::fs::remove_dir_all(&dir).unwrap();
     ticket(&world)
@@ -307,8 +263,8 @@ fn hand_deleted_directory_is_regenerated_with_a_warning() {
 /// for a directory that truly cannot be found.
 #[test]
 fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
-    let (world, project) = sandbox(false);
-    let id = new_ticket(&world, &project, "Moved by hand");
+    let (world, project) = cli_sandbox(false);
+    let id = cli_new_ticket(&world, &project, "Moved by hand");
     let task_dir = project.path().join("docs/tasks");
     let registered = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand"));
     let hand_renamed = task_dir.join(r(&id, "TCK-0001-Moved_By_Hand_Renamed"));
@@ -365,8 +321,8 @@ fn stale_state_rows_with_directory_present_warn_about_rows_not_a_missing_dir() {
 
 #[test]
 fn poisoned_write_aborts_between_commit_and_mirror_leaving_whole_files() {
-    let (world, project) = sandbox(false);
-    let id = new_ticket(&world, &project, "Crash window");
+    let (world, project) = cli_sandbox(false);
+    let id = cli_new_ticket(&world, &project, "Crash window");
     let dir = project
         .path()
         .join(r(&id, "docs/tasks/TCK-0001-Crash_Window"));

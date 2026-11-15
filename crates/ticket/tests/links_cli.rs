@@ -69,7 +69,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + initialized project inside it; returns (world, project).
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -125,7 +125,7 @@ fn link(world: &World, project: &TempDir, args: &[&str]) -> assert_cmd::assert::
 /// removal deletes it.
 #[test]
 fn sugar_spellings_store_one_row_and_sugar_removal_deletes_it() {
-    let (reg_a, proj_a) = sandbox("TCK");
+    let (reg_a, proj_a) = cli_sandbox("TCK");
     create_one(&reg_a, &proj_a, "First");
     create_one(&reg_a, &proj_a, "Second");
     link(
@@ -135,7 +135,7 @@ fn sugar_spellings_store_one_row_and_sugar_removal_deletes_it() {
     )
     .code(0);
 
-    let (reg_b, proj_b) = sandbox("TCK");
+    let (reg_b, proj_b) = cli_sandbox("TCK");
     create_one(&reg_b, &proj_b, "First");
     create_one(&reg_b, &proj_b, "Second");
     link(
@@ -182,7 +182,7 @@ fn sugar_spellings_store_one_row_and_sugar_removal_deletes_it() {
 /// in the envelope.
 #[test]
 fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "One");
     create_one(&world, &project, "Two");
 
@@ -251,7 +251,7 @@ fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
 
 #[test]
 fn links_view_renders_in_markdown_and_json() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "Links hub");
     create_one(
         &world,
@@ -326,7 +326,7 @@ fn links_view_renders_in_markdown_and_json() {
 
 #[test]
 fn link_error_matrix() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "One");
     create_one(&world, &project, "Two");
     create_one(&world, &project, "Three");
@@ -473,7 +473,7 @@ fn link_error_matrix() {
 
 #[test]
 fn link_ops_leave_ticket_rows_byte_identical() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "One");
     create_one(&world, &project, "Two");
 
@@ -548,7 +548,7 @@ fn link_ops_leave_ticket_rows_byte_identical() {
 
 #[test]
 fn purge_cascades_cli_created_links() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create_one(&world, &project, "Doomed");
     create_one(&world, &project, "Peer one");
     create_one(&world, &project, "Peer two");

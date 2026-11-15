@@ -11,16 +11,12 @@
 //! codes, stderr, JSON envelope) live in `sync_cli.rs` and
 //! `import_cli.rs`.
 
-use std::path::PathBuf;
-
-use tempfile::{tempdir, TempDir};
-
-#[path = "common/ids.rs"]
-mod ids;
+mod common;
+use common::{ids, owned_dir, Sandbox};
 
 thread_local! {
     /// TCK-0128: this test's placeholder map (each test runs on its own
-    /// thread): `new_ticket` learns every id it creates, in order.
+    /// thread): `new_learned` learns every id it creates, in order.
     static IDS: ids::Ids = ids::Ids::new();
 }
 
@@ -34,79 +30,18 @@ use ticket::mirror::{
     FileAudit,
 };
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{ContentTarget, LinkKind};
 use ticket::sync::{sync_with, ticket_dir_id};
 use ticket::task::{
-    content_with, delete_with, link_with, move_with, new_with, update_with, ContentOp, LinkAction,
+    content_with, delete_with, link_with, move_with, update_with, ContentOp, LinkAction,
 };
 
-/// A tempdir-backed project (registry + home), resolved fresh per call —
-/// the mirror.rs harness shape.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    let id = out.data["id"].as_str().expect("id").to_string();
+/// [`common::new_ticket`], learned under the next `TCK-000n` placeholder.
+fn new_learned(resolved: &mut ResolvedProject, title: &str) -> String {
+    let id = common::new_ticket(resolved, title);
     IDS.with(|ids| ids.learn(&id));
     id
-}
-
-/// The single `<id>-*` directory under the task dir.
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
 }
 
 /// The markdown report body of a `sync_with` run, without running repair.
@@ -144,9 +79,9 @@ fn conflict_warning_text_is_one_line_and_names_the_resolution_flags() {
 /// TCK-0018 resolves).
 #[test]
 fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Guarded ticket");
+    let id = new_learned(&mut resolved, "Guarded ticket");
     let dir = owned_dir(&resolved, &id);
 
     let hand_edit = r("---\nid: TCK-0001\ntitle: HAND EDITED BY A HUMAN\n---\n\ntouched\n");
@@ -202,9 +137,9 @@ fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
 /// recreated file: the guard refuses to rewrite it.
 #[test]
 fn externally_deleted_file_conflicts_and_is_not_recreated() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Half deleted");
+    let id = new_learned(&mut resolved, "Half deleted");
     let dir = owned_dir(&resolved, &id);
     std::fs::remove_file(dir.join("spec.md")).expect("hand delete");
 
@@ -230,9 +165,9 @@ fn externally_deleted_file_conflicts_and_is_not_recreated() {
 /// the next write goes through and self-heals, no conflict, no import.
 #[test]
 fn unchanged_file_with_recorded_hash_is_not_drift_and_self_heals() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Crash window");
+    let id = new_learned(&mut resolved, "Crash window");
     let dir = owned_dir(&resolved, &id);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
@@ -255,9 +190,9 @@ fn unchanged_file_with_recorded_hash_is_not_drift_and_self_heals() {
 /// the file stays drifted (present, never generated at the new path).
 #[test]
 fn rename_under_conflict_proceeds_and_keeps_the_hand_edit() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Old title here");
+    let id = new_learned(&mut resolved, "Old title here");
     let old_dir = owned_dir(&resolved, &id);
     let hand_edit = b"hand edited bytes\n";
     std::fs::write(old_dir.join("ticket.md"), hand_edit).expect("hand edit");
@@ -295,10 +230,10 @@ fn rename_under_conflict_proceeds_and_keeps_the_hand_edit() {
 /// either side and never overwrites either hand edit; the edge commits.
 #[test]
 fn link_add_reports_conflicts_from_both_endpoints() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let a = new_ticket(&mut resolved, "Endpoint A");
-    let b = new_ticket(&mut resolved, "Endpoint B");
+    let a = new_learned(&mut resolved, "Endpoint A");
+    let b = new_learned(&mut resolved, "Endpoint B");
     let edit_a = b"endpoint A hand edit\n";
     let edit_b = b"endpoint B hand edit\n";
     std::fs::write(owned_dir(&resolved, &a).join("ticket.md"), edit_a).expect("edit A");
@@ -340,13 +275,13 @@ fn link_add_reports_conflicts_from_both_endpoints() {
 
 #[test]
 fn audit_classifies_all_four_states_and_ignores_user_files() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let clean1 = new_ticket(&mut resolved, "Clean one");
-    let clean2 = new_ticket(&mut resolved, "Clean two");
-    let drifted = new_ticket(&mut resolved, "Drifted one");
-    let deleted_file = new_ticket(&mut resolved, "Deleted file");
-    let missing = new_ticket(&mut resolved, "Missing dir");
+    let clean1 = new_learned(&mut resolved, "Clean one");
+    let clean2 = new_learned(&mut resolved, "Clean two");
+    let drifted = new_learned(&mut resolved, "Drifted one");
+    let deleted_file = new_learned(&mut resolved, "Deleted file");
+    let missing = new_learned(&mut resolved, "Missing dir");
     let _ = &clean1;
 
     // conflict: hand-edit ticket.md (unparsable → not importable)
@@ -447,9 +382,9 @@ hash is recorded — never resurrected; --keep-db regenerates it
 /// A clean project audits clean (exit-0 path) with the zero-counts line.
 #[test]
 fn clean_project_audits_clean() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_ticket(&mut resolved, "Only ticket");
+    new_learned(&mut resolved, "Only ticket");
     let out = audit_markdown(&resolved, false);
     assert_eq!(
         out.markdown,
@@ -462,10 +397,10 @@ fn clean_project_audits_clean() {
 /// invisible (and their retained directories are never "extra").
 #[test]
 fn all_includes_tombstoned_tickets() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_ticket(&mut resolved, "Live ticket");
-    let dead = new_ticket(&mut resolved, "Dead ticket");
+    new_learned(&mut resolved, "Live ticket");
+    let dead = new_learned(&mut resolved, "Dead ticket");
     delete_with(&mut resolved, &dead, false, false, false, &mut || {
         Ok(String::new())
     })
@@ -503,9 +438,9 @@ fn all_includes_tombstoned_tickets() {
 /// each, no counts impact, no removal, no attention.
 #[test]
 fn stray_temp_files_are_informational_only() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    new_ticket(&mut resolved, "Crashed once");
+    new_learned(&mut resolved, "Crashed once");
     let dir = owned_dir(&resolved, &r("TCK-0001"));
     std::fs::write(dir.join(".tmpAbC123"), b"half").expect("stray temp");
 
@@ -529,9 +464,9 @@ fn stray_temp_files_are_informational_only() {
 /// destroy) and lands the audit clean → exit 0.
 #[test]
 fn repair_recreates_a_missing_directory_and_lands_clean() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Lost dir");
+    let id = new_learned(&mut resolved, "Lost dir");
     content_with(
         &mut resolved,
         &id,
@@ -576,10 +511,10 @@ fn repair_recreates_a_missing_directory_and_lands_clean() {
 /// created, and the exit stays 2 while a conflict remains.
 #[test]
 fn repair_never_touches_conflicted_files() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let drifted = new_ticket(&mut resolved, "Drifted stays");
-    let missing = new_ticket(&mut resolved, "Missing fixed");
+    let drifted = new_learned(&mut resolved, "Drifted stays");
+    let missing = new_learned(&mut resolved, "Missing fixed");
     let hand_edit = b"precious hand edit\n";
     let drifted_dir = owned_dir(&resolved, &drifted);
     std::fs::write(drifted_dir.join("ticket.md"), hand_edit).expect("hand edit");
@@ -679,10 +614,10 @@ fn extra_dir_shape_matches_the_id_pattern_greedily() {
 /// identity); the evolution of the TCK-0017 "adopted back" pin.
 #[test]
 fn purged_tickets_directory_renamed_back_is_a_conflict_until_keep_file() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    let doomed = new_ticket(&mut resolved, "Purge me");
-    new_ticket(&mut resolved, "Bystander");
+    let doomed = new_learned(&mut resolved, "Purge me");
+    new_learned(&mut resolved, "Bystander");
     let dir = owned_dir(&resolved, &doomed);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
     // Stash OUTSIDE the task dir (purge removes every <id>-* directory).

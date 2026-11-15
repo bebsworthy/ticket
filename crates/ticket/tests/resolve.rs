@@ -8,84 +8,15 @@
 //! behavior (exit codes, report bytes, the picker under a pty) lives in
 //! `resolve_cli.rs`.
 
-use std::path::PathBuf;
-
-use tempfile::{tempdir, TempDir};
+mod common;
+use common::{new_ticket, owned_dir, Sandbox};
 
 use ticket::mirror::import::ConflictRecord;
-use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::sync::resolve::{
     apply_keep_db, apply_keep_file, resolve_conflict_paths, resolve_lines, suggested_commands,
 };
 use ticket::sync::{sync_full, sync_with};
-use ticket::task::new_with;
-
-/// A tempdir-backed project (registry + home), resolved fresh per call —
-/// the sync.rs harness shape.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-/// The single `<id>-*` directory under the task dir.
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
-}
 
 fn conflict(path: &str, reason: &str) -> ConflictRecord {
     ConflictRecord {
@@ -235,7 +166,7 @@ fn suggested_commands_are_the_pinned_strings() {
 /// audit is clean, and the content is searchable (FTS ran).
 #[test]
 fn keep_file_force_imports_over_a_moved_database() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both sides");
     edit_description(&resolved, &id, "The hand side wins.\n");
@@ -281,7 +212,7 @@ fn keep_file_force_imports_over_a_moved_database() {
 /// and the follow-up audit is clean.
 #[test]
 fn keep_db_archives_then_regenerates() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both sides db");
     edit_description(&resolved, &id, "The discarded hand edit.\n");
@@ -314,7 +245,7 @@ fn keep_db_archives_then_regenerates() {
 /// DB revision is untouched and the file keeps its bytes.
 #[test]
 fn keep_file_on_unparsable_file_applies_nothing() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Broken force");
     let dir = owned_dir(&resolved, &id);
@@ -346,7 +277,7 @@ fn keep_file_on_unparsable_file_applies_nothing() {
 /// (nothing to archive), `--keep-file` errors pointing at `--keep-db`.
 #[test]
 fn deleted_with_recorded_hash_resolves_both_ways() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Half deleted");
     let dir = owned_dir(&resolved, &id);
@@ -384,7 +315,7 @@ fn deleted_with_recorded_hash_resolves_both_ways() {
 /// and regenerates the view.
 #[test]
 fn questions_md_keep_file_refuses_and_keep_db_regenerates() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Questioned");
     let dir = owned_dir(&resolved, &id);
@@ -421,7 +352,7 @@ fn questions_md_keep_file_refuses_and_keep_db_regenerates() {
 /// numeric suffix instead of overwriting.
 #[test]
 fn lost_and_found_is_never_pruned_and_never_overwrites() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Archived twice");
     let rel = format!("docs/tasks/{id}-Archived_Twice/ticket.md");
@@ -450,7 +381,7 @@ fn lost_and_found_is_never_pruned_and_never_overwrites() {
 /// clean at exit 0.
 #[test]
 fn flags_compose_in_one_run() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "File wins");
     let b = new_ticket(&mut resolved, "Db wins");
@@ -512,7 +443,7 @@ fn flags_compose_in_one_run() {
 /// sides.
 #[test]
 fn both_flags_on_one_path_is_an_error() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both flags");
     edit_description(&resolved, &id, "Ambiguous.\n");
@@ -537,7 +468,7 @@ fn both_flags_on_one_path_is_an_error() {
 /// through the alias table onto the migrated ticket's conflict.
 #[test]
 fn keep_spec_resolves_a_legacy_alias() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Aliased conflict");
     resolved.store.record_alias("TCK-0042", &id).expect("alias");

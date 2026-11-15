@@ -17,82 +17,22 @@
 //!   lower key; both appending to one tail gives equal keys, the same
 //!   order on both sides, and a later drag between them heals.
 
-use std::path::{Path, PathBuf};
+mod common;
+use common::{commit_all, copy_tree, git, new_ticket, owned_dir, pull, Sandbox, TwoClones, World};
 
 use serde_json::json;
-use tempfile::{tempdir, TempDir};
 
 use ticket::clock::now_utc;
 use ticket::hashes::file_hash;
 use ticket::mirror::import::{parse_ticket_md, resolve_rank_markers};
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::BoardPosition;
 use ticket::sync::{audit_with, sync_with};
 use ticket::task::order::order_get_with;
-use ticket::task::{move_positioned_with, move_with, new_with};
+use ticket::task::{move_positioned_with, move_with};
 
 // --- harness -----------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-/// Init a `TCK` project at `project_path` with its own registry and home.
-fn sandbox_at(project_path: &Path) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        registry_path,
-        project_path: project_path.to_path_buf(),
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("task dir")
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
-}
 
 fn ticket_md(resolved: &ResolvedProject, id: &str) -> String {
     std::fs::read_to_string(owned_dir(resolved, id).join("ticket.md")).expect("ticket.md")
@@ -130,8 +70,7 @@ fn conflicts(out: &ticket::envelope::Output) -> u64 {
 
 #[test]
 fn rank_renders_as_its_own_group_and_round_trips() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     let b = new_ticket(&mut resolved, "Beta");
@@ -161,8 +100,7 @@ fn rank_renders_as_its_own_group_and_round_trips() {
 
 #[test]
 fn a_drag_rewrites_only_the_rank_line_and_keeps_the_revision() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     let b = new_ticket(&mut resolved, "Beta");
@@ -194,8 +132,7 @@ fn a_drag_rewrites_only_the_rank_line_and_keeps_the_revision() {
 
 #[test]
 fn out_of_range_and_non_integer_ranks_conflict_with_the_file_preserved() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     for line in ["rank: 0", "rank: -3", "rank: 1000000000000", "rank: soon"] {
@@ -222,8 +159,7 @@ fn out_of_range_and_non_integer_ranks_conflict_with_the_file_preserved() {
 
 #[test]
 fn a_rank_only_edit_reorders_and_moves_modified_at_not_the_revision() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     let b = new_ticket(&mut resolved, "Beta");
@@ -251,8 +187,7 @@ fn a_rank_only_edit_reorders_and_moves_modified_at_not_the_revision() {
 
 #[test]
 fn a_status_edit_with_a_new_rank_keeps_it_and_alone_appends() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let d1 = new_ticket(&mut resolved, "Doing one");
     move_with(&mut resolved, &d1, TicketStatus::Doing).unwrap();
@@ -356,41 +291,26 @@ fn any_other_hunk_stays_a_conflict() {
 
 /// A fresh root holding only `.ticket/config.toml` and a copy of the task
 /// dir (the fresh-clone shape), resolved.
-fn fresh_copy(source: &Sandbox, world: &Path) -> (Sandbox, ResolvedProject) {
-    let fresh = world.join("fresh");
+fn fresh_copy(source: &Sandbox) -> (Sandbox, ResolvedProject) {
+    // Its own world: the shortcode is bound to the source in the source's
+    // registry.
+    let world = World::new();
+    let fresh = world.dir("fresh");
     std::fs::create_dir_all(fresh.join(".ticket")).unwrap();
     std::fs::copy(
-        source.project_path.join(".ticket/config.toml"),
+        source.root().join(".ticket/config.toml"),
         fresh.join(".ticket/config.toml"),
     )
     .unwrap();
-    copy_tree(
-        &source.project_path.join("docs/tasks"),
-        &fresh.join("docs/tasks"),
-    );
-    let sb = sandbox_at(&fresh);
+    copy_tree(source.task_dir(), &fresh.join("docs/tasks"));
+    let sb = Sandbox::builder().in_world(world).at(&fresh).build();
     let resolved = sb.resolved();
     (sb, resolved)
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
-
 #[test]
 fn a_fresh_db_restores_column_order_from_rank_lines_alone() {
-    let world = tempdir().unwrap();
-    let source_path = world.path().join("source");
-    std::fs::create_dir_all(&source_path).unwrap();
-    let sb = sandbox_at(&source_path);
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let ids: Vec<String> = ["A", "B", "C", "D"]
         .iter()
@@ -422,7 +342,7 @@ fn a_fresh_db_restores_column_order_from_rank_lines_alone() {
         ]
     );
 
-    let (_fresh_sb, fresh) = fresh_copy(&sb, world.path());
+    let (_fresh_sb, fresh) = fresh_copy(&sb);
     let out = sync_with(&fresh, false, false, false).unwrap();
     assert_eq!(out.data["adoptions"].as_array().unwrap().len(), 4);
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
@@ -435,8 +355,7 @@ fn a_fresh_db_restores_column_order_from_rank_lines_alone() {
 
 #[test]
 fn equal_keys_order_deterministically_and_an_insert_between_respaces_narrowly() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let ids: Vec<String> = ["A", "B", "C", "D", "E"]
         .iter()
@@ -505,8 +424,7 @@ fn equal_keys_order_deterministically_and_an_insert_between_respaces_narrowly() 
 
 #[test]
 fn the_catch_up_adds_the_rank_line_quietly() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     let done = new_ticket(&mut resolved, "Closed");
@@ -579,8 +497,7 @@ fn legacy_board(sections: &[(&str, &[&String])]) -> String {
 
 #[test]
 fn a_clean_board_file_is_deleted_and_a_drifted_one_is_kept() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Alpha");
     let b = new_ticket(&mut resolved, "Beta");
@@ -637,117 +554,20 @@ fn a_clean_board_file_is_deleted_and_a_drifted_one_is_kept() {
 
 // --- two clones, real git ---------------------------------------------------------------------
 
-fn git_raw(dir: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = git_raw(dir, args);
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", message]);
-}
-
-/// Merge the other clone's `main`; returns whether git reported a conflict.
-fn pull(dir: &Path) -> bool {
-    git(dir, &["fetch", "-q", "origin"]);
-    !git_raw(dir, &["merge", "-q", "--no-edit", "origin/main"])
-        .status
-        .success()
-}
-
-struct Clones {
-    _world: TempDir,
-    a_path: PathBuf,
-    b_path: PathBuf,
-    _a_sb: Sandbox,
-    _b_sb: Sandbox,
-    a: ResolvedProject,
-    b: ResolvedProject,
-    ids: Vec<String>,
-}
-
-/// Two clones of one project: A seeds `titles` in todo (and commits), B
-/// clones and adopts; each has the other as `origin`.
-fn clones(titles: &[&str]) -> Clones {
-    let world = tempdir().unwrap();
-    let a_path = world.path().join("a");
-    let b_path = world.path().join("b");
-    std::fs::create_dir_all(&a_path).unwrap();
-    git(&a_path, &["init", "-q", "-b", "main"]);
-    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
-    let a_sb = sandbox_at(&a_path);
-    let mut a = a_sb.resolved();
-    let ids: Vec<String> = titles.iter().map(|t| new_ticket(&mut a, t)).collect();
-    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
-    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
-    commit_all(&a_path, "seed");
-    git(
-        world.path(),
-        &[
-            "clone",
-            "-q",
-            a_path.to_str().unwrap(),
-            b_path.to_str().unwrap(),
-        ],
-    );
-    git(&b_path, &["checkout", "-q", "-B", "main"]);
-    let b_sb = sandbox_at(&b_path);
-    let b = b_sb.resolved();
-    let out = sync_with(&b, false, false, false).expect("adopt");
+/// Two clones, A seeding `titles` in todo; B's adopted column matches A's
+/// (rank lines included).
+fn ranked_clones(titles: &[&str]) -> TwoClones {
+    let c = TwoClones::builder().titles(titles).build();
     assert_eq!(
-        out.data["adoptions"].as_array().unwrap().len(),
-        titles.len(),
-        "{}",
-        out.markdown
+        column(&c.b, TicketStatus::Todo),
+        column(&c.a, TicketStatus::Todo)
     );
-    assert_eq!(
-        git(&b_path, &["status", "--porcelain"]),
-        "",
-        "adoption is byte-stable (rank lines included)"
-    );
-    assert_eq!(
-        column(&b, TicketStatus::Todo),
-        column(&a, TicketStatus::Todo)
-    );
-    git(
-        &a_path,
-        &["remote", "add", "origin", b_path.to_str().unwrap()],
-    );
-    Clones {
-        _world: world,
-        a_path,
-        b_path,
-        _a_sb: a_sb,
-        _b_sb: b_sb,
-        a,
-        b,
-        ids,
-    }
+    c
 }
 
 #[test]
 fn drags_of_different_cards_merge_clean_and_import_both() {
-    let mut c = clones(&["A", "B", "C", "D"]);
+    let mut c = ranked_clones(&["A", "B", "C", "D"]);
     let ids = c.ids.clone();
     // A drags D to the top; B drags A to the bottom.
     move_positioned_with(
@@ -792,7 +612,7 @@ fn drags_of_different_cards_merge_clean_and_import_both() {
 
 #[test]
 fn both_dragging_one_card_conflicts_on_the_rank_line_and_imports_the_lower_key() {
-    let mut c = clones(&["A", "B", "C"]);
+    let mut c = ranked_clones(&["A", "B", "C"]);
     let ids = c.ids.clone();
     // Both move C: A to the top, B between A and B.
     move_positioned_with(
@@ -851,7 +671,7 @@ fn both_dragging_one_card_conflicts_on_the_rank_line_and_imports_the_lower_key()
 
 #[test]
 fn both_appending_to_one_tail_ties_deterministically_and_a_drag_heals() {
-    let mut c = clones(&["A", "B"]);
+    let mut c = ranked_clones(&["A", "B"]);
     let ids = c.ids.clone();
     let x = new_ticket(&mut c.a, "From A");
     commit_all(&c.a_path, "a: new");

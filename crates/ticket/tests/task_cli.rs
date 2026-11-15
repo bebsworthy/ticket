@@ -23,7 +23,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + initialized project inside it; returns (world, project).
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -64,7 +64,7 @@ fn table_count(project: &TempDir, table: &str) -> i64 {
 
 #[test]
 fn new_prints_the_bare_id_alone_on_stdout_line_1() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let out = ticket(&world)
         .current_dir(project.path())
         .args(["task", "new", "Implement the smurf"])
@@ -92,7 +92,7 @@ fn new_prints_the_bare_id_alone_on_stdout_line_1() {
 
 #[test]
 fn new_json_envelope_carries_id_and_ticket() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     ticket(&world)
         .current_dir(project.path())
         .args(["--json", "task", "new", "Json born"])
@@ -112,7 +112,7 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
     // re-checked against independently recomputed values (the public
     // functions). The edit/description write path is the same store
     // function, covered store-level in tests/hashes.rs.
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Hash me");
     ticket(&world)
         .current_dir(project.path())
@@ -164,7 +164,7 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
 
 #[test]
 fn new_honors_flags_and_rejects_unknown_status_or_theme() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     ticket(&world)
         .current_dir(project.path())
         .args([
@@ -218,7 +218,7 @@ fn new_honors_flags_and_rejects_unknown_status_or_theme() {
 
 #[test]
 fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let created = ticket(&world)
         .current_dir(project.path())
         .args([
@@ -272,7 +272,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
 
 #[test]
 fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Guarded");
 
     // Unknown keys name themselves and point content at desc/spec.
@@ -332,7 +332,7 @@ fn update_rejects_unknown_keys_wrong_types_and_empty_stdin() {
 
 #[test]
 fn move_rejects_unknown_status_and_updates() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Mover");
     ticket(&world)
         .current_dir(project.path())
@@ -353,7 +353,7 @@ fn move_rejects_unknown_status_and_updates() {
 
 #[test]
 fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Show me");
     ticket(&world)
         .current_dir(project.path())
@@ -383,7 +383,7 @@ fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
 
 #[test]
 fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Editable");
     // assert_cmd runs the child with stdin not a TTY.
     ticket(&world)
@@ -411,7 +411,7 @@ fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
 /// on stderr.
 #[test]
 fn delete_restore_exit_codes_and_streams() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Keep me");
     ticket(&world)
         .current_dir(project.path())
@@ -441,7 +441,7 @@ fn delete_restore_exit_codes_and_streams() {
 /// `--yes-purge` without `--purge` as a usage error.
 #[test]
 fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let id = create_one(&world, &project, "Doomed");
     let other = create_one(&world, &project, "Survivor");
 
@@ -475,7 +475,7 @@ fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
 
 #[test]
 fn concurrent_task_new_processes_allocate_unique_ids() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let spawn = |prefix: &'static str| {
         let mut command = world.ticket();
         command.current_dir(project.path());

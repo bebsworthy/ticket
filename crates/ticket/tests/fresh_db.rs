@@ -8,6 +8,7 @@
 //! directory exists is redrawn).
 
 mod common;
+use common::copy_tree;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,9 +21,6 @@ use tempfile::{tempdir, TempDir};
 use ticket::error::ErrorKind;
 use ticket::mirror::{dir_ticket_id, ensure_no_owned_dir};
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::resolve_with;
 use ticket::store::NewTicket;
 use ticket::task::new_with;
 
@@ -99,18 +97,6 @@ fn listed_ids(world: &World, cwd: &Path) -> Vec<String> {
         .iter()
         .map(|row| row["id"].as_str().unwrap().to_string())
         .collect()
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 /// Every file under the task dir's ticket directories, relative path →
@@ -399,10 +385,14 @@ fn an_upgraded_complete_database_checks_once_then_never() {
     // back: only a readdir could find it now.
     let task_dir = source.path().join("docs/tasks");
     let mtime = std::fs::metadata(&task_dir).unwrap().modified().unwrap();
+    // A ticket directory (not `.gitignore` or `_themes/`: readdir order
+    // is arbitrary).
     let foreign = std::fs::read_dir(other.path().join("docs/tasks"))
         .unwrap()
         .flatten()
-        .next()
+        .find(|entry| {
+            entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('_')
+        })
         .unwrap();
     copy_tree(&foreign.path(), &task_dir.join(foreign.file_name()));
     std::fs::File::open(&task_dir)
@@ -480,21 +470,7 @@ fn empty_db_over_ticket_dirs_hints_at_sync_on_stderr_only() {
 /// every draw ends in a Conflict after the bounded attempts.
 #[test]
 fn creating_over_an_existing_directory_is_a_conflict_not_a_rename() {
-    let home = tempdir().unwrap();
-    let registry_dir = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).unwrap();
-    init_with(
-        "KITE",
-        Some(project.path().to_str().unwrap()),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .unwrap();
+    let sb = common::Sandbox::builder().code("KITE").build();
     let input = |title: &str| NewTicket {
         title: title.to_string(),
         status: TicketStatus::Todo,
@@ -509,7 +485,7 @@ fn creating_over_an_existing_directory_is_a_conflict_not_a_rename() {
         .with_id_seed(7);
     let first_draw = probe.create_ticket("KITE", input("Probe")).unwrap().id;
 
-    let resolved = resolve_with(None, project.path(), &registry).unwrap();
+    let resolved = sb.resolved();
     // TCK-gchx: bootstrap the (empty) project first — the squatter below
     // is a directory the database does not know, which would otherwise
     // refuse the closing `task new` until a sync.

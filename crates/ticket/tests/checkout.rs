@@ -36,23 +36,6 @@ use serde_json::Value;
 
 const PAUSE: &str = "git HEAD moved since the last `ticket sync`";
 
-fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-macro_rules! require_git {
-    () => {
-        if !git_available() {
-            eprintln!("skipping: `git` not found on PATH — TCK-0134 checkout test needs it");
-            return;
-        }
-    };
-}
-
 /// Let git's rewrite land well after our generation (see the module docs).
 fn settle() {
     std::thread::sleep(Duration::from_secs(3));
@@ -238,7 +221,9 @@ fn stderr(out: &Output) -> String {
 
 #[test]
 fn a_checkout_of_an_older_commit_pauses_and_checking_back_out_clears_it() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (main, ids) = world.repo("main", &["Edited later", "Unrelated"]);
     let (x, y) = (&ids[0], &ids[1]);
@@ -295,7 +280,9 @@ fn a_checkout_of_an_older_commit_pauses_and_checking_back_out_clears_it() {
 
 #[test]
 fn a_stash_of_an_uncommitted_generation_is_regressed_and_stash_pop_is_clean() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (main, ids) = world.repo("main", &["Stashed"]);
     let x = &ids[0];
@@ -328,7 +315,9 @@ fn a_stash_of_an_uncommitted_generation_is_regressed_and_stash_pop_is_clean() {
 
 #[test]
 fn a_pull_imports_and_adopts_on_the_next_unrelated_mutation() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, ids) = world.repo("a", &["Edited on a", "Unrelated"]);
     let b = world.clone_of(&a, "b");
@@ -356,7 +345,9 @@ fn a_pull_imports_and_adopts_on_the_next_unrelated_mutation() {
 
 #[test]
 fn a_pull_touching_many_tickets_pauses_and_sync_imports_them() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     // 30 edited tickets plus one bystander the mutation touches.
     let titles: Vec<String> = (0..31).map(|n| format!("Bulk {n}")).collect();
@@ -391,7 +382,9 @@ fn a_pull_touching_many_tickets_pauses_and_sync_imports_them() {
 
 #[test]
 fn keep_file_rolls_back_a_regressed_file() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (main, ids) = world.repo("main", &["Rolled back"]);
     let x = &ids[0];
@@ -419,7 +412,9 @@ fn keep_file_rolls_back_a_regressed_file() {
 
 #[test]
 fn read_commands_stay_silent_after_head_moves() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (main, ids) = world.repo("main", &["Listed", "Also listed"]);
     main.git(&["tag", "old"]);
@@ -443,7 +438,9 @@ fn read_commands_stay_silent_after_head_moves() {
 
 #[test]
 fn a_fresh_database_refuses_mutations_until_sync() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, ids) = world.repo("a", &["Committed"]);
     let b = world.side("b");

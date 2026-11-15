@@ -9,67 +9,18 @@
 //! and without the line), revision coverage, the v8 backfill, and the JSON
 //! list row.
 
-use std::path::PathBuf;
+mod common;
+use common::{new_ticket, owned_dir, Sandbox};
 
 use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::recompute_hashes;
 use ticket::model::{StatusEntry, TicketStatus};
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{NewTicket, Store, TicketPatch};
 use ticket::sync::sync_with;
 use ticket::task::{list_with, move_with, new_with, ListQuery};
-
-/// A tempdir-backed project (registry + home), resolved fresh per call —
-/// the import.rs harness shape.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
 
 fn stamp(resolved: &ResolvedProject, id: &str) -> String {
     resolved
@@ -78,19 +29,6 @@ fn stamp(resolved: &ResolvedProject, id: &str) -> String {
         .expect("get")
         .expect("row")
         .status_changed_at
-}
-
-/// The single `<id>-*` directory under the task dir.
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let names: Vec<PathBuf> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    names[0].clone()
 }
 
 /// Rewrite frontmatter fields in the current canonical render (the
@@ -128,7 +66,7 @@ fn edit_ticket_md(dir: &std::path::Path, edits: &[(&str, &str)]) {
 
 #[test]
 fn creation_stamps_the_status_with_the_creation_time() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Fresh");
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -150,7 +88,7 @@ fn creation_stamps_the_status_with_the_creation_time() {
 
 #[test]
 fn the_revision_covers_the_stamp() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Hashed");
     let mut ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -167,7 +105,7 @@ fn the_revision_covers_the_stamp() {
 
 #[test]
 fn the_frontmatter_carries_the_stamp() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Mirrored");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
@@ -184,7 +122,7 @@ fn the_frontmatter_carries_the_stamp() {
 
 #[test]
 fn import_of_another_clones_move_keeps_the_files_stamp() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Pulled");
     let dir = owned_dir(&resolved, &id);
@@ -208,7 +146,7 @@ fn import_of_another_clones_move_keeps_the_files_stamp() {
 
 #[test]
 fn a_hand_edit_of_status_alone_stamps_the_import_time() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Hand moved");
     let before = stamp(&resolved, &id);
@@ -225,7 +163,7 @@ fn a_hand_edit_of_status_alone_stamps_the_import_time() {
 
 #[test]
 fn a_stamp_only_edit_is_ignored() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Stamp poke");
     let before = stamp(&resolved, &id);
@@ -244,7 +182,7 @@ fn a_stamp_only_edit_is_ignored() {
 
 #[test]
 fn a_malformed_stamp_on_a_status_change_conflicts_and_preserves_the_file() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Bad stamp");
     let dir = owned_dir(&resolved, &id);
@@ -285,7 +223,7 @@ fn hand_author(resolved: &ResolvedProject, id: &str, status: &str, extra: &str) 
 
 #[test]
 fn adoption_preserves_the_stamp_or_defaults_like_the_backfill() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     hand_author(
         &resolved,
@@ -376,7 +314,7 @@ fn the_v8_backfill_uses_closed_else_modified() {
 
 #[test]
 fn json_list_rows_carry_the_stamp() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Listed");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");

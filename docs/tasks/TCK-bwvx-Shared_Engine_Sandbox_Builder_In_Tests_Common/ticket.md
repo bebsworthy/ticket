@@ -3,9 +3,9 @@ id: TCK-bwvx
 
 title: Shared engine Sandbox builder in tests/common
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:49:14Z
+status: done
+closed: 2026-11-15T17:42:49Z
+status_changed: 2026-11-15T17:42:49Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1048576
+rank:
 ---
 
 # Description

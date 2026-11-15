@@ -24,6 +24,7 @@
 #![cfg(feature = "embeddings")]
 
 mod common;
+use common::Sandbox;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -37,7 +38,6 @@ use ticket::embed::model::{production_model, ModelFile, ModelSpec};
 use ticket::embed::similar::{similar_with, SIMILAR_DEFAULT_LIMIT};
 use ticket::hashes::file_hash;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{encode_vec, NewEmbeddingChunk, NewTheme, NewTicket};
@@ -134,45 +134,6 @@ fn seed_production_layout(root: &Path) {
 
 // --- world helpers ---------------------------------------------------------------
 
-/// A temp HOME + registry + initialized project (the injectable seam;
-/// no process-env mutation).
-struct Sandbox {
-    /// The hermetic world (TCK-46ek): the API twin spawns `ticket serve`
-    /// through it over this same in-process-initialized project.
-    world: common::World,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox(shortcode: &str) -> Sandbox {
-    let world = common::World::new();
-    let project_path = world.dir("project");
-    let registry_path = world.registry_path();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        shortcode,
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        &world.home(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        world,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
 /// The crafted 3-dimensional test space: T (target) points at [0.6,
 /// 0.8, 0]; NEAR is identical (cosine 1.0), MID holds a 0.6 and a 0.0
 /// chunk (per-ticket MAX over chunks), FAR is orthogonal (0.0), and
@@ -196,7 +157,7 @@ fn seeded_world() -> SimilarWorld {
     let models = tempdir().expect("models tempdir");
     seed_models_root(models.path());
     let spec = fixture_spec();
-    let sb = sandbox("SIM");
+    let sb = Sandbox::builder().code("SIM").build();
     let resolved = sb.resolved();
     resolved.store.set_id_seed(WORLD_SEED);
     let store = &resolved.store;
@@ -653,7 +614,7 @@ fn unknown_target_is_not_found_even_on_an_empty_index() {
     // Even with NO index at all (fresh world, no tables).
     let models = tempdir().expect("models");
     seed_models_root(models.path());
-    let sb = sandbox("EMPTY");
+    let sb = Sandbox::builder().code("EMPTY").build();
     let resolved = sb.resolved();
     let err = similar_with(&resolved, &world.spec, models.path(), "EMPTY-9999", 10)
         .expect_err("unknown id on empty world");
@@ -727,7 +688,7 @@ fn error_remedies_name_index_build_exactly() {
     let models = tempdir().expect("models");
     seed_models_root(models.path());
     let spec = fixture_spec();
-    let sb = sandbox("E1");
+    let sb = Sandbox::builder().code("E1").build();
     let resolved = sb.resolved();
     learn(
         &resolved
@@ -802,7 +763,7 @@ fn duplicate_description_scores_cosine_one_and_ranks_top() {
     let models = tempdir().expect("models");
     seed_models_root(models.path());
     let spec = fixture_spec();
-    let sb = sandbox("DUP");
+    let sb = Sandbox::builder().code("DUP").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     let description = "Mirror sync keeps the markdown files aligned.\n\n## Detail\n\nThe \
@@ -870,7 +831,7 @@ fn stored_fixture_vectors_are_unit_norm_informational() {
     let models = tempdir().expect("models");
     seed_models_root(models.path());
     let spec = fixture_spec();
-    let sb = sandbox("NRM");
+    let sb = Sandbox::builder().code("NRM").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     for title in ["Norm probe one", "Norm probe two"] {
@@ -916,7 +877,7 @@ fn hundred_ticket_query_is_instant_on_the_fixture_scale() {
     let models = tempdir().expect("models");
     seed_models_root(models.path());
     let spec = fixture_spec();
-    let sb = sandbox("CEN");
+    let sb = Sandbox::builder().code("CEN").build();
     let resolved = sb.resolved();
     let store = &resolved.store;
     for n in 1..=100 {
@@ -1163,17 +1124,17 @@ impl Drop for SimilarServe {
 }
 
 fn spawn_serve(world: &SimilarWorld) -> SimilarServe {
-    let spa = world.sb.world.dir("spa");
+    let spa = world.sb.world().dir("spa");
     std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
     // The handler resolves the models root through the env with the
     // PRODUCTION pin — give the server the production cache layout
     // (fixture bytes; presence is all `similar` checks).
-    let models = world.sb.world.dir("serve-models");
+    let models = world.sb.world().dir("serve-models");
     seed_production_layout(&models);
-    let mut cmd = world.sb.world.ticket();
+    let mut cmd = world.sb.world().ticket();
     cmd.env("TICKET_EMBED_MODELS_DIR", &models)
         .env("TICKET_SPA_DIR", &spa)
-        .current_dir(&world.sb.project_path)
+        .current_dir(world.sb.root())
         .args(["serve", "--port", "0", "--no-open"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

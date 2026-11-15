@@ -10,21 +10,19 @@
 
 use std::path::PathBuf;
 
-use tempfile::{tempdir, TempDir};
-
 use ticket::envelope::Output;
 use ticket::error::{ErrorKind, TicketError};
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
 use ticket::project::resolution::ResolvedProject;
 use ticket::questions::{
     add_with, answer_with, approve_with, list_project_with, list_with, reopen_with, resolve_with,
 };
 use ticket::task::{new_with, show_with};
 
-#[path = "common/ids.rs"]
-mod ids;
+mod common;
+use common::Sandbox;
+
+use common::ids;
 
 thread_local! {
     /// TCK-0128: this test's placeholder ↔ real id map (`TCK-0001` = the
@@ -45,46 +43,7 @@ fn create(resolved: &mut ResolvedProject, title: &str) {
 
 // --- sandbox ------------------------------------------------------------------
 
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
 impl Sandbox {
-    fn new() -> Sandbox {
-        let home = tempdir().unwrap();
-        let registry_dir = tempdir().unwrap();
-        let project = tempdir().unwrap();
-        let registry_path = registry_dir.path().join("projects.toml");
-        let project_path = project.path().to_path_buf();
-        let mut registry = Registry::at(&registry_path).unwrap();
-        init_with(
-            "TCK",
-            Some(project_path.to_str().unwrap()),
-            None,
-            false,
-            home.path(),
-            &std::env::temp_dir(),
-            &mut registry,
-        )
-        .unwrap();
-        Sandbox {
-            _home: home,
-            _registry_dir: registry_dir,
-            _project: project,
-            registry_path,
-            project_path,
-        }
-    }
-
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).unwrap();
-        ticket::project::resolution::resolve_with(None, &self.project_path, &registry).unwrap()
-    }
-
     /// Fresh resolved project with one live ticket `TCK-0001` (its mirror
     /// directory and three placeholder/real files already on disk).
     fn with_ticket(title: &str) -> (Sandbox, ResolvedProject) {

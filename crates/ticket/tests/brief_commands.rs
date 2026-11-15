@@ -6,59 +6,16 @@
 //! envelope). The exact bytes are the golden files' job; these tests pin
 //! the policy decisions the goldens cannot isolate.
 
-use tempfile::{tempdir, TempDir};
+mod common;
+use common::Sandbox;
 
 use ticket::comments::Anchor;
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{ContentTarget, LinkKind, NewQuestion};
 use ticket::task::new_with;
 
 // --- sandbox ------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: std::path::PathBuf,
-    project_path: std::path::PathBuf,
-}
-
-impl Sandbox {
-    fn new() -> Sandbox {
-        let home = tempdir().unwrap();
-        let registry_dir = tempdir().unwrap();
-        let project = tempdir().unwrap();
-        let registry_path = registry_dir.path().join("projects.toml");
-        let project_path = project.path().to_path_buf();
-        let mut registry = Registry::at(&registry_path).unwrap();
-        init_with(
-            "TCK",
-            Some(project_path.to_str().unwrap()),
-            None,
-            false,
-            home.path(),
-            &std::env::temp_dir(),
-            &mut registry,
-        )
-        .unwrap();
-        Sandbox {
-            _home: home,
-            _registry_dir: registry_dir,
-            _project: project,
-            registry_path,
-            project_path,
-        }
-    }
-
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).unwrap();
-        resolve_with(None, &self.project_path, &registry).unwrap()
-    }
-}
 
 /// The one-ticket world: one ticket (its id returned; empty desc, empty spec, no relations,
 /// no questions, no comments) — the minimal brief's subject.

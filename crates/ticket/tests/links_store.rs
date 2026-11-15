@@ -15,8 +15,8 @@ use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
 use ticket::store::{LinkKind, NewTicket, Store};
 
-#[path = "common/ids.rs"]
-mod ids;
+mod common;
+use common::ids;
 
 /// TCK-0128: every store is seeded with this, so the k-th ticket of every
 /// store in a test carries the same hash id (two stores compare equal).

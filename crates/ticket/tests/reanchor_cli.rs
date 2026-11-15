@@ -19,7 +19,7 @@ fn ticket(world: &World) -> Command {
     world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -110,7 +110,7 @@ fn set_desc(world: &World, project: &TempDir, body: &str) -> String {
 /// drifted) — the TCK-0013 render and the persisted column agree.
 #[test]
 fn shifted_anchors_show_up_after_an_insert_before() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "Anchors"], "").code(0);
     set_desc(&world, &project, "alpha beta\ngamma delta\n");
     add_desc_comment(&world, &project, "L1-C1", "L1-C6", "watch alpha");
@@ -153,7 +153,7 @@ fn shifted_anchors_show_up_after_an_insert_before() {
 /// (no comments segment).
 #[test]
 fn zero_comment_write_prints_the_plain_summary_line() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "No comments"], "").code(0);
     set_desc(&world, &project, "first body\n");
     let before = show_json(&world, &project);
@@ -180,7 +180,7 @@ fn zero_comment_write_prints_the_plain_summary_line() {
 /// original document UN-DRIFTS it (fresh anchor, same quote).
 #[test]
 fn heavy_rewrite_drifts_and_restoring_un_drifts() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "Drift"], "").code(0);
     let original = "The cat jumps on the table\nThe end\n";
     set_desc(&world, &project, original);
@@ -233,7 +233,7 @@ fn heavy_rewrite_drifts_and_restoring_un_drifts() {
 /// drift, and `show` renders the drifted comment with its stale range.
 #[test]
 fn shortening_below_the_quote_length_drifts_instead_of_panicking() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "Shrink"], "").code(0);
     set_desc(&world, &project, "abcdefghij\nzz\n");
     add_desc_comment(&world, &project, "L1-C1", "L1-C11", "watch the long line");
@@ -270,7 +270,7 @@ fn shortening_below_the_quote_length_drifts_instead_of_panicking() {
 /// reference) with fresh positions.
 #[test]
 fn mild_rename_is_fuzzy_reanchored_with_the_original_quote() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "Fuzzy"], "").code(0);
     set_desc(&world, &project, "The cat jumps on the table\n");
     add_desc_comment(&world, &project, "L1-C1", "L1-C27", "typo watch");
@@ -298,7 +298,7 @@ fn mild_rename_is_fuzzy_reanchored_with_the_original_quote() {
 /// anchor's positions identical (the fast path) and says so.
 #[test]
 fn desc_append_keeps_anchor_positions() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     run(&world, &project, &["task", "new", "Append"], "").code(0);
     set_desc(&world, &project, "alpha beta\n");
     add_desc_comment(&world, &project, "L1-C1", "L1-C6", "stays put");

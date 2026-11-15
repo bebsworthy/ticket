@@ -23,7 +23,7 @@ fn ticket(world: &World) -> Command {
     world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -106,7 +106,7 @@ fn stdout_of(cmd: &mut Command) -> String {
 /// line, and `get` writes the stored bytes raw (no extra newline).
 #[test]
 fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
-    let (world, project) = sandbox("RT");
+    let (world, project) = cli_sandbox("RT");
     let id = create_one(&world, &project, "Round trip");
 
     let raw = "Intro with `ticks`:\r\n\r\n```rust\r\nfn main() {\r\n    \
@@ -147,7 +147,7 @@ fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
 
 #[test]
 fn bare_desc_equals_desc_get() {
-    let (world, project) = sandbox("BG");
+    let (world, project) = cli_sandbox("BG");
     let id = create_one(&world, &project, "Bare get");
     ticket(&world)
         .current_dir(project.path())
@@ -173,7 +173,7 @@ fn bare_desc_equals_desc_get() {
 
 #[test]
 fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
-    let (world, project) = sandbox("SM");
+    let (world, project) = cli_sandbox("SM");
     let id = create_one(&world, &project, "Summary");
     let before = ticket_row(&project, &id);
 
@@ -212,7 +212,7 @@ fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
 /// write verb, and `--allow-empty` turns the same pipe into exit 0.
 #[test]
 fn empty_stdin_exits_1_and_allow_empty_exits_0() {
-    let (world, project) = sandbox("EM");
+    let (world, project) = cli_sandbox("EM");
     let id = create_one(&world, &project, "Empty guard");
 
     for args in [
@@ -247,7 +247,7 @@ fn empty_stdin_exits_1_and_allow_empty_exits_0() {
 
 #[test]
 fn non_utf8_stdin_errors_naming_encoding_and_offset() {
-    let (world, project) = sandbox("U8");
+    let (world, project) = cli_sandbox("U8");
     let id = create_one(&world, &project, "Utf8 guard");
     ticket(&world)
         .current_dir(project.path())
@@ -264,7 +264,7 @@ fn non_utf8_stdin_errors_naming_encoding_and_offset() {
 
 #[test]
 fn soft_deleted_content_writes_refuse_but_get_works() {
-    let (world, project) = sandbox("DL");
+    let (world, project) = cli_sandbox("DL");
     let id = create_one(&world, &project, "Doomed");
     ticket(&world)
         .current_dir(project.path())
@@ -310,7 +310,7 @@ fn soft_deleted_content_writes_refuse_but_get_works() {
 
 #[test]
 fn json_envelopes_for_get_set_and_append() {
-    let (world, project) = sandbox("JS");
+    let (world, project) = cli_sandbox("JS");
     let id = create_one(&world, &project, "Json");
 
     let out = stdout_of(
@@ -363,7 +363,7 @@ fn json_envelopes_for_get_set_and_append() {
 
 #[test]
 fn edits_non_tty_hint_points_at_a_command_that_now_exists() {
-    let (world, project) = sandbox("ED");
+    let (world, project) = cli_sandbox("ED");
     let id = create_one(&world, &project, "Editable");
     // Non-TTY edit: exit 2, hint at `desc set` reading stdin.
     ticket(&world)

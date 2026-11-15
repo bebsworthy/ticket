@@ -27,8 +27,8 @@
 //! same map holds them under six-digit placeholders (`c-000001`,
 //! `q-000001` — the n-th learned), so tests keep their old spelling.
 //!
-//! Included as `mod common;` (via `common/mod.rs`) or standalone with
-//! `#[path = "common/ids.rs"] mod ids;`.
+//! Included through `mod common;` as `common::ids` (TCK-bwvx: the one
+//! way in).
 
 #![allow(dead_code)]
 

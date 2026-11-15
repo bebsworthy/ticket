@@ -17,62 +17,19 @@
 //!   change is a conflict), a theme deletion plus retarget lands in one
 //!   pass, and different link edits merge cleanly.
 
+mod common;
+use common::{commit_all, copy_tree, git, new_ticket, pull, Sandbox, TwoClones};
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use tempfile::{tempdir, TempDir};
-
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{LinkKind, NewTheme, ThemePatch};
 use ticket::sync::{sync_full, sync_with};
 use ticket::task::{delete_with, link_with, new_with, restore_with, update_with, LinkAction};
 
 // --- harness -----------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox_at(project_path: &Path) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        registry_path,
-        project_path: project_path.to_path_buf(),
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
 
 fn dir_of(resolved: &ResolvedProject, id: &str) -> PathBuf {
     let rel = ticket::mirror::locate_ticket(resolved, id)
@@ -154,116 +111,6 @@ fn add_theme(resolved: &ResolvedProject, name: &str, slug: &str) {
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
 }
 
-fn git_raw(dir: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = git_raw(dir, args);
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-}
-
-/// Merge the other clone's `main`; returns whether git reported a conflict.
-fn pull(dir: &Path) -> bool {
-    git(dir, &["fetch", "-q", "origin"]);
-    !git_raw(dir, &["merge", "-q", "--no-edit", "origin/main"])
-        .status
-        .success()
-}
-
-struct Clones {
-    _world: TempDir,
-    a_path: PathBuf,
-    b_path: PathBuf,
-    _a_sb: Sandbox,
-    _b_sb: Sandbox,
-    a: ResolvedProject,
-    b: ResolvedProject,
-    ids: Vec<String>,
-}
-
-/// Two clones of one project: A creates `titles` (and runs `seed` before
-/// the first commit), syncs and commits; B clones and adopts. Each has the
-/// other as `origin`.
-fn clones_with(titles: &[&str], seed: impl FnOnce(&mut ResolvedProject, &[String])) -> Clones {
-    let world = tempdir().unwrap();
-    let a_path = world.path().join("a");
-    let b_path = world.path().join("b");
-    std::fs::create_dir_all(&a_path).unwrap();
-    git(&a_path, &["init", "-q", "-b", "main"]);
-    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
-    let a_sb = sandbox_at(&a_path);
-    let attrs = std::fs::read_to_string(a_path.join(".gitattributes")).expect("init wrote it");
-    assert!(
-        attrs.contains("docs/tasks/_purged.log merge=union"),
-        "{attrs}"
-    );
-    let mut a = a_sb.resolved();
-    let ids: Vec<String> = titles.iter().map(|t| new_ticket(&mut a, t)).collect();
-    seed(&mut a, &ids);
-    assert_clean(&sync(&a));
-    commit_all(&a_path, "seed");
-    git(
-        world.path(),
-        &[
-            "clone",
-            "-q",
-            a_path.to_str().unwrap(),
-            b_path.to_str().unwrap(),
-        ],
-    );
-    git(&b_path, &["checkout", "-q", "-B", "main"]);
-    let b_sb = sandbox_at(&b_path);
-    let b = b_sb.resolved();
-    let out = sync(&b);
-    assert_clean(&out);
-    assert_eq!(
-        git(&b_path, &["status", "--porcelain"]),
-        "",
-        "adoption is byte-stable: {}",
-        out.markdown
-    );
-    git(
-        &a_path,
-        &["remote", "add", "origin", b_path.to_str().unwrap()],
-    );
-    Clones {
-        _world: world,
-        a_path,
-        b_path,
-        _a_sb: a_sb,
-        _b_sb: b_sb,
-        a,
-        b,
-        ids,
-    }
-}
-
-fn clones(titles: &[&str]) -> Clones {
-    clones_with(titles, |_, _| {})
-}
-
 fn status(dir: &Path) -> String {
     git(dir, &["status", "--porcelain"])
 }
@@ -300,8 +147,7 @@ fn the_link_set_merge_truth_table() {
 
 #[test]
 fn a_one_sided_related_edit_lands_on_both_endpoints_without_ping_pong() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let a = new_ticket(&mut r, "Alpha");
     let b = new_ticket(&mut r, "Beta");
@@ -347,8 +193,7 @@ fn a_one_sided_related_edit_lands_on_both_endpoints_without_ping_pong() {
 
 #[test]
 fn a_stale_file_never_reverts_a_db_side_link_add() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let a = new_ticket(&mut r, "Alpha");
     let b = new_ticket(&mut r, "Beta");
@@ -382,8 +227,7 @@ fn a_stale_file_never_reverts_a_db_side_link_add() {
 
 #[test]
 fn an_imported_edge_closing_a_blocks_cycle_applies_with_the_cycle_note() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let a = new_ticket(&mut r, "Alpha");
     let b = new_ticket(&mut r, "Beta");
@@ -403,8 +247,7 @@ fn an_imported_edge_closing_a_blocks_cycle_applies_with_the_cycle_note() {
 
 #[test]
 fn bad_link_targets_conflict_before_anything_applies() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let a = new_ticket(&mut r, "Alpha");
     for (key, bad, needle) in [
@@ -441,8 +284,7 @@ fn bad_link_targets_conflict_before_anything_applies() {
 
 #[test]
 fn a_tombstoned_target_and_parent_are_accepted_on_import() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let a = new_ticket(&mut r, "Alpha");
     let dead = new_ticket(&mut r, "Dead");
@@ -470,8 +312,7 @@ fn a_tombstoned_target_and_parent_are_accepted_on_import() {
 
 #[test]
 fn the_upgrade_writes_every_theme_file_quietly_once() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     new_ticket(&mut r, "Alpha");
     assert!(
@@ -506,8 +347,7 @@ fn the_upgrade_writes_every_theme_file_quietly_once() {
 
 #[test]
 fn theme_ops_write_and_remove_their_files_and_hand_edits_import() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let r = sb.resolved();
     add_theme(&r, "Custom", "custom");
     let path = theme_path(&r, "custom");
@@ -591,8 +431,7 @@ fn theme_ops_write_and_remove_their_files_and_hand_edits_import() {
 
 #[test]
 fn both_sides_changing_a_theme_is_a_conflict_with_both_resolutions() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let r = sb.resolved();
     add_theme(&r, "Custom", "custom");
     let path = theme_path(&r, "custom");
@@ -654,10 +493,7 @@ fn both_sides_changing_a_theme_is_a_conflict_with_both_resolutions() {
 
 #[test]
 fn a_fresh_clone_adopts_custom_themes_links_and_tombstones() {
-    let world = tempdir().unwrap();
-    let a_root = world.path().join("a");
-    let b_root = world.path().join("b");
-    let a_sb = sandbox_at(&a_root);
+    let a_sb = Sandbox::new();
     let mut a = a_sb.resolved();
     add_theme(&a, "Custom", "custom");
     // A seeded default deleted on A must not come back on the clone.
@@ -676,9 +512,10 @@ fn a_fresh_clone_adopts_custom_themes_links_and_tombstones() {
     delete_with(&mut a, &z, false, false, false, &mut || Ok(String::new())).unwrap();
     assert_clean(&sync(&a));
 
-    let b_sb = sandbox_at(&b_root);
+    // Its own world: one shortcode binds one path per registry.
+    let b_sb = Sandbox::new();
     let b = b_sb.resolved();
-    copy_dir(&a.task_dir, &b.task_dir);
+    copy_tree(&a.task_dir, &b.task_dir);
     let out = sync(&b);
     assert_clean(&out);
     assert_eq!(
@@ -727,12 +564,11 @@ fn a_fresh_clone_adopts_custom_themes_links_and_tombstones() {
 
 #[test]
 fn adopting_a_purged_id_is_a_conflict_until_keep_db_removes_it() {
-    let world = tempdir().unwrap();
-    let sb = sandbox_at(world.path());
+    let sb = Sandbox::new();
     let mut r = sb.resolved();
     let doomed = new_ticket(&mut r, "Doomed");
     let dir = dir_of(&r, &doomed);
-    let stash = world.path().join("stash");
+    let stash = sb.world().root().join("stash");
     std::fs::rename(&dir, &stash).unwrap();
     delete_with(
         &mut r,
@@ -762,18 +598,6 @@ fn adopting_a_purged_id_is_a_conflict_until_keep_db_removes_it() {
     );
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 /// Every file under `dir` with its bytes (sorted, relative).
 fn tree(dir: &Path) -> Vec<(String, String)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -801,9 +625,12 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
 
 #[test]
 fn a_purge_propagates_to_the_other_clone() {
-    let mut c = clones_with(&["Doomed", "Survivor"], |a, ids| {
-        link_with(a, &ids[1], LinkAction::Add, LinkKind::Related, &ids[0]).unwrap();
-    });
+    let mut c = TwoClones::builder()
+        .titles(&["Doomed", "Survivor"])
+        .seed(|a, ids| {
+            link_with(a, &ids[1], LinkAction::Add, LinkKind::Related, &ids[0]).unwrap();
+        })
+        .build();
     let (doomed, survivor) = (c.ids[0].clone(), c.ids[1].clone());
     delete_with(&mut c.a, &doomed, true, true, false, &mut || {
         Ok(String::new())
@@ -843,8 +670,8 @@ fn a_purge_propagates_to_the_other_clone() {
 
 /// The two resolutions of a purge meeting local work (a modify/delete
 /// merge keeps B's edited ticket.md).
-fn purge_meets_drift() -> (Clones, String, String) {
-    let mut c = clones(&["Doomed"]);
+fn purge_meets_drift() -> (TwoClones, String, String) {
+    let mut c = TwoClones::builder().titles(&["Doomed"]).build();
     let doomed = c.ids[0].clone();
     set_line(&c.b, &doomed, "title", "Doomed but edited");
     assert_clean(&sync(&c.b));
@@ -898,7 +725,7 @@ fn a_purge_meeting_local_drift_is_a_conflict_keep_file_restores() {
 
 #[test]
 fn a_tombstone_and_its_restore_propagate() {
-    let mut c = clones(&["Phoenix"]);
+    let mut c = TwoClones::builder().titles(&["Phoenix"]).build();
     let id = c.ids[0].clone();
     delete_with(
         &mut c.a,
@@ -938,7 +765,7 @@ fn a_tombstone_and_its_restore_propagate() {
 
 #[test]
 fn theme_adds_on_both_clones_merge_and_import() {
-    let c = clones(&["Seed"]);
+    let c = TwoClones::builder().titles(&["Seed"]).build();
     add_theme(&c.a, "Ex", "x");
     commit_all(&c.a_path, "a: x");
     add_theme(&c.b, "Why", "y");
@@ -957,7 +784,10 @@ fn theme_adds_on_both_clones_merge_and_import() {
 
 #[test]
 fn a_theme_deletion_propagates_without_regeneration() {
-    let c = clones_with(&["Seed"], |a, _| add_theme(a, "Ex", "x"));
+    let c = TwoClones::builder()
+        .titles(&["Seed"])
+        .seed(|a, _| add_theme(a, "Ex", "x"))
+        .build();
     ticket::theme::delete_with(&c.a, "x").expect("delete");
     commit_all(&c.a_path, "a: delete x");
     assert!(!pull(&c.b_path));
@@ -975,7 +805,10 @@ fn a_theme_deletion_propagates_without_regeneration() {
 
 #[test]
 fn a_theme_deletion_against_a_db_side_change_is_a_conflict() {
-    let c = clones_with(&["Seed"], |a, _| add_theme(a, "Ex", "x"));
+    let c = TwoClones::builder()
+        .titles(&["Seed"])
+        .seed(|a, _| add_theme(a, "Ex", "x"))
+        .build();
     ticket::theme::delete_with(&c.a, "x").expect("delete");
     commit_all(&c.a_path, "a: delete x");
     // B's database changed the theme without its file (a foreign write).
@@ -1012,10 +845,13 @@ fn a_theme_deletion_against_a_db_side_change_is_a_conflict() {
 
 #[test]
 fn a_theme_deletion_with_a_retarget_lands_in_one_pass() {
-    let mut c = clones_with(&["Themed"], |a, ids| {
-        add_theme(a, "Ex", "x");
-        update_with(a, &ids[0], "{\"theme\": \"x\"}".as_bytes()).unwrap();
-    });
+    let mut c = TwoClones::builder()
+        .titles(&["Themed"])
+        .seed(|a, ids| {
+            add_theme(a, "Ex", "x");
+            update_with(a, &ids[0], "{\"theme\": \"x\"}".as_bytes()).unwrap();
+        })
+        .build();
     let id = c.ids[0].clone();
     update_with(&mut c.a, &id, "{\"theme\": \"core\"}".as_bytes()).unwrap();
     ticket::theme::delete_with(&c.a, "x").expect("delete");
@@ -1033,7 +869,9 @@ fn a_theme_deletion_with_a_retarget_lands_in_one_pass() {
 
 #[test]
 fn different_link_edits_on_two_clones_merge_cleanly() {
-    let mut c = clones(&["One", "Two", "Three"]);
+    let mut c = TwoClones::builder()
+        .titles(&["One", "Two", "Three"])
+        .build();
     let (one, two, three) = (c.ids[0].clone(), c.ids[1].clone(), c.ids[2].clone());
     link_with(&mut c.a, &one, LinkAction::Add, LinkKind::Blocks, &two).unwrap();
     commit_all(&c.a_path, "a: blocks");

@@ -22,7 +22,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
@@ -121,14 +121,6 @@ impl World {
     }
 }
 
-fn git_available() -> bool {
-    Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
 fn last_actor(ticket: &Value) -> Value {
     ticket["status_history"]
         .as_array()
@@ -155,7 +147,7 @@ fn ticket_actor_wins_then_git_user_name_then_none() {
     // TICKET_ACTOR (trimmed).
     let named = world.new_ticket(Some("  alice  "), "Named");
     assert_eq!(last_actor(&world.show(&named)), "alice");
-    if git_available() {
+    if common::require_git() {
         world.git(&["init", "-q"]);
         world.git(&["config", "user.name", "Repo User"]);
         let gitted = world.new_ticket(None, "From git");
@@ -461,7 +453,7 @@ fn assignee_is_mirrored_imported_and_adopted() {
     let other = World::new();
     let dir = world.dir(&id);
     let target = other.root.join("docs/tasks").join(dir.file_name().unwrap());
-    copy_dir(&dir, &target);
+    common::copy_tree(&dir, &target);
     other.run(None, &["sync"], None, 0);
     let adopted = other.show(&id);
     assert_eq!(adopted["assignee"], "bea");
@@ -469,18 +461,6 @@ fn assignee_is_mirrored_imported_and_adopted() {
     let history = adopted["status_history"].as_array().unwrap();
     assert_eq!(history.last().unwrap()["actor"], "alice", "{history:?}");
     assert_eq!(adopted["revision"], world.show(&id)["revision"]);
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            copy_dir(&path, &to.join(entry.file_name()));
-        } else {
-            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
-        }
-    }
 }
 
 // --- discussion actors --------------------------------------------------------------
@@ -532,7 +512,7 @@ fn comment_and_question_events_carry_by() {
 
 #[test]
 fn a_linked_worktree_suffixes_the_git_name_with_its_directory() {
-    if !git_available() {
+    if !common::require_git() {
         return;
     }
     let world = World::new();

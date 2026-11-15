@@ -18,57 +18,17 @@
 //!   CLI cores; the catch-up writes the logs of an upgraded project once,
 //!   quietly.
 
+mod common;
+use common::{commit_all, copy_tree, git, new_ticket, pull, Sandbox, TwoClones, World};
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tempfile::{tempdir, TempDir};
-
-use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{CommentFilter, QuestionFilter};
 use ticket::sync::{audit_with, sync_full, sync_with};
-use ticket::task::new_with;
 
 // --- harness -----------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox_at(project_path: &Path) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        registry_path,
-        project_path: project_path.to_path_buf(),
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
 
 fn desc_set(
     resolved: &mut ResolvedProject,
@@ -86,55 +46,11 @@ fn desc_set(
     .map(|_| ())
 }
 
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-fn git_raw(dir: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = git_raw(dir, args);
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", message]);
-}
-
-/// Merge the other clone's `main`; returns whether git reported a conflict.
-fn pull(dir: &Path) -> bool {
-    git(dir, &["fetch", "-q", "origin"]);
-    !git_raw(dir, &["merge", "-q", "--no-edit", "origin/main"])
-        .status
-        .success()
-}
-
+/// [`TwoClones`] around one shared ticket, plus its id and mirror dir.
 struct Clones {
-    _world: TempDir,
+    _world: World,
     a_path: PathBuf,
     b_path: PathBuf,
-    _a_sb: Sandbox,
-    _b_sb: Sandbox,
     a: ResolvedProject,
     b: ResolvedProject,
     id: String,
@@ -145,76 +61,36 @@ struct Clones {
 /// and one open question with two suggestions, both created on A before
 /// the clone): B adopts the directory — its discussion arrives through
 /// the log. Each clone has the other as `origin`.
-fn clones(desc: &str, attributes: bool) -> Clones {
-    let world = tempdir().unwrap();
-    let a_path = world.path().join("a");
-    let b_path = world.path().join("b");
-    std::fs::create_dir_all(&a_path).unwrap();
-    git(&a_path, &["init", "-q", "-b", "main"]);
-    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
-    let a_sb = sandbox_at(&a_path);
-    let attrs = std::fs::read_to_string(a_path.join(".gitattributes")).expect("init wrote it");
-    assert!(
-        attrs.contains("docs/tasks/**/discussion.jsonl merge=union"),
-        "{attrs}"
-    );
-    if !attributes {
-        std::fs::remove_file(a_path.join(".gitattributes")).unwrap();
-    }
-    let mut a = a_sb.resolved();
-    let id = new_ticket(&mut a, "Shared");
-    desc_set(&mut a, &id, desc).expect("desc");
-    ticket::questions::add_with(
-        &mut a,
-        &id,
-        "{\"question\":\"Which way?\",\"suggestions\":[{\"text\":\"left\"},{\"text\":\"right\"}]}\n",
-    )
-    .expect("question");
-    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
-    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
-    commit_all(&a_path, "seed");
-    git(
-        world.path(),
-        &[
-            "clone",
-            "-q",
-            a_path.to_str().unwrap(),
-            b_path.to_str().unwrap(),
-        ],
-    );
-    git(&b_path, &["checkout", "-q", "-B", "main"]);
-    let b_sb = sandbox_at(&b_path);
-    if !attributes {
-        std::fs::remove_file(b_path.join(".gitattributes")).unwrap();
-    }
-    let b = b_sb.resolved();
-    let out = sync_with(&b, false, false, false).expect("adopt");
-    assert_eq!(
-        out.data["adoptions"].as_array().unwrap().len(),
-        1,
-        "{}",
-        out.markdown
-    );
-    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
-    assert_eq!(
-        git(&b_path, &["status", "--porcelain"]),
-        "",
-        "adoption replays the log and is byte-stable"
-    );
-    git(
-        &a_path,
-        &["remote", "add", "origin", b_path.to_str().unwrap()],
-    );
-    let rel_dir = log_dir(&a, &id);
+fn shared_clones(desc: &str, attributes: bool) -> Clones {
+    let clones = TwoClones::builder()
+        .titles(&["Shared"])
+        .attributes(attributes)
+        .seed(|a, ids| {
+            desc_set(a, &ids[0], desc).expect("desc");
+            ticket::questions::add_with(
+                a,
+                &ids[0],
+                "{\"question\":\"Which way?\",\"suggestions\":[{\"text\":\"left\"},{\"text\":\"right\"}]}\n",
+            )
+            .expect("question");
+        })
+        .build();
+    let TwoClones {
+        world,
+        a_path,
+        b_path,
+        a,
+        b,
+        ids,
+    } = clones;
+    let rel_dir = log_dir(&a, &ids[0]);
     Clones {
         _world: world,
         a_path,
         b_path,
-        _a_sb: a_sb,
-        _b_sb: b_sb,
         a,
         b,
-        id,
+        id: ids[0].clone(),
         rel_dir,
     }
 }
@@ -300,7 +176,7 @@ fn next_second() {
 
 #[test]
 fn comment_and_answer_from_two_clones_merge_and_converge() {
-    let mut c = clones("alpha\nbeta\ngamma\n", true);
+    let mut c = shared_clones("alpha\nbeta\ngamma\n", true);
     let qid = question_id(&c.b, &c.id);
     assert_eq!(
         qid,
@@ -376,7 +252,7 @@ fn comment_and_answer_from_two_clones_merge_and_converge() {
 
 #[test]
 fn a_comment_pulled_with_its_document_edit_lands_verbatim() {
-    let mut c = clones("alpha\nbeta\n", true);
+    let mut c = shared_clones("alpha\nbeta\n", true);
     desc_set(&mut c.a, &c.id, "intro\n\nalpha\nbeta\n").expect("edit");
     comment(&mut c.a, &c.id, "L4-C1", "L4-C5", "on the new beta");
     commit_all(&c.a_path, "a: edit + comment");
@@ -399,7 +275,7 @@ fn a_comment_pulled_with_its_document_edit_lands_verbatim() {
 
 #[test]
 fn a_comment_on_an_older_description_re_anchors_with_its_hints() {
-    let mut c = clones("alpha\nbeta\ngamma\n", true);
+    let mut c = shared_clones("alpha\nbeta\ngamma\n", true);
     // A comments on the base document; B moved the text down meanwhile.
     comment(&mut c.a, &c.id, "L3-C1", "L3-C6", "gamma?");
     commit_all(&c.a_path, "a: comment");
@@ -423,7 +299,7 @@ fn a_comment_on_an_older_description_re_anchors_with_its_hints() {
 
 #[test]
 fn a_resolve_that_missed_an_answer_is_a_sync_note() {
-    let mut c = clones("alpha\n", true);
+    let mut c = shared_clones("alpha\n", true);
     let qid = question_id(&c.a, &c.id);
     // Both clones see the first answer.
     ticket::questions::answer_with(&mut c.a, &c.id, &qid, "first").expect("answer");
@@ -488,7 +364,7 @@ fn a_resolve_that_missed_an_answer_is_a_sync_note() {
 fn questions_on_both_clones_merge_without_a_view_conflict() {
     {
         let attributes = true;
-        let mut c = clones("alpha\n", attributes);
+        let mut c = shared_clones("alpha\n", attributes);
         let qid = question_id(&c.a, &c.id);
         let view_path = |root: &Path| root.join(&c.rel_dir).join("questions.md");
         // A fresh clone's view is generated locally, never committed.
@@ -545,7 +421,7 @@ fn questions_on_both_clones_merge_without_a_view_conflict() {
 /// the mutating sync writes it back quietly (no report line).
 #[test]
 fn an_absent_view_is_regenerated_quietly_never_missing() {
-    let c = clones("alpha\n", true);
+    let c = shared_clones("alpha\n", true);
     let path = c.b_path.join(&c.rel_dir).join("questions.md");
     let original = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -583,7 +459,7 @@ fn an_absent_view_is_regenerated_quietly_never_missing() {
 /// view in the new directory.
 #[test]
 fn a_pulled_rename_leaves_no_view_husk_behind() {
-    let mut c = clones("alpha\n", true);
+    let mut c = shared_clones("alpha\n", true);
     ticket::task::update_with(&mut c.a, &c.id, br#"{"title":"Moved"}"#.as_ref()).expect("rename");
     commit_all(&c.a_path, "a: rename");
     let old_view = c.b_path.join(&c.rel_dir).join("questions.md");
@@ -613,7 +489,7 @@ fn a_pulled_rename_leaves_no_view_husk_behind() {
 
 #[test]
 fn conflict_markers_without_the_attribute_fold_both_sides() {
-    let mut c = clones("alpha\nbeta\n", false);
+    let mut c = shared_clones("alpha\nbeta\n", false);
     comment(&mut c.a, &c.id, "L1-C1", "L1-C6", "from a");
     commit_all(&c.a_path, "a");
     comment(&mut c.b, &c.id, "L2-C1", "L2-C5", "from b");
@@ -639,7 +515,7 @@ fn conflict_markers_without_the_attribute_fold_both_sides() {
 
 #[test]
 fn duplicate_and_shuffled_lines_are_clean_and_never_rewritten() {
-    let mut c = clones("alpha\n", true);
+    let mut c = shared_clones("alpha\n", true);
     comment(&mut c.a, &c.id, "L1-C1", "L1-C6", "one");
     comment(&mut c.a, &c.id, "L1-C1", "L1-C3", "two");
     let path = log_path(&c.a_path, &c.rel_dir);
@@ -668,7 +544,7 @@ fn duplicate_and_shuffled_lines_are_clean_and_never_rewritten() {
 
 #[test]
 fn a_deleted_log_is_regenerated_quietly() {
-    let c = clones("alpha\n", true);
+    let c = shared_clones("alpha\n", true);
     let path = log_path(&c.b_path, &c.rel_dir);
     let original = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -682,7 +558,7 @@ fn a_deleted_log_is_regenerated_quietly() {
 
 #[test]
 fn a_malformed_line_is_a_conflict_until_keep_db_or_a_fixed_keep_file() {
-    let mut c = clones("alpha\n", true);
+    let mut c = shared_clones("alpha\n", true);
     let path = log_path(&c.a_path, &c.rel_dir);
     let good = std::fs::read_to_string(&path).unwrap();
     let broken = format!("{good}{{\"v\":1,\"eid\":\"0000000000000000\"\n");
@@ -768,7 +644,7 @@ fn a_malformed_line_is_a_conflict_until_keep_db_or_a_fixed_keep_file() {
 
 #[test]
 fn a_cross_clone_id_collision_is_a_conflict() {
-    let mut c = clones("alpha\n", true);
+    let mut c = shared_clones("alpha\n", true);
     let cid = comment(&mut c.a, &c.id, "L1-C1", "L1-C6", "mine");
     let path = log_path(&c.a_path, &c.rel_dir);
     // Another clone "drew" the same id for a different comment.
@@ -807,11 +683,8 @@ fn a_cross_clone_id_collision_is_a_conflict() {
 
 /// A pre-v13 project: the ticket's comment and question rows carry legacy
 /// ids and no log exists; the v13 migration backfills on the next open.
-fn upgraded_project() -> (TempDir, Sandbox, String) {
-    let world = tempdir().unwrap();
-    let path = world.path().join("p");
-    std::fs::create_dir_all(&path).unwrap();
-    let sb = sandbox_at(&path);
+fn upgraded_project() -> (Sandbox, String) {
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Legacy");
     desc_set(&mut resolved, &id, "alpha\nbeta\n").expect("desc");
@@ -838,7 +711,7 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
     // The pre-upgrade binary's questions.md (legacy ids), recorded clean.
     ticket::mirror::regenerate_ticket(&resolved, &id).unwrap();
     drop(resolved);
-    let raw = rusqlite::Connection::open(path.join(".ticket/ticket.db")).unwrap();
+    let raw = rusqlite::Connection::open(sb.root().join(".ticket/ticket.db")).unwrap();
     raw.execute_batch(
         "DROP TABLE discussion_events; DROP TABLE discussion_aliases; \
          ALTER TABLE comments DROP COLUMN created_at; \
@@ -853,12 +726,12 @@ fn upgraded_project() -> (TempDir, Sandbox, String) {
     )
     .unwrap();
     drop(raw);
-    (world, sb, id)
+    (sb, id)
 }
 
 #[test]
 fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
-    let (_world, sb, id) = upgraded_project();
+    let (sb, id) = upgraded_project();
     let mut resolved = sb.resolved(); // migrates
     assert_eq!(resolved.store.schema_version().unwrap(), 18);
     let comments = resolved
@@ -883,13 +756,13 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     assert_eq!(out.data["imports"].as_array().unwrap().len(), 0);
     assert_eq!(out.data["reformatted"], 1, "{}", out.markdown);
     let rel_dir = log_dir(&resolved, &id);
-    let log = read_log(&sb.project_path, &rel_dir);
+    let log = read_log(sb.root(), &rel_dir);
     assert!(
         log.contains("\"was\":\"c-000007\"") && log.contains("\"was\":\"q-000003\""),
         "{log}"
     );
     let questions_md =
-        std::fs::read_to_string(sb.project_path.join(&rel_dir).join("questions.md")).unwrap();
+        std::fs::read_to_string(sb.root().join(&rel_dir).join("questions.md")).unwrap();
     assert!(questions_md.contains(&qid), "{questions_md}");
     let again = sync_with(&resolved, false, false, false).expect("resync");
     assert!(
@@ -914,19 +787,17 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
 
 #[test]
 fn a_fresh_clone_restores_aliases_from_the_log() {
-    let (_world, sb, id) = upgraded_project();
+    let (sb, id) = upgraded_project();
     let resolved = sb.resolved();
     sync_with(&resolved, false, false, false).expect("catch-up");
     let rel_dir = log_dir(&resolved, &id);
     let qid = question_id(&resolved, &id);
     // A second project adopting the same directory (a fresh clone).
-    let world = tempdir().unwrap();
-    let other = world.path().join("q");
-    std::fs::create_dir_all(other.join("docs/tasks")).unwrap();
-    let osb = sandbox_at(&other);
+    let osb = Sandbox::new();
+    let other = osb.root();
     let dir_name = rel_dir.rsplit('/').next().unwrap();
-    copy_dir(
-        &sb.project_path.join(&rel_dir),
+    copy_tree(
+        &sb.root().join(&rel_dir),
         &other.join("docs/tasks").join(dir_name),
     );
     let mut fresh = osb.resolved();
@@ -935,17 +806,4 @@ fn a_fresh_clone_restores_aliases_from_the_log() {
     assert_eq!(state(&fresh, &id), state(&resolved, &id));
     let out = ticket::questions::answer_with(&mut fresh, &id, "q-000003", "yes").expect("alias");
     assert_eq!(out.data["id"], qid);
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }

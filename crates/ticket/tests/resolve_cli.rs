@@ -12,6 +12,7 @@
 //! a `common::World` — empty env, world HOME/registry/models dir.
 
 mod common;
+use common::owned_dir_in;
 
 use assert_cmd::Command;
 use predicates::str::contains;
@@ -25,7 +26,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + initialized project inside it.
-fn sandbox() -> (World, TempDir) {
+fn cli_sandbox() -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -36,7 +37,7 @@ fn sandbox() -> (World, TempDir) {
     (world, project)
 }
 
-fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
@@ -57,22 +58,6 @@ fn task_dir(project: &TempDir) -> std::path::PathBuf {
     project.path().join("docs/tasks")
 }
 
-/// The single `<id>-*` mirror directory.
-fn owned_dir(project: &TempDir, id: &str) -> std::path::PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(task_dir(project))
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    task_dir(project).join(&names[0])
-}
-
 fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
@@ -89,7 +74,7 @@ fn ticket_column(project: &TempDir, id: &str, column: &str) -> String {
 
 /// Replace the description block of a rendered ticket.md (parseable).
 fn edit_description(project: &TempDir, id: &str, description: &str) {
-    let dir = owned_dir(project, id);
+    let dir = owned_dir_in(&task_dir(project), id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let (front, _) = text
         .split_once("\n# Description\n")
@@ -131,7 +116,7 @@ fn slug_of(title: &str) -> String {
 
 /// A both-sides-changed conflict on `ticket.md`: returns (id, rel path).
 fn conflicted(world: &World, project: &TempDir, title: &str) -> (String, String) {
-    let id = new_ticket(world, project, title);
+    let id = cli_new_ticket(world, project, title);
     edit_description(project, &id, "The hand side.\n");
     db_side_moves(project, &id);
     let rel = format!("docs/tasks/{id}-{}/ticket.md", slug_of(title));
@@ -165,7 +150,7 @@ fn lost_and_found(project: &TempDir) -> Vec<String> {
 /// two copy-pasteable commands — the byte-pinned listing.
 #[test]
 fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, rel) = conflicted(&world, &project, "Both sides");
 
     let output = ticket(&world)
@@ -197,9 +182,9 @@ fn non_tty_remaining_conflicts_print_the_exact_two_commands() {
 /// the report carries the import note, and a follow-up audit is clean.
 #[test]
 fn keep_file_by_exact_path_resolves_and_exits_0() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, rel) = conflicted(&world, &project, "File keeper");
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
 
     ticket(&world)
         .current_dir(project.path())
@@ -238,9 +223,9 @@ fn keep_file_by_exact_path_resolves_and_exits_0() {
 /// row and the file bytes are both untouched.
 #[test]
 fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Broken force");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Broken force");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let hand_edit = b"---\nid: hand\n---\nNOT A VALID FRONTMATTER\n";
     std::fs::write(dir.join("ticket.md"), hand_edit).expect("hand edit");
     let revision_before = ticket_column(&project, &id, "revision");
@@ -280,9 +265,10 @@ fn keep_file_parse_failure_is_exit_1_with_nothing_applied() {
 /// the error pointing at `--keep-db`.
 #[test]
 fn keep_file_on_deleted_file_points_at_keep_db() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Deleted file");
-    std::fs::remove_file(owned_dir(&project, &id).join("spec.md")).expect("hand delete");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Deleted file");
+    std::fs::remove_file(owned_dir_in(&task_dir(&project), &id).join("spec.md"))
+        .expect("hand delete");
 
     ticket(&world)
         .current_dir(project.path())
@@ -301,9 +287,9 @@ fn keep_file_on_deleted_file_points_at_keep_db() {
 /// BEFORE the canonical render lands, exit 0, follow-up audit clean.
 #[test]
 fn keep_db_by_id_basename_archives_and_regenerates() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, _rel) = conflicted(&world, &project, "Db keeper");
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
 
     ticket(&world)
         .current_dir(project.path())
@@ -348,9 +334,9 @@ fn keep_db_by_id_basename_archives_and_regenerates() {
 /// landed — archive-before-overwrite, tested as order, not just outcome.
 #[test]
 fn keep_db_archives_before_the_canonical_write_lands() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, rel) = conflicted(&world, &project, "Ordered");
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let hand_bytes = std::fs::read(dir.join("ticket.md")).unwrap();
 
     // The canonical write aborts (SIGABRT) inside write_mirror_file.
@@ -385,11 +371,14 @@ fn keep_db_archives_before_the_canonical_write_lands() {
 /// archived and regenerated in one run.
 #[test]
 fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Glob target");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Glob target");
     edit_description(&project, &id, "Globbed hand edit.\n");
-    std::fs::write(owned_dir(&project, &id).join("spec.md"), "# Hand spec\n")
-        .expect("spec hand edit");
+    std::fs::write(
+        owned_dir_in(&task_dir(&project), &id).join("spec.md"),
+        "# Hand spec\n",
+    )
+    .expect("spec hand edit");
     db_side_moves(&project, &id);
 
     ticket(&world)
@@ -413,7 +402,8 @@ fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
     assert!(archives
         .iter()
         .any(|a| a.starts_with(&*format!("{id}-spec-"))));
-    let spec = std::fs::read_to_string(owned_dir(&project, &id).join("spec.md")).unwrap();
+    let spec =
+        std::fs::read_to_string(owned_dir_in(&task_dir(&project), &id).join("spec.md")).unwrap();
     assert!(spec.is_empty(), "regenerated from the (empty) DB spec");
 }
 
@@ -421,9 +411,9 @@ fn keep_db_glob_resolves_every_conflict_of_the_ticket() {
 /// back regenerated, nothing to archive, and the next audit is clean.
 #[test]
 fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Half gone");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Half gone");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     std::fs::remove_file(dir.join("spec.md")).expect("hand delete");
 
     ticket(&world)
@@ -448,7 +438,7 @@ fn keep_db_regenerates_a_deleted_file_with_recorded_hash() {
 /// Both flags in one run: each names its side per path.
 #[test]
 fn keep_file_and_keep_db_compose_in_one_run() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (a, rel_a) = conflicted(&world, &project, "Compose file");
     let (b, _rel_b) = conflicted(&world, &project, "Compose db");
 
@@ -477,7 +467,7 @@ fn keep_file_and_keep_db_compose_in_one_run() {
 /// "1" of the exit trichotomy; 0 = clean, 2 = conflicts remain).
 #[test]
 fn unknown_path_lists_candidates_and_exits_1() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (_id, rel) = conflicted(&world, &project, "Candidate lister");
 
     ticket(&world)
@@ -497,9 +487,9 @@ fn unknown_path_lists_candidates_and_exits_1() {
 /// mirror write → sync exit 2 → resolve → sync clean exit 0.
 #[test]
 fn e2e_crash_window_hand_edit_sync_resolve_clean() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "E2e flow");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "E2e flow");
+    let dir = owned_dir_in(&task_dir(&project), &id);
 
     // The CLI write commits to the DB, then dies before the file write.
     ticket(&world)
@@ -556,7 +546,7 @@ fn e2e_crash_window_hand_edit_sync_resolve_clean() {
 /// byte-identical to the markdown listing lines.
 #[test]
 fn json_conflicts_carry_the_machine_actionable_commands() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, rel) = conflicted(&world, &project, "Json commands");
 
     let output = ticket(&world)
@@ -598,7 +588,7 @@ fn json_conflicts_carry_the_machine_actionable_commands() {
 /// counts, exit 0 — and the imported content is searchable (FTS ran).
 #[test]
 fn json_resolutions_after_keep_file_and_fts_ran() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (_id, rel) = conflicted(&world, &project, "Json resolve");
 
     let output = ticket(&world)
@@ -712,7 +702,7 @@ fn run_under_pty(
 #[cfg(unix)]
 #[test]
 fn tty_picker_f_keeps_the_file() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, _rel) = conflicted(&world, &project, "Picked file");
 
     let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"f\n");
@@ -743,7 +733,7 @@ fn tty_picker_f_keeps_the_file() {
 #[cfg(unix)]
 #[test]
 fn tty_picker_d_keeps_the_db() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, _rel) = conflicted(&world, &project, "Picked db");
 
     let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"d\n");
@@ -759,7 +749,8 @@ fn tty_picker_d_keeps_the_db() {
         .unwrap();
     assert_eq!(desc, "", "the database side won");
     assert_eq!(lost_and_found(&project).len(), 1, "the hand edit archived");
-    let file = std::fs::read_to_string(owned_dir(&project, &id).join("ticket.md")).unwrap();
+    let file =
+        std::fs::read_to_string(owned_dir_in(&task_dir(&project), &id).join("ticket.md")).unwrap();
     assert!(!file.contains("The hand side."), "canonical render");
 }
 
@@ -768,9 +759,10 @@ fn tty_picker_d_keeps_the_db() {
 #[cfg(unix)]
 #[test]
 fn tty_picker_s_skips_and_leaves_the_conflict() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let (id, rel) = conflicted(&world, &project, "Picked skip");
-    let hand_bytes = std::fs::read(owned_dir(&project, &id).join("ticket.md")).unwrap();
+    let hand_bytes =
+        std::fs::read(owned_dir_in(&task_dir(&project), &id).join("ticket.md")).unwrap();
 
     let (ok, transcript) = run_under_pty(&world, project.path(), &["sync"], b"s\n");
     let text = String::from_utf8_lossy(&transcript);
@@ -782,7 +774,7 @@ fn tty_picker_s_skips_and_leaves_the_conflict() {
     assert!(!ok, "the conflict remains → exit 2");
     assert_eq!(lost_and_found(&project).len(), 0, "nothing was resolved");
     assert_eq!(
-        std::fs::read(owned_dir(&project, &id).join("ticket.md")).unwrap(),
+        std::fs::read(owned_dir_in(&task_dir(&project), &id).join("ticket.md")).unwrap(),
         hand_bytes,
         "skip changed nothing"
     );

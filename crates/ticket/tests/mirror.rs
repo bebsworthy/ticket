@@ -6,10 +6,12 @@
 //! missing-old-directory edge, `mirror_state` bookkeeping across
 //! writes/renames/purge, and the no-mirror-writes-for-project-ops audit.
 
+mod common;
+use common::{new_ticket, owned_dir, Sandbox};
+
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection};
-use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::{file_hash, recompute_hashes};
 use ticket::mirror::{
@@ -17,61 +19,12 @@ use ticket::mirror::{
     slug_for,
 };
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{ContentTarget, LinkKind};
 use ticket::task::{
-    content_with, delete_with, link_with, move_with, new_with, restore_with, update_with,
-    ContentOp, LinkAction,
+    content_with, delete_with, link_with, move_with, restore_with, update_with, ContentOp,
+    LinkAction,
 };
-
-/// A tempdir-backed project (registry + home), resolved fresh per call.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
 
 fn patch(json: &str, resolved: &mut ResolvedProject, id: &str) {
     update_with(resolved, id, json.as_bytes()).expect("update");
@@ -170,27 +123,6 @@ fn rel_task_dir(resolved: &ResolvedProject) -> String {
         .map(|component| component.to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-/// The single `<id>-*` directory under the task dir (fails on 0 or >1 —
-/// the parity invariant demands exactly one).
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names.len(),
-        1,
-        "expected exactly one mirror directory for {id}, found {names:?}"
-    );
-    resolved.task_dir.join(&names[0])
 }
 
 /// The ticket's directory per `mirror_state` (the authoritative record —
@@ -320,7 +252,7 @@ fn assert_mirror_matches_db(resolved: &ResolvedProject, id: &str) {
 
 #[test]
 fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Implement the smurf in the zorglub");
     patch(
@@ -412,7 +344,7 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
 
 #[test]
 fn golden_ticket_md_empty_optionals_render_bare_fields() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Empty optional ticket");
     fix_timestamps(
@@ -464,7 +396,7 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
 
 #[test]
 fn golden_ticket_md_tombstone_keeps_dir_and_adds_deleted() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Doomed ticket");
     delete_with(&mut resolved, &id, false, false, false, &mut || {
@@ -496,7 +428,7 @@ fn golden_ticket_md_tombstone_keeps_dir_and_adds_deleted() {
 
 #[test]
 fn golden_spec_md_is_the_stored_bytes_verbatim() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Spec carrier");
     let spec = "# Plan\n\nStep one.\nStep two.\n";
@@ -520,7 +452,7 @@ fn golden_spec_md_is_the_stored_bytes_verbatim() {
 
 #[test]
 fn golden_questions_md_is_the_generated_header_and_none() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Questionless");
     regenerate_ticket(&resolved, &id).expect("regen");
@@ -539,7 +471,7 @@ fn golden_questions_md_is_the_generated_header_and_none() {
 
 #[test]
 fn yaml_quoting_fires_only_for_ambiguous_titles() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     // A title with `: ` would be ambiguous as a plain YAML scalar; the
     // renderer single-quotes it so TCK-0017's importer can round-trip.
@@ -573,7 +505,7 @@ fn title_line(title: &str, base: &ticket::model::Ticket) -> String {
 
 #[test]
 fn yaml_quoting_matrix_keeps_safe_titles_plain_and_quotes_typed_shapes() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Quoting matrix carrier");
     let base = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -640,7 +572,7 @@ fn frontmatter_block(md: &str) -> &str {
 /// re-verified manually in the journal evidence.
 #[test]
 fn adversarial_titles_round_trip_through_a_real_yaml_parser() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Corpus carrier");
     let base = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -706,7 +638,7 @@ fn adversarial_titles_round_trip_through_a_real_yaml_parser() {
 
 #[test]
 fn after_every_mutation_mirror_files_match_a_fresh_render() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
 
     // new
@@ -850,7 +782,7 @@ fn slug_truncates_at_a_word_boundary_within_60_chars() {
 
 #[test]
 fn title_change_renames_directory_via_plain_rename_without_git() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old title here");
     let old_dir = owned_dir(&resolved, &id);
@@ -872,7 +804,7 @@ fn title_change_renames_directory_via_plain_rename_without_git() {
 
 #[test]
 fn slug_collision_with_a_foreign_directory_disambiguates_with_suffixes() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "First title");
     // Hand-create the directory the next title wants: foreign occupant.
@@ -921,7 +853,7 @@ fn slug_collision_with_a_foreign_directory_disambiguates_with_suffixes() {
 
 #[test]
 fn hand_deleted_directory_is_recreated_with_a_warning_on_stderr() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Survivor");
     let dir = owned_dir(&resolved, &id);
@@ -937,7 +869,7 @@ fn hand_deleted_directory_is_recreated_with_a_warning_on_stderr() {
 
 #[test]
 fn rename_moves_mirror_state_rows_to_the_new_paths() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Before rename");
     let before: Vec<String> = resolved
@@ -977,7 +909,7 @@ fn rename_moves_mirror_state_rows_to_the_new_paths() {
 
 #[test]
 fn purge_removes_the_directory_and_the_mirror_state_rows() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Purge me");
     let other = new_ticket(&mut resolved, "Bystander");
@@ -1008,7 +940,7 @@ fn purge_removes_the_directory_and_the_mirror_state_rows() {
 /// keeps links, so the cascade reaches it too).
 #[test]
 fn purge_of_a_linked_ticket_refreshes_the_survivors_mirrors() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let blocker = new_ticket(&mut resolved, "Blocker survivor"); // blocks the purged
     let blocked = new_ticket(&mut resolved, "Blocked survivor"); // the purged blocks it
@@ -1099,7 +1031,7 @@ fn regenerated_files_land_whole_or_not_at_all() {
     // previous whole file; at no observable point does a partial file exist
     // (NamedTempFile + persist is a rename; the crash-window probe with a
     // real killed process is driven at binary level in mirror_cli.rs).
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Atomic writer");
     let dir = owned_dir(&resolved, &id);
@@ -1123,16 +1055,16 @@ fn regenerated_files_land_whole_or_not_at_all() {
 
 #[test]
 fn project_level_operations_never_touch_the_task_dir() {
-    let sb = sandbox();
-    let mut registry = Registry::at(&sb.registry_path).unwrap();
+    let sb = Sandbox::new();
+    let mut registry = sb.world().registry();
     // register/unregister + reads on a second project: task_dir stays empty.
-    let other = tempdir().unwrap();
+    let other = sb.world().dir("other");
     ticket::project::commands::init_with(
         "PRJ",
-        Some(other.path().to_str().unwrap()),
+        Some(other.to_str().unwrap()),
         None,
         false,
-        std::env::temp_dir().as_path(),
+        &sb.world().home(),
         &std::env::temp_dir(),
         &mut registry,
     )
@@ -1140,7 +1072,7 @@ fn project_level_operations_never_touch_the_task_dir() {
     let listing = ticket::project::commands::list_with(&registry).expect("project list");
     assert!(listing.markdown.contains("PRJ"));
     ticket::project::commands::unregister_with("PRJ", &mut registry).expect("unregister");
-    for project in [&sb.project_path, other.path()] {
+    for project in [sb.root(), other.as_path()] {
         let task_dir = project.join("docs/tasks");
         assert!(task_dir.is_dir(), "init creates the task dir");
         let entries: Vec<_> = std::fs::read_dir(&task_dir)

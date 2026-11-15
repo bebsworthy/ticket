@@ -19,6 +19,7 @@
 //! hash id (shape + freedom are asserted, never a value).
 
 mod common;
+use common::copy_tree;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -97,18 +98,6 @@ impl World {
             String::from_utf8(out.stdout).unwrap(),
             String::from_utf8(out.stderr).unwrap(),
         )
-    }
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
     }
 }
 

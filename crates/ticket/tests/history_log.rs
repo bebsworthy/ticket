@@ -21,80 +21,19 @@
 //! - `--keep-file` / `--keep-db` accept `<ID>:history.log`.
 
 mod common;
+use common::{commit_all, git, new_ticket, owned_dir, pull, Sandbox, TwoClones};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tempfile::{tempdir, TempDir};
-
 use ticket::clock::now_utc;
 use ticket::hashes::file_hash;
 use ticket::model::{StatusEntry, TicketStatus};
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::sync::{audit_with, sync_full, sync_with};
-use ticket::task::{move_with, new_with};
+use ticket::task::move_with;
 
 // --- harness -----------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-/// Init a `TCK` project at `project_path` with its own registry and home.
-fn sandbox_at(project_path: &Path) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        registry_path,
-        project_path: project_path.to_path_buf(),
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("task dir")
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
-}
 
 fn tokens(resolved: &ResolvedProject, id: &str) -> Vec<String> {
     resolved
@@ -120,124 +59,6 @@ fn statuses(resolved: &ResolvedProject, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn git_raw(dir: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = git_raw(dir, args);
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", message]);
-}
-
-/// Merge the other clone's `main`; returns whether git reported a conflict.
-fn pull(dir: &Path) -> bool {
-    git(dir, &["fetch", "-q", "origin"]);
-    !git_raw(dir, &["merge", "-q", "--no-edit", "origin/main"])
-        .status
-        .success()
-}
-
-/// Two clones of one project: A seeds `titles` (and commits), B clones
-/// and adopts; each has the other as `origin`. `attributes: false` drops
-/// the `.gitattributes` before the seed commit (a pre-TCK-0130 repo).
-struct Clones {
-    _world: TempDir,
-    a_path: PathBuf,
-    b_path: PathBuf,
-    _a_sb: Sandbox,
-    _b_sb: Sandbox,
-    a: ResolvedProject,
-    b: ResolvedProject,
-    ids: Vec<String>,
-}
-
-fn clones(titles: &[&str], attributes: bool) -> Clones {
-    let world = tempdir().unwrap();
-    let a_path = world.path().join("a");
-    let b_path = world.path().join("b");
-    std::fs::create_dir_all(&a_path).unwrap();
-    git(&a_path, &["init", "-q", "-b", "main"]);
-    // TCK-0133 retired `_board.md` (each ticket.md carries its `rank:`).
-    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
-    let a_sb = sandbox_at(&a_path);
-    let attrs = std::fs::read_to_string(a_path.join(".gitattributes")).expect("init wrote it");
-    assert!(
-        attrs.contains("docs/tasks/**/history.log merge=union"),
-        "{attrs}"
-    );
-    if !attributes {
-        std::fs::remove_file(a_path.join(".gitattributes")).unwrap();
-    }
-    let mut a = a_sb.resolved();
-    let ids: Vec<String> = titles.iter().map(|t| new_ticket(&mut a, t)).collect();
-    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
-    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
-    commit_all(&a_path, "seed");
-    git(
-        world.path(),
-        &[
-            "clone",
-            "-q",
-            a_path.to_str().unwrap(),
-            b_path.to_str().unwrap(),
-        ],
-    );
-    git(&b_path, &["checkout", "-q", "-B", "main"]);
-    let b_sb = sandbox_at(&b_path);
-    if !attributes {
-        // B's init re-creates it; keep the pre-TCK-0130 world.
-        std::fs::remove_file(b_path.join(".gitattributes")).unwrap();
-    }
-    let b = b_sb.resolved();
-    let out = sync_with(&b, false, false, false).expect("adopt");
-    assert_eq!(
-        out.data["adoptions"].as_array().unwrap().len(),
-        titles.len(),
-        "{}",
-        out.markdown
-    );
-    assert_eq!(
-        git(&b_path, &["status", "--porcelain"]),
-        "",
-        "adoption is byte-stable (history.log included)"
-    );
-    git(
-        &a_path,
-        &["remote", "add", "origin", b_path.to_str().unwrap()],
-    );
-    Clones {
-        _world: world,
-        a_path,
-        b_path,
-        _a_sb: a_sb,
-        _b_sb: b_sb,
-        a,
-        b,
-        ids,
-    }
-}
-
 /// Distinct second-precision stamps for the two sides' moves (two
 /// seconds: a write right after another can be stamped one second ahead
 /// — `modified_at` is strictly monotonic).
@@ -249,7 +70,10 @@ fn next_second() {
 
 #[test]
 fn moves_of_different_tickets_merge_clean_end_to_end() {
-    let mut c = clones(&["First", "Second"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["First", "Second"])
+        .attributes(true)
+        .build();
     let (x, y) = (c.ids[0].clone(), c.ids[1].clone());
     move_with(&mut c.a, &x, TicketStatus::Doing).expect("a moves x");
     commit_all(&c.a_path, "a: x doing");
@@ -265,7 +89,10 @@ fn moves_of_different_tickets_merge_clean_end_to_end() {
 
 #[test]
 fn concurrent_moves_of_one_ticket_union_merge_the_log() {
-    let mut c = clones(&["Shared"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Shared"])
+        .attributes(true)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Doing).expect("a moves");
     commit_all(&c.a_path, "a: doing");
@@ -335,7 +162,7 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
 /// The pulled side of a close (TCK-j36d): B fast-forwards onto A's commit
 /// and syncs; both clones then hold the same `closed_at` and revision, the
 /// same `ticket.md` bytes, and B's tree stays clean.
-fn assert_pulled_side_agrees(c: &Clones, id: &str) {
+fn assert_pulled_side_agrees(c: &TwoClones, id: &str) {
     // Import time is strictly later than the move: a regression to
     // stamping now() cannot pass by landing in the same second.
     next_second();
@@ -363,7 +190,10 @@ fn assert_pulled_side_agrees(c: &Clones, id: &str) {
 
 #[test]
 fn pulled_close_keeps_the_movers_closed_stamp() {
-    let mut c = clones(&["Closing"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Closing"])
+        .attributes(true)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
     commit_all(&c.a_path, "a: done");
@@ -372,7 +202,10 @@ fn pulled_close_keeps_the_movers_closed_stamp() {
 
 #[test]
 fn pulled_cancel_keeps_the_movers_closed_stamp() {
-    let mut c = clones(&["Canceling"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Canceling"])
+        .attributes(true)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Canceled).expect("a cancels");
     commit_all(&c.a_path, "a: canceled");
@@ -381,7 +214,10 @@ fn pulled_cancel_keeps_the_movers_closed_stamp() {
 
 #[test]
 fn pulled_closed_to_closed_move_refreshes_to_the_movers_stamp() {
-    let mut c = clones(&["Refreshing"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Refreshing"])
+        .attributes(true)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
     commit_all(&c.a_path, "a: done");
@@ -413,7 +249,10 @@ fn register_driver(dir: &Path) {
 
 #[test]
 fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
-    let mut c = clones(&["Both close"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Both close"])
+        .attributes(true)
+        .build();
     register_driver(&c.a_path);
     register_driver(&c.b_path);
     let id = c.ids[0].clone();
@@ -477,7 +316,10 @@ fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
 
 #[test]
 fn picking_the_older_status_is_a_conflict_until_the_log_agrees() {
-    let mut c = clones(&["Shared"], true);
+    let mut c = TwoClones::builder()
+        .titles(&["Shared"])
+        .attributes(true)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Doing).expect("a moves");
     commit_all(&c.a_path, "a: doing");
@@ -525,7 +367,10 @@ fn picking_the_older_status_is_a_conflict_until_the_log_agrees() {
 
 #[test]
 fn a_merge_without_the_attribute_leaves_markers_the_fold_skips() {
-    let mut c = clones(&["Shared"], false);
+    let mut c = TwoClones::builder()
+        .titles(&["Shared"])
+        .attributes(false)
+        .build();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Doing).expect("a moves");
     commit_all(&c.a_path, "a: doing");
@@ -590,8 +435,7 @@ fn plant_history_block(resolved: &ResolvedProject, id: &str) -> String {
 
 #[test]
 fn a_clean_history_block_is_caught_up_into_the_log_once_and_quietly() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Upgraded");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
@@ -633,8 +477,7 @@ fn a_clean_history_block_is_caught_up_into_the_log_once_and_quietly() {
 
 #[test]
 fn a_hand_edited_history_block_still_imports_and_moves_to_the_log() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Upgraded edit");
     let old = plant_history_block(&resolved, &id);
@@ -710,8 +553,7 @@ fn conflicted_log(resolved: &mut ResolvedProject, id: &str) -> PathBuf {
 
 #[test]
 fn keep_file_on_the_log_imports_it() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Keep file");
     conflicted_log(&mut resolved, &id);
@@ -725,8 +567,7 @@ fn keep_file_on_the_log_imports_it() {
 
 #[test]
 fn keep_db_on_the_log_archives_and_regenerates_it() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Keep db");
     let before = tokens(&resolved, &id);
@@ -737,7 +578,7 @@ fn keep_db_on_the_log_archives_and_regenerates_it() {
     assert_eq!(tokens(&resolved, &id), before);
     let log = std::fs::read_to_string(dir.join("history.log")).unwrap();
     assert_eq!(log, format!("{}\n", before.join("\n")));
-    let archived = std::fs::read_dir(project.path().join(".ticket/lost+found"))
+    let archived = std::fs::read_dir(sb.root().join(".ticket/lost+found"))
         .unwrap()
         .count();
     assert_eq!(archived, 1);
@@ -745,8 +586,7 @@ fn keep_db_on_the_log_archives_and_regenerates_it() {
 
 #[test]
 fn a_deleted_log_is_a_conflict_and_keep_db_restores_it() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Deleted log");
     let dir = owned_dir(&resolved, &id);

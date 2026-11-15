@@ -12,87 +12,23 @@
 //! - two git clones editing different field groups (and description vs
 //!   spec) merge with plain git, and a comment never touches the file.
 
-use std::path::{Path, PathBuf};
+mod common;
+use common::{commit_all, git, git_raw, new_ticket, owned_dir, pull, Sandbox, TwoClones};
 
-use tempfile::{tempdir, TempDir};
+use std::path::PathBuf;
 
 use ticket::clock::now_utc;
 use ticket::comments;
 use ticket::hashes::file_hash;
 use ticket::mirror::import::{frontmatter_outdated, legacy_frontmatter_keys, parse_ticket_md};
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::questions;
 use ticket::store::ContentTarget;
 use ticket::sync::{audit_with, sync_with};
-use ticket::task::{content_with, move_with, new_with, update_with, ContentOp};
+use ticket::task::{content_with, move_with, update_with, ContentOp};
 
 // --- harness -----------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-/// Init a `TCK` project at `project_path` with its own registry and home
-/// (two sandboxes never share a registry, so two clones can both be `TCK`).
-fn sandbox_at(project_path: &Path) -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        registry_path,
-        project_path: project_path.to_path_buf(),
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-/// The single `<id>-*` directory under the task dir.
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("task dir")
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        // TCK-h33c: a directory git emptied keeps the git-ignored view
-        // until the next regeneration sweeps it — not the ticket's.
-        .filter(|entry| !ticket::mirror::is_view_husk(&entry.path()))
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
-}
 
 fn ticket_md(resolved: &ResolvedProject, id: &str) -> String {
     std::fs::read_to_string(owned_dir(resolved, id).join("ticket.md")).expect("ticket.md")
@@ -170,8 +106,7 @@ fn plant_legacy(resolved: &ResolvedProject, id: &str) -> String {
 
 #[test]
 fn render_drops_the_volatile_lines_and_separates_the_groups() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Grouped");
     let text = ticket_md(&resolved, &id);
@@ -228,8 +163,7 @@ fn outdated_detection_reads_retired_keys_and_the_dense_layout() {
 
 #[test]
 fn comment_and_question_adds_leave_ticket_md_byte_identical() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Quiet file");
     content_with(
@@ -267,8 +201,7 @@ fn comment_and_question_adds_leave_ticket_md_byte_identical() {
 
 #[test]
 fn a_legacy_clean_file_audits_outdated_and_sync_rewrites_it_once() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old layout");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
@@ -321,8 +254,7 @@ fn a_legacy_clean_file_audits_outdated_and_sync_rewrites_it_once() {
 
 #[test]
 fn a_drifted_legacy_file_imports_and_lands_in_the_new_layout() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old and edited");
     let legacy = plant_legacy(&resolved, &id);
@@ -355,8 +287,7 @@ fn a_drifted_legacy_file_imports_and_lands_in_the_new_layout() {
 /// move, no conflict).
 #[test]
 fn a_pulled_new_layout_over_an_old_baseline_imports_as_a_no_op() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Pulled format");
     let canonical = ticket_md(&resolved, &id);
@@ -390,8 +321,7 @@ fn author(resolved: &ResolvedProject, id: &str, front: &str) -> PathBuf {
 
 #[test]
 fn adoption_derives_modified_at_from_the_file() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let cases = [
         // (id, frontmatter, expected modified_at, expected status_changed_at)
@@ -469,8 +399,7 @@ fn adoption_derives_modified_at_from_the_file() {
 
 #[test]
 fn adoption_conflicts_on_a_malformed_legacy_modified_line() {
-    let project = tempdir().unwrap();
-    let sb = sandbox_at(project.path());
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     author(
         &resolved,
@@ -495,91 +424,31 @@ fn adoption_conflicts_on_a_malformed_legacy_modified_line() {
 
 // --- two clones, plain git -------------------------------------------------------------
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", message]);
-}
-
-/// Merge the other clone's `main` into this one; panics on a conflict.
-fn pull(dir: &Path) {
-    git(dir, &["fetch", "-q", "origin"]);
-    git(dir, &["merge", "-q", "--no-edit", "origin/main"]);
-}
-
 #[test]
 fn two_clones_editing_different_field_groups_merge_with_plain_git() {
-    let world = tempdir().unwrap();
-    let a_path = world.path().join("a");
-    let b_path = world.path().join("b");
-    std::fs::create_dir_all(&a_path).unwrap();
-    git(&a_path, &["init", "-q", "-b", "main"]);
-    std::fs::write(a_path.join(".gitignore"), "/.ticket/\n").unwrap();
-    let a_sb = sandbox_at(&a_path);
-    let mut a = a_sb.resolved();
-    let id = new_ticket(&mut a, "Shared ticket");
-    content_with(
-        &mut a,
-        &id,
-        ContentTarget::Spec,
-        ContentOp::Set,
-        b"# Plan\n\nStep one.\n".as_ref(),
-        false,
-    )
-    .expect("spec");
-    // TCK-0132: the first sync writes the theme registry mirror (`_themes/`).
-    ticket::sync::sync_with(&a, false, false, false).expect("seed sync");
-    commit_all(&a_path, "seed");
-
-    // Clone B adopts the committed files byte-for-byte.
-    git(
-        world.path(),
-        &[
-            "clone",
-            "-q",
-            a_path.to_str().unwrap(),
-            b_path.to_str().unwrap(),
-        ],
-    );
-    git(&b_path, &["checkout", "-q", "-B", "main"]);
-    let b_sb = sandbox_at(&b_path);
-    let mut b = b_sb.resolved();
-    let out = sync_with(&b, false, false, false).expect("adopt");
-    assert_eq!(
-        out.data["adoptions"].as_array().unwrap().len(),
-        1,
-        "{}",
-        out.markdown
-    );
-    assert_eq!(
-        git(&b_path, &["status", "--porcelain"]),
-        "",
-        "adoption is byte-stable"
-    );
-    git(
-        &a_path,
-        &["remote", "add", "origin", b_path.to_str().unwrap()],
-    );
+    // Clone B adopts the committed files byte-for-byte (TwoClones asserts it).
+    let TwoClones {
+        world: _world,
+        a_path,
+        b_path,
+        mut a,
+        mut b,
+        ids,
+    } = TwoClones::builder()
+        .titles(&["Shared ticket"])
+        .seed(|a, ids| {
+            content_with(
+                a,
+                &ids[0],
+                ContentTarget::Spec,
+                ContentOp::Set,
+                b"# Plan\n\nStep one.\n".as_ref(),
+                false,
+            )
+            .expect("spec");
+        })
+        .build();
+    let id = ids[0].clone();
 
     // Round 1: A edits the title, B moves the status (adjacent groups).
     update_with(
@@ -597,17 +466,7 @@ fn two_clones_editing_different_field_groups_merge_with_plain_git() {
     comments::add_with(&mut b, &id, "spec", "L3-C1", "L3-C5", None, "note").expect("comment");
     commit_all(&b_path, "b: status");
     git(&b_path, &["fetch", "-q", "origin"]);
-    let merge = std::process::Command::new("git")
-        .current_dir(&b_path)
-        .args(["merge", "-q", "--no-edit", "origin/main"])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .expect("git");
+    let merge = git_raw(&b_path, &["merge", "-q", "--no-edit", "origin/main"]);
     let report = String::from_utf8_lossy(&merge.stdout);
     assert!(
         merge.status.success() || report.contains("CONFLICT (file location)"),
@@ -638,7 +497,7 @@ fn two_clones_editing_different_field_groups_merge_with_plain_git() {
     );
 
     // Round 2: A edits the description, B edits the spec.
-    pull(&a_path); // A takes B's merge (fast-forward)
+    assert!(!pull(&a_path), "A takes B's merge (fast-forward)");
     sync_with(&a, false, false, false).expect("a imports");
     assert_eq!(git(&a_path, &["status", "--porcelain"]), "");
     content_with(
@@ -661,7 +520,7 @@ fn two_clones_editing_different_field_groups_merge_with_plain_git() {
     )
     .expect("spec");
     commit_all(&b_path, "b: spec");
-    pull(&b_path);
+    assert!(!pull(&b_path));
     let out = sync_with(&b, false, false, false).expect("import merge 2");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     let ticket = b.store.get_ticket(&id).unwrap().unwrap();

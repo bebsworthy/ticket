@@ -12,66 +12,16 @@
 //! is dropped by the regeneration), the rebuild of a database from the
 //! mirror (adoption reads the log), revision coverage, and the JSON row.
 
-use std::path::PathBuf;
+mod common;
+use common::{new_ticket, owned_dir, Sandbox};
 
 use rusqlite::Connection;
-use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::recompute_hashes;
 use ticket::model::{StatusEntry, TicketStatus};
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::sync::sync_with;
-use ticket::task::{
-    content_with, list_with, move_with, new_with, update_with, ContentOp, ListQuery,
-};
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
+use ticket::task::{content_with, list_with, move_with, update_with, ContentOp, ListQuery};
 
 fn history(resolved: &ResolvedProject, id: &str) -> Vec<StatusEntry> {
     resolved
@@ -92,18 +42,6 @@ fn statuses(resolved: &ResolvedProject, id: &str) -> Vec<String> {
 
 fn update(resolved: &mut ResolvedProject, id: &str, patch: &str) {
     update_with(resolved, id, patch.as_bytes()).expect("update");
-}
-
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let names: Vec<PathBuf> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    names[0].clone()
 }
 
 /// Rewrite the frontmatter of the current render: `fields` replace single
@@ -169,7 +107,7 @@ fn conflicts(out: &ticket::envelope::Output) -> i64 {
 
 #[test]
 fn creation_records_the_initial_status() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Fresh");
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -202,7 +140,7 @@ enum Write {
 /// (to the stamp) or cleared — and every step asserts all of them.
 #[test]
 fn the_status_walk_restamps_appends_and_tracks_closed_at_together() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Walker");
     let neighbour = new_ticket(&mut resolved, "Neighbour"); // a column to reorder in
@@ -384,7 +322,7 @@ fn the_status_walk_restamps_appends_and_tracks_closed_at_together() {
 
 #[test]
 fn a_legacy_tickets_first_move_seeds_the_status_it_leaves() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Legacy");
     // A pre-TCK-0118 row: nothing recorded, stamp from the v8 backfill.
@@ -414,7 +352,7 @@ fn a_legacy_tickets_first_move_seeds_the_status_it_leaves() {
 
 #[test]
 fn the_revision_covers_the_history() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Hashed");
     let mut ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
@@ -431,7 +369,7 @@ fn the_revision_covers_the_history() {
 
 #[test]
 fn the_history_lives_in_history_log() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Mirrored");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
@@ -451,7 +389,7 @@ fn the_history_lives_in_history_log() {
 
 #[test]
 fn a_legacy_ticket_renders_no_history_line() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Legacy render");
     {
@@ -477,7 +415,7 @@ fn a_legacy_ticket_renders_no_history_line() {
 
 #[test]
 fn a_pulled_history_replaces_the_databases_and_the_stamp_follows() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Pulled");
     let created = history(&resolved, &id)[0].at.clone();
@@ -529,7 +467,7 @@ fn a_pulled_history_replaces_the_databases_and_the_stamp_follows() {
 
 #[test]
 fn a_status_only_hand_edit_appends_an_entry() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Hand moved");
     edit_ticket_md(&owned_dir(&resolved, &id), &[("status", "doing")], None);
@@ -545,7 +483,7 @@ fn a_status_only_hand_edit_appends_an_entry() {
 
 #[test]
 fn a_history_only_hand_edit_imports() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Backdated");
     let dir = owned_dir(&resolved, &id);
@@ -578,7 +516,7 @@ fn a_history_only_hand_edit_imports() {
 
 #[test]
 fn a_history_edit_beside_another_field_still_bumps_modified() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both");
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
@@ -614,7 +552,7 @@ fn every_validation_rule_conflicts_and_preserves_the_file() {
         ),
     ];
     for (fields, items, reason) in cases {
-        let sb = sandbox();
+        let sb = Sandbox::new();
         let mut resolved = sb.resolved();
         let id = new_ticket(&mut resolved, "Broken history");
         let before = history(&resolved, &id);
@@ -660,7 +598,7 @@ fn every_validation_rule_conflicts_and_preserves_the_file() {
 
 #[test]
 fn a_legacy_block_with_a_bad_item_still_conflicts() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old broken");
     let dir = owned_dir(&resolved, &id);
@@ -676,7 +614,7 @@ fn a_legacy_block_with_a_bad_item_still_conflicts() {
 
 #[test]
 fn a_mismatch_names_both_fixes_and_resolves_once_status_matches() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Mismatch");
     let created = history(&resolved, &id)[0].at.clone();
@@ -711,7 +649,7 @@ fn a_mismatch_names_both_fixes_and_resolves_once_status_matches() {
 
 #[test]
 fn a_legacy_block_imports_folds_with_the_log_and_is_dropped() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Old branch");
     let created = history(&resolved, &id)[0].at.clone();
@@ -764,7 +702,7 @@ fn a_legacy_block_imports_folds_with_the_log_and_is_dropped() {
 
 #[test]
 fn a_database_rebuilt_from_the_mirror_reproduces_the_history() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let walked = new_ticket(&mut resolved, "Walked");
     move_with(&mut resolved, &walked, TicketStatus::Doing).expect("move");
@@ -792,7 +730,7 @@ fn a_database_rebuilt_from_the_mirror_reproduces_the_history() {
 
 #[test]
 fn adoption_reads_the_log_beside_a_legacy_block() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let dir = resolved.task_dir.join("TCK-0001-hand");
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -834,7 +772,7 @@ fn adoption_reads_the_log_beside_a_legacy_block() {
 
 #[test]
 fn adoption_conflicts_on_a_malformed_log() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let dir = resolved.task_dir.join("TCK-0001-hand");
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -861,7 +799,7 @@ fn adoption_conflicts_on_a_malformed_log() {
 
 #[test]
 fn adoption_conflicts_on_a_history_that_ends_elsewhere() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let dir = resolved.task_dir.join("TCK-0001-hand");
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -893,7 +831,7 @@ fn adoption_conflicts_on_a_history_that_ends_elsewhere() {
 
 #[test]
 fn json_rows_carry_the_history() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Listed");
     move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");

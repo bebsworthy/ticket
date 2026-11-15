@@ -27,7 +27,7 @@ fn ticket(world: &World) -> Command {
     world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -110,7 +110,7 @@ const DESC: &str = "alpha beta\n\ngamma delta\n";
 
 #[test]
 fn add_prints_the_block_and_show_renders_the_section() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "spec body\n");
 
     let out = run(
@@ -160,7 +160,7 @@ fn add_prints_the_block_and_show_renders_the_section() {
 
 #[test]
 fn add_on_multibyte_documents_anchors_by_char() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let doc = "日本語テキスト\n👍 done\n";
     seed_ticket(&world, &project, doc, "");
 
@@ -208,7 +208,7 @@ fn add_on_multibyte_documents_anchors_by_char() {
 /// never stdout, and stays exit-neutral (0, not 2).
 #[test]
 fn add_src_text_mismatch_hint_rides_stderr_and_exits_0() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "");
 
     let out = run(
@@ -238,7 +238,7 @@ fn add_src_text_mismatch_hint_rides_stderr_and_exits_0() {
 
 #[test]
 fn empty_stdin_is_an_error() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "");
     for stdin in ["", "\n   "] {
         let out = run(
@@ -280,7 +280,7 @@ fn empty_stdin_is_an_error() {
 
 #[test]
 fn close_reopen_edit_remove_flows() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "spec body\n");
     run(
         &world,
@@ -413,7 +413,7 @@ fn close_reopen_edit_remove_flows() {
 
 #[test]
 fn list_table_filters_and_json_envelope() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "spec body\n");
     run(
         &world,
@@ -529,7 +529,7 @@ fn list_table_filters_and_json_envelope() {
 
 #[test]
 fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "spec body\n");
 
     let show_before = stdout_of(&run(&world, &project, &["task", "TCK-0001"], "").code(0));
@@ -651,7 +651,7 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
 /// op exits 1 with the error on stderr and nothing on stdout.
 #[test]
 fn guard_errors_exit_1_on_stderr_via_the_binary() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "");
     let out = run(
         &world,
@@ -686,7 +686,7 @@ fn guard_errors_exit_1_on_stderr_via_the_binary() {
 
 #[test]
 fn validation_errors_name_the_real_bounds_via_the_binary() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     seed_ticket(&world, &project, DESC, "");
 
     let probes: [(&[&str], &str); 5] = [

@@ -7,6 +7,7 @@
 //! arrays, adoption through the binary, and the help-wording fix.
 
 mod common;
+use common::owned_dir_in;
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_match};
@@ -20,7 +21,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh registry + initialized project.
-fn sandbox() -> (World, TempDir) {
+fn cli_sandbox() -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -31,7 +32,7 @@ fn sandbox() -> (World, TempDir) {
     (world, project)
 }
 
-fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
@@ -52,22 +53,6 @@ fn task_dir(project: &TempDir) -> std::path::PathBuf {
     project.path().join("docs/tasks")
 }
 
-/// The single `<id>-*` mirror directory.
-fn owned_dir(project: &TempDir, id: &str) -> std::path::PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(task_dir(project))
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    task_dir(project).join(&names[0])
-}
-
 fn db(project: &TempDir) -> Connection {
     Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
 }
@@ -84,7 +69,7 @@ fn ticket_column(project: &TempDir, id: &str, column: &str) -> String {
 
 /// Replace the description block of a rendered ticket.md.
 fn edit_description(project: &TempDir, id: &str, description: &str) {
-    let dir = owned_dir(project, id);
+    let dir = owned_dir_in(&task_dir(project), id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let (front, _) = text
         .split_once("\n# Description\n")
@@ -98,7 +83,7 @@ fn edit_description(project: &TempDir, id: &str, description: &str) {
 
 /// Rewrite one frontmatter scalar of a rendered ticket.md.
 fn edit_field(project: &TempDir, id: &str, field: &str, value: &str) {
-    let dir = owned_dir(project, id);
+    let dir = owned_dir_in(&task_dir(project), id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let edited = text
         .lines()
@@ -121,11 +106,11 @@ fn edit_field(project: &TempDir, id: &str, field: &str, value: &str) {
 /// run clean. Exit 0 — an import is a success.
 #[test]
 fn hand_edited_description_imports_on_the_next_cli_op() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Acceptance carrier");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Acceptance carrier");
     edit_description(&project, &id, "Hand-written description.\nSecond line.\n");
 
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "move", "doing"])
@@ -167,8 +152,8 @@ fn hand_edited_description_imports_on_the_next_cli_op() {
 /// import line, no `warnings`, exit 0.
 #[test]
 fn json_single_op_import_rides_data_notes_exit_0() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Json import");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Json import");
     edit_description(&project, &id, "Json-visible description.\n");
 
     let output = ticket(&world)
@@ -204,9 +189,9 @@ fn json_single_op_import_rides_data_notes_exit_0() {
 /// validation.
 #[test]
 fn frontmatter_edits_import_with_validation() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     // `mirror-sync` is a seeded theme (the dogfood registry).
-    let id = new_ticket(&world, &project, "Frontmatter target");
+    let id = cli_new_ticket(&world, &project, "Frontmatter target");
     edit_field(&project, &id, "status", "backlog");
     edit_field(&project, &id, "theme", "mirror-sync");
     edit_field(&project, &id, "release", "4");
@@ -247,10 +232,10 @@ fn frontmatter_edits_import_with_validation() {
 /// exit 2, `ticket sync` reports it.
 #[test]
 fn invalid_theme_import_fails_as_conflict_file_preserved() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Theme invalid");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Theme invalid");
     edit_field(&project, &id, "theme", "no-such-theme");
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
     ticket(&world)
@@ -275,8 +260,8 @@ fn invalid_theme_import_fails_as_conflict_file_preserved() {
 /// DB changed too → no import; conflict recorded; the file keeps its bytes.
 #[test]
 fn both_sides_changed_conflicts_with_file_untouched() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Both changed");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Both changed");
     edit_description(&project, &id, "The hand side.\n");
     edit_field(&project, &id, "title", "Hand title");
     // DB-side change whose regeneration never lands (the foreign-tool
@@ -288,7 +273,7 @@ fn both_sides_changed_conflicts_with_file_untouched() {
             [&id],
         )
         .unwrap();
-    let dir = owned_dir(&project, &id);
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let before = std::fs::read(dir.join("ticket.md")).unwrap();
 
     let output = ticket(&world)
@@ -313,7 +298,7 @@ fn both_sides_changed_conflicts_with_file_untouched() {
         .unwrap()
         .starts_with("both sides changed since the last generation"));
     assert_eq!(
-        std::fs::read(owned_dir(&project, &id).join("ticket.md")).unwrap(),
+        std::fs::read(owned_dir_in(&task_dir(&project), &id).join("ticket.md")).unwrap(),
         before,
         "file untouched (it moved with its renamed directory)"
     );
@@ -323,9 +308,9 @@ fn both_sides_changed_conflicts_with_file_untouched() {
 /// line (serde_yaml's location suffix).
 #[test]
 fn unparsable_file_conflicts_naming_the_line() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Broken yaml");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Broken yaml");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     // An unknown key on file line 7 (`---`, id, blank, title, blank,
     // status — the TCK-0129 grouped layout).
@@ -351,9 +336,9 @@ fn unparsable_file_conflicts_naming_the_line() {
 /// run of the tool ever writes invalid YAML out.
 #[test]
 fn control_char_title_conflicts_never_invalid_yaml() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Ctrl boundary");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Ctrl boundary");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     let edited = text.replace("title: Ctrl boundary\n", "title: \"bad \\x01 title\"\n");
     std::fs::write(dir.join("ticket.md"), edited).unwrap();
@@ -383,9 +368,9 @@ fn control_char_title_conflicts_never_invalid_yaml() {
 
 #[test]
 fn sync_batch_imports_and_reports_then_exits_0() {
-    let (world, project) = sandbox();
-    let a = new_ticket(&world, &project, "Batch one");
-    let b = new_ticket(&world, &project, "Batch two");
+    let (world, project) = cli_sandbox();
+    let a = cli_new_ticket(&world, &project, "Batch one");
+    let b = cli_new_ticket(&world, &project, "Batch two");
     edit_description(&project, &a, "Batch description one.\n");
     edit_field(&project, &b, "status", "doing");
 
@@ -442,7 +427,7 @@ fn sync_batch_imports_and_reports_then_exits_0() {
 /// rename, `adopted:` lines, exit 0.
 #[test]
 fn sync_adopts_a_hand_authored_backlog() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let mk = |dir_name: &str, id: &str, title: &str, desc: &str| {
         let dir = task_dir(&project).join(dir_name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -532,13 +517,13 @@ fn sync_adopts_a_hand_authored_backlog() {
 /// --repair stays missing-only and composes with the new engine.
 #[test]
 fn repair_composes_with_imports_and_conflicts() {
-    let (world, project) = sandbox();
-    let importee = new_ticket(&world, &project, "Import me");
-    let conflicted = new_ticket(&world, &project, "Conflict me");
-    let missing = new_ticket(&world, &project, "Missing dir");
+    let (world, project) = cli_sandbox();
+    let importee = cli_new_ticket(&world, &project, "Import me");
+    let conflicted = cli_new_ticket(&world, &project, "Conflict me");
+    let missing = cli_new_ticket(&world, &project, "Missing dir");
     edit_description(&project, &importee, "Repair composition.\n");
     edit_field(&project, &conflicted, "theme", "nope");
-    std::fs::remove_dir_all(owned_dir(&project, &missing)).unwrap();
+    std::fs::remove_dir_all(owned_dir_in(&task_dir(&project), &missing)).unwrap();
 
     ticket(&world)
         .current_dir(project.path())
@@ -555,7 +540,9 @@ fn repair_composes_with_imports_and_conflicts() {
             "  repaired: 4 (missing files/directories created)",
         ))
         .stdout(contains("conflicts: 1 · missing: 0 · extra: 0 · clean: 2"));
-    assert!(owned_dir(&project, &missing).join("ticket.md").is_file());
+    assert!(owned_dir_in(&task_dir(&project), &missing)
+        .join("ticket.md")
+        .is_file());
 }
 
 // --- help wording (GATE-1 finding 3, folded here) --------------------------------------

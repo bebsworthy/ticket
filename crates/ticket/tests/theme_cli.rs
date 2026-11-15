@@ -23,7 +23,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + initialized project inside it; returns (world, project).
-fn sandbox() -> (World, TempDir) {
+fn cli_sandbox() -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -61,7 +61,7 @@ fn new_id(world: &World, project: &TempDir, args: &[&str]) -> String {
 
 #[test]
 fn theme_list_on_fresh_project_shows_the_nine_seeded_themes() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     run(&world, &project, &["theme", "list"])
         .code(0)
         .stdout(concat!(
@@ -81,7 +81,7 @@ fn theme_list_on_fresh_project_shows_the_nine_seeded_themes() {
 
 #[test]
 fn theme_list_json_envelope_is_deterministic() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     run(
         &world,
         &project,
@@ -114,7 +114,7 @@ fn theme_list_json_envelope_is_deterministic() {
 
 #[test]
 fn theme_add_flow_with_derivation_description_and_color() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     run(
         &world,
         &project,
@@ -153,7 +153,7 @@ fn theme_add_flow_with_derivation_description_and_color() {
 
 #[test]
 fn theme_add_error_matrix() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     // Punctuation-only name derives nothing → ask for --slug.
     run(&world, &project, &["theme", "add", "!!! ,,, ???"])
         .code(1)
@@ -243,7 +243,7 @@ fn theme_add_error_matrix() {
 
 #[test]
 fn theme_add_collision_conflicts_with_suggestions() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     run(
         &world,
         &project,
@@ -290,7 +290,7 @@ fn theme_add_collision_conflicts_with_suggestions() {
 
 #[test]
 fn theme_rename_flow_help_sentence_and_errors() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     // The mandated help sentence (Q-012, kept visible).
     run(&world, &project, &["theme", "rename", "--help"])
         .code(0)
@@ -376,7 +376,7 @@ fn theme_rename_flow_help_sentence_and_errors() {
 /// Conflict that exits 1 with the error on stderr and nothing on stdout.
 #[test]
 fn theme_delete_guard_exits_1_on_stderr() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let one = new_id(
         &world,
         &project,
@@ -393,7 +393,7 @@ fn theme_delete_guard_exits_1_on_stderr() {
 
 #[test]
 fn theme_delete_unreferenced_and_delete_help_documents_recovery() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     run(&world, &project, &["theme", "delete", "--help"])
         .code(0)
         .stdout(contains("recoverable only by re-adding"))
@@ -413,7 +413,7 @@ fn theme_delete_unreferenced_and_delete_help_documents_recovery() {
 
 #[test]
 fn ticket_writes_validate_against_the_registry_with_exact_errors() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     // `task new --theme X`: exact error.
     run(
         &world,
@@ -452,7 +452,7 @@ fn ticket_writes_validate_against_the_registry_with_exact_errors() {
 /// overwritten by an op (the op's own pre-pass imports it first).
 #[test]
 fn theme_ops_mirror_the_registry_file() {
-    let (world, project) = sandbox();
+    let (world, project) = cli_sandbox();
     let dir = project.path().join("docs/tasks/_themes");
     run(
         &world,

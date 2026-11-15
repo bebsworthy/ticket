@@ -19,7 +19,7 @@ fn ticket(world: &World) -> Command {
     world.cli(world.root()).cmd()
 }
 
-fn sandbox(shortcode: &str) -> (World, TempDir) {
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -49,7 +49,7 @@ fn stdout(assert: assert_cmd::assert::Assert) -> String {
 
 #[test]
 fn list_renders_the_table_in_board_order() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     let ids = ids::Ids::new();
     for title in ["Third", "First", "Second"] {
         ids.learn_output(&create(
@@ -164,7 +164,7 @@ fn list_renders_the_table_in_board_order() {
 
 #[test]
 fn list_filters_and_all_compose_through_the_binary() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create(
         &world,
         &project,
@@ -223,7 +223,7 @@ fn list_filters_and_all_compose_through_the_binary() {
 
 #[test]
 fn list_prints_the_truncation_hint_when_the_limit_cuts() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     for n in 1..=3 {
         create(&world, &project, &["task", "new", &format!("Ticket {n}")]);
     }
@@ -244,7 +244,7 @@ fn list_prints_the_truncation_hint_when_the_limit_cuts() {
 
 #[test]
 fn list_json_envelope_and_invalid_status_error() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     create(&world, &project, &["task", "new", "One"]);
     ticket(&world)
         .current_dir(project.path())
@@ -270,7 +270,7 @@ fn list_json_envelope_and_invalid_status_error() {
 
 #[test]
 fn list_open_closed_conflict_is_a_clap_usage_error() {
-    let (world, project) = sandbox("TCK");
+    let (world, project) = cli_sandbox("TCK");
     ticket(&world)
         .current_dir(project.path())
         .args(["list", "--open", "--closed"])

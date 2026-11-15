@@ -4,67 +4,22 @@
 //! re-keyed ticket's `ticket.md` `rank:` line follows every write, and
 //! nothing else changes).
 
-use std::path::PathBuf;
-
-use tempfile::{tempdir, TempDir};
-
-#[path = "common/ids.rs"]
-mod idmap;
-use idmap::Ids;
+mod common;
+use common::ids::Ids;
+use common::{new_ticket_as, Sandbox};
 
 use ticket::error::ErrorKind;
 use ticket::mirror::dir_ticket_id;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{BoardPosition, LinkKind};
 use ticket::task::order::{next_with, order_get_with, order_set_with, parse_order_input};
-use ticket::task::{link_with, list_with, move_positioned_with, new_with, LinkAction, ListQuery};
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
+use ticket::task::{link_with, list_with, move_positioned_with, LinkAction, ListQuery};
 
 impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-
     /// Every ticket's `ticket.md`, keyed by its directory name.
     fn ticket_mds(&self) -> std::collections::BTreeMap<String, String> {
-        let task_dir = self.project_path.join("docs/tasks");
+        let task_dir = self.task_dir().to_path_buf();
         std::fs::read_dir(&task_dir)
             .expect("task dir")
             .filter_map(Result::ok)
@@ -86,11 +41,6 @@ impl Sandbox {
             .map(|(dir, _)| dir)
             .collect()
     }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str, status: TicketStatus) -> String {
-    let out = new_with(resolved, title, status, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
 }
 
 fn ids(out: &ticket::envelope::Output) -> Vec<String> {
@@ -116,12 +66,16 @@ fn seeded(sandbox: &Sandbox) -> (ResolvedProject, Ids) {
     let mut resolved = sandbox.resolved();
     let map = Ids::new();
     for title in ["A", "B", "C", "D", "E"] {
-        map.learn(&new_ticket(&mut resolved, title, TicketStatus::Todo)); // 0001..0005
+        map.learn(&new_ticket_as(&mut resolved, title, TicketStatus::Todo)); // 0001..0005
     }
-    map.learn(&new_ticket(&mut resolved, "Doing", TicketStatus::Doing)); // 0006
-    map.learn(&new_ticket(&mut resolved, "Backlog", TicketStatus::Backlog)); // 0007
-    map.learn(&new_ticket(&mut resolved, "Done", TicketStatus::Done)); // 0008
-    map.learn(&new_ticket(
+    map.learn(&new_ticket_as(&mut resolved, "Doing", TicketStatus::Doing)); // 0006
+    map.learn(&new_ticket_as(
+        &mut resolved,
+        "Backlog",
+        TicketStatus::Backlog,
+    )); // 0007
+    map.learn(&new_ticket_as(&mut resolved, "Done", TicketStatus::Done)); // 0008
+    map.learn(&new_ticket_as(
         &mut resolved,
         "Canceled",
         TicketStatus::Canceled,
@@ -136,7 +90,7 @@ fn fake(map: &Ids, ids: Vec<String>) -> Vec<String> {
 
 #[test]
 fn list_sorts_by_lane_then_column_position() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (resolved, map) = seeded(&sandbox);
     let out = list_with(&resolved, &cli_list()).expect("list");
     assert_eq!(
@@ -161,7 +115,7 @@ fn list_sorts_by_lane_then_column_position() {
 
 #[test]
 fn position_counts_the_whole_column_whatever_the_filters() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (resolved, map) = seeded(&sandbox);
     let out = list_with(
         &resolved,
@@ -199,11 +153,11 @@ fn position_counts_the_whole_column_whatever_the_filters() {
 
 #[test]
 fn order_set_puts_listed_first_and_keeps_the_rest() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (mut resolved, map) = seeded(&sandbox);
     let before = sandbox.ticket_mds();
     assert!(
-        !sandbox.project_path.join("docs/tasks/_board.md").exists(),
+        !sandbox.root().join("docs/tasks/_board.md").exists(),
         "TCK-0133: no board file"
     );
     let out = order_set_with(
@@ -277,7 +231,7 @@ fn order_set_puts_listed_first_and_keeps_the_rest() {
 
 #[test]
 fn order_set_refuses_bad_input_without_writing() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (mut resolved, map) = seeded(&sandbox);
     let before = sandbox.ticket_mds();
     for (input, kind) in [
@@ -306,7 +260,7 @@ fn order_input_accepts_bullets_numbering_and_trailing_text() {
 
 #[test]
 fn move_top_and_bottom_place_the_card() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (mut resolved, map) = seeded(&sandbox);
     // Same status + --top: a reorder.
     move_positioned_with(
@@ -348,7 +302,7 @@ fn move_top_and_bottom_place_the_card() {
 
 #[test]
 fn next_skips_blocked_tickets() {
-    let sandbox = sandbox();
+    let sandbox = Sandbox::new();
     let (mut resolved, map) = seeded(&sandbox);
     // TCK-0006 (doing) blocks TCK-0001, the head of todo.
     link_with(

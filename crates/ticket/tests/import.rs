@@ -12,84 +12,19 @@
 //! conflicts). Binary-level probes (exit codes, stderr notes, JSON
 //! shapes) live in `import_cli.rs`.
 
-use std::path::PathBuf;
+mod common;
+use common::{new_ticket, owned_dir, Sandbox};
 
-use tempfile::{tempdir, TempDir};
+use std::path::PathBuf;
 
 use ticket::hashes::file_hash;
 use ticket::mirror::import::{parse_spec_md, parse_ticket_md};
 use ticket::mirror::{locate_ticket, regenerate_ticket, FileAudit};
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{ContentTarget, TicketFilter};
 use ticket::sync::sync_with;
-use ticket::task::{content_with, move_with, new_with, ContentOp};
-
-/// A tempdir-backed project (registry + home), resolved fresh per call —
-/// the mirror.rs harness shape.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
-impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-}
-
-fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
-    let out = new_with(resolved, title, TicketStatus::Todo, None, None).expect("task new");
-    out.data["id"].as_str().expect("id").to_string()
-}
-
-/// The single `<id>-*` directory under the task dir.
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(&resolved.task_dir)
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    resolved.task_dir.join(&names[0])
-}
+use ticket::task::{content_with, move_with, ContentOp};
 
 /// A minimal valid ticket.md body for hand edits: rewrite the fields the
 /// test cares about into the CURRENT canonical render of the file (so the
@@ -137,7 +72,7 @@ fn edit_description(dir: &std::path::Path, description: &str) {
 
 #[test]
 fn parser_reads_the_canonical_render_back_exactly() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Parsed back");
     content_with(
@@ -233,7 +168,7 @@ fn parse_spec_md_canonicalizes_the_whole_file() {
 /// Each broken hand edit must produce a CONFLICT with a precise message
 /// while the file's bytes are preserved exactly.
 fn assert_strict_conflict(edit: impl FnOnce(&std::path::Path), want_reason: &str) {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Strictness carrier");
     let dir = owned_dir(&resolved, &id);
@@ -326,7 +261,7 @@ fn strictness_id_dir_mismatch_is_a_conflict() {
 /// Clean matrix cell: no drift, sync is clean and exits-0-shaped.
 #[test]
 fn matrix_clean_file_regenerates_normally() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let _id = new_ticket(&mut resolved, "Clean matrix");
     let out = sync_with(&resolved, false, false, false).expect("sync");
@@ -340,7 +275,7 @@ fn matrix_clean_file_regenerates_normally() {
 /// reported, file canonical, idempotent second run clean.
 #[test]
 fn matrix_hand_edited_desc_imports_on_single_op_and_sync() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Matrix import");
     let dir = owned_dir(&resolved, &id);
@@ -377,7 +312,7 @@ fn matrix_hand_edited_desc_imports_on_single_op_and_sync() {
 /// Both sides changed → conflict, file untouched, DB keeps its write.
 #[test]
 fn matrix_both_sides_changed_conflicts_and_preserves_the_file() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Both sides");
     let dir = owned_dir(&resolved, &id);
@@ -424,7 +359,7 @@ fn matrix_both_sides_changed_conflicts_and_preserves_the_file() {
 /// byte-preservation half also lives in every strictness test).
 #[test]
 fn matrix_unparsable_file_conflicts() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Unparsable");
     let dir = owned_dir(&resolved, &id);
@@ -447,7 +382,7 @@ fn matrix_unparsable_file_conflicts() {
 /// the state — no import, no conflict.
 #[test]
 fn matrix_stale_revision_with_matching_hash_heals_instead_of_conflicting() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Crash ordering");
     let dir = owned_dir(&resolved, &id);
@@ -495,7 +430,7 @@ fn matrix_stale_revision_with_matching_hash_heals_instead_of_conflicting() {
 /// other field (and the documents) untouched — one mutation, no noise.
 #[test]
 fn apply_imports_only_the_changed_fields() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Original title");
     content_with(
@@ -537,7 +472,7 @@ fn apply_imports_only_the_changed_fields() {
 /// the import as a conflict and the original file is preserved.
 #[test]
 fn apply_invalid_theme_conflicts_and_preserves_the_file() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     // Seed a real theme, then point the hand edit at one that does not exist.
     resolved
@@ -568,7 +503,7 @@ fn apply_invalid_theme_conflicts_and_preserves_the_file() {
 /// file converges on the canonical render.
 #[test]
 fn apply_links_import() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let a = new_ticket(&mut resolved, "Link holder");
     let b = new_ticket(&mut resolved, "Link target");
@@ -593,7 +528,7 @@ fn apply_links_import() {
 /// stale-but-harmless and the recomputed truth lands on regeneration.
 #[test]
 fn apply_revision_frontmatter_is_never_trusted() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Revision untrusted");
     let dir = owned_dir(&resolved, &id);
@@ -623,7 +558,7 @@ fn apply_revision_frontmatter_is_never_trusted() {
 /// restores it.
 #[test]
 fn apply_deleted_frontmatter_tombstones_and_restores() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Deleted honored");
     let dir = owned_dir(&resolved, &id);
@@ -690,7 +625,7 @@ fn apply_deleted_frontmatter_tombstones_and_restores() {
 /// while blocked).
 #[test]
 fn matrix_joint_hand_edit_of_ticket_md_and_spec_md_imports_both() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Joint edit carrier");
     content_with(
@@ -723,7 +658,7 @@ fn matrix_joint_hand_edit_of_ticket_md_and_spec_md_imports_both() {
 /// conflict — never imported, never re-rendered as invalid YAML.
 #[test]
 fn apply_control_char_title_conflicts_never_invalid_yaml() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Control char boundary");
     let dir = owned_dir(&resolved, &id);
@@ -751,7 +686,7 @@ fn apply_control_char_title_conflicts_never_invalid_yaml() {
 /// CREATE boundary (task new), so no future row can produce invalid YAML.
 #[test]
 fn create_with_control_char_title_is_rejected() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let err = {
         let input = ticket::store::NewTicket {
@@ -772,7 +707,7 @@ fn create_with_control_char_title_is_rejected() {
 /// forward note: imports land through the normal mutation helpers).
 #[test]
 fn idempotence_fts_reflects_the_imported_desc() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Fts import carrier");
     let dir = owned_dir(&resolved, &id);
@@ -796,7 +731,7 @@ fn idempotence_fts_reflects_the_imported_desc() {
 /// follows the hand edit (the TCK-0014 seam runs inside the import).
 #[test]
 fn idempotence_reanchor_runs_on_imported_desc_change() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Reanchor import");
     content_with(
@@ -855,7 +790,7 @@ fn idempotence_reanchor_runs_on_imported_desc_change() {
 /// pre-hardening note omitted the drifted count entirely).
 #[test]
 fn import_note_reports_drifted_comments() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Drift import note");
     content_with(
@@ -930,7 +865,7 @@ fn hand_author_dir(
 
 #[test]
 fn adoption_adopts_a_whole_hand_authored_backlog() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     // The cutover premise: NOTHING has a row — the entire backlog is
     // hand-authored directories (odd slugs included).
@@ -1011,7 +946,7 @@ fn adoption_adopts_a_whole_hand_authored_backlog() {
 /// The local `num` sequence keeps counting across the adoptions.
 #[test]
 fn adoption_keeps_the_counter_coherent_across_gaps() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     hand_author_dir(
         &resolved,
@@ -1068,7 +1003,7 @@ fn adoption_keeps_the_counter_coherent_across_gaps() {
 /// the migration).
 #[test]
 fn adoption_takes_a_hash_id_directory() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     hand_author_dir(&resolved, "TCK-k3v9-hashed", "TCK-k3v9", "Hashed", "desc\n");
     let out = sync_with(&resolved, false, false, false).expect("sync");
@@ -1105,7 +1040,7 @@ fn add_was(dir: &std::path::Path, was: &str) {
 /// — and the regeneration keeps the line.
 #[test]
 fn adoption_records_the_was_line_as_an_alias() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let dir = hand_author_dir(
         &resolved,
@@ -1147,7 +1082,7 @@ fn adoption_records_the_was_line_as_an_alias() {
 /// `was:` must name a legacy id of THIS project.
 #[test]
 fn adoption_refuses_a_was_line_that_is_not_legacy_shaped() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     for (name, id, was) in [
         ("TCK-k3v9-a", "TCK-k3v9", "TCK-m2x7"),
@@ -1177,7 +1112,7 @@ fn adoption_refuses_a_was_line_that_is_not_legacy_shaped() {
 /// `was:` already aliased to another ticket → conflict, nothing adopted.
 #[test]
 fn adoption_refuses_a_was_line_aliased_elsewhere() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let live = new_ticket(&mut resolved, "Already migrated");
     resolved.store.record_alias("TCK-0004", &live).unwrap();
@@ -1200,7 +1135,7 @@ fn adoption_refuses_a_was_line_aliased_elsewhere() {
 /// no longer `ticket migrate ids`), files preserved, never adopted.
 #[test]
 fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let live = new_ticket(&mut resolved, "Migrated one");
     resolved.store.record_alias("TCK-0042", &live).unwrap();
@@ -1226,7 +1161,7 @@ fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
 /// nothing — the alias stays — and the regeneration restores the line.
 #[test]
 fn hand_edits_of_the_was_line_are_ignored_and_restored() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Was owner");
     resolved.store.record_alias("TCK-0007", &id).unwrap();
@@ -1255,7 +1190,7 @@ fn hand_edits_of_the_was_line_are_ignored_and_restored() {
 
 #[test]
 fn adoption_invalid_anything_is_a_conflict_files_preserved() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     // Control-char title (parses as quoted YAML; the boundary rejects it).
     let dir = hand_author_dir(
@@ -1350,7 +1285,7 @@ fn adoption_invalid_anything_is_a_conflict_files_preserved() {
 /// id conflicts (the moved-file catch at the adoption boundary).
 #[test]
 fn adoption_id_dir_mismatch_conflicts() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let resolved = sb.resolved();
     let dir = hand_author_dir(&resolved, "TCK-0002-two", "TCK-0002", "Two", "desc\n");
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
@@ -1378,7 +1313,7 @@ fn adoption_id_dir_mismatch_conflicts() {
 /// touched); adoption requires the file.
 #[test]
 fn adoption_requires_a_ticket_md() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     new_ticket(&mut resolved, "Live ticket");
     std::fs::create_dir_all(resolved.task_dir.join("TCK-9999-Empty")).expect("empty dir");

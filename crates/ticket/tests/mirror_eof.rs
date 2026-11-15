@@ -9,64 +9,20 @@
 //! blank at EOF) still imports cleanly and converges to the corrected
 //! bytes without a conflict.
 
-use std::path::PathBuf;
+mod common;
+use common::Sandbox;
 
-use tempfile::{tempdir, TempDir};
+use std::path::PathBuf;
 
 use ticket::mirror::regenerate_ticket;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{ContentTarget, NewQuestion};
 use ticket::task::{move_with, new_with};
 
-/// A tempdir-backed project (registry + home), resolved fresh per call —
-/// the mirror.rs Sandbox shape.
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-fn sandbox() -> Sandbox {
-    let home = tempdir().expect("home tempdir");
-    let registry_dir = tempdir().expect("registry tempdir");
-    let project = tempdir().expect("project tempdir");
-    let registry_path = registry_dir.path().join("projects.toml");
-    let project_path = project.path().to_path_buf();
-    let mut registry = Registry::at(&registry_path).expect("registry create");
-    init_with(
-        "TCK",
-        Some(project_path.to_str().expect("utf8 path")),
-        None,
-        false,
-        home.path(),
-        &std::env::temp_dir(),
-        &mut registry,
-    )
-    .expect("init");
-    Sandbox {
-        _home: home,
-        _registry_dir: registry_dir,
-        _project: project,
-        registry_path,
-        project_path,
-    }
-}
-
 impl Sandbox {
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).expect("registry load");
-        resolve_with(None, &self.project_path, &registry).expect("resolve")
-    }
-
     /// One named mirror file of a ticket, located by id prefix.
     fn mirror_file(&self, id: &str, name: &str) -> PathBuf {
-        let dir = self.project_path.join("docs/tasks");
-        std::fs::read_dir(&dir)
+        std::fs::read_dir(self.task_dir())
             .expect("task dir")
             .filter_map(Result::ok)
             .find(|entry| {
@@ -115,7 +71,7 @@ fn assert_mirror_clean(sb: &Sandbox, id: &str) {
 
 #[test]
 fn empty_description_ends_at_the_heading() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_with(&mut resolved, "No body", TicketStatus::Todo, None, None)
         .expect("new")
@@ -146,7 +102,7 @@ fn empty_description_ends_at_the_heading() {
 
 #[test]
 fn populated_documents_terminate_once() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_with(&mut resolved, "With body", TicketStatus::Todo, None, None)
         .expect("new")
@@ -173,7 +129,7 @@ fn populated_documents_terminate_once() {
 
 #[test]
 fn questions_view_terminates_once() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
 
     // Ticket A: an open and an answered question and nothing after — the
@@ -246,7 +202,7 @@ fn questions_view_terminates_once() {
 
 #[test]
 fn legacy_trailing_blank_imports_and_converges() {
-    let sb = sandbox();
+    let sb = Sandbox::new();
     let mut resolved = sb.resolved();
     let id = new_with(&mut resolved, "Legacy form", TicketStatus::Todo, None, None)
         .expect("new")

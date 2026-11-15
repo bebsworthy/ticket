@@ -9,18 +9,14 @@
 //! CLI/API parity. Hermetic: tempdir home/registry/project per test.
 
 mod common;
-
-use std::path::PathBuf;
+use common::{owned_dir, Sandbox};
 
 use serde_json::{json, Value};
-use tempfile::{tempdir, TempDir};
 
 use ticket::envelope::{json_payload, Output};
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::LinkKind;
 use ticket::sync::sync_with;
 use ticket::task::{
@@ -29,47 +25,6 @@ use ticket::task::{
 };
 
 // --- sandbox -------------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-impl Sandbox {
-    fn new() -> Sandbox {
-        let home = tempdir().unwrap();
-        let registry_dir = tempdir().unwrap();
-        let project = tempdir().unwrap();
-        let registry_path = registry_dir.path().join("projects.toml");
-        let project_path = project.path().to_path_buf();
-        let mut registry = Registry::at(&registry_path).unwrap();
-        init_with(
-            "TCK",
-            Some(project_path.to_str().unwrap()),
-            None,
-            false,
-            home.path(),
-            &std::env::temp_dir(),
-            &mut registry,
-        )
-        .unwrap();
-        Sandbox {
-            _home: home,
-            _registry_dir: registry_dir,
-            _project: project,
-            registry_path,
-            project_path,
-        }
-    }
-
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).unwrap();
-        resolve_with(None, &self.project_path, &registry).unwrap()
-    }
-}
 
 fn new(resolved: &mut ResolvedProject, title: &str, status: TicketStatus) -> String {
     new_with(resolved, title, status, None, None).unwrap().data["id"]
@@ -632,16 +587,6 @@ fn show_and_links_views_carry_parent_and_children() {
 
 // --- mirror ------------------------------------------------------------------------------
 
-fn owned_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
-    let prefix = format!("{id}-");
-    let entry = std::fs::read_dir(&resolved.task_dir)
-        .unwrap()
-        .flatten()
-        .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        .unwrap_or_else(|| panic!("dir for {id}"));
-    entry.path()
-}
-
 fn ticket_md(resolved: &ResolvedProject, id: &str) -> String {
     std::fs::read_to_string(owned_dir(resolved, id).join("ticket.md")).unwrap()
 }
@@ -754,9 +699,9 @@ fn adoption_applies_parents_after_every_directory_adopted() {
     std::fs::write(owned_dir(&resolved, &orphan).join("ticket.md"), &text).unwrap();
     drop(resolved);
     // A fresh database over the populated task dir (the fresh-clone case).
-    std::fs::remove_file(sb.project_path.join(".ticket/ticket.db")).unwrap();
+    std::fs::remove_file(sb.root().join(".ticket/ticket.db")).unwrap();
     for sidecar in ["ticket.db-wal", "ticket.db-shm"] {
-        let _ = std::fs::remove_file(sb.project_path.join(".ticket").join(sidecar));
+        let _ = std::fs::remove_file(sb.root().join(".ticket").join(sidecar));
     }
     let resolved = sb.resolved();
     let out = sync_with(&resolved, false, false, false).unwrap();
@@ -811,9 +756,9 @@ fn adoption_with_a_parent_cycle_conflicts_on_one_ticket_md_only() {
         std::fs::write(path, text).unwrap();
     }
     drop(resolved);
-    std::fs::remove_file(sb.project_path.join(".ticket/ticket.db")).unwrap();
+    std::fs::remove_file(sb.root().join(".ticket/ticket.db")).unwrap();
     for sidecar in ["ticket.db-wal", "ticket.db-shm"] {
-        let _ = std::fs::remove_file(sb.project_path.join(".ticket").join(sidecar));
+        let _ = std::fs::remove_file(sb.root().join(".ticket").join(sidecar));
     }
     let resolved = sb.resolved();
     // Directories adopt in name (= id) order: the second one conflicts.

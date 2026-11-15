@@ -19,7 +19,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + a project tempdir inside it.
-fn sandbox() -> (World, TempDir, PathBuf) {
+fn cli_sandbox() -> (World, TempDir, PathBuf) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     let path = project.path().to_path_buf();
@@ -33,7 +33,7 @@ fn scratch(world: &World) -> TempDir {
 
 #[test]
 fn init_fresh_then_list_show_unregister_register_roundtrip() {
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
 
     // Fresh init: exit 0, markdown summary, files on disk.
     ticket(&world)
@@ -132,7 +132,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
 
 #[test]
 fn init_conflicts_exit_1_with_precise_messages_and_json_envelopes() {
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
     ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
@@ -185,7 +185,7 @@ fn init_refuses_the_real_home_directory_canary() {
     // refusal happens before any file operation, so nothing is created.
     // The CWD is a temp project dir (TCK-0104 hermeticity: never the
     // crate dir); only `--path` aims at the home.
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
     let home = world.home();
 
     // Explicit home path string.
@@ -221,7 +221,7 @@ fn init_refuses_the_real_home_directory_canary() {
 
 #[test]
 fn resolution_overrides_and_errors_through_the_binary() {
-    let (world, _p, a) = sandbox();
+    let (world, _p, a) = cli_sandbox();
     let b = scratch(&world);
     ticket(&world)
         .current_dir(&a)
@@ -276,7 +276,7 @@ fn resolution_overrides_and_errors_through_the_binary() {
 
 #[test]
 fn registry_entry_with_missing_config_points_at_project_register() {
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
     ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK"])
@@ -302,7 +302,7 @@ fn registry_entry_with_missing_config_points_at_project_register() {
 
 #[test]
 fn init_task_dir_flag_is_honored_and_validated() {
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
     ticket(&world)
         .current_dir(&path)
         .args(["init", "TCK", "--task-dir", "notes/tickets"])
@@ -369,7 +369,7 @@ fn concurrent_binary_init_of_different_projects_keeps_both_entries() {
 /// TCK-0010-style test-only crash point.
 #[test]
 fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
-    let (world, _project, path) = sandbox();
+    let (world, _project, path) = cli_sandbox();
 
     // Killed init: abort after the temp file is written, before the rename.
     let status = world

@@ -24,23 +24,6 @@ use std::process::Output;
 const HINT: &str =
     "hint: .ticket/ticket.db is tracked by git — run git rm --cached .ticket/ticket.db*";
 
-fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-macro_rules! require_git {
-    () => {
-        if !git_available() {
-            eprintln!("skipping: `git` not found on PATH — TCK-7ev9 test needs it");
-            return;
-        }
-    };
-}
-
 /// The shared hermetic world plus this suite's git repository.
 struct World {
     inner: common::World,
@@ -148,7 +131,9 @@ fn assert_only_committable(world: &World, prefix: &str) {
 
 #[test]
 fn fresh_init_leaves_only_committable_files_under_dot_ticket() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let out = world.ticket(&world.repo, &["init", "KITE"], 0);
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -229,7 +214,9 @@ fn fresh_init_leaves_only_committable_files_under_dot_ticket() {
 
 #[test]
 fn a_project_in_a_subdirectory_is_covered_too() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let sub = world.repo.join("apps/web");
     std::fs::create_dir_all(&sub).unwrap();
@@ -240,7 +227,9 @@ fn a_project_in_a_subdirectory_is_covered_too() {
 
 #[test]
 fn a_tracked_database_earns_the_git_rm_hint() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     world.ticket(&world.repo, &["init", "KITE"], 0);
     // Not tracked yet: no hint on a re-run either.
@@ -305,7 +294,9 @@ fn view_entries(status: &[String]) -> Vec<String> {
 
 #[test]
 fn generated_question_views_never_show_up_in_git_status() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let sub = world.repo.join("apps/web");
     std::fs::create_dir_all(&sub).unwrap();
@@ -364,7 +355,9 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn tracked_question_views_earn_the_untrack_hint_until_removed() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     world.ticket(&world.repo, &["init", "KITE"], 0);
     let first = world.new_ticket(&world.repo, "First");

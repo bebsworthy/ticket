@@ -4,62 +4,21 @@
 //! `$EDITOR` path, and the purge confirmation matching. Hermeticity: tempdir
 //! home/registry/project per test; no process env or CWD mutation.
 
-use std::path::{Path, PathBuf};
+mod common;
+use common::Sandbox;
 
-use tempfile::{tempdir, TempDir};
+use std::path::Path;
+
+use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
-use ticket::project::registry::Registry;
-use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::task::{
     delete_with, edit_with, move_with, new_with, parse_patch, purge_confirmation_matches,
     restore_with, show_with, update_with,
 };
 
 // --- sandbox ------------------------------------------------------------------
-
-struct Sandbox {
-    _home: TempDir,
-    _registry_dir: TempDir,
-    _project: TempDir,
-    registry_path: PathBuf,
-    project_path: PathBuf,
-}
-
-impl Sandbox {
-    fn new() -> Sandbox {
-        let home = tempdir().unwrap();
-        let registry_dir = tempdir().unwrap();
-        let project = tempdir().unwrap();
-        let registry_path = registry_dir.path().join("projects.toml");
-        let project_path = project.path().to_path_buf();
-        let mut registry = Registry::at(&registry_path).unwrap();
-        init_with(
-            "TCK",
-            Some(project_path.to_str().unwrap()),
-            None,
-            false,
-            home.path(),
-            &std::env::temp_dir(),
-            &mut registry,
-        )
-        .unwrap();
-        Sandbox {
-            _home: home,
-            _registry_dir: registry_dir,
-            _project: project,
-            registry_path,
-            project_path,
-        }
-    }
-
-    fn resolved(&self) -> ResolvedProject {
-        let registry = Registry::at(&self.registry_path).unwrap();
-        resolve_with(None, &self.project_path, &registry).unwrap()
-    }
-}
 
 fn make_ticket(sb: &Sandbox, title: &str) -> ticket::model::Ticket {
     let mut resolved = sb.resolved();

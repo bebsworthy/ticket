@@ -35,23 +35,6 @@ use std::time::Duration;
 use assert_cmd::Command;
 use serde_json::Value;
 
-fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-macro_rules! require_git {
-    () => {
-        if !git_available() {
-            eprintln!("skipping: `git` not found on PATH — TCK-0135 merge-driver test needs it");
-            return;
-        }
-    };
-}
-
 fn settle() {
     std::thread::sleep(Duration::from_secs(3));
 }
@@ -291,7 +274,9 @@ fn assert_canonical(bytes: &str) {
 
 #[test]
 fn title_vs_status_merges_like_plain_git_and_sync_imports_cleanly() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Seed title"]);
     let id = &ids[0];
@@ -340,7 +325,9 @@ fn title_vs_status_merges_like_plain_git_and_sync_imports_cleanly() {
 
 #[test]
 fn both_sides_adding_blocks_union_where_plain_git_conflicts() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Blocker", "First", "Second"]);
     let (t, x, y) = (&ids[0], &ids[1], &ids[2]);
@@ -387,7 +374,9 @@ fn both_sides_adding_blocks_union_where_plain_git_conflicts() {
 
 #[test]
 fn both_sides_reranking_one_card_take_the_lower_rank() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["One", "Two", "Three"]);
     let moved = &ids[1];
@@ -426,7 +415,9 @@ fn both_sides_reranking_one_card_take_the_lower_rank() {
 /// independent of the driver.)
 #[test]
 fn a_same_field_conflict_marks_only_that_field_and_a_hand_fix_converges() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Shared"]);
     let id = &ids[0];
@@ -487,7 +478,9 @@ fn a_same_field_conflict_marks_only_that_field_and_a_hand_fix_converges() {
 
 #[test]
 fn a_same_line_description_edit_marks_only_the_body() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Body"]);
     let id = &ids[0];
@@ -524,7 +517,9 @@ fn a_same_line_description_edit_marks_only_the_body() {
 
 #[test]
 fn an_unparseable_side_falls_back_to_a_line_merge() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Fallback"]);
     let id = &ids[0];
@@ -552,7 +547,9 @@ fn an_unparseable_side_falls_back_to_a_line_merge() {
 
 #[test]
 fn a_missing_binary_degrades_to_git_merge_file() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Guard", "Other"]);
     let (t, x) = (&ids[0], &ids[1]);
@@ -580,7 +577,9 @@ fn a_missing_binary_degrades_to_git_merge_file() {
 
 #[test]
 fn init_registers_idempotently_and_skips_outside_git() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     // Outside git: the attribute line is still written, the driver skipped.
     let plain = world.side("plain");
@@ -650,7 +649,9 @@ fn init_registers_idempotently_and_skips_outside_git() {
 
 #[test]
 fn a_fresh_clone_gets_the_driver_from_init() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (_a, b, _ids) = world.pair(&["Cloned"]);
     // `pair` asserted `registered` on the clone; the clone's attributes
@@ -674,7 +675,9 @@ fn a_fresh_clone_gets_the_driver_from_init() {
 /// on stdout, no project/registry/database touched — whatever the inputs.
 #[test]
 fn the_driver_binary_exits_0_or_1_and_touches_no_project() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let side = world.side("raw");
     std::fs::create_dir_all(&side.root).unwrap();
@@ -757,7 +760,9 @@ fn claim_as(side: &Side, id: &str, actor: &str) {
 
 #[test]
 fn a_claim_merges_with_an_edit_on_the_other_side() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Claimable"]);
     let id = &ids[0];
@@ -789,7 +794,9 @@ fn a_claim_merges_with_an_edit_on_the_other_side() {
 
 #[test]
 fn two_clones_claiming_one_ticket_conflict_on_the_assignee() {
-    require_git!();
+    if !common::require_git() {
+        return;
+    }
     let world = World::new();
     let (a, b, ids) = world.pair(&["Contested"]);
     let id = &ids[0];

@@ -9,6 +9,7 @@
 //! rename-under-conflict. The resolution matrix is `resolve_cli.rs`.
 
 mod common;
+use common::owned_dir_in;
 
 use assert_cmd::Command;
 use predicates::str::contains;
@@ -20,7 +21,7 @@ use common::World;
 
 thread_local! {
     /// TCK-0128: this test's placeholder map (each test runs on its own
-    /// thread): `new_ticket` learns every id it creates in order, so the
+    /// thread): `cli_new_ticket` learns every id it creates in order, so the
     /// `TCK-0001`-style expectations below stay readable.
     static IDS: ids::Ids = ids::Ids::new();
 }
@@ -35,7 +36,7 @@ fn ticket(world: &World) -> Command {
 }
 
 /// Fresh world + initialized project inside it.
-fn sandbox() -> (World, TempDir) {
+fn cli_sandbox() -> (World, TempDir) {
     let world = World::new();
     let project = tempfile::tempdir_in(world.root()).unwrap();
     ticket(&world)
@@ -46,7 +47,7 @@ fn sandbox() -> (World, TempDir) {
     (world, project)
 }
 
-fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
+fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
         .args(["task", "new", title])
@@ -67,22 +68,6 @@ fn new_ticket(world: &World, project: &TempDir, title: &str) -> String {
 
 fn task_dir(project: &TempDir) -> std::path::PathBuf {
     project.path().join("docs/tasks")
-}
-
-/// The single `<id>-*` mirror directory.
-fn owned_dir(project: &TempDir, id: &str) -> std::path::PathBuf {
-    let prefix = format!("{id}-");
-    let mut names: Vec<String> = std::fs::read_dir(task_dir(project))
-        .expect("read task dir")
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path().is_dir()
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 1, "one dir for {id}: {names:?}");
-    task_dir(project).join(&names[0])
 }
 
 fn db(project: &TempDir) -> Connection {
@@ -136,7 +121,7 @@ fn assert_drift_survival(
     let reason = "ticket.md frontmatter is not valid YAML: missing field `title` at line 2 \
                   column 1";
     let rel = format!("docs/tasks/{id}-Hand_Edited/ticket.md");
-    let file = owned_dir(project, id).join("ticket.md");
+    let file = owned_dir_in(&task_dir(project), id).join("ticket.md");
     let hand_edit = b"---\nid: hand\n---\n\nHAND EDIT, DO NOT TOUCH\n";
     std::fs::write(&file, hand_edit).expect("hand edit");
     assert_eq!(ticket_column(project, id, db_column), db_before);
@@ -167,8 +152,8 @@ fn assert_drift_survival(
 
 #[test]
 fn hand_edit_survives_update_move_link_and_desc_set() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Hand edited");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Hand edited");
 
     // update (metadata)
     assert_drift_survival(
@@ -193,7 +178,7 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
         "doing",
     );
     // desc set (content)
-    let file = owned_dir(&project, &id).join("ticket.md");
+    let file = owned_dir_in(&task_dir(&project), &id).join("ticket.md");
     let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "desc", "set"])
@@ -221,7 +206,7 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
 
     // link add (touches both endpoints; drift warning for ours, the other
     // side still regenerates — `related` renders on both endpoints)
-    let other = new_ticket(&world, &project, "Link partner");
+    let other = cli_new_ticket(&world, &project, "Link partner");
     let mut cmd = ticket(&world);
     cmd.current_dir(project.path())
         .args(["task", &id, "link", "add", "related", &other])
@@ -239,7 +224,8 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
     assert_eq!(related, 1, "edge committed");
     // The clean endpoint's file was regenerated with the new link.
     let partner_md =
-        std::fs::read_to_string(owned_dir(&project, &other).join("ticket.md")).unwrap();
+        std::fs::read_to_string(owned_dir_in(&task_dir(&project), &other).join("ticket.md"))
+            .unwrap();
     assert!(
         partner_md.contains(&format!("related: [{id}]")),
         "{partner_md}"
@@ -255,9 +241,9 @@ fn hand_edit_survives_update_move_link_and_desc_set() {
 /// the file and suggesting `ticket sync`, exit 2.
 #[test]
 fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Json drift");
-    let file = owned_dir(&project, &id).join("ticket.md");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Json drift");
+    let file = owned_dir_in(&task_dir(&project), &id).join("ticket.md");
     std::fs::write(&file, b"hand edited").expect("hand edit");
 
     let output = ticket(&world)
@@ -292,9 +278,9 @@ fn json_mutation_under_drift_is_ok_true_with_warnings_and_exit_2() {
 
 #[test]
 fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "File deleted");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "File deleted");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     std::fs::remove_file(dir.join("spec.md")).expect("delete spec.md");
 
     // Audit: the absent file is a conflict (spec: "file absent → drifted";
@@ -339,9 +325,9 @@ fn deleted_mirror_file_is_drifted_in_audit_and_guard() {
 
 #[test]
 fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Dir deleted");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Dir deleted");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     std::fs::remove_dir_all(&dir).expect("delete dir");
 
     ticket(&world)
@@ -383,13 +369,13 @@ fn deleted_directory_is_missing_and_repair_recreates_it_clean() {
 /// bytes untouched, exit stays 2.
 #[test]
 fn repair_fixes_missing_but_leaves_drift_standing() {
-    let (world, project) = sandbox();
-    let drifted = new_ticket(&world, &project, "Drifted stays");
-    let missing = new_ticket(&world, &project, "Missing fixed");
+    let (world, project) = cli_sandbox();
+    let drifted = cli_new_ticket(&world, &project, "Drifted stays");
+    let missing = cli_new_ticket(&world, &project, "Missing fixed");
     let hand_edit = b"precious\n";
-    let drifted_dir = owned_dir(&project, &drifted);
+    let drifted_dir = owned_dir_in(&task_dir(&project), &drifted);
     std::fs::write(drifted_dir.join("ticket.md"), hand_edit).expect("hand edit");
-    let missing_dir = owned_dir(&project, &missing);
+    let missing_dir = owned_dir_in(&task_dir(&project), &missing);
     std::fs::remove_dir_all(&missing_dir).expect("dir gone");
 
     ticket(&world)
@@ -413,12 +399,12 @@ fn repair_fixes_missing_but_leaves_drift_standing() {
 
 #[test]
 fn extra_dirs_are_flagged_and_user_files_ignored() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Live ticket");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Live ticket");
     // Purge-orphan simulation: stash a to-be-purged ticket's dir outside
     // the task dir, purge, put it back (the crash/manual class).
-    let doomed = new_ticket(&world, &project, "Purge me");
-    let dir = owned_dir(&project, &doomed);
+    let doomed = cli_new_ticket(&world, &project, "Purge me");
+    let dir = owned_dir_in(&task_dir(&project), &doomed);
     let stash = project.path().join("stash");
     std::fs::rename(&dir, &stash).expect("stash");
     ticket(&world)
@@ -483,15 +469,15 @@ sync audit · TCK
 
 #[test]
 fn tombstones_audit_only_with_all() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Live ticket");
-    let dead = new_ticket(&world, &project, "Dead ticket");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Live ticket");
+    let dead = cli_new_ticket(&world, &project, "Dead ticket");
     ticket(&world)
         .current_dir(project.path())
         .args(["task", &dead, "delete"])
         .assert()
         .code(0);
-    std::fs::remove_dir_all(owned_dir(&project, &dead)).expect("dir gone");
+    std::fs::remove_dir_all(owned_dir_in(&task_dir(&project), &dead)).expect("dir gone");
 
     ticket(&world)
         .current_dir(project.path())
@@ -514,9 +500,13 @@ fn tombstones_audit_only_with_all() {
 
 #[test]
 fn sync_json_carries_the_audit_payload() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Json audited");
-    std::fs::write(owned_dir(&project, &id).join("ticket.md"), b"hand edit").expect("hand edit");
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Json audited");
+    std::fs::write(
+        owned_dir_in(&task_dir(&project), &id).join("ticket.md"),
+        b"hand edit",
+    )
+    .expect("hand edit");
 
     let output = ticket(&world)
         .current_dir(project.path())
@@ -560,9 +550,9 @@ fn sync_json_carries_the_audit_payload() {
 
 #[test]
 fn stray_temp_files_are_reported_but_never_removed() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Crashed once");
-    let dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Crashed once");
+    let dir = owned_dir_in(&task_dir(&project), &id);
     std::fs::write(dir.join(".tmpXyZ9"), b"half").expect("stray");
 
     ticket(&world)
@@ -583,8 +573,8 @@ fn stray_temp_files_are_reported_but_never_removed() {
 /// candidates. The full resolution matrix lives in `resolve_cli.rs`.
 #[test]
 fn conflict_flag_with_unknown_path_errors_listing_candidates() {
-    let (world, project) = sandbox();
-    new_ticket(&world, &project, "Conflict later");
+    let (world, project) = cli_sandbox();
+    cli_new_ticket(&world, &project, "Conflict later");
     ticket(&world)
         .current_dir(project.path())
         .args([
@@ -604,9 +594,9 @@ fn conflict_flag_with_unknown_path_errors_listing_candidates() {
 
 #[test]
 fn title_change_under_drift_renames_but_preserves_the_hand_edit() {
-    let (world, project) = sandbox();
-    let id = new_ticket(&world, &project, "Old title here");
-    let old_dir = owned_dir(&project, &id);
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Old title here");
+    let old_dir = owned_dir_in(&task_dir(&project), &id);
     std::fs::write(old_dir.join("ticket.md"), b"hand edited\n").expect("hand edit");
 
     ticket(&world)
