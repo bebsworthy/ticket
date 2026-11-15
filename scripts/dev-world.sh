@@ -24,6 +24,27 @@ bin="${TICKET_BIN:-$repo/target/debug/ticket}"
 project="$world/kite"
 
 exports() {
+  # The binary never reads these, but the toolchain derives them from HOME:
+  # pin the REAL rustup/cargo/nvm/Playwright/npm dirs before HOME moves, or
+  # cargo, `just spa` and `just e2e` break in the dev shell (TCK-7eqw).
+  local real_home="$HOME" pw_default v
+  if [ "$HOME" = "$world/home" ]; then
+    # Re-eval inside the dev shell: HOME is already the world's, so deriving
+    # defaults from it would pin <world>/home/.rustup. Keep what is set.
+    for v in RUSTUP_HOME CARGO_HOME NVM_DIR PLAYWRIGHT_BROWSERS_PATH npm_config_cache; do
+      if [ -n "${!v:-}" ]; then printf 'export %s=%q\n' "$v" "${!v}"; fi
+    done
+  else
+    case "$(uname -s)" in
+      Darwin) pw_default="$real_home/Library/Caches/ms-playwright" ;;
+      *) pw_default="${XDG_CACHE_HOME:-$real_home/.cache}/ms-playwright" ;;
+    esac
+    printf 'export RUSTUP_HOME=%q\n' "${RUSTUP_HOME:-$real_home/.rustup}"
+    printf 'export CARGO_HOME=%q\n' "${CARGO_HOME:-$real_home/.cargo}"
+    printf 'export NVM_DIR=%q\n' "${NVM_DIR:-$real_home/.nvm}"
+    printf 'export PLAYWRIGHT_BROWSERS_PATH=%q\n' "${PLAYWRIGHT_BROWSERS_PATH:-$pw_default}"
+    printf 'export npm_config_cache=%q\n' "${npm_config_cache:-$real_home/.npm}"
+  fi
   printf 'export HOME=%q\n' "$world/home"
   printf 'export TICKET_REGISTRY=%q\n' "$world/registry"
   printf 'export TICKET_EMBED_MODELS_DIR=%q\n' "$world/models"

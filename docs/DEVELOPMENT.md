@@ -30,6 +30,12 @@ eval "$(just dev-env)"       # this shell now lives in the world (HOME, registry
 just dev-reset               # delete the world; the next `just dev` re-seeds it
 ```
 
+The dev-env shell keeps cargo/rustup, nvm, Playwright's browsers and the npm
+cache pointed at the real installs (`RUSTUP_HOME`, `CARGO_HOME`, `NVM_DIR`,
+`PLAYWRIGHT_BROWSERS_PATH`, `npm_config_cache`), so `cargo build`, `just e2e`
+and `just check` work there; `git config user.name` is unset in the world's
+HOME, so the actor is null unless `TICKET_ACTOR` is set.
+
 `scripts/dev-world.sh` builds the world: its own `HOME`, registry and
 models dir under `target/dev-world/`, and one seeded project, `KITE`, with
 themes, tickets in several statuses, a parent ticket with children,

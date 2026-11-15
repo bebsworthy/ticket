@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-7eqw — `just dev-env` shell keeps the toolchain working (dev
+  tooling).** `scripts/dev-world.sh env` now also exports the real
+  `RUSTUP_HOME`, `CARGO_HOME`, `NVM_DIR`, `PLAYWRIGHT_BROWSERS_PATH` and
+  `npm_config_cache` before moving HOME, so cargo, `just spa` and `just e2e`
+  run inside the dev world; a re-eval inside the shell keeps the pinned values.
+
 - **TCK-q9f7 — Integration tests consolidated into six targets
   (internal test overhaul).** The 79 top-level `tests/*.rs` suites and
   the `api/` binary are now `engine`, `cli`, `server`, `contract`, `crash` and
