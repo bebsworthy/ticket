@@ -14,7 +14,7 @@ import Board from "../src/routes/Board.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { envelopeError, jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
+import { envelopeError, fakeApi, jsonResponse, mountInto, navigate, type FakeApi } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -42,19 +42,21 @@ function row(id: string, status: string): Ticket {
 
 const IDS = ["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004", "TCK-0005"];
 
-let statusById: Record<string, string> = {};
-const patches: Array<{ id: string; body: string }> = [];
+let api: FakeApi;
 let failIds: Set<string> = new Set();
 let conflictIds: Set<string> = new Set();
 
-function ticketNow(id: string): Ticket {
-  return { ...row(id, statusById[id] ?? "todo"), status: statusById[id] ?? "todo" };
+/** Every PATCH on the wire, in order. */
+function patches(): Array<{ id: string; body: string }> {
+  return api.calls
+    .filter((call) => call.method === "PATCH")
+    .map((call) => ({ id: call.path.slice("/api/tasks/".length), body: String(call.body) }));
 }
 
 const SEEDED_409 = {
   ok: true,
   data: {
-    ticket: ticketNow("TCK-0001"),
+    ticket: row("TCK-0001", "todo"),
     changed: { status: "todo -> doing" },
     conflicts: [
       {
@@ -72,55 +74,14 @@ const SEEDED_409 = {
   },
 };
 
-function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = apiUrl(input);
-  const path = url.pathname;
-  if (path === "/api/events") {
-    return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));
-  }
-  if (path === "/api/themes") {
-    return Promise.resolve(
-      ok([{ slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 5 }]),
-    );
-  }
-  if (path === "/api/tasks" && (init?.method ?? "GET") === "GET") {
-    const group = url.searchParams.getAll("status")[0];
-    const rows = IDS.map(ticketNow).filter(
-      (ticket) => (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
-    );
-    return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length, truncated: false, limit: 50 }));
-  }
-  const patchMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
-  if (patchMatch && init?.method === "PATCH") {
-    const id = patchMatch[1] as string;
-    patches.push({ id, body: String(init.body) });
-    if (failIds.has(id)) {
-      return Promise.resolve(envelopeError(500, "internal", `boom ${id}`));
-    }
-    if (conflictIds.has(id)) {
-      return Promise.resolve(jsonResponse(SEEDED_409, 409));
-    }
-    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-    if (typeof body.status === "string") statusById[id] = body.status;
-    return Promise.resolve(ok({ ticket: { ...ticketNow(id), ...body }, changed: body }));
-  }
-  const showMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
-  if (showMatch) {
-    const id = showMatch[1] as string;
-    return Promise.resolve(
-      ok({
-        ticket: ticketNow(id),
-        links: { id, blocks: [], blocked_by: [], related: [] },
-        open_comments: 0,
-        open_questions: 0,
-        open_question_ids: [],
-        open_comment_ids: [],
-        comments: [],
-        deleted: false,
-      }),
-    );
-  }
-  return Promise.resolve(ok({ unexpected: path }));
+/** Per-id failure (500) / conflict (409) injection on the PATCH path. */
+function failureModes(url: URL, init?: RequestInit): Response | null {
+  const match = /^\/api\/tasks\/(TCK-\d+)$/.exec(url.pathname);
+  if (!match || init?.method !== "PATCH") return null;
+  const id = match[1] as string;
+  if (failIds.has(id)) return envelopeError(500, "internal", `boom ${id}`);
+  if (conflictIds.has(id)) return jsonResponse(SEEDED_409, 409);
+  return null;
 }
 
 // --- harness -------------------------------------------------------------------------
@@ -160,15 +121,19 @@ async function pickAllFive(target: HTMLElement): Promise<void> {
 }
 
 beforeEach(() => {
-  statusById = {};
-  patches.length = 0;
   failIds = new Set();
   conflictIds = new Set();
   localStorage.clear();
   history.replaceState(null, "", "/TCK");
   resetQueries();
   navigate("/TCK");
-  vi.stubGlobal("fetch", vi.fn(apiFetch));
+  api = fakeApi(
+    {
+      tasks: IDS.map((id) => row(id, "todo")),
+      themes: [{ slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 5 }],
+    },
+    failureModes,
+  );
   // jsdom has no scrollIntoView; the cursor's scroll effect fires per move.
   Element.prototype.scrollIntoView = () => {};
 });
@@ -189,12 +154,12 @@ describe("bulk actions (TCK-0058)", () => {
     await vi.waitFor(
       () => {
         flushSync();
-        if (patches.length !== 5) throw new Error(`patches at ${patches.length}`);
+        if (patches().length !== 5) throw new Error(`patches at ${patches().length}`);
       },
       { timeout: 2000 },
     );
-    expect(patches.map((patch) => patch.id)).toEqual(IDS);
-    for (const patch of patches) {
+    expect(patches().map((patch) => patch.id)).toEqual(IDS);
+    for (const patch of patches()) {
       expect(JSON.parse(patch.body)).toEqual({ status: "doing", expect_revision: expect.any(String) });
     }
     // Success clears the selection (and the bar with it).
@@ -216,9 +181,9 @@ describe("bulk actions (TCK-0058)", () => {
     key(target, "4");
     await vi.waitFor(() => {
       flushSync();
-      if (patches.length !== 5) throw new Error("forward patches");
+      if (patches().length !== 5) throw new Error("forward patches");
     });
-    const before = patches.length;
+    const before = patches().length;
 
     // The ONE undo action on the summary toast: counter-patches all five,
     // each back to its captured from-value, in capture order.
@@ -228,10 +193,10 @@ describe("bulk actions (TCK-0058)", () => {
     undo.click();
     await vi.waitFor(() => {
       flushSync();
-      if (patches.length !== before + 5) throw new Error("undo patches");
+      if (patches().length !== before + 5) throw new Error("undo patches");
     });
-    expect(patches.slice(before).map((patch) => patch.id)).toEqual(IDS);
-    for (const patch of patches.slice(before)) {
+    expect(patches().slice(before).map((patch) => patch.id)).toEqual(IDS);
+    for (const patch of patches().slice(before)) {
       expect(JSON.parse(patch.body)).toEqual({ status: "todo", expect_revision: expect.any(String) }); // the captured from
     }
     await vi.waitFor(() => {
@@ -252,8 +217,8 @@ describe("bulk actions (TCK-0058)", () => {
     });
     // Card 3 failed: the loop stopped BEFORE card 4 — three attempts on
     // the wire, of which exactly 2 applied; cards 1-2 moved.
-    expect(patches.map((patch) => patch.id)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
-    const applied = patches.filter((patch) => patch.id !== "TCK-0003");
+    expect(patches().map((patch) => patch.id)).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]);
+    const applied = patches().filter((patch) => patch.id !== "TCK-0003");
     expect(applied.map((patch) => patch.id)).toEqual(["TCK-0001", "TCK-0002"]);
     // The kept selection: the two unprocessed cards AND the failed one.
     const columns = [...target.querySelectorAll(".card.picked")].map(
@@ -276,7 +241,7 @@ describe("bulk actions (TCK-0058)", () => {
       flushSync();
       if (target.querySelector('[data-testid="bulk-bar"]') !== null) throw new Error("bar");
     });
-    expect(patches.map((patch) => patch.id)).toEqual(IDS); // no stop
+    expect(patches().map((patch) => patch.id)).toEqual(IDS); // no stop
     const toast = target.querySelector('[data-testid="board-toast"]');
     expect(toast?.textContent).toContain("moved 5 → doing");
     expect(target.querySelector('[data-testid="board-conflict"]')).not.toBeNull();

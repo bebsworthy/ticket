@@ -17,7 +17,7 @@ import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { BadgeCounts, Ticket } from "../src/api/types.ts";
 import { compactAge } from "../src/lib/questions.ts";
-import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
+import { captureDefault, fakeApi, jsonResponse, mountInto, navigate, ok, type FakeApi, type FakeCall } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -86,126 +86,64 @@ const SEEDED_409 = {
 };
 
 let patchMode: "ok" | "invalid" | "conflict" = "ok";
-const patches: Array<{ id: string; body: string }> = [];
-const listCalls: string[] = [];
-// TCK-0098: the card menu's DELETE / restore calls and composer POSTs.
-const deletes: string[] = [];
-const restores: string[] = [];
-const creates: Array<Record<string, unknown>> = [];
-// Every per-ticket GET (`/api/tasks/<id>`) — TCK-0097: the board makes none.
-const showCalls: string[] = [];
+let api: FakeApi;
 // Force the list responses into a truncated window ({total, shown} rows
 // kept) — the >50/group shape the truncation hints render for.
 let listWindow: { total: number; shown: number } | null = null;
-// Swap the served rows for a per-test fixture (the priority-chip test
-// mounts a board with one urgent card).
-let listOverride: Ticket[] | null = null;
 
-function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = apiUrl(input);
+const callsOf = (method: string, path: RegExp): FakeCall[] =>
+  api.calls.filter((call) => call.method === method && path.test(call.path));
+/** Every PATCH on the wire, in order. */
+const patches = (): Array<{ id: string; body: string }> =>
+  callsOf("PATCH", /^\/api\/tasks\/[^/]+$/).map((call) => ({ id: idOf(call.path), body: String(call.body) }));
+/** The list GETs' query strings, in request order. */
+const listCalls = (): string[] => callsOf("GET", /^\/api\/tasks$/).map((call) => call.search);
+// TCK-0098: the card menu's DELETE / restore calls and composer POSTs.
+const deletes = (): string[] => callsOf("DELETE", /^\/api\/tasks\/[^/]+$/).map((call) => idOf(call.path));
+const restores = (): string[] =>
+  callsOf("POST", /^\/api\/tasks\/[^/]+\/restore$/).map((call) => idOf(call.path));
+const creates = (): Array<Record<string, unknown>> =>
+  callsOf("POST", /^\/api\/tasks$/).map((call) => JSON.parse(String(call.body)) as Record<string, unknown>);
+// Every per-ticket GET (`/api/tasks/<id>…`, Copy brief aside) — TCK-0097: the board makes none.
+const showCalls = (): string[] =>
+  callsOf("GET", /^\/api\/tasks\/[^/]+/).filter((call) => !call.path.endsWith("/brief")).map((call) => call.path);
+
+function idOf(path: string): string {
+  return decodeURIComponent(path.split("/")[3] ?? "");
+}
+
+/** The board's per-test failure modes and the routes the shared fake
+ * does not serve (the card menu's delete / restore / brief, the composer). */
+function boardRoutes(url: URL, init?: RequestInit): Response | null {
   const path = url.pathname;
-  if (path === "/api/events") {
-    return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));
+  const method = init?.method ?? "GET";
+  if (path === "/api/tasks" && method === "GET" && listWindow && Number(url.searchParams.get("limit") ?? 50) !== 0) {
+    const rows = api.rows(url);
+    const shown = Math.min(listWindow.shown, rows.length);
+    return ok({ rows: rows.slice(0, shown), total: listWindow.total, shown, truncated: true, limit: 50 });
   }
-  if (path === "/api/themes") {
-    return Promise.resolve(
-      ok([
-        { slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 2 },
-        { slug: "storage", name: "Storage", description: null, color: null, tickets: 1 },
-      ]),
-    );
-  }
-  if (path === "/api/tasks" && (init?.method ?? "GET") === "GET") {
-    listCalls.push(url.search);
-    const group = url.searchParams.getAll("status")[0];
-    const q = url.searchParams.get("q");
-    const source = (listOverride ?? [...OPEN, ...CLOSED])
-      .filter(
-        (ticket) =>
-          (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
-      )
-      .map(withBadges);
-    const rows = q
-      ? source.filter((ticket) => !q || ticket.title.toLowerCase().includes(q.toLowerCase()))
-      : source;
-    const limit = Number(url.searchParams.get("limit") ?? 50);
-    if (listWindow && limit !== 0) {
-      const shown = Math.min(listWindow.shown, rows.length);
-      return Promise.resolve(
-        ok({ rows: rows.slice(0, shown), total: listWindow.total, shown, truncated: true, limit: 50 }),
-      );
-    }
-    // The API's window (TCK-0092 show-more widens it via `limit`; 0 = all).
-    const page = limit === 0 ? rows : rows.slice(0, limit);
-    return Promise.resolve(
-      ok({ rows: page, total: rows.length, shown: page.length, truncated: page.length < rows.length, limit }),
-    );
-  }
-  const patchMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
-  if (patchMatch && init?.method === "PATCH") {
-    const id = patchMatch[1] as string;
-    const body = String(init.body);
-    patches.push({ id, body });
+  const one = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
+  if (one && method === "PATCH") {
     if (patchMode === "invalid") {
-      return Promise.resolve(
-        jsonResponse(
-          { ok: false, error: { code: "invalid", message: "invalid status \"later\": must be one of idea|backlog|todo|doing|done|canceled", details: null } },
-          422,
-        ),
+      return jsonResponse(
+        { ok: false, error: { code: "invalid", message: "invalid status \"later\": must be one of idea|backlog|todo|doing|done|canceled", details: null } },
+        422,
       );
     }
-    if (patchMode === "conflict") {
-      return Promise.resolve(jsonResponse(SEEDED_409, 409));
-    }
-    // The merge-patch fields land on the row (position is a rank verb —
-    // no ticket field; the mock leaves card_rank alone).
-    const { position: _position, ...fields } = JSON.parse(body) as Record<string, unknown>;
-    const moved = [...OPEN, ...CLOSED].find((ticket) => ticket.id === id);
-    const ticket = moved ? { ...moved, ...fields } : null;
-    return Promise.resolve(ok({ ticket, changed: fields }));
+    if (patchMode === "conflict") return jsonResponse(SEEDED_409, 409);
+    return null;
   }
-  // TCK-0098: the card menu's soft delete, its Undo (restore), and Copy brief.
-  if (patchMatch && init?.method === "DELETE") {
-    deletes.push(patchMatch[1] as string);
-    return Promise.resolve(ok({ id: patchMatch[1], deleted: true }));
-  }
-  const restoreMatch = /^\/api\/tasks\/(TCK-\d+)\/restore$/.exec(path);
-  if (restoreMatch && init?.method === "POST") {
-    restores.push(restoreMatch[1] as string);
-    return Promise.resolve(ok({ id: restoreMatch[1] }));
-  }
-  const briefMatch = /^\/api\/tasks\/(TCK-\d+)\/brief$/.exec(path);
-  if (briefMatch) {
-    return Promise.resolve(ok({ id: briefMatch[1], revision: "r1", brief: `# brief for ${briefMatch[1]}` }));
-  }
-  if (path === "/api/tasks" && init?.method === "POST") {
-    creates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-    const body = JSON.parse(String(init.body)) as { title: string; status?: string; theme?: string };
+  if (one && method === "DELETE") return ok({ id: one[1], deleted: true });
+  const restore = /^\/api\/tasks\/(TCK-\d+)\/restore$/.exec(path);
+  if (restore && method === "POST") return ok({ id: restore[1] });
+  const brief = /^\/api\/tasks\/(TCK-\d+)\/brief$/.exec(path);
+  if (brief) return ok({ id: brief[1], revision: "r1", brief: `# brief for ${brief[1]}` });
+  if (path === "/api/tasks" && method === "POST") {
+    const body = JSON.parse(String(init?.body)) as { title: string; status?: string; theme?: string };
     const ticket = row("TCK-0042", body.status ?? "todo", body.title, body.theme ?? null, null);
-    return Promise.resolve(ok({ id: ticket.id, ticket }));
+    return ok({ id: ticket.id, ticket });
   }
-  if (/^\/api\/tasks\/[^/]+/.test(path)) showCalls.push(path);
-  // TCK-0111: a plain click opens the peek, whose embedded Detail loads
-  // the ticket — answer with a show-shaped body (the board's own rows
-  // never fetch it; showCalls still records the call).
-  const shown = /^\/api\/tasks\/([^/]+)$/.exec(path);
-  if (shown && (init?.method ?? "GET") === "GET") {
-    const ticket = row(decodeURIComponent(shown[1]!), "todo", "Peeked", null, null);
-    return Promise.resolve(
-      ok({
-        ticket,
-        links: { blocks: [], blocked_by: [], related: [] },
-        open_comments: 0,
-        open_questions: 0,
-        open_question_ids: [],
-        open_comment_ids: [],
-        comments: [],
-        assets: [],
-        deleted: false,
-      }),
-    );
-  }
-  return Promise.resolve(ok({ unexpected: path }));
+  return null;
 }
 
 // --- harness -------------------------------------------------------------------------
@@ -266,19 +204,12 @@ async function menuMove(target: HTMLElement, id: string, status: string): Promis
 
 beforeEach(() => {
   patchMode = "ok";
-  patches.length = 0;
-  listCalls.length = 0;
-  showCalls.length = 0;
-  deletes.length = 0;
-  restores.length = 0;
-  creates.length = 0;
   listWindow = null;
-  listOverride = null;
   localStorage.clear();
   history.replaceState(null, "", "/TCK");
   resetQueries();
   navigate("/TCK");
-  vi.stubGlobal("fetch", vi.fn(apiFetch));
+  api = fakeApi({ tasks: [...OPEN, ...CLOSED], listRow: withBadges }, boardRoutes);
 });
 
 afterEach(() => {
@@ -320,8 +251,8 @@ describe("Board (jsdom)", () => {
     // Expanding the closed group mounts more cards — still no per-card fetch.
     (target.querySelector('[data-testid="closed-toggle"]') as HTMLElement).click();
     await settled(() => target.querySelector('[data-status="done"] [data-id="TCK-0004"]'));
-    expect(listCalls).toHaveLength(2);
-    expect(showCalls).toEqual([]);
+    expect(listCalls()).toHaveLength(2);
+    expect(showCalls()).toEqual([]);
   });
 
   it("a move keeps the card's badges: the PATCH Ticket merges over the row's counts (TCK-0097)", async () => {
@@ -334,7 +265,7 @@ describe("Board (jsdom)", () => {
     expect(target.querySelector('[data-id="TCK-0001"] [data-testid="open-questions-badge"]')?.textContent).toContain(
       "2Q",
     );
-    expect(showCalls).toEqual([]);
+    expect(showCalls()).toEqual([]);
   });
 
   it("closed group: collapsed by default, toggle persists in localStorage across remounts", async () => {
@@ -365,13 +296,13 @@ describe("Board (jsdom)", () => {
     await menuMove(target, "TCK-0001", "doing");
     await settled(() => (columnOf(target, "TCK-0001") === "doing" ? "moved" : null));
     // TCK-0137: a status move is a checked write against the row's revision.
-    expect(patches.map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+    expect(patches().map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
       { id: "TCK-0001", body: { status: "doing", expect_revision: expect.any(String) } },
     ]);
     // A move to the card's CURRENT status is a no-op: the menu item is
     // disabled and the machine refuses the redundant PATCH.
     await menuMove(target, "TCK-0001", "doing").catch(() => undefined);
-    expect(patches).toHaveLength(1);
+    expect(patches()).toHaveLength(1);
   });
 
   it("menu keyboard path: arrows move focus, Escape closes", async () => {
@@ -402,7 +333,7 @@ describe("Board (jsdom)", () => {
       expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
     });
     expect(document.activeElement).toBe(kebab); // focus restored
-    expect(patches).toEqual([]); // Escape moved nothing
+    expect(patches()).toEqual([]); // Escape moved nothing
   });
 
   it("menu page flip keeps focus inside the menu — arrows stay live on page 2", async () => {
@@ -435,7 +366,7 @@ describe("Board (jsdom)", () => {
       expect(target.querySelector('[data-testid="card-menu"]')).toBeNull();
     });
     expect(document.activeElement).toBe(kebab);
-    expect(patches).toEqual([]); // navigation only — nothing moved
+    expect(patches()).toEqual([]); // navigation only — nothing moved
   });
 
   it("truncated group lists render a shown/total hint; untruncated render none", async () => {
@@ -462,7 +393,7 @@ describe("Board (jsdom)", () => {
   });
 
   it("every open ticket is on the board, past the closed group's 50-row window (TCK-0117)", async () => {
-    listOverride = Array.from({ length: 85 }, (_, index) =>
+    api.tasks = Array.from({ length: 85 }, (_, index) =>
       row(`TCK-${String(100 + index).padStart(4, "0")}`, "todo", `open ${index}`, null, null),
     );
     const target = mountBoard();
@@ -470,7 +401,7 @@ describe("Board (jsdom)", () => {
       expect(target.querySelectorAll('[data-status="todo"] [data-testid="ticket-card"]').length).toBe(85),
     );
     expect(target.querySelector('[data-testid="open-truncation"]')).toBeNull();
-    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
+    expect(listCalls().filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
   });
 
   it("closed show-more (TCK-0092) widens the window by 50 without flashing the columns", async () => {
@@ -481,7 +412,7 @@ describe("Board (jsdom)", () => {
       const closedAt = new Date(Date.UTC(2026, 7, 24, 23, 59) - index * 60_000);
       return { ...ticket, closed_at: closedAt.toISOString().replace(".000Z", "Z") };
     });
-    listOverride = [...OPEN, ...closed];
+    api.tasks = [...OPEN, ...closed];
     localStorage.setItem("ticket.spa.board.TCK.closedExpanded", "1");
     const target = mountBoard();
     const cards = () => target.querySelectorAll('[data-status="done"] [data-testid="ticket-card"]').length;
@@ -500,7 +431,7 @@ describe("Board (jsdom)", () => {
     // Mid-fetch: the narrower window keeps rendering, the button waits.
     expect(cards()).toBe(50);
     expect((target.querySelector('[data-testid="closed-show-more"]') as HTMLButtonElement).disabled).toBe(true);
-    expect(listCalls).toContain("?status=closed&limit=100");
+    expect(listCalls()).toContain("?status=closed&limit=100");
 
     await until(() => expect(cards()).toBe(70));
     expect(target.querySelector('[data-id="TCK-0169"]')).not.toBeNull();
@@ -508,7 +439,7 @@ describe("Board (jsdom)", () => {
     expect(target.querySelector('[data-testid="closed-truncation"]')).toBeNull();
     expect(target.querySelector('[data-testid="closed-show-more"]')).toBeNull();
     // The open group's window never moved.
-    expect(listCalls.filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
+    expect(listCalls().filter((call) => call.startsWith("?status=open"))).toEqual(["?status=open&limit=0"]);
   });
 
   it("failed PATCH (422): revert + toast with the ApiError message", async () => {
@@ -533,13 +464,13 @@ describe("Board (jsdom)", () => {
       "ticket sync --keep-db  TCK-0001:spec.md",
     ]);
     // The lists refetched for the server's truth (open + closed).
-    expect(listCalls.filter((search) => search.includes("status=open")).length).toBeGreaterThan(1);
+    expect(listCalls().filter((search) => search.includes("status=open")).length).toBeGreaterThan(1);
   });
 
   it("text filter: 2 chars filters client-side; 3 chars goes server-side with q=", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
-    const listFetchesBefore = listCalls.length;
+    const listFetchesBefore = listCalls().length;
 
     const input = target.querySelector('[data-testid="filter-text"]') as HTMLInputElement;
     input.value = "sm";
@@ -548,7 +479,7 @@ describe("Board (jsdom)", () => {
     await until(() => {
       expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull(); // client substring
     });
-    expect(listCalls.length).toBe(listFetchesBefore); // no new fetch: same cache key
+    expect(listCalls().length).toBe(listFetchesBefore); // no new fetch: same cache key
 
     input.value = "smu";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -556,7 +487,7 @@ describe("Board (jsdom)", () => {
     await until(() => {
       expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull();
     });
-    expect(listCalls.some((search) => search.includes("q=smu"))).toBe(true);
+    expect(listCalls().some((search) => search.includes("q=smu"))).toBe(true);
 
     // URL carries the shareable state.
     expect(location.search).toBe("?q=smu");
@@ -571,7 +502,7 @@ describe("Board (jsdom)", () => {
     await until(() => {
       expect(target.querySelector('[data-id="TCK-0001"]')).toBeNull(); // theme filter applied
     });
-    expect(listCalls.some((search) => search.includes("theme=web-ui"))).toBe(true);
+    expect(listCalls().some((search) => search.includes("theme=web-ui"))).toBe(true);
     expect(location.search).toBe("?theme=web-ui");
   });
 
@@ -583,8 +514,8 @@ describe("Board (jsdom)", () => {
     await cardIn(target, "TCK-0002"); // the only q=smu match the mock serves
     // Filters were seeded before the queries ran: exactly the two group
     // fetches, both born filtered.
-    expect(listCalls.length).toBe(2);
-    for (const search of listCalls) {
+    expect(listCalls().length).toBe(2);
+    for (const search of listCalls()) {
       expect(search).toContain("theme=web-ui");
       expect(search).toContain("release=3");
       expect(search).toContain("q=smu");
@@ -635,7 +566,7 @@ describe("Board (jsdom)", () => {
   });
 
   it("the filtered-empty chip says release R2, not the bare number (TCK-0054)", async () => {
-    listOverride = []; // every card filtered out → the filtered-empty state
+    api.tasks = []; // every card filtered out → the filtered-empty state
     navigate("/TCK?release=2");
     const target = mountBoard();
     const headline = (await settled(() => target.querySelector('[data-testid="board-empty-text"]'))) as HTMLElement;
@@ -682,7 +613,7 @@ describe("board grouping + card age (TCK-0059)", () => {
 
   it("card age is time in status (TCK-0108): since status_changed_at, not creation — open and closed", async () => {
     const old = "2025-01-10T09:00:00Z"; // created long before either move
-    listOverride = [
+    api.tasks = [
       { ...row("TCK-0001", "doing", "Waiting", null, null), created_at: old, status_changed_at: "2026-08-20T12:00:00Z" },
       {
         ...row("TCK-0004", "done", "Shipped", null, null),
@@ -709,12 +640,12 @@ describe("board grouping + card age (TCK-0059)", () => {
     await cardIn(target, "TCK-0001");
     const select = target.querySelector('[data-testid="group-select"]') as HTMLSelectElement;
     expect(select.value).toBe("none");
-    const fetches = listCalls.length; // a view lens — toggling must not rebuild queries
+    const fetches = listCalls().length; // a view lens — toggling must not rebuild queries
 
     select.value = "theme";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     expect(location.search).toBe("?group=theme");
-    expect(listCalls.length).toBe(fetches);
+    expect(listCalls().length).toBe(fetches);
 
     select.value = "none";
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -815,9 +746,9 @@ describe("board grouping + card age (TCK-0059)", () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
     await until(() => {
-      expect(listCalls.length).toBe(2); // exactly the two group fetches, lens-free
+      expect(listCalls().length).toBe(2); // exactly the two group fetches, lens-free
     });
-    for (const search of listCalls) {
+    for (const search of listCalls()) {
       expect(search).not.toContain("group=");
     }
   });
@@ -924,7 +855,7 @@ describe("board multi-select (TCK-0058)", () => {
     press("4"); // bulk: both cards to doing, in render order
     await settled(() => (columnOf(target, "TCK-0002") === "doing" ? "moved" : null));
     await until(() => {
-      expect(patches.map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+      expect(patches().map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
         { id: "TCK-0001", body: { status: "doing", expect_revision: expect.any(String) } },
         { id: "TCK-0002", body: { status: "doing", expect_revision: expect.any(String) } },
       ]);
@@ -940,7 +871,7 @@ describe("board multi-select (TCK-0058)", () => {
     press("3");
     await settled(() => (columnOf(target, "TCK-0003") === "todo" ? "moved" : null));
     await until(() => {
-      expect(patches.slice(2).map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
+      expect(patches().slice(2).map((p) => ({ id: p.id, body: JSON.parse(p.body) }))).toEqual([
         { id: "TCK-0003", body: { status: "todo", expect_revision: expect.any(String) } },
       ]);
     });
@@ -1066,19 +997,15 @@ describe("board UX pass (TCK-0098)", () => {
   it("plain click routes in-app; ⌘/ctrl/middle clicks are left to the browser (new tab)", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
-    const click = (init: MouseEventInit): MouseEvent => {
-      const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...init });
-      linkOf(target, "TCK-0001").dispatchEvent(event);
-      flushSync();
-      return event;
-    };
+    // captureDefault reads the SPA's decision, then cancels the native
+    // default itself (jsdom cannot open a new tab — TCK-4mks).
+    const click = (init: MouseEventInit): boolean => captureDefault(linkOf(target, "TCK-0001"), init);
     for (const init of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
-      const event = click(init);
-      expect(event.defaultPrevented, JSON.stringify(init)).toBe(false); // the native default runs
+      expect(click(init), JSON.stringify(init)).toBe(false); // the native default runs
       expect(location.pathname).toBe("/TCK"); // the SPA did not navigate
     }
     expect(target.querySelectorAll(".card.picked")).toHaveLength(0); // ⌘/ctrl never select now
-    expect(click({}).defaultPrevented).toBe(true);
+    expect(click({})).toBe(true);
     // TCK-0111: a plain click peeks (in-app, no route change).
     expect(location.pathname).toBe("/TCK");
     expect(location.search).toBe("?peek=TCK-0001");
@@ -1106,7 +1033,7 @@ describe("board UX pass (TCK-0098)", () => {
       flushSync();
       expect(click.defaultPrevented).toBe(true); // the link's native navigation too
       expect(location.pathname).toBe("/TCK");
-      expect(patches).toEqual([]); // dropped nowhere: nothing moved
+      expect(patches()).toEqual([]); // dropped nowhere: nothing moved
     } finally {
       document.elementFromPoint = realFromPoint;
     }
@@ -1182,7 +1109,7 @@ describe("board UX pass (TCK-0098)", () => {
     title.dispatchEvent(new Event("input", { bubbles: true }));
     title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await until(() => expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull());
-    expect(creates).toEqual([{ title: "Lane-born", status: "backlog", theme: "web-ui" }]);
+    expect(creates()).toEqual([{ title: "Lane-born", status: "backlog", theme: "web-ui" }]);
     // The new ticket matches the theme filter: the filter survives the create.
     expect(location.search).toBe("?theme=web-ui");
   });
@@ -1195,16 +1122,16 @@ describe("board UX pass (TCK-0098)", () => {
     menuItem(target, "card-menu-top")?.click();
     flushSync();
     expect(idsIn(target, "todo")).toEqual(["TCK-0002", "TCK-0001"]); // optimistic, before the PATCH lands
-    await until(() => expect(patches).toHaveLength(1));
-    expect(patches[0]).toEqual({ id: "TCK-0002", body: JSON.stringify({ position: "top" }) });
+    await until(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]).toEqual({ id: "TCK-0002", body: JSON.stringify({ position: "top" }) });
 
     await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
     await openMenu(target, "TCK-0001");
     menuItem(target, "card-menu-bottom")?.click();
     flushSync();
     expect(idsIn(target, "todo").at(-1)).toBe("TCK-0001");
-    await until(() => expect(patches).toHaveLength(2));
-    expect(patches[1]).toEqual({ id: "TCK-0001", body: JSON.stringify({ position: "bottom" }) });
+    await until(() => expect(patches()).toHaveLength(2));
+    expect(patches()[1]).toEqual({ id: "TCK-0001", body: JSON.stringify({ position: "bottom" }) });
 
     // Closed columns carry no rank: no top/bottom verbs there.
     await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
@@ -1226,7 +1153,7 @@ describe("board UX pass (TCK-0098)", () => {
     expect(options.map((option) => option.textContent?.trim())).toEqual(["No theme", "Web UI", "Storage"]);
     expect(options[1]?.hasAttribute("data-disabled")).toBe(true); // the current theme
     (options[2] as HTMLElement).click();
-    await until(() => expect(patches).toEqual([{ id: "TCK-0002", body: JSON.stringify({ theme: "storage" }) }]));
+    await until(() => expect(patches()).toEqual([{ id: "TCK-0002", body: JSON.stringify({ theme: "storage" }) }]));
 
     await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
     await openMenu(target, "TCK-0001");
@@ -1248,20 +1175,20 @@ describe("board UX pass (TCK-0098)", () => {
     remove.click(); // declined
     await until(() => expect(asked).toHaveLength(1));
     expect(asked[0]).toContain("Delete TCK-0002");
-    expect(deletes).toEqual([]);
+    expect(deletes()).toEqual([]);
     expect(target.querySelector('[data-id="TCK-0002"]')).not.toBeNull();
 
     await until(() => expect(target.querySelector('[data-testid="card-menu"]')).toBeNull());
     await openMenu(target, "TCK-0002");
     (menuItem(target, "card-menu-delete") as HTMLElement).click(); // confirmed
-    await until(() => expect(deletes).toEqual(["TCK-0002"]));
+    await until(() => expect(deletes()).toEqual(["TCK-0002"]));
     const toast = (await settled(() =>
       [...target.querySelectorAll('[data-testid="board-toast"]')].find((entry) =>
         entry.textContent?.includes("deleted TCK-0002"),
       ),
     )) as HTMLElement;
     (toast.querySelector("button") as HTMLElement).click();
-    await until(() => expect(restores).toEqual(["TCK-0002"]));
+    await until(() => expect(restores()).toEqual(["TCK-0002"]));
   });
 
   it("toolbar: one row of controls, an active-filter count, Clear keeps the group lens", async () => {

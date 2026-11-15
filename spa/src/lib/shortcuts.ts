@@ -1,0 +1,51 @@
+// The `?` sheet's rows (TCK-4mks) — data, not markup, so the sheet
+// (components/ShortcutHelp.svelte) renders from here and
+// tests/shortcuts.test.ts drives every row against the real handlers
+// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, Detail.svelte,
+// App.svelte's shell keys). A new row without a driver fails that test.
+//
+// `id` is stable test identity; `keys` and `description` are the sheet's
+// visible text, verbatim.
+
+export type ShortcutScope = "board" | "questions" | "global";
+
+export interface Shortcut {
+  id: string;
+  scope: ShortcutScope;
+  keys: string;
+  description: string;
+}
+
+export const shortcuts: readonly Shortcut[] = [
+  // TCK-0098: h/l and the real new-ticket key `c` (the sheet used to
+  // list "+ New" — a button — as if it were a key); the bulk toggle moved
+  // to alt/⌥-click because ⌘/ctrl-click now opens a card in a new tab.
+  { id: "board-cursor", scope: "board", keys: "j / k", description: "Move the card cursor down / up" },
+  { id: "board-column", scope: "board", keys: "h / l", description: "Move the card cursor to the previous / next column" },
+  { id: "board-new", scope: "board", keys: "c", description: "New ticket — in the cursor's column, with the active theme filter" },
+  { id: "board-pick", scope: "board", keys: "x", description: "Toggle the cursor card in the bulk selection" },
+  { id: "board-extend", scope: "board", keys: "shift j / k", description: "Extend the bulk selection while walking the cursor" },
+  { id: "board-alt-click", scope: "board", keys: "⌥/alt-click", description: "Toggle a card in the bulk selection; shift-click selects a range" },
+  { id: "board-mod-click", scope: "board", keys: "⌘/ctrl-click", description: "Open a card in a new tab (middle-click too)" },
+  { id: "board-status", scope: "board", keys: "1 … 6", description: "Move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled" },
+  { id: "board-open", scope: "board", keys: "↵", description: "Open the selected ticket" },
+  { id: "board-escape", scope: "board", keys: "esc", description: "Clear the bulk selection, then the cursor" },
+  { id: "board-find", scope: "board", keys: "/", description: "Jump to the Find field" },
+  // TCK-0100: the Questions inbox's answering keys (lib/inboxKeys.ts).
+  { id: "questions-move", scope: "questions", keys: "j / k", description: "Move to the next / previous question" },
+  { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Pick that suggestion of the focused question (nothing is sent yet)" },
+  { id: "questions-enter", scope: "questions", keys: "↵", description: "Approve the picked suggestion — or, with no pick, open the ticket" },
+  { id: "questions-open", scope: "questions", keys: "o", description: "Open the focused question's ticket" },
+  { id: "questions-escape", scope: "questions", keys: "esc", description: "Drop the pick, then the focus" },
+  { id: "global-palette", scope: "global", keys: "⌘K / ctrl K", description: "Command palette — jump or run" },
+  { id: "global-help", scope: "global", keys: "?", description: "This sheet" },
+  // TCK-0099: the detail page's edit key.
+  { id: "detail-edit", scope: "global", keys: "e (detail)", description: "Edit the open description or spec" },
+  { id: "detail-save", scope: "global", keys: "⌘S (detail)", description: "Save the open editor pane" },
+  { id: "detail-escape", scope: "global", keys: "esc (detail)", description: "Back to the board" },
+];
+
+/** The rows of one sheet section, in sheet order. */
+export function shortcutsIn(scope: ShortcutScope): Shortcut[] {
+  return shortcuts.filter((row) => row.scope === scope);
+}

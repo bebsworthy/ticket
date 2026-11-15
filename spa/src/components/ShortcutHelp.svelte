@@ -13,39 +13,13 @@
   // queries keep seeing the testids.
   import { Dialog } from "bits-ui";
   import { help } from "../lib/help.svelte.ts";
+  import { shortcutsIn } from "../lib/shortcuts.ts";
 
-  // TCK-0098: h/l and the real new-ticket key `c` (the sheet used to
-  // list "+ New" — a button — as if it were a key); the bulk toggle moved
-  // to alt/⌥-click because ⌘/ctrl-click now opens a card in a new tab.
-  const board = [
-    ["j / k", "Move the card cursor down / up"],
-    ["h / l", "Move the card cursor to the previous / next column"],
-    ["c", "New ticket — in the cursor's column, with the active theme filter"],
-    ["x", "Toggle the cursor card in the bulk selection"],
-    ["shift j / k", "Extend the bulk selection while walking the cursor"],
-    ["⌥/alt-click", "Toggle a card in the bulk selection; shift-click selects a range"],
-    ["⌘/ctrl-click", "Open a card in a new tab (middle-click too)"],
-    ["1 … 6", "Move the bulk selection — or the cursor ticket: idea backlog todo doing done canceled"],
-    ["↵", "Open the selected ticket"],
-    ["esc", "Clear the bulk selection, then the cursor"],
-    ["/", "Jump to the Find field"],
-  ];
-  // TCK-0100: the Questions inbox's answering keys (lib/inboxKeys.ts).
-  const questions = [
-    ["j / k", "Move to the next / previous question"],
-    ["1 … 9", "Pick that suggestion of the focused question (nothing is sent yet)"],
-    ["↵", "Approve the picked suggestion — or, with no pick, open the ticket"],
-    ["o", "Open the focused question's ticket"],
-    ["esc", "Drop the pick, then the focus"],
-  ];
-  const global = [
-    ["⌘K / ctrl K", "Command palette — jump or run"],
-    ["?", "This sheet"],
-    // TCK-0099: the detail page's edit key.
-    ["e (detail)", "Edit the open description or spec"],
-    ["⌘S (detail)", "Save the open editor pane"],
-    ["esc (detail)", "Back to the board"],
-  ];
+  // TCK-4mks: the rows live in lib/shortcuts.ts (data the shortcut test
+  // drives row by row); the sheet only lays them out per section.
+  const board = shortcutsIn("board");
+  const questions = shortcutsIn("questions");
+  const global = shortcutsIn("global");
 </script>
 
 {#if help.open}
@@ -69,20 +43,20 @@
           <h2>Keyboard shortcuts</h2>
           <section>
             <h3 class="tk-section-label">Board</h3>
-            {#each board as [keys, description] (keys)}
-              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {#each board as row (row.id)}
+              <p><kbd>{row.keys}</kbd><span>{row.description}</span></p>
             {/each}
           </section>
           <section>
             <h3 class="tk-section-label">Questions</h3>
-            {#each questions as [keys, description] (keys)}
-              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {#each questions as row (row.id)}
+              <p><kbd>{row.keys}</kbd><span>{row.description}</span></p>
             {/each}
           </section>
           <section>
             <h3 class="tk-section-label">Everywhere</h3>
-            {#each global as [keys, description] (keys)}
-              <p><kbd>{keys}</kbd><span>{description}</span></p>
+            {#each global as row (row.id)}
+              <p><kbd>{row.keys}</kbd><span>{row.description}</span></p>
             {/each}
           </section>
           <button type="button" class="tk-btn tk-btn-secondary" onclick={() => (help.open = false)}>Close</button>

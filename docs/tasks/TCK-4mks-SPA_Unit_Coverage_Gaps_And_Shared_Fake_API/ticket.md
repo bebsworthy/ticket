@@ -3,9 +3,9 @@ id: TCK-4mks
 
 title: SPA unit coverage gaps and shared fake API
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:44:58Z
+status: done
+closed: 2026-11-15T22:30:55Z
+status_changed: 2026-11-15T22:30:55Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 458752
+rank:
 ---
 
 # Description

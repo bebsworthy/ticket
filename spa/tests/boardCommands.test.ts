@@ -13,7 +13,7 @@ import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { boardCommands, drainBoardCommands, requestBoardCommand } from "../src/lib/boardCommands.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
-import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
+import { fakeApi, mountInto, navigate, type FakeApi } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
 
@@ -46,48 +46,11 @@ const OPEN = [
 ];
 const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005", "canceled", "Skill docs", null, 2)];
 
-const listCalls: string[] = [];
+let api: FakeApi;
 
-function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = apiUrl(input);
-  const path = url.pathname;
-  if (path === "/api/events") {
-    return Promise.resolve(new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }));
-  }
-  if (path === "/api/themes") {
-    return Promise.resolve(
-      ok([
-        { slug: "web-ui", name: "Web UI", description: null, color: "#0969da", tickets: 2 },
-        { slug: "storage", name: "Storage", description: null, color: null, tickets: 1 },
-      ]),
-    );
-  }
-  if (path === "/api/tasks" && (init?.method ?? "GET") === "GET") {
-    listCalls.push(url.search);
-    const group = url.searchParams.getAll("status")[0];
-    const rows = [...OPEN, ...CLOSED].filter(
-      (ticket) => (group === "closed") === (ticket.status === "done" || ticket.status === "canceled"),
-    );
-    return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length, truncated: false, limit: 50 }));
-  }
-  const showMatch = /^\/api\/tasks\/(TCK-\d+)$/.exec(path);
-  if (showMatch) {
-    const id = showMatch[1] as string;
-    const ticket = [...OPEN, ...CLOSED].find((entry) => entry.id === id) ?? null;
-    return Promise.resolve(
-      ok({
-        ticket,
-        links: { id, blocks: [], blocked_by: [], related: [] },
-        open_comments: 0,
-        open_questions: 0,
-        open_question_ids: [],
-        open_comment_ids: [],
-        comments: [],
-        deleted: false,
-      }),
-    );
-  }
-  return Promise.resolve(ok({ unexpected: path }));
+/** The list GETs' query strings, in request order. */
+function listCalls(): string[] {
+  return api.calls.filter((call) => call.method === "GET" && call.path === "/api/tasks").map((call) => call.search);
 }
 
 // --- harness -------------------------------------------------------------------------
@@ -123,14 +86,13 @@ async function cardIn(target: HTMLElement, id: string): Promise<Element> {
 }
 
 beforeEach(() => {
-  listCalls.length = 0;
   boardCommands.pending = [];
   boardCommands.selectedId = null;
   localStorage.clear();
   history.replaceState(null, "", "/TCK");
   resetQueries();
   navigate("/TCK");
-  vi.stubGlobal("fetch", vi.fn(apiFetch));
+  api = fakeApi({ tasks: [...OPEN, ...CLOSED] });
 });
 
 afterEach(() => {
@@ -183,7 +145,7 @@ describe("Board drains palette commands (TCK-0055)", () => {
     await until(() => {
       expect((target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement).value).toBe("web-ui");
       expect(location.search).toBe("?theme=web-ui");
-      expect(listCalls.some((search) => search.includes("theme=web-ui"))).toBe(true);
+      expect(listCalls().some((search) => search.includes("theme=web-ui"))).toBe(true);
     });
 
     requestBoardCommand({ kind: "set-filter", release: 3 });

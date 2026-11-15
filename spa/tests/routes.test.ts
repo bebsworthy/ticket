@@ -12,7 +12,7 @@ import { canonicalPath, isPlainClick, navSection, parseRoute, router } from "../
 import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { envelopeError, jsonResponse, mountInto, navigate, ok, sseStream, apiUrl } from "./helpers.ts";
+import { captureDefault, envelopeError, jsonResponse, mountInto, navigate, ok, sseStream, apiUrl } from "./helpers.ts";
 
 // --- the mocked world -------------------------------------------------------------
 
@@ -683,8 +683,7 @@ describe("App route smoke (jsdom)", () => {
     expect(themes.tagName).toBe("A");
     expect(themes.getAttribute("href")).toBe("/TCK/themes");
     // … a modified click is the browser's (no client-side route) …
-    themes.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
-    flushSync();
+    expect(captureDefault(themes, { metaKey: true })).toBe(false);
     expect(location.pathname).toBe("/TCK");
     // … and a plain click routes in-app.
     themes.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
