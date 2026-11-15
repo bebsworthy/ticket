@@ -6,7 +6,7 @@
 // ProjectFeed over a controllable SSE stream — the same contract the
 // spawned-server e2e drives end to end.
 
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Detail from "../src/routes/Detail.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
@@ -15,7 +15,18 @@ import { palette } from "../src/lib/palette.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { CommentView, Ticket } from "../src/api/types.ts";
-import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
+import { requestRestore } from "../src/lib/detailCommands.svelte.ts";
+import {
+  apiUrl,
+  captureDefault,
+  envelopeError,
+  fakeApi,
+  jsonResponse,
+  mountInto,
+  navigate,
+  ok,
+  type FakeApi,
+} from "./helpers.ts";
 
 // --- the mocked world -----------------------------------------------------------------
 
@@ -1084,5 +1095,233 @@ describe("the detail UX pass (TCK-0099)", () => {
     // The disclosure is the sidebar's last section.
     const sidebar = target.querySelector('[data-testid="detail-sidebar"]') as HTMLElement;
     expect(sidebar.lastElementChild).toBe(details);
+  });
+});
+
+// --- TCK-c04z: a soft-deleted ticket ------------------------------------------------------
+//
+// Over the shared fakeApi (its show payload derives `deleted` from the
+// row's `deleted_at`), with the ticket family's other routes overridden
+// here and `/restore` flipping the row back live.
+
+describe("the detail page for a soft-deleted ticket (TCK-c04z)", () => {
+  const DELETED_AT = "2026-08-24T19:00:00Z";
+  let api: FakeApi;
+  let restoreMode: "ok" | "refused" = "ok";
+
+  function deletedApi(deletedAt: string | null = DELETED_AT): FakeApi {
+    restoreMode = "ok";
+    const fake: FakeApi = fakeApi(
+      { project: "EDT", tasks: [baseTicket({ deleted_at: deletedAt })] },
+      (url, init) => {
+        const path = url.pathname;
+        const method = init?.method ?? "GET";
+        if (path === `/api/tasks/${ID}/desc`) {
+          return ok({ target: "desc", hash: "aaaa1111aaaa1111", content: "# Kept\n\nbody\n" });
+        }
+        if (path === `/api/tasks/${ID}/spec`) {
+          return ok({ target: "spec", hash: "bbbb2222bbbb2222", content: "" });
+        }
+        if (path === `/api/tasks/${ID}/chain`) return ok({ id: ID, chain: [] });
+        if (path === `/api/tasks/${ID}/questions`) {
+          return ok({ id: ID, status: url.searchParams.get("status"), rows: [] });
+        }
+        if (path === `/api/tasks/${ID}/restore` && method === "POST") {
+          if (restoreMode === "refused") {
+            return envelopeError(422, "invalid", `${ID} is not deleted`);
+          }
+          fake.tasks[0] = { ...fake.tasks[0]!, deleted_at: null };
+          return ok({ ticket: fake.tasks[0] });
+        }
+        return null;
+      },
+    );
+    return fake;
+  }
+
+  async function mountDeleted(feed = new ProjectFeed()): Promise<HTMLElement> {
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="detail-deleted"]')) throw new Error("no deleted banner");
+    });
+    return target;
+  }
+
+  const has = (target: HTMLElement, testid: string): boolean =>
+    target.querySelector(`[data-testid="${testid}"]`) !== null;
+
+  beforeEach(() => {
+    api = deletedApi();
+  });
+
+  it("mounted deleted: the banner + CLI line, no write affordance, no brief/similar fetch", async () => {
+    const target = await mountDeleted();
+    const banner = target.querySelector('[data-testid="detail-deleted"]')!;
+    expect(banner.getAttribute("role")).toBe("status");
+    expect(banner.textContent).toContain("this ticket is soft-deleted and read-only.");
+    const when = banner.querySelector('[data-testid="detail-deleted-at"]')!;
+    expect(when.getAttribute("datetime")).toBe(DELETED_AT);
+    expect(when.getAttribute("title")).toBeTruthy(); // the absolute stamp
+    expect(target.querySelector('[data-testid="detail-restore-cli"]')?.textContent).toBe(
+      `ticket task ${ID} restore`,
+    );
+    expect(target.querySelector('[data-testid="detail"]')?.hasAttribute("data-deleted")).toBe(true);
+    // The document still reads.
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="md-render"]')?.textContent?.includes("Kept")) {
+        throw new Error("the description did not render");
+      }
+    });
+    for (const testid of ["editor-edit", "title-edit", "copy-brief", "relations-add", "asset-add-input"]) {
+      expect(has(target, testid), testid).toBe(false);
+    }
+    expect(target.querySelector("select[data-testid=header-status]")).toBeNull();
+    expect(target.querySelector('[data-testid="header-status"]')?.textContent).toBe("todo");
+    expect(target.querySelector("select[data-testid=meta-theme]")).toBeNull();
+    expect(target.querySelector("input[data-testid=meta-release]")).toBeNull();
+    expect(has(target, "similar-panel")).toBe(false);
+    // The title is inert: no rename editor on click.
+    target.querySelector<HTMLElement>('[data-testid="detail-title"]')!.click();
+    flushSync();
+    expect(has(target, "title-input")).toBe(false);
+    // `e` does not start an edit session.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true, cancelable: true }));
+    await tick();
+    flushSync();
+    expect(has(target, "editor-source")).toBe(false);
+    // The tombstone-404 routes are never asked.
+    const asked = api.calls.map((call) => call.path);
+    expect(asked.some((path) => path.endsWith("/brief"))).toBe(false);
+    expect(asked.some((path) => path.endsWith("/similar"))).toBe(false);
+    // No write ever went out.
+    expect(api.calls.filter((call) => call.method !== "GET")).toEqual([]);
+  });
+
+  it("Restore POSTs an empty body; the banner goes and the page is editable again", async () => {
+    const target = await mountDeleted();
+    const prevented = captureDefault(target.querySelector('[data-testid="detail-restore"]')!);
+    expect(prevented).toBe(false); // a plain button — nothing for the browser to do either way
+    await waitFor(() => {
+      if (has(target, "detail-deleted")) throw new Error("banner still up");
+    });
+    const posts = api.calls.filter((call) => call.method === "POST");
+    expect(posts).toEqual([{ method: "POST", path: `/api/tasks/${ID}/restore`, search: "", body: null }]);
+    await waitFor(() => {
+      if (!has(target, "editor-edit")) throw new Error("no Edit after restore");
+    });
+    expect(target.querySelector("select[data-testid=header-status]")).toBeTruthy();
+    expect(has(target, "title-edit")).toBe(true);
+    expect(has(target, "copy-brief")).toBe(true);
+    expect(target.querySelector('[data-testid="detail"]')?.hasAttribute("data-deleted")).toBe(false);
+    await waitFor(() => {
+      const toast = [...target.querySelectorAll('[data-testid="editor-toast"]')].map((el) => el.textContent);
+      if (!toast.includes(`restored ${ID}`)) throw new Error(`no restore toast: ${toast.join("|")}`);
+    });
+    // Live again: the brief is fetched now.
+    await waitFor(() => {
+      if (!api.calls.some((call) => call.path === `/api/tasks/${ID}/brief`)) throw new Error("no brief fetch");
+    });
+  });
+
+  it("a refused Restore re-reads: already restored elsewhere → the banner just goes", async () => {
+    const target = await mountDeleted();
+    restoreMode = "refused";
+    api.tasks[0] = { ...api.tasks[0]!, deleted_at: null }; // another client restored it
+    target.querySelector<HTMLButtonElement>('[data-testid="detail-restore"]')!.click();
+    await waitFor(() => {
+      if (has(target, "detail-deleted")) throw new Error("banner still up");
+    });
+    const toasts = [...target.querySelectorAll('[data-testid="editor-toast"]')].map((el) => el.textContent);
+    expect(toasts.some((text) => text?.includes("is not deleted"))).toBe(false);
+  });
+
+  it("a refused Restore on a still-deleted ticket toasts the server's message", async () => {
+    const target = await mountDeleted();
+    restoreMode = "refused";
+    target.querySelector<HTMLButtonElement>('[data-testid="detail-restore"]')!.click();
+    await waitFor(() => {
+      const toasts = [...target.querySelectorAll('[data-testid="editor-toast"]')].map((el) => el.textContent);
+      if (!toasts.some((text) => text?.includes(`${ID} is not deleted`))) throw new Error("no refusal toast");
+    });
+    expect(has(target, "detail-deleted")).toBe(true);
+  });
+
+  it("the palette's Restore request runs the mounted page's restore", async () => {
+    const target = await mountDeleted();
+    requestRestore(ID);
+    await waitFor(() => {
+      if (has(target, "detail-deleted")) throw new Error("banner still up");
+    });
+    expect(api.calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([
+      `/api/tasks/${ID}/restore`,
+    ]);
+  });
+
+  it("live: a task/deleted frame raises the banner, a restored frame takes it down", async () => {
+    api = deletedApi(null);
+    const feed = new ProjectFeed({ fetchImpl: async () => sseRespond() });
+    feed.start("EDT");
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      if (!has(target, "editor-edit")) throw new Error("no live page yet");
+    });
+    expect(has(target, "detail-deleted")).toBe(false);
+
+    api.tasks[0] = { ...api.tasks[0]!, deleted_at: DELETED_AT, revision: "dddd0000dddd0000" };
+    sseDeliver(`{"type":"task","kind":"deleted","id":"${ID}","rev":"dddd0000dddd0000"}`);
+    await waitFor(() => {
+      if (!has(target, "detail-deleted")) throw new Error("no banner after the deleted frame");
+    });
+    expect(has(target, "editor-edit")).toBe(false);
+    expect(has(target, "relations-add")).toBe(false);
+
+    api.tasks[0] = { ...api.tasks[0]!, deleted_at: null, revision: "eeee0000eeee0000" };
+    sseDeliver(`{"type":"task","kind":"restored","id":"${ID}","rev":"eeee0000eeee0000"}`);
+    await waitFor(() => {
+      if (has(target, "detail-deleted")) throw new Error("banner still up after the restored frame");
+    });
+    expect(has(target, "editor-edit")).toBe(true);
+    feed.stop();
+  });
+
+  it("a delete arriving mid-edit keeps the dirty draft and disables Save until restore", async () => {
+    api = deletedApi(null);
+    const feed = new ProjectFeed({ fetchImpl: async () => sseRespond() });
+    feed.start("EDT");
+    const target = mountDetail(feed);
+    await waitFor(() => {
+      if (!has(target, "editor-edit")) throw new Error("no live page yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
+    await waitFor(() => {
+      if (!has(target, "editor-source")) throw new Error("no editor");
+    });
+    typeInto('[data-testid="editor-source"]', "draft in flight\n");
+
+    api.tasks[0] = { ...api.tasks[0]!, deleted_at: DELETED_AT, revision: "dddd0000dddd0000" };
+    sseDeliver(`{"type":"task","kind":"deleted","id":"${ID}","rev":"dddd0000dddd0000"}`);
+    await waitFor(() => {
+      if (!has(target, "detail-deleted")) throw new Error("no banner");
+    });
+    const save = target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]')!;
+    expect(save.disabled).toBe(true);
+    expect(target.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!.value).toBe(
+      "draft in flight\n",
+    );
+    expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("draft in flight\n");
+    // ⌘S is a no-op while deleted.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(api.calls.some((call) => call.method === "PUT")).toBe(false);
+
+    api.tasks[0] = { ...api.tasks[0]!, deleted_at: null, revision: "eeee0000eeee0000" };
+    sseDeliver(`{"type":"task","kind":"restored","id":"${ID}","rev":"eeee0000eeee0000"}`);
+    await waitFor(() => {
+      if (has(target, "detail-deleted")) throw new Error("banner still up");
+      if (target.querySelector<HTMLButtonElement>('[data-testid="editor-save"]')!.disabled) {
+        throw new Error("Save still disabled");
+      }
+    });
+    feed.stop();
   });
 });

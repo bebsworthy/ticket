@@ -18,6 +18,7 @@ import type { ProjectRow, TaskShowData, ThemeRow } from "../api/types.ts";
 import { peekQuery, projectKey } from "../state/queries.svelte.ts";
 import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
 import { requestParentPicker } from "./relationsCommands.svelte.ts";
+import { requestRestore } from "./detailCommands.svelte.ts";
 import { help } from "./help.svelte.ts";
 import { requestNewTicket } from "./newTicket.svelte.ts";
 import { router } from "./router.svelte.ts";
@@ -119,27 +120,39 @@ export function buildPaletteCommands(
       },
     });
     // TCK-0116: the parent verbs on this ticket (Open parent only when
-    // the mounted detail's payload names one).
+    // the mounted detail's payload names one). TCK-c04z: a deleted
+    // ticket is read-only — no parent/child writes, a Restore instead
+    // (the mounted Detail runs it, banner and all).
     const shown = peekQuery<TaskShowData>(projectKey(code, `/api/tasks/${id}`));
-    commands.push(
-      {
-        id: "cmd-set-parent",
-        label: shown?.parent ? "Change parent…" : "Set parent…",
+    if (shown?.deleted) {
+      commands.push({
+        id: "cmd-restore",
+        label: "Restore this ticket",
         hint: id,
         scope: "detail",
-        run: () => requestParentPicker(id),
-      },
-      {
-        id: "cmd-new-child",
-        label: "New child",
-        hint: `of ${id}`,
-        scope: "detail",
-        run: () => {
-          router.go(`/${code}`);
-          requestNewTicket({ parent: id });
+        run: () => requestRestore(id),
+      });
+    } else {
+      commands.push(
+        {
+          id: "cmd-set-parent",
+          label: shown?.parent ? "Change parent…" : "Set parent…",
+          hint: id,
+          scope: "detail",
+          run: () => requestParentPicker(id),
         },
-      },
-    );
+        {
+          id: "cmd-new-child",
+          label: "New child",
+          hint: `of ${id}`,
+          scope: "detail",
+          run: () => {
+            router.go(`/${code}`);
+            requestNewTicket({ parent: id });
+          },
+        },
+      );
+    }
     if (shown?.parent) {
       const parentId = shown.parent.id;
       commands.push({

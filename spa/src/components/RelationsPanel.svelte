@@ -41,6 +41,10 @@
   // banner when this ticket's status differs from what its children
   // suggest, with a one-click fix. Parent link ops hand their advisory
   // hints to the host (`onHints` → the host's toast with a fix button).
+  //
+  // TCK-c04z: `readonly` (a soft-deleted ticket) keeps every chip and its
+  // navigation but offers no write: no + Add, picker, remove, Change,
+  // + New child or mismatch fix.
   import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
   import type { LinkIds, Ticket } from "../api/types.ts";
@@ -74,6 +78,7 @@
     onHints = undefined,
     onSetStatus = undefined,
     onNewChild = undefined,
+    readonly = false,
   }: {
     id: string;
     /** The show payload's link id arrays, verbatim (LinkIds). */
@@ -105,6 +110,8 @@
     onSetStatus?: (status: string) => void;
     /** TCK-0116: `+ New child` — the host opens the composer preset. */
     onNewChild?: () => void;
+    /** TCK-c04z: a deleted ticket — chips navigate, nothing writes. */
+    readonly?: boolean;
   } = $props();
 
   type ListKey = "blocks" | "blocked_by" | "related";
@@ -157,8 +164,12 @@
   $effect(() => {
     if (relationsCommands.pickParentFor === null) return;
     untrack(() => {
-      if (consumeParentPicker(id)) openPicker("parent");
+      if (consumeParentPicker(id) && !readonly) openPicker("parent");
     });
+  });
+  // A delete arriving while the picker is open closes it.
+  $effect(() => {
+    if (readonly) untrack(() => closePicker());
   });
 
   // --- target tickets (id -> row, resolved lazily, kept for life) -----------------------
@@ -201,7 +212,7 @@
   }
 
   async function addLink(kind: LinkKindName, other: string): Promise<void> {
-    if (busy) return;
+    if (busy || readonly) return;
     busy = true;
     error = null;
     notice = null;
@@ -219,7 +230,7 @@
   }
 
   async function removeLink(kind: LinkKindName, other: string, from: string = id): Promise<void> {
-    if (busy) return;
+    if (busy || readonly) return;
     busy = true;
     error = null;
     notice = null;
@@ -413,15 +424,17 @@
 <div class="relations" data-testid="relations-panel">
   <h3 class="tk-section-label">
     Links
-    <button
-      type="button"
-      class="tk-btn tk-btn-secondary tk-btn-sm"
-      data-testid="relations-add"
-      aria-expanded={pickerOpen}
-      onclick={pickerOpen ? closePicker : () => openPicker()}
-    >
-      {pickerOpen ? "Close" : "+ Add"}
-    </button>
+    {#if !readonly}
+      <button
+        type="button"
+        class="tk-btn tk-btn-secondary tk-btn-sm"
+        data-testid="relations-add"
+        aria-expanded={pickerOpen}
+        onclick={pickerOpen ? closePicker : () => openPicker()}
+      >
+        {pickerOpen ? "Close" : "+ Add"}
+      </button>
+    {/if}
   </h3>
 
   {#if notice}
@@ -443,7 +456,7 @@
     <p class="error" data-testid="links-error">{error}</p>
   {/if}
 
-  {#if mismatch && suggestion}
+  {#if mismatch && suggestion && !readonly}
     <!-- TCK-0116: the parent's one-line mismatch banner — the children
          suggest another status; one click applies it (status stays
          manual: nothing moves until the human says so). -->
@@ -482,29 +495,31 @@
             <span class="dot" style={`--st:${statusColor(parent.status)}`} aria-hidden="true"></span>
             <span class="chip-text">{parent.id} · {parent.title}</span>
           </button>
-          <span class="row-actions">
-            <button
-              type="button"
-              class="tk-btn tk-btn-ghost tk-btn-sm"
-              data-testid="relations-parent-change"
-              disabled={busy}
-              onclick={() => openPicker("parent")}
-            >
-              Change
-            </button>
-            <button
-              type="button"
-              class="remove"
-              data-testid="relations-parent-remove"
-              data-id={parent.id}
-              disabled={busy}
-              aria-label={`remove parent ${parent.id}`}
-              title="remove the parent link"
-              onclick={() => void removeLink("parent", parent!.id)}
-            >
-              ×
-            </button>
-          </span>
+          {#if !readonly}
+            <span class="row-actions">
+              <button
+                type="button"
+                class="tk-btn tk-btn-ghost tk-btn-sm"
+                data-testid="relations-parent-change"
+                disabled={busy}
+                onclick={() => openPicker("parent")}
+              >
+                Change
+              </button>
+              <button
+                type="button"
+                class="remove"
+                data-testid="relations-parent-remove"
+                data-id={parent.id}
+                disabled={busy}
+                aria-label={`remove parent ${parent.id}`}
+                title="remove the parent link"
+                onclick={() => void removeLink("parent", parent!.id)}
+              >
+                ×
+              </button>
+            </span>
+          {/if}
         </li>
       </ul>
     </section>
@@ -531,7 +546,7 @@
               }}
             >Show children</a>
           {/if}
-          {#if onNewChild}
+          {#if onNewChild && !readonly}
             <button
               type="button"
               class="tk-btn tk-btn-ghost tk-btn-sm"
@@ -559,18 +574,20 @@
               <span class="dot" style={`--st:${statusColor(child.status)}`} aria-hidden="true"></span>
               <span class="chip-text">{child.id} · {child.title}</span>
             </button>
-            <button
-              type="button"
-              class="remove"
-              data-testid="relations-child-remove"
-              data-id={child.id}
-              disabled={busy}
-              aria-label={`unlink child ${child.id}`}
-              title="make it no longer a child of this ticket"
-              onclick={() => void removeLink("parent", id, child.id)}
-            >
-              ×
-            </button>
+            {#if !readonly}
+              <button
+                type="button"
+                class="remove"
+                data-testid="relations-child-remove"
+                data-id={child.id}
+                disabled={busy}
+                aria-label={`unlink child ${child.id}`}
+                title="make it no longer a child of this ticket"
+                onclick={() => void removeLink("parent", id, child.id)}
+              >
+                ×
+              </button>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -592,7 +609,7 @@
          (the TCK-0052 zero-chip precedent) — empty groups stay home, and
          an all-empty panel invites instead. -->
     <p class="empty" data-testid="relations-empty">
-      No links yet — + Add to link this ticket as blocks, blocked-by, or related
+      {readonly ? "No links" : "No links yet — + Add to link this ticket as blocks, blocked-by, or related"}
     </p>
   {/if}
 
@@ -635,18 +652,20 @@
                   {entry}{known[entry]?.title ? ` · ${known[entry]?.title}` : ""}
                 </span>
               </button>
-              <button
-                type="button"
-                class="remove"
-                data-testid="relations-remove"
-                data-id={entry}
-                disabled={busy}
-                aria-label={`remove link ${entry}`}
-                title="remove this link"
-                onclick={() => void removeLink(list.kind, entry)}
-              >
-                ×
-              </button>
+              {#if !readonly}
+                <button
+                  type="button"
+                  class="remove"
+                  data-testid="relations-remove"
+                  data-id={entry}
+                  disabled={busy}
+                  aria-label={`remove link ${entry}`}
+                  title="remove this link"
+                  onclick={() => void removeLink(list.kind, entry)}
+                >
+                  ×
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -677,7 +696,7 @@
     {/if}
   {/each}
 
-  {#if pickerOpen}
+  {#if pickerOpen && !readonly}
     <div class="picker" data-testid="relations-picker">
       <label class="tk-field-label">
         Kind

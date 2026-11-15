@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-c04z — Deleted ticket's detail page: banner, Restore, read-only
+  panes (web UI).** A deep link (or board peek) to a soft-deleted ticket
+  shows a deleted banner with when it was deleted, a Restore button and the
+  `ticket task <ID> restore` line; every pane is read-only until it is
+  restored, the page flips live on `deleted`/`restored` events, and the ⌘K
+  palette offers `Restore this ticket`. The brief and similar panels are no
+  longer fetched for a tombstone (they 404ed). SPEC 0.9.16.
+
 - **TCK-7eqw — `just dev-env` shell keeps the toolchain working (dev
   tooling).** `scripts/dev-world.sh env` now also exports the real
   `RUSTUP_HOME`, `CARGO_HOME`, `NVM_DIR`, `PLAYWRIGHT_BROWSERS_PATH` and

@@ -156,4 +156,40 @@ describe("AssetsPanel", () => {
     await vi.waitFor(() => expect(toasts.length).toBeGreaterThan(0));
     expect(toasts[0]).toContain("restore from git history");
   });
+
+  it("readonly (TCK-c04z): thumbnails, lightbox and download stay; no upload, drop, caption or remove", () => {
+    const calls: string[] = [];
+    fetchPong((input, init) => {
+      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+      return ok({});
+    });
+    const mounted = mountInto(AssetsPanel, {
+      id: ID,
+      assets: [asset(), asset({ id: "a-000002", filename: "log.txt", mime: "text/plain", caption: null })],
+      onToast: (text: string) => toasts.push(text),
+      readonly: true,
+    });
+    cleanup = mounted.destroy;
+    const host = mounted.target;
+    for (const testid of ["asset-add", "asset-add-input", "asset-remove-a-000001", "asset-remove-a-000002"]) {
+      expect(host.querySelector(`[data-testid="${testid}"]`), testid).toBeNull();
+    }
+    expect(host.textContent).not.toContain("Add caption");
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent?.trim())).not.toContain("Caption");
+    // The caption still reads; Copy md and the download row stay.
+    expect(host.querySelector('[data-testid="asset-caption-a-000001"]')?.textContent).toContain("the bug");
+    expect(host.querySelector('[data-testid="asset-copy-a-000001"]')).not.toBeNull();
+    expect(host.querySelector("a.file")?.getAttribute("href")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000002`);
+    // Dropping a file uploads nothing.
+    const panel = host.querySelector('[data-testid="assets-panel"]')!;
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    drop.dataTransfer = { files: [new File(["x"], "x.png", { type: "image/png" })] };
+    panel.dispatchEvent(drop);
+    flushSync();
+    expect(calls).toEqual([]);
+    // The lightbox still opens.
+    host.querySelector<HTMLButtonElement>("button.thumb")!.click();
+    flushSync();
+    expect(document.querySelector('[data-testid="asset-lightbox"]')).not.toBeNull();
+  });
 });

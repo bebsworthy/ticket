@@ -11,6 +11,9 @@
   // Every mutation invalidates the owning ticket's query family, so the
   // SSE `asset` events (TCK-0087) and local writes converge on the same
   // refetch.
+  //
+  // TCK-c04z: `readonly` (a soft-deleted ticket) keeps thumbnails, the
+  // lightbox, download and Copy md; no upload, drop, caption edit or remove.
 
   import { invalidate } from "../state/queries.svelte.ts";
   import {
@@ -26,12 +29,15 @@
     id,
     assets = [],
     onToast = (_text: string) => {},
+    readonly = false,
   }: {
     /** The ticket id — mutations post against it. */
     id: string;
     /** The task payload's assets array (metadata; bytes stream separately). */
     assets?: AssetRow[];
     onToast?: (text: string) => void;
+    /** TCK-c04z: a deleted ticket — view and download only. */
+    readonly?: boolean;
   } = $props();
 
   /** The inline-allowlist mimes (SPEC §5.3 — mirrors the server's gate). */
@@ -66,6 +72,7 @@
     `![${asset.caption ?? asset.filename}](assets/${asset.filename})`;
 
   async function upload(files: FileList | File[]): Promise<void> {
+    if (readonly) return;
     uploading = true;
     try {
       for (const file of Array.from(files)) {
@@ -82,6 +89,7 @@
   function onDrop(event: DragEvent): void {
     event.preventDefault();
     dropTarget = false;
+    if (readonly) return;
     if (event.dataTransfer?.files?.length) void upload(event.dataTransfer.files);
   }
 
@@ -116,6 +124,15 @@
     }
   }
 
+  // A delete arriving mid-edit drops the open caption form / remove confirm.
+  $effect(() => {
+    if (readonly) {
+      captionFor = null;
+      confirmRemoveId = null;
+      dropTarget = false;
+    }
+  });
+
   function onLightboxKey(event: KeyboardEvent): void {
     if (lightbox === null) return;
     if (event.key === "Escape") lightbox = null;
@@ -130,6 +147,7 @@
   aria-label="assets"
   class:drop={dropTarget}
   ondragover={(event) => {
+    if (readonly) return;
     event.preventDefault();
     dropTarget = true;
   }}
@@ -140,31 +158,33 @@
        Metadata / Links / Similar, no longer a bigger, bolder outlier. -->
   <h2 class="tk-section-label">
     Assets
-    <button
-      type="button"
-      class="tk-btn tk-btn-secondary tk-btn-sm"
-      data-testid="asset-add"
-      disabled={uploading}
-      onclick={() => fileInput?.click()}
-    >
-      {uploading ? "Uploading…" : "+ Add"}
-    </button>
-    <input
-      bind:this={fileInput}
-      data-testid="asset-add-input"
-      type="file"
-      multiple
-      hidden
-      onchange={(event) => {
-        const files = event.currentTarget.files;
-        if (files?.length) void upload(files);
-        event.currentTarget.value = "";
-      }}
-    />
+    {#if !readonly}
+      <button
+        type="button"
+        class="tk-btn tk-btn-secondary tk-btn-sm"
+        data-testid="asset-add"
+        disabled={uploading}
+        onclick={() => fileInput?.click()}
+      >
+        {uploading ? "Uploading…" : "+ Add"}
+      </button>
+      <input
+        bind:this={fileInput}
+        data-testid="asset-add-input"
+        type="file"
+        multiple
+        hidden
+        onchange={(event) => {
+          const files = event.currentTarget.files;
+          if (files?.length) void upload(files);
+          event.currentTarget.value = "";
+        }}
+      />
+    {/if}
   </h2>
 
   {#if assets.length === 0}
-    <p class="invite">No assets yet — + Add, drop a file here, or paste a screenshot</p>
+    <p class="invite">{readonly ? "No assets" : "No assets yet — + Add, drop a file here, or paste a screenshot"}</p>
   {:else}
     <ul class="grid" data-testid="asset-grid">
       {#each assets as asset (asset.id)}
@@ -192,7 +212,7 @@
           <p class="meta mono" title={asset.sha256}>
             {asset.filename} · {humanSize(asset.size)} · {asset.sha256.slice(0, 8)}
           </p>
-          {#if captionFor === asset.id}
+          {#if captionFor === asset.id && !readonly}
             <form
               class="caption-edit"
               onsubmit={(event) => {
@@ -214,7 +234,7 @@
             <p class="caption" data-testid={`asset-caption-${asset.id}`}>
               {#if asset.caption}
                 {asset.caption}
-              {:else}
+              {:else if !readonly}
                 <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" onclick={() => { captionFor = asset.id; captionDraft = ""; }}>
                   Add caption
                 </button>
@@ -222,7 +242,7 @@
             </p>
           {/if}
           <p class="actions">
-            {#if asset.caption}
+            {#if asset.caption && !readonly}
               <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" onclick={() => { captionFor = asset.id; captionDraft = asset.caption ?? ""; }}>
                 Caption
               </button>
@@ -230,7 +250,9 @@
             <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid={`asset-copy-${asset.id}`} onclick={() => void copyMarkdown(asset)}>
               Copy md
             </button>
-            {#if confirmRemoveId === asset.id}
+            {#if readonly}
+              <!-- TCK-c04z: no remove on a deleted ticket. -->
+            {:else if confirmRemoveId === asset.id}
               <span class="confirm">
                 Remove?
                 <button

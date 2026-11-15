@@ -14,7 +14,8 @@ import { buildPaletteCommands } from "../src/lib/paletteCommands.svelte.ts";
 import { palette } from "../src/lib/palette.svelte.ts";
 import { setThemeMode, theme } from "../src/lib/theme.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
-import { resetQueries } from "../src/state/queries.svelte.ts";
+import { projectKey, resetQueries, useQuery } from "../src/state/queries.svelte.ts";
+import { detailCommands } from "../src/lib/detailCommands.svelte.ts";
 import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 
 // --- the mocked world ---------------------------------------------------------------
@@ -144,6 +145,33 @@ describe("palette command registry (TCK-0055)", () => {
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
     expect(labels).toContain("Copy link to this ticket");
     expect(labels.join("|")).not.toContain("Clear filters");
+  });
+
+  it("TCK-c04z: a deleted ticket's page drops the parent/child verbs for Restore", async () => {
+    navigate("/TCK/t/TCK-0001");
+    const show = (deleted: boolean) => ({
+      ticket: { id: "TCK-0001" },
+      parent: { id: "TCK-0009", title: "P", status: "doing" },
+      deleted,
+    });
+    const entry = useQuery(projectKey("TCK", "/api/tasks/TCK-0001"), async () => show(true));
+    await until(() => expect(entry.data).toBeDefined());
+    let ids = buildPaletteCommands("TCK", {}).map((c) => c.id);
+    expect(ids).toContain("cmd-restore");
+    expect(ids).not.toContain("cmd-set-parent");
+    expect(ids).not.toContain("cmd-new-child");
+    expect(ids).toContain("cmd-open-parent"); // navigation stays
+    const restore = buildPaletteCommands("TCK", {}).find((c) => c.id === "cmd-restore")!;
+    expect(restore.label).toBe("Restore this ticket");
+    expect(restore.scope).toBe("detail");
+    restore.run();
+    expect(detailCommands.restoreFor).toBe("TCK-0001"); // the mounted Detail consumes it
+    detailCommands.restoreFor = null;
+
+    entry.data = show(false) as typeof entry.data;
+    ids = buildPaletteCommands("TCK", {}).map((c) => c.id);
+    expect(ids).not.toContain("cmd-restore");
+    expect(ids).toEqual(expect.arrayContaining(["cmd-set-parent", "cmd-new-child"]));
   });
 
   it("theme rows drive one board filter command each, through the board channel", () => {

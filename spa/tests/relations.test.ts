@@ -737,4 +737,39 @@ describe("RelationsPanel", () => {
     await new Promise((resolve_) => setTimeout(resolve_, 260));
     expect(wireQueries.filter((q) => q === "dead")).toHaveLength(0);
   });
+
+  it("readonly (TCK-c04z): chips navigate; no add, picker, remove, Change, New child or fix", async () => {
+    navigate("/TCK/t/TCK-0001");
+    const { target, destroy } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: LINKS,
+      code: "TCK",
+      parent: { id: "TCK-0009", title: "The parent", status: "doing" },
+      children: [{ id: "TCK-0010", title: "A child", status: "done" }],
+      status: "todo", // the children suggest done — a live panel would offer the fix
+      onSetStatus: () => undefined,
+      onNewChild: () => undefined,
+      readonly: true,
+    });
+    expect(target.querySelector('[data-testid="relations-chip"][data-id="TCK-0003"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="relations-parent-chip"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="relations-child-chip"]')).toBeTruthy();
+    for (const testid of [
+      "relations-add",
+      "relations-remove",
+      "relations-parent-change",
+      "relations-parent-remove",
+      "relations-child-remove",
+      "relations-new-child",
+      "parent-mismatch",
+      "relations-picker",
+    ]) {
+      expect(target.querySelector(`[data-testid="${testid}"]`), testid).toBeNull();
+    }
+    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
+    flushSync();
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0003" });
+    expect(mutations).toEqual([]);
+    destroy();
+  });
 });

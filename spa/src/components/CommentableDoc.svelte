@@ -22,6 +22,10 @@
   // document, so overlays and the comment action are suspended (`locked`)
   // until the pane is saved or reverted — the ADR's "the comment view's
   // doc is read-only" rule applied to the split view.
+  //
+  // TCK-c04z: `readonly` (a soft-deleted ticket) keeps the overlays and
+  // threads readable but offers no write: no selection action, no
+  // composer, no thread actions.
   import MarkdownView from "./MarkdownView.svelte";
   import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
@@ -46,6 +50,7 @@
     showRemoved = false,
     showResolved = true,
     locked = false,
+    readonly = false,
     assetUrls,
     onToast = (_text: string) => {},
     onRemoved = (_comment: CommentView) => {},
@@ -65,6 +70,8 @@
     showResolved?: boolean;
     /** Dirty editor pane: suspend overlays + commenting (see header note). */
     locked?: boolean;
+    /** TCK-c04z: a deleted ticket — threads readable, no comment writes. */
+    readonly?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
     assetUrls?: Map<string, string>;
     onToast?: (text: string) => void;
@@ -136,7 +143,7 @@
     const handler = (): void => {
       const hostEl = host;
       const context = ctx;
-      if (!hostEl || !context || locked || composer || thread) {
+      if (!hostEl || !context || locked || readonly || composer || thread) {
         action = null;
         return;
       }
@@ -180,7 +187,7 @@
   // flips — the selection handler above only clears on the NEXT
   // selectionchange, which a dirtying keystroke need not produce.
   $effect(() => {
-    if (locked) {
+    if (locked || readonly) {
       composer = null;
       action = null;
     }
@@ -193,7 +200,7 @@
   );
 
   function openComposer(): void {
-    if (!action || locked) return;
+    if (!action || locked || readonly) return;
     // (x, y) is the pre-clamped anchor point the Popover is placed from —
     // composerY keeps the flip-above-the-selection semantics (TCK-0069).
     composer = { span: action.span, x: clampX(action.x), y: composerY(action), text: "", saving: false };
@@ -202,7 +209,7 @@
   }
 
   async function saveComposer(): Promise<void> {
-    if (!composer || composer.saving || locked) return;
+    if (!composer || composer.saving || locked || readonly) return;
     const text = composer.text;
     if (text.trim().length === 0) return; // the server refuses empty text; keep composing
     composer.saving = true;
@@ -226,6 +233,11 @@
   let editing = $state(false);
   let editText = $state("");
   let busy = $state(false);
+
+  // TCK-c04z: a delete arriving mid-edit drops the thread's edit form too.
+  $effect(() => {
+    if (readonly) editing = false;
+  });
 
   const pool = $derived([
     ...comments.filter((row) => row.target === target),
@@ -548,7 +560,7 @@
         {#if threadRow.deleted_at}<span class="chip gone" data-testid="thread-removed">removed</span>{/if}
       </p>
       <blockquote class="cdoc-quote" data-testid="thread-src">{threadRow.src_text}</blockquote>
-      {#if editing}
+      {#if editing && !readonly}
         <textarea
           data-testid="thread-edit-text"
           value={editText}
@@ -574,7 +586,7 @@
         <div class="cdoc-thread-text" data-testid="thread-text">
           <MarkdownView source={threadRow.text} />
         </div>
-        {#if !threadRow.deleted_at}
+        {#if !threadRow.deleted_at && !readonly}
           <div class="cdoc-row">
             {#if threadRow.status === "open"}
               <!-- TCK-0099: "Resolve" (the ✕ in the header only dismisses

@@ -3,9 +3,9 @@ id: TCK-c04z
 
 title: 'Detail page: deleted banner, restore, read-only panes for soft-deleted tickets'
 
-status: todo
-closed:
-status_changed: 2026-11-15T23:13:25Z
+status: done
+closed: 2026-11-15T23:29:12Z
+status_changed: 2026-11-15T23:29:12Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-wjqn]
 
 parent:
 
-rank: 196608
+rank:
 ---
 
 # Description

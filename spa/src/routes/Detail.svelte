@@ -19,8 +19,21 @@
   // beside Questions; question text and suggestions render inline
   // markdown; each suggestion approves in one click; the sync internals
   // sit behind a quiet Details disclosure at the sidebar's foot.
+  //
+  // TCK-c04z: a soft-deleted ticket (the show payload's `deleted`) renders
+  // a deleted banner with Restore and every pane read-only — one
+  // `isDeleted` flag, so a refetch (SSE `deleted`/`restored`) flips the
+  // page both ways. The server still accepts writes; this is a UI guard.
   import { tick, untrack } from "svelte";
-  import { contentGet, contentSet, taskBrief, taskChain, taskShow, taskUpdate } from "../api/tasks.ts";
+  import {
+    contentGet,
+    contentSet,
+    taskBrief,
+    taskChain,
+    taskRestore,
+    taskShow,
+    taskUpdate,
+  } from "../api/tasks.ts";
   import {
     questionAnswer,
     questionApprove,
@@ -29,7 +42,7 @@
     questionsList,
   } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
-  import { useQuery, invalidate, projectKey } from "../state/queries.svelte.ts";
+  import { useQuery, invalidate, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError, isStaleWrite, staleCurrentRevision } from "../api/envelope.ts";
   import { enqueueWrite } from "../lib/writeQueue.ts";
   import type {
@@ -72,6 +85,7 @@
   } from "../lib/editor.svelte.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
   import { requestNewTicket } from "../lib/newTicket.svelte.ts";
+  import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
@@ -115,6 +129,8 @@
   const key = (path: string): string => projectKey(projectCode, path);
 
   const show = useQuery<TaskShowData>(key(`/api/tasks/${ticketId}`), () => taskShow(ticketId));
+  // TCK-c04z: the ONE read-only switch (see the header note).
+  const isDeleted = $derived(show.data?.deleted === true);
   // TCK-0128: reached by a legacy alias (`/TCK/t/TCK-0042`) or a
   // non-canonical spelling — swap the URL for the canonical id the server
   // answered with (the route remounts on the canonical id, so every key,
@@ -152,6 +168,7 @@
   // when the detail view is mounted and the pane is not dirty. Named
   // files keep their names; unnamed (image clipboard) get a timestamp.
   async function pasteAttach(event: ClipboardEvent): Promise<void> {
+    if (isDeleted) return;
     const files = event.clipboardData?.files;
     if (!files || files.length === 0) return;
     event.preventDefault();
@@ -177,10 +194,23 @@
   );
   // The paste-ready agent briefing (TCK-0064): fetched eagerly under the
   // ticket-family prefix (every task/link invalidation sweep refetches it),
-  // so Copy brief never waits on a cold fetch.
-  const brief = useQuery<TaskBriefData>(key(`/api/tasks/${ticketId}/brief`), () =>
-    taskBrief(ticketId),
-  );
+  // so Copy brief never waits on a cold fetch. TCK-c04z: only once the
+  // ticket is known to be live — the route 404s on a tombstone — and
+  // unmounted while it is deleted (a restore mounts it again).
+  const briefWanted = $derived(show.data !== undefined && !isDeleted);
+  let brief = $state<QueryEntry<TaskBriefData> | null>(null);
+  $effect(() => {
+    if (!briefWanted) return;
+    const entry = untrack(() =>
+      useQuery<TaskBriefData>(key(`/api/tasks/${ticketId}/brief`), () => taskBrief(ticketId)),
+    );
+    entry.mounted = true;
+    brief = entry;
+    return () => {
+      entry.mounted = false;
+      brief = null;
+    };
+  });
 
   // The Questions tab's three status lists (the ticket-scoped route takes
   // ONE status per call — the CLI `--status` surface). Keys live under the
@@ -200,11 +230,11 @@
   );
 
   $effect(() => {
-    for (const entry of [show, desc, spec, themes, chain, brief, qOpen, qAnswered, qResolved]) {
+    for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
       entry.mounted = true;
     }
     return () => {
-      for (const entry of [show, desc, spec, themes, chain, brief, qOpen, qAnswered, qResolved]) {
+      for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
         entry.mounted = false;
       }
     };
@@ -372,7 +402,7 @@
   /** Copy the fetched briefing verbatim to the clipboard (the button is
    * disabled until the query lands, so the exact bytes are always there). */
   async function copyBrief(): Promise<void> {
-    const text = brief.data?.brief;
+    const text = brief?.data?.brief;
     if (text === undefined) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -405,7 +435,7 @@
   let titleInputEl: HTMLInputElement | null = $state(null);
 
   function openTitleEdit(): void {
-    if (!ticket) return;
+    if (!ticket || isDeleted) return;
     titleDraft = ticket.title;
     titleRevision = ticket.revision; // TCK-0137: what the rename is based on
     titleOverwrite = null;
@@ -431,7 +461,7 @@
   let titleRevision = $state<string | null>(null);
 
   async function saveTitle(): Promise<void> {
-    if (!ticket || !editingTitle || renamingTitle) return;
+    if (!ticket || !editingTitle || renamingTitle || isDeleted) return;
     if (titleDraft === ticket.title) {
       editingTitle = false; // nothing changed — close quietly
       titleOverwrite = null;
@@ -477,7 +507,7 @@
   let saving = $state(false);
 
   async function save(pane: EditorPane): Promise<void> {
-    if (saving || !pane.dirty) return;
+    if (saving || !pane.dirty || isDeleted) return;
     saving = true;
     try {
       let data: ContentSetData;
@@ -553,7 +583,7 @@
   /** TCK-0099: open the edit session on the active document and put the
    * caret in the source (the `e` key and the toolbar's Edit). */
   async function startEditing(): Promise<void> {
-    if (!activePane) return;
+    if (!activePane || isDeleted) return;
     editing = true;
     await tick();
     document.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')?.focus({ preventScroll: true });
@@ -562,14 +592,14 @@
   function onWindowKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
-      if (activePane?.dirty && !saving) void save(activePane);
+      if (activePane?.dirty && !saving && !isDeleted) void save(activePane);
       return;
     }
     // TCK-0099: `e` = edit the active document (the board's `c` rules:
     // never while typing, never with a modifier, never under an overlay).
     if (event.key === "e" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       if (event.defaultPrevented || typingInto(event) || palette.open || help.open) return;
-      if (!activePane || editing || document.querySelector(FLOATING)) return;
+      if (!activePane || editing || isDeleted || document.querySelector(FLOATING)) return;
       event.preventDefault();
       void startEditing();
       return;
@@ -728,7 +758,7 @@
   const emptyNoun = $derived(activePane?.tab === "spec" ? "spec" : "description");
 
   async function patchMeta(field: MetaField, value: MetaValue): Promise<void> {
-    if (!ticket) return;
+    if (!ticket || isDeleted) return;
     if ((ticket[field] as MetaValue) === value) return; // no-op select flip
     const seq = claimMetaPatch(metaSeqs, field); // this PATCH's guard token
     metaOverrides = { ...metaOverrides, [field]: value };
@@ -831,7 +861,7 @@
   }
 
   async function approveSuggestion(view: QuestionView, suggestion: number): Promise<void> {
-    if (busy[view.id]) return;
+    if (busy[view.id] || isDeleted) return;
     busy[view.id] = true;
     errors[view.id] = "";
     try {
@@ -846,7 +876,7 @@
   }
 
   async function submitAnswer(view: QuestionView): Promise<void> {
-    if (busy[view.id]) return;
+    if (busy[view.id] || isDeleted) return;
     const text = answerDraft(view);
     if (text.trim().length === 0) {
       errors[view.id] = "empty answer text — write the answer first";
@@ -873,7 +903,7 @@
   }
 
   async function forceResolve(view: QuestionView): Promise<void> {
-    if (busy[view.id]) return;
+    if (busy[view.id] || isDeleted) return;
     const sure = confirm(`Resolve ${view.id}? agent action — force close (Reopen undoes it)`);
     if (!sure) return;
     busy[view.id] = true;
@@ -892,7 +922,7 @@
    * when no answer text is left), approvals cleared; the card comes back
    * expanded so the new answer/approval is one step away. */
   async function reopenQuestion(view: QuestionView): Promise<void> {
-    if (busy[view.id]) return;
+    if (busy[view.id] || isDeleted) return;
     const sure = confirm(
       `Reopen ${view.id} to change its decision? Approvals are cleared; the answer text stays until you overwrite it.`,
     );
@@ -963,6 +993,69 @@
     }
   }
 
+  // --- the deleted state (TCK-c04z) ------------------------------------------------------
+
+  let restoring = $state(false);
+
+  /** The banner's Restore (and the palette's `cmd-restore`): POST
+   * restore, refresh the family + the board lists, toast. A refusal
+   * re-reads the ticket first — someone else may have restored it (the
+   * banner then just goes); otherwise the server's message toasts. */
+  async function restore(): Promise<void> {
+    if (restoring || !isDeleted) return;
+    restoring = true;
+    try {
+      const data = await taskRestore(ticketId);
+      invalidate(`/api/tasks/${ticketId}`);
+      invalidateTaskLists();
+      toast(`restored ${ticketId}`);
+      showHints(data);
+    } catch (error) {
+      try {
+        const fresh = await taskShow(ticketId);
+        show.data = fresh;
+        invalidate(`/api/tasks/${ticketId}`);
+        if (!fresh.deleted) return;
+      } catch {
+        // the re-read failed too — the original refusal is the message
+      }
+      toast((error as Error).message);
+    } finally {
+      restoring = false;
+    }
+  }
+
+  // The palette's "Restore this ticket" lands here (one-shot per id).
+  $effect(() => {
+    if (detailCommands.restoreFor === null) return;
+    untrack(() => {
+      if (consumeRestore(ticketId)) void restore();
+    });
+  });
+
+  // A delete arriving mid-session: the title editor closes (its blur
+  // would write); a CLEAN edit session drops back to the read view. A
+  // dirty pane stays open — its draft is in the crash guard, Save is
+  // disabled until a restore.
+  $effect(() => {
+    if (!isDeleted) return;
+    untrack(() => {
+      editingTitle = false;
+      if (editing && !activePane?.dirty) editing = false;
+    });
+  });
+
+  /** The CLI twin on the banner: click copies it. */
+  async function copyRestoreCli(): Promise<void> {
+    const text = `ticket task ${ticketId} restore`;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`copied ${text}`);
+    } catch {
+      toast(text);
+    }
+  }
+
   function refreshLinks(): void {
     invalidate(`/api/tasks/${ticketId}`);
     // TCK-0097: the blocked indicators ride the board's list rows.
@@ -976,10 +1069,43 @@
   onpaste={pasteAttach}
 />
 
-<section class="detail" class:peek={embedded} data-testid="detail">
+<section class="detail" class:peek={embedded} data-testid="detail" data-deleted={isDeleted ? "" : undefined}>
   {#if show.error && !show.data}
     <p class="error" data-testid="detail-error">{(show.error as Error).message}</p>
   {:else if ticket && show.data}
+    {#if isDeleted}
+      <!-- TCK-c04z: the deleted banner — the CLI's `render::deleted_banner`
+           twin (when + the restore verb), with the one write a tombstone
+           offers. -->
+      {@const deletedAt = show.data.ticket.deleted_at}
+      <div class="deleted" role="status" data-testid="detail-deleted">
+        <p class="deleted-text">
+          <strong>Deleted</strong>
+          {#if deletedAt}<time
+              data-testid="detail-deleted-at"
+              datetime={deletedAt}
+              title={absoluteStamp(deletedAt)}>{ageAgo(deletedAt)}</time
+            >{/if} — this ticket is soft-deleted and read-only.
+        </p>
+        <span class="deleted-actions">
+          <button
+            type="button"
+            class="tk-btn tk-btn-primary"
+            data-testid="detail-restore"
+            disabled={restoring}
+            onclick={() => void restore()}
+          >
+            {restoring ? "Restoring…" : "Restore"}
+          </button>
+          <button
+            type="button"
+            class="cli"
+            title="copy the CLI command"
+            onclick={() => void copyRestoreCli()}
+          ><code data-testid="detail-restore-cli">ticket task {ticketId} restore</code></button>
+        </span>
+      </div>
+    {/if}
     <div class="grid">
       <div class="main">
         <header class="head">
@@ -1018,22 +1144,29 @@
                  semantic colors finally appear outside column order. -->
             <span class="status-pill" style={`--st:${statusColor(ticket.status)}`}>
               <span class="dot" aria-hidden="true"></span>
-              <select
-                data-testid="header-status"
-                aria-label="status"
-                value={ticket.status}
-                onchange={(event) => void patchMeta("status", event.currentTarget.value)}
-              >
-                {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
-                  <option value={ticket.status}>{ticket.status}</option>
-                {/if}
-                {#each STATUS_ORDER as status (status)}
-                  <option value={status}>{status}</option>
-                {/each}
-              </select>
+              {#if isDeleted}
+                <span class="status-text" data-testid="header-status">{ticket.status}</span>
+              {:else}
+                <select
+                  data-testid="header-status"
+                  aria-label="status"
+                  value={ticket.status}
+                  onchange={(event) => void patchMeta("status", event.currentTarget.value)}
+                >
+                  {#if !STATUS_ORDER.includes(ticket.status as (typeof STATUS_ORDER)[number])}
+                    <option value={ticket.status}>{ticket.status}</option>
+                  {/if}
+                  {#each STATUS_ORDER as status (status)}
+                    <option value={status}>{status}</option>
+                  {/each}
+                </select>
+              {/if}
             </span>
           </div>
-          {#if editingTitle}
+          {#if isDeleted}
+            <!-- TCK-c04z: read-only — the title is plain text. -->
+            <h1 class="tk-page-title" data-testid="detail-title">{ticket.title}</h1>
+          {:else if editingTitle}
             <!-- TCK-0077: the rename editor — Enter saves, Escape
                  cancels, blur saves (the composer's keyboard contract;
                  the window Esc ladder yields to typing targets). -->
@@ -1170,28 +1303,31 @@
             <div class="toolbar" class:editing data-testid="doc-toolbar">
               {#if !editing}
                 <!-- The pane's ONE Edit (the empty state's duplicate is
-                     gone — its copy points here). -->
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-primary"
-                  data-testid="editor-edit"
-                  title="edit (e)"
-                  onclick={() => void startEditing()}
-                >
-                  Edit
-                </button>
-                <!-- TCK-0064: the paste-ready agent briefing — disabled until
-                     the query lands (the clipboard gets the exact bytes). -->
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-secondary"
-                  data-testid="copy-brief"
-                  disabled={brief.data === undefined}
-                  title="copy the agent briefing for this ticket"
-                  onclick={() => void copyBrief()}
-                >
-                  Copy brief
-                </button>
+                     gone — its copy points here). TCK-c04z: a deleted
+                     ticket offers neither Edit nor Copy brief. -->
+                {#if !isDeleted}
+                  <button
+                    type="button"
+                    class="tk-btn tk-btn-primary"
+                    data-testid="editor-edit"
+                    title="edit (e)"
+                    onclick={() => void startEditing()}
+                  >
+                    Edit
+                  </button>
+                  <!-- TCK-0064: the paste-ready agent briefing — disabled until
+                       the query lands (the clipboard gets the exact bytes). -->
+                  <button
+                    type="button"
+                    class="tk-btn tk-btn-secondary"
+                    data-testid="copy-brief"
+                    disabled={brief?.data === undefined}
+                    title="copy the agent briefing for this ticket"
+                    onclick={() => void copyBrief()}
+                  >
+                    Copy brief
+                  </button>
+                {/if}
                 <!-- TCK-0061: the pane's open-thread count jumps to the
                      first thread (read view only — the edit session's
                      preview is locked while dirty, so no chip there). -->
@@ -1213,7 +1349,8 @@
                   type="button"
                   class="tk-btn tk-btn-primary"
                   data-testid="editor-save"
-                  disabled={!activePane.dirty || saving}
+                  disabled={!activePane.dirty || saving || isDeleted}
+                  title={isDeleted ? "deleted — restore it to save (the draft is kept)" : undefined}
                   onclick={() => void save(activePane)}
                 >
                   {saving ? "Saving…" : "Save ⌘S"}
@@ -1269,9 +1406,13 @@
                        TCK-0099: no second Edit button here — the toolbar's
                        Edit (or `e`) is the one CTA, and the copy says so. -->
                   <div class="doc-empty" data-testid="editor-empty">
-                    <p class="headline">No {emptyNoun} yet — what does done look like?</p>
-                    <p class="dim">Press <kbd>e</kbd> or Edit above to write it.</p>
-                    <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                    {#if isDeleted}
+                      <p class="headline">No {emptyNoun}.</p>
+                    {:else}
+                      <p class="headline">No {emptyNoun} yet — what does done look like?</p>
+                      <p class="dim">Press <kbd>e</kbd> or Edit above to write it.</p>
+                      <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                    {/if}
                   </div>
                 {:else}
                   <!-- bind:this: the read view's thread chip jumps through
@@ -1286,6 +1427,7 @@
                     showRemoved={showRemoved}
                     showResolved={showResolved}
                     locked={false}
+                    readonly={isDeleted}
                     assetUrls={assetUrls}
                     onToast={toast}
                     onRemoved={noteRemoved}
@@ -1318,6 +1460,7 @@
                     showRemoved={showRemoved}
                     showResolved={showResolved}
                     locked={activePane.dirty}
+                    readonly={isDeleted}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1347,7 +1490,9 @@
               <p class="empty" data-testid="comments-empty">
                 {show.data.comments.length > 0 || removedComments.length > 0
                   ? "No comments match the filter."
-                  : "No comments yet — select text in the description or spec to comment."}
+                  : isDeleted
+                    ? "No comments."
+                    : "No comments yet — select text in the description or spec to comment."}
               </p>
             {:else}
               <ul class="threads">
@@ -1449,7 +1594,7 @@
                         <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline /></span>
                         {#if suggestion.approved}
                           <span class="tag" data-testid="suggestion-approved">approved</span>
-                        {:else if isApprovable(view, index)}
+                        {:else if isApprovable(view, index) && !isDeleted}
                           <button
                             type="button"
                             class="tk-btn tk-btn-secondary tk-btn-sm"
@@ -1468,26 +1613,28 @@
                   </ul>
                 {/if}
 
-                <div class="composer">
-                  <textarea
-                    data-testid="question-answer-text"
-                    data-qid={view.id}
-                    rows="2"
-                    placeholder="or answer directly…"
-                    value={answerDraft(view)}
-                    oninput={(event) => (drafts[view.id] = event.currentTarget.value)}
-                  ></textarea>
-                  <button
-                    type="button"
-                    class="tk-btn tk-btn-secondary"
-                    data-testid="question-answer-save"
-                    data-qid={view.id}
-                    disabled={busy[view.id] === true}
-                    onclick={() => void submitAnswer(view)}
-                  >
-                    Answer
-                  </button>
-                </div>
+                {#if !isDeleted}
+                  <div class="composer">
+                    <textarea
+                      data-testid="question-answer-text"
+                      data-qid={view.id}
+                      rows="2"
+                      placeholder="or answer directly…"
+                      value={answerDraft(view)}
+                      oninput={(event) => (drafts[view.id] = event.currentTarget.value)}
+                    ></textarea>
+                    <button
+                      type="button"
+                      class="tk-btn tk-btn-secondary"
+                      data-testid="question-answer-save"
+                      data-qid={view.id}
+                      disabled={busy[view.id] === true}
+                      onclick={() => void submitAnswer(view)}
+                    >
+                      Answer
+                    </button>
+                  </div>
+                {/if}
 
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
@@ -1496,7 +1643,7 @@
                   </blockquote>
                 {/if}
 
-                {#if view.status === "answered"}
+                {#if view.status === "answered" && !isDeleted}
                   <div class="resolve">
                     <button
                       type="button"
@@ -1548,16 +1695,18 @@
                     <span class="resolved-item">
                       <span class="chip mono" data-testid="resolved-chip" data-qid={view.id}>{view.id}</span>
                       <!-- TCK-0106: the way to change a decision of record. -->
-                      <button
-                        type="button"
-                        class="chip-action"
-                        data-testid="question-reopen"
-                        data-qid={view.id}
-                        title="Reopen to change the decision"
-                        aria-label={`reopen ${view.id}`}
-                        disabled={busy[view.id] === true}
-                        onclick={() => void reopenQuestion(view)}>Reopen</button
-                      >
+                      {#if !isDeleted}
+                        <button
+                          type="button"
+                          class="chip-action"
+                          data-testid="question-reopen"
+                          data-qid={view.id}
+                          title="Reopen to change the decision"
+                          aria-label={`reopen ${view.id}`}
+                          disabled={busy[view.id] === true}
+                          onclick={() => void reopenQuestion(view)}>Reopen</button
+                        >
+                      {/if}
                     </span>
                   {/each}
                 </p>
@@ -1569,52 +1718,64 @@
 
       <aside class="side" data-testid="detail-sidebar">
         <h2 class="tk-section-label">Metadata</h2>
-        <label class="tk-field-label">
-          Theme
-          <select
-            data-testid="meta-theme"
-            value={ticket.theme ?? ""}
-            onchange={(event) => void patchMeta("theme", event.currentTarget.value || null)}
-          >
-            <option value="">— none —</option>
-            {#if ticket.theme && !themes.data?.some((row) => row.slug === ticket.theme)}
-              <option value={ticket.theme}>{ticket.theme}</option>
-            {/if}
-            {#each themes.data ?? [] as row (row.slug)}
-              <option value={row.slug}>{row.slug}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="tk-field-label">
-          Release
-          <!-- TCK-0054: the wire value is a bare number, humans read "R3" —
-               text input with the shared format/parse twins. Empty clears
-               (every sidebar field resets from the UI); a non-empty value
-               that doesn't parse leaves the release unchanged — and
-               TCK-0083: the field snaps back to the wire value, so the
-               typo never lingers looking saved. -->
-          <input
-            data-testid="meta-release"
-            type="text"
-            inputmode="numeric"
-            placeholder="— none —"
-            value={formatRelease(ticket.release)}
-            onchange={(event) => {
-              const input = event.currentTarget;
-              const text = input.value;
-              if (text.trim().length === 0) {
-                void patchMeta("release", null);
-                return;
-              }
-              const parsed = parseRelease(text);
-              if (parsed !== undefined) {
-                void patchMeta("release", parsed);
-              } else {
-                input.value = formatRelease(ticket.release);
-              }
-            }}
-          />
-        </label>
+        {#if isDeleted}
+          <!-- TCK-c04z: read-only — the values, no controls. -->
+          <div class="tk-field-label assignee">
+            Theme
+            <span class="assignee-name" data-testid="meta-theme">{ticket.theme ?? "— none —"}</span>
+          </div>
+          <div class="tk-field-label assignee">
+            Release
+            <span class="assignee-name" data-testid="meta-release">{formatRelease(ticket.release) || "— none —"}</span>
+          </div>
+        {:else}
+          <label class="tk-field-label">
+            Theme
+            <select
+              data-testid="meta-theme"
+              value={ticket.theme ?? ""}
+              onchange={(event) => void patchMeta("theme", event.currentTarget.value || null)}
+            >
+              <option value="">— none —</option>
+              {#if ticket.theme && !themes.data?.some((row) => row.slug === ticket.theme)}
+                <option value={ticket.theme}>{ticket.theme}</option>
+              {/if}
+              {#each themes.data ?? [] as row (row.slug)}
+                <option value={row.slug}>{row.slug}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="tk-field-label">
+            Release
+            <!-- TCK-0054: the wire value is a bare number, humans read "R3" —
+                 text input with the shared format/parse twins. Empty clears
+                 (every sidebar field resets from the UI); a non-empty value
+                 that doesn't parse leaves the release unchanged — and
+                 TCK-0083: the field snaps back to the wire value, so the
+                 typo never lingers looking saved. -->
+            <input
+              data-testid="meta-release"
+              type="text"
+              inputmode="numeric"
+              placeholder="— none —"
+              value={formatRelease(ticket.release)}
+              onchange={(event) => {
+                const input = event.currentTarget;
+                const text = input.value;
+                if (text.trim().length === 0) {
+                  void patchMeta("release", null);
+                  return;
+                }
+                const parsed = parseRelease(text);
+                if (parsed !== undefined) {
+                  void patchMeta("release", parsed);
+                } else {
+                  input.value = formatRelease(ticket.release);
+                }
+              }}
+            />
+          </label>
+        {/if}
         {#if ticket.assignee}
           <!-- TCK-0137: who holds it (read-only; claim/unclaim are CLI verbs). -->
           <div class="tk-field-label assignee" data-testid="meta-assignee">
@@ -1650,19 +1811,26 @@
           onHints={showHints}
           onSetStatus={(next) => void patchMeta("status", next)}
           onNewChild={newChild}
+          readonly={isDeleted}
         />
 
         <!-- TCK-0088: the assets panel — upload (button/drop), copy-
              markdown for the canonical relative reference, inline caption
              edit, hand-rolled lightbox. Mutations invalidate the ticket
              family; the SSE `asset` kind does the same for CLI writes. -->
-        <AssetsPanel id={ticketId} assets={(show.data.assets ?? []) as AssetRow[]} onToast={toast} />
+        <AssetsPanel
+          id={ticketId}
+          assets={(show.data.assets ?? []) as AssetRow[]}
+          onToast={toast}
+          readonly={isDeleted}
+        />
 
         <!-- TCK-0060: the similar-tickets panel — fetched on mount through
              the query cache (keyed /api/tasks/<id>/similar, so the existing
              invalidation sweeps refresh it), gated on a non-empty title
              (the FTS fallback's query IS the title). -->
-        {#if ticket.title.trim().length > 0}
+        <!-- TCK-c04z: not on a tombstone (the route 404s there). -->
+        {#if ticket.title.trim().length > 0 && !isDeleted}
           <SimilarPanel
             code={projectCode}
             id={ticketId}
@@ -1967,6 +2135,50 @@
   .mark.dirty {
     color: var(--tk-status-doing-ink);
     margin-left: var(--tk-space-1);
+  }
+  /* TCK-c04z: the deleted banner — the external-change banner's danger
+     tint, spanning both columns above the grid. */
+  .deleted {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-danger) 8%, transparent);
+    border: 1px solid var(--tk-danger);
+    border-radius: var(--tk-radius);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-2) var(--tk-space-3);
+    justify-content: space-between;
+    margin-bottom: var(--tk-space-3);
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .deleted-text {
+    color: var(--tk-danger);
+    margin: 0;
+  }
+  .deleted-actions {
+    align-items: center;
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-2);
+  }
+  .deleted .cli {
+    background: none;
+    border: none;
+    color: var(--tk-text-muted);
+    cursor: copy;
+    padding: 0;
+  }
+  .deleted .cli:hover code,
+  .deleted .cli:focus-visible code {
+    color: var(--tk-accent);
+  }
+  .status-text {
+    background-color: color-mix(in srgb, var(--st) 13%, var(--tk-surface));
+    border: 1px solid color-mix(in srgb, var(--st) 55%, transparent);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text);
+    font-weight: 500;
+    padding: 2px var(--tk-space-2) 2px 20px;
   }
   .external {
     align-items: center;
