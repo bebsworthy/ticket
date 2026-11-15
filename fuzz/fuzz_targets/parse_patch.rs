@@ -7,7 +7,7 @@ use ticket::store::{BoardPosition, TicketPatch};
 // TCK-w7ea: the `task <ID> update` stdin patch. Invariants: no panic on
 // any bytes; a rejection is always `Invalid`; an accepted patch written
 // back as JSON parses to the same patch. Mirrored on stable by
-// `fuzz_target_property("parse_patch")` (crates/ticket/tests/fuzz_parsers.rs,
+// `fuzz_target_property("parse_patch")` (crates/ticket/tests/engine/fuzz.rs,
 // which also carries `patch_value`) — keep the two in step.
 
 fn patch_value(patch: &TicketPatch) -> Value {

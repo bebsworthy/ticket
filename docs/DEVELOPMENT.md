@@ -74,11 +74,16 @@ runs smoke + journey + `embedded.spec.ts` with `TICKET_E2E_BIN` pointing at
 it and `TICKET_E2E_EMBEDDED=1` (no `TICKET_SPA_DIR`), the path users get;
 CI's `spa-release` job also moves the dist away so only the embed can serve.
 
-The HTTP and SSE suites are one binary, `cargo test --test api`, with a
-module per area — `cargo test --test api sse::` runs the SSE feed tests,
-`cargo test --test api sse::dedupe::` one area, `cargo test --test api
-tasks::` the task routes. SSE latency and shutdown budgets are perf tests
-(`perf_sse_*`); the correctness tests only wait (up to 10 s) for frames
+The integration tests are six targets (`engine`, `cli`, `server`,
+`contract`, `crash`, `perf`; ARCHITECTURE §6), each with a module per
+area, so `cargo test --test <target> <area>::` runs one area:
+`cargo test --test engine sync::` (every sync suite), `cargo test --test
+engine store::tickets::` (one file), `cargo test --test cli task::` (the
+`task` command spawned), `cargo test --test server sse::dedupe::` (one SSE
+area), `cargo test --test server api::tasks::` (the task routes),
+`cargo test --test contract render_golden::`, `cargo test --test crash`.
+Plain `cargo test <name>` still matches any substring across targets.
+SSE latency and shutdown budgets are perf tests (`perf_sse_*`); the correctness tests only wait (up to 10 s) for frames
 they expect and prove silence with the sentinel barrier
 (`common::sse::assert_quiet`), so they hold under load.
 
@@ -114,16 +119,16 @@ first directory, so the seeds stay untouched.
 Minimize it with `cd fuzz && cargo +nightly fuzz tmin <target>
 artifacts/<target>/crash-…`, then commit the minimized file under
 `fuzz/regressions/<target>/` along with the fix. `cargo test --test
-fuzz_parsers` (`fuzz_regressions_replay`) replays every regression and seed
+engine fuzz::` (`fuzz_regressions_replay`) replays every regression and seed
 file through a stable mirror of its target's property, so the crash stays
 fixed without nightly. When you change a target's body, change its arm in
-`fuzz_target_property` (`crates/ticket/tests/fuzz_parsers.rs`) too.
+`fuzz_target_property` (`crates/ticket/tests/engine/fuzz.rs`) too.
 
 The same file is the stable property harness: one `#[test]` per parser
 (no panic, classified errors, render→parse round trips), each with a
 fixed seed. `TICKET_FUZZ_ITERS` sets the per-property budget (default
 100 000; a soak: `TICKET_FUZZ_ITERS=1000000 cargo test --release --test
-fuzz_parsers`). The private parsers carry in-crate `fuzz_props` modules
+engine fuzz::`). The private parsers carry in-crate `fuzz_props` modules
 (`cargo test --lib fuzz_props`).
 
 ## Contracts you can break by accident

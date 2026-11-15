@@ -19,7 +19,7 @@ workflow (dev world, gates) is in [DEVELOPMENT.md](DEVELOPMENT.md).
   change: `just spa`.
 - The initial-JS budget is **≤ 300 KB gzip**, enforced by
   `spa/scripts/check-bundle-budget.mjs` (`npm run check:bundle`).
-- `tests/spa_serve.rs` serves the committed dist through the real binary
+- `tests/server/spa.rs` serves the committed dist through the real binary
   (index, deep-link fallback, immutable hashed assets), so a stale or
   clobbered dist fails the Rust suite.
 

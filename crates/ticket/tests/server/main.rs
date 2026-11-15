@@ -1,0 +1,28 @@
+//! The `server` test binary (TCK-96sw, TCK-q9f7): the HTTP surface end to
+//! end through a spawned hermetic `ticket serve` (`common::serve::Server`).
+//! One binary, one module per area:
+//!
+//! - `api::{tasks, discussion, relations, sync, routing}` — TCK-0020's
+//!   route matrix (CRUD + content + comments + questions + links +
+//!   themes + list + search, the error mapping, strict bodies, project
+//!   selection by path, the purge rule, sync GET purity and the
+//!   exit-2→409 contract). Routing 404/405 envelopes live in `serve`
+//!   next to the TCK-0019 lifecycle tests.
+//! - `api::errors` — TCK-0pk8's route × error-status table, the router
+//!   coverage guard (every route needs an error row and a named 200
+//!   test), the 16 MiB body cap, asset caption/delete shapes.
+//! - `sse::{contract, external, dedupe, resume, git}` — TCK-0021's feed.
+//! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
+//!   lifecycle), `spa` (SPA asset serving).
+//!
+//! Filter by area: `cargo test --test server sse::dedupe::`.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod api;
+mod parity;
+mod plan;
+mod serve;
+mod spa;
+mod sse;

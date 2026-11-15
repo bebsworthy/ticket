@@ -46,11 +46,12 @@ discover a new gotcha, add it here under its area.
   root in `root-help.txt` (`root-help-embeddings.txt` for the feature
   leg), every other page, stage-two `task <ID> …` included, in
   `help-tree.txt`. So any command, flag or help-text change re-pins with
-  `BLESS=1 cargo test --test render_golden` (and again with `--features
-  embeddings`). Mirror file bytes (`ticket.md`, `history.log`,
-  `questions.md`) are goldens too, under `golden/mirror/`: re-pin with
-  `BLESS=1 cargo test --test mirror golden_`. A golden change whose value
-  stays (an additive pin) pairs with a marker paragraph on the
+  `BLESS=1 cargo test` (and again with `--features embeddings`) — plain
+  `cargo test`, because two targets honour `BLESS`: `contract`
+  (`render_golden`) and `engine` (`commands::content`, and
+  `mirror::core`'s `golden_` tests for the mirror file bytes —
+  `ticket.md`, `history.log`, `questions.md` — under `golden/mirror/`).
+  A golden change whose value stays (an additive pin) pairs with a marker paragraph on the
   `MD_FMT_VERSION` doc comment instead of a bump. New JSON keys are additive; keys that are
   only sometimes known (actors) are added only when known, so existing
   payloads keep their exact shape.
@@ -87,8 +88,15 @@ discover a new gotcha, add it here under its area.
 ## Tests
 
 - Temp-dir projects for anything that touches storage; no global state.
-- `tests/parity.rs` (CLI vs API) and `scripts/e2e-loop.sh` (the whole agent
-  loop) are load-bearing for shared behavior.
+  The integration suites share six binaries (ARCHITECTURE §6), so a test
+  never mutates the env or the cwd — `std::env::{set_var, remove_var,
+  set_current_dir}` are `clippy.toml` `disallowed-methods`. A new suite is
+  a module in its target (`tests/<target>/…` + a `mod` line), not a new
+  `tests/*.rs`; run one area with `cargo test --test <target> <area>::`
+  (e.g. `cargo test --test engine sync::core::`). A self re-exec by test
+  name (`crash::kill_points`) builds the name from `module_path!()`.
+- `tests/server/parity.rs` (CLI vs API) and `scripts/e2e-loop.sh` (the
+  whole agent loop) are load-bearing for shared behavior.
 - The perf leg must run serially (`--test-threads=1`): its tests share one
   fixture world.
 - **Ids are random.** Never hard-code the id a create returns. Capture it,
@@ -106,12 +114,12 @@ discover a new gotcha, add it here under its area.
 - **Both-sides conflicts cannot come from sequential CLI use** (every
   mutation imports first). Produce one with a database write outside the
   import pass: a direct `sqlite3 UPDATE`, as `conflicted()` in
-  `tests/resolve_cli.rs` does.
+  `tests/cli/resolve.rs` does.
 - Test fixtures that seed raw SQL write legacy discussion rows and then call
   `Store::backfill_discussion()`.
 - Pty tests: BSD `script(1)` forwards `^D` when its own stdin closes and
   eats the first prompt answer. Spawn it with piped stdin held open until
-  the child exits (`run_under_pty` in `tests/skill_cli.rs`).
+  the child exits (`run_under_pty` in `tests/cli/skill.rs`).
 - zsh does not word-split unquoted `$var`: probe loops must pass explicit
   argv.
 
@@ -124,7 +132,7 @@ discover a new gotcha, add it here under its area.
   `mirror::import::RETIRED_FRONTMATTER_KEYS`.
 - A test simulating an upgraded checkout writes the old layout **and**
   records its hash (`Store::mirror_record`); an unrecorded old file is a
-  hand edit (`plant_legacy` in `tests/mirror_layout.rs`).
+  hand edit (`plant_legacy` in `tests/engine/mirror/layout.rs`).
 - `history.log` is optional per ticket: absent with no history is normal
   (`history_log_expected`). Look sync verdicts up by file name, never by a
   fixed count. Every new ticket has a one-entry history, so file counts

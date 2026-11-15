@@ -3,9 +3,9 @@ id: TCK-q9f7
 
 title: Consolidate the 81 integration-test files into 6 test targets
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:49:14Z
+status: done
+closed: 2026-11-15T22:50:16Z
+status_changed: 2026-11-15T22:50:16Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1310720
+rank:
 ---
 
 # Description

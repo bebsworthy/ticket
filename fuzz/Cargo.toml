@@ -24,7 +24,7 @@ serde_json = "1"
 # fuzz/corpus/<target>/ (gitignored, the writable corpus — libFuzzer
 # writes only to the FIRST corpus dir). Minimized crashes go into
 # fuzz/regressions/<target>/ (committed); the stable harness
-# (crates/ticket/tests/fuzz_parsers.rs, `fuzz_regressions_replay`)
+# (crates/ticket/tests/engine/fuzz.rs, `fuzz_regressions_replay`)
 # replays them on every `cargo test`. See docs/DEVELOPMENT.md "Fuzzing".
 
 [dependencies.ticket]

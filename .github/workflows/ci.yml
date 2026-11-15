@@ -78,7 +78,7 @@ jobs:
   # Playwright smoke against a freshly built `ticket serve` (the specs are
   # read-only over the repo's own project; the 409 is route-mocked with
   # the Rust-pinned shape). The rust `gate` job needs no node: it consumes
-  # the committed dist (tests/spa_serve.rs).
+  # the committed dist (tests/server/spa.rs).
   spa:
     name: spa (test / build / budget / e2e)
     runs-on: ubuntu-latest

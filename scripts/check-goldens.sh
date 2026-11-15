@@ -60,7 +60,7 @@ if [ "$version_changed" -eq 0 ]; then
     echo "The markdown output is a versioned contract (SPEC §6): bump MD_FMT_VERSION"
     echo "in $VERSION_FILE in the same change (or, for an additive pin that keeps"
     echo "the value, add a marker paragraph to its doc comment), and re-pin via"
-    echo "BLESS=1 cargo test --test render_golden (golden/mirror/: --test mirror)."
+    echo "BLESS=1 cargo test (and again with --features embeddings)."
     exit 1
 fi
 

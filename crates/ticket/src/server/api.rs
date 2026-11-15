@@ -9,7 +9,7 @@
 //! [`AppState`](super::AppState) keeps per project — never raw store
 //! calls. Mirror regeneration, FTS maintenance, re-anchoring and the
 //! import-first drift guard therefore come free, by construction; the
-//! parity harness in `tests/parity.rs` proves it end-to-end on twin
+//! parity harness in `tests/server/parity.rs` proves it end-to-end on twin
 //! projects. Cores whose CLI surface needed widening (search's limit,
 //! sync's read-only audit) were widened in their own modules — the CLI
 //! call sites still compile against the original shapes.

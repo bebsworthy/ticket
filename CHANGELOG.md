@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-q9f7 — Integration tests consolidated into six targets
+  (internal test overhaul).** The 79 top-level `tests/*.rs` suites and
+  the `api/` binary are now `engine`, `cli`, `server`, `contract`, `crash` and
+  `perf` (each `tests/<target>/main.rs` with a module per area; filter
+  with `cargo test --test engine sync::core::`). `cargo test` builds 8
+  executables instead of 83 and runs ~46 s instead of ~66 s with the same
+  1156 passed / 11 ignored. `clippy.toml` now disallows
+  `std::env::{set_var, remove_var, set_current_dir}`; golden re-pins are
+  `BLESS=1 cargo test`.
+
 - **TCK-dfx0 — Release-build e2e leg serving the embedded SPA (internal
   test overhaul).** A new `spa-release` CI job builds `--release` over a
   fresh `npm run build`, moves the dist away, and runs the smoke, the

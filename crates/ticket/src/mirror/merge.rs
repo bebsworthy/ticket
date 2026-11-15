@@ -93,7 +93,7 @@ pub enum MergeOutcome {
 }
 
 /// The pure driver core (see the module docs). Never panics on any bytes
-/// (fuzzed in `tests/fuzz_parsers.rs`).
+/// (fuzzed in `tests/engine/fuzz.rs`).
 pub fn merge_texts(
     base: &[u8],
     ours: &[u8],

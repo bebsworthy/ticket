@@ -384,7 +384,7 @@ fn similar_markdown(target: &Ticket, scored: &[Candidate], total: usize) -> Stri
     out
 }
 
-// Pure-half unit tests (the pipeline lives in tests/similar.rs against
+// Pure-half unit tests (the pipeline lives in tests/cli/similar.rs against
 // seeded vectors — the honest-ranking rule: never assert semantics
 // through the random-weight fixture model).
 #[cfg(test)]

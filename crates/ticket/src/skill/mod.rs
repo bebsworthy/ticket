@@ -47,7 +47,7 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 
 /// The embedded agent-facing skill (single committed source; the sync test
-/// pins its command list against the live clap tree — see `tests/skill.rs`).
+/// pins its command list against the live clap tree — see `tests/engine/skill.rs`).
 pub const SKILL_MD: &str = include_str!("SKILL.md");
 
 // --- the managed instruction block ---------------------------------------------

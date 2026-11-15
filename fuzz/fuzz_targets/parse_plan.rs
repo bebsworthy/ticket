@@ -7,7 +7,7 @@ use ticket::plan::ParsedStream;
 // rejection is a line-numbered `Invalid`; an accepted plan rendered in
 // the plain form (`## name after a, b` / `- ID`) parses back to the same
 // streams (line numbers aside). Mirrored on stable by
-// `fuzz_target_property("parse_plan")` (crates/ticket/tests/fuzz_parsers.rs,
+// `fuzz_target_property("parse_plan")` (crates/ticket/tests/engine/fuzz.rs,
 // which also carries `render_plan`/`plan_shape`) — keep the two in step.
 
 fn render_plan(streams: &[ParsedStream]) -> String {

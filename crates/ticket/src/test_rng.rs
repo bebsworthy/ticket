@@ -1,7 +1,7 @@
 //! TCK-w7ea: the deterministic xorshift64* behind the in-crate property
 //! tests of private parsers (`questions::parse_batch`,
 //! `search::title_query`, `git_state::parse_packed_refs`). The same
-//! generator as `tests/fuzz_parsers.rs` (integration tests cannot share
+//! generator as `tests/engine/fuzz.rs` (integration tests cannot share
 //! in-crate test code): seedable, no deps, a failure replays exactly.
 
 /// Iterations per in-crate property (kept at 10⁴ so `cargo test --lib`

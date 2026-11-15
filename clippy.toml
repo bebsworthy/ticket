@@ -2,3 +2,12 @@
 # (the deny lives on the lib.rs / main.rs crate roots).
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+# TCK-q9f7: the integration suites share a handful of test binaries, so a
+# process-global mutation would leak across unrelated tests running on
+# parallel threads. Pass env / cwd to the spawned `Command` instead.
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "process-global: set it on the spawned Command (common::World) instead" },
+    { path = "std::env::remove_var", reason = "process-global: env_remove on the spawned Command instead" },
+    { path = "std::env::set_current_dir", reason = "process-global: pass the dir explicitly / Command::current_dir instead" },
+]

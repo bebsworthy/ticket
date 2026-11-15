@@ -15,8 +15,8 @@
 //! - comment/question rows are seeded with raw SQL (their CLIs land in
 //!   M2) so the counts line's `ids-in-parens` branch is pinned too.
 //!
-//! Golden files are generated from this fixture (`BLESS=1 cargo test
-//! --test render_golden` rewrites them); they are committed so CI only
+//! Golden files are generated from this fixture (`BLESS=1 cargo test`
+//! rewrites them); they are committed so CI only
 //! byte-compares (CONVENTIONS: goldens under tests/golden/ co-change with
 //! `render::MD_FMT_VERSION`).
 //!

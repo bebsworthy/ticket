@@ -1,0 +1,770 @@
+//! TCK-0004 end-to-end tests through the real binary (real exit codes).
+//! Hermeticity (TCK-46ek): every spawn runs in a `common::World` — an
+//! empty env plus the world's HOME, registry and models dir — with the
+//! project a tempdir inside it; nothing of the developer's shell (actor,
+//! git identity, `TICKET_*`) reaches the child. Per the ARCHITECTURE §6 tier rule these pin the wiring (argv,
+//! stdin, exit codes, streams, envelopes, the real non-TTY child); output
+//! bytes live in `task_commands.rs`.
+
+use crate::common;
+
+use assert_cmd::Command;
+use predicates::str::{contains, is_empty};
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use common::World;
+
+use ticket::hashes::{doc_hash, revision};
+use ticket::model::Ticket;
+
+fn ticket(world: &World) -> Command {
+    world.cli(world.root()).cmd()
+}
+
+/// Fresh world + initialized project inside it; returns (world, project).
+fn cli_sandbox(shortcode: &str) -> (World, TempDir) {
+    let world = World::new();
+    let project = tempfile::tempdir_in(world.root()).unwrap();
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["init", shortcode])
+        .assert()
+        .code(0);
+    (world, project)
+}
+
+fn db(project: &TempDir) -> Connection {
+    Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap()
+}
+
+fn create_one(world: &World, project: &TempDir, title: &str) -> String {
+    let out = ticket(world)
+        .current_dir(project.path())
+        .args(["task", "new", title])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).expect("utf8 stdout");
+    text.lines()
+        .next()
+        .unwrap_or_else(|| panic!("task new printed no ID line: {text:?}"))
+        .to_string()
+}
+
+/// The `changed:` lines of a mutation's markdown output, in order, with
+/// timestamps normalized to `<TS>`.
+fn changed_lines(stdout: &str) -> Vec<String> {
+    common::api::normalize_timestamps(stdout)
+        .lines()
+        .filter(|line| line.starts_with("changed: "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn table_count(project: &TempDir, table: &str) -> i64 {
+    let conn = db(project);
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), (), |r| r.get(0))
+        .unwrap()
+}
+
+// --- new ------------------------------------------------------------------------
+
+#[test]
+fn new_prints_the_bare_id_alone_on_stdout_line_1() {
+    let (world, project) = cli_sandbox("TCK");
+    let out = ticket(&world)
+        .current_dir(project.path())
+        .args(["task", "new", "Implement the smurf"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    let mut lines = text.split('\n');
+    let id = lines.next().unwrap();
+    assert!(
+        ticket::ids::is_hash_id("TCK", id),
+        "line 1 is the bare hash ID: {text:?}"
+    );
+    assert!(text.contains(&format!("# {id} · Implement the smurf      [TODO]")));
+    assert!(text.contains("theme: - · release: -"));
+
+    // TCK-0128: random hash ids, distinct per ticket.
+    let second = create_one(&world, &project, "Second");
+    let third = create_one(&world, &project, "Third");
+    assert!(ticket::ids::is_hash_id("TCK", &second) && ticket::ids::is_hash_id("TCK", &third));
+    assert!(second != id && third != id && second != third);
+}
+
+#[test]
+fn new_json_envelope_carries_id_and_ticket() {
+    let (world, project) = cli_sandbox("TCK");
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["--json", "task", "new", "Json born"])
+        .assert()
+        .code(0)
+        .stdout(contains(r#"{"ok":true,"data":{"id":"TCK-"#))
+        .stdout(contains(r#""ticket":{"#))
+        .stdout(contains(r#""title":"Json born""#))
+        .stdout(contains(r#""status":"todo""#))
+        // Real hashes (TCK-0005): a fresh ticket's documents are empty.
+        .stdout(contains(format!(r#""desc_hash":"{}""#, doc_hash(""))));
+}
+
+#[test]
+fn binary_write_paths_persist_hashes_matching_recomputation() {
+    // `task new` + `move` through the real binary, then the DB row is
+    // re-checked against independently recomputed values (the public
+    // functions). The edit/description write path is the same store
+    // function, covered store-level in tests/engine/store/hashes.rs.
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Hash me");
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "move", "doing"])
+        .assert()
+        .code(0);
+
+    let conn = db(&project);
+    let row = conn
+        .query_row(
+            "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
+             desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank, \
+             status_changed_at, status_history FROM tickets WHERE id = ?1",
+            [&id],
+            |r| {
+                Ok(Ticket {
+                    id: r.get(0)?,
+                    was: None,
+                    num: r.get(1)?,
+                    title: r.get(2)?,
+                    status: r.get(3)?,
+                    theme: r.get(4)?,
+                    release: r.get(5)?,
+                    card_rank: r.get(15)?,
+                    created_at: r.get(6)?,
+                    modified_at: r.get(7)?,
+                    closed_at: r.get(8)?,
+                    status_changed_at: r.get(16)?,
+                    status_history: ticket::model::decode_status_history(
+                        r.get::<_, Option<String>>(17)?.as_deref(),
+                    ),
+                    desc_hash: r.get(9)?,
+                    spec_hash: r.get(10)?,
+                    revision: r.get(11)?,
+                    description: r.get(12)?,
+                    spec: r.get(13)?,
+                    deleted_at: r.get(14)?,
+                    assignee: None,
+                })
+            },
+        )
+        .unwrap();
+    // The sentinel is gone; each column equals the recomputation.
+    assert_ne!(row.desc_hash, "pending:tck-0005");
+    assert_eq!(row.desc_hash, doc_hash(&row.description));
+    assert_eq!(row.spec_hash, doc_hash(&row.spec));
+    assert_eq!(row.revision, revision(&row));
+}
+
+#[test]
+fn new_honors_flags_and_rejects_unknown_status_or_theme() {
+    let (world, project) = cli_sandbox("TCK");
+    ticket(&world)
+        .current_dir(project.path())
+        .args([
+            "task",
+            "new",
+            "Flagged",
+            "--status",
+            "backlog",
+            "--theme",
+            "cli",
+            "--release",
+            "2",
+        ])
+        .assert()
+        .code(0)
+        .stdout(contains(" · Flagged      [BACKLOG]"))
+        .stdout(contains("theme: cli · release: 2"));
+
+    // Invalid status → Invalid, exit 1, nothing written.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", "new", "Bad status", "--status", "Doing"])
+        .assert()
+        .code(1)
+        .stdout(is_empty())
+        .stderr(contains("invalid status \"Doing\""))
+        .stderr(contains("idea|backlog|todo|doing|done|canceled"));
+    // Unknown theme likewise.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", "new", "Bad theme", "--theme", "no-such"])
+        .assert()
+        .code(1)
+        .stderr(contains("unknown theme"));
+    assert_eq!(
+        table_count(&project, "tickets"),
+        1,
+        "failed creates wrote nothing"
+    );
+    // JSON envelope on the error path.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["--json", "task", "new", "Bad status", "--status", "bogus"])
+        .assert()
+        .code(1)
+        .stdout(contains(r#""code":"invalid""#))
+        .stderr(is_empty());
+}
+
+// --- update / move ----------------------------------------------------------------
+
+#[test]
+fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
+    let (world, project) = cli_sandbox("TCK");
+    let created = ticket(&world)
+        .current_dir(project.path())
+        .args([
+            "task",
+            "new",
+            "Original",
+            "--theme",
+            "cli",
+            "--release",
+            "1",
+        ])
+        .assert()
+        .code(0);
+    let id = String::from_utf8_lossy(&created.get_output().stdout)
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+
+    let out = world
+        .cli(project.path())
+        .stdin(r#"{"title":"Renamed","status":"done","release":4}"#)
+        .run(["task", &id, "update"]);
+    out.ok();
+    // The whole change summary, in order (TCK-qhck): no extra, missing or
+    // reordered line passes.
+    assert_eq!(
+        changed_lines(&out.stdout),
+        [
+            "changed: title: Original -> Renamed",
+            "changed: status: todo -> done",
+            "changed: release: 1 -> 4",
+            "changed: closed: (none) -> <TS>",
+        ]
+    );
+    assert!(
+        out.stdout
+            .contains(&format!("# {id} · Renamed      [DONE]")),
+        "{}",
+        out.stdout
+    );
+
+    // null clears the optional fields.
+    let out = world
+        .cli(project.path())
+        .stdin(r#"{"theme":null,"release":null}"#)
+        .run(["task", &id, "update"]);
+    out.ok();
+    assert_eq!(
+        changed_lines(&out.stdout),
+        [
+            "changed: theme: cli -> (none)",
+            "changed: release: 4 -> (none)"
+        ]
+    );
+
+    // JSON envelope: ticket + the whole changed array.
+    let out = world
+        .cli(project.path())
+        .run(["--json", "task", &id, "move", "todo"]);
+    out.ok();
+    let envelope = out.json();
+    let changed: Vec<String> = envelope["data"]["changed"]
+        .as_array()
+        .expect("changed array")
+        .iter()
+        .map(|line| common::api::normalize_timestamps(line.as_str().expect("string line")))
+        .collect();
+    assert_eq!(
+        changed,
+        ["status: done -> todo", "closed: <TS> -> (none)"],
+        "{envelope}"
+    );
+    assert!(envelope["data"]["ticket"].is_object(), "{envelope}");
+}
+
+// The update error rows (unknown keys, wrong types, empty stdin, malformed
+// JSON — both modes, nothing written) live in `tests/cli/errors.rs`
+// (TCK-qhck).
+
+#[test]
+fn move_rejects_unknown_status_and_updates() {
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Mover");
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "move", "bogus"])
+        .assert()
+        .code(1)
+        .stderr(contains("invalid status \"bogus\""));
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "move", "doing"])
+        .assert()
+        .code(0)
+        .stdout(contains("changed: status: todo -> doing"))
+        .stdout(contains("[DOING]"));
+}
+
+// --- show / edit --------------------------------------------------------------------
+
+#[test]
+fn bare_task_id_shows_and_post_id_json_flag_reaches_the_envelope() {
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Show me");
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id])
+        .assert()
+        .code(0)
+        .stdout(contains(format!("# {id} · Show me      [TODO]")))
+        .stdout(contains("## Description"))
+        .stdout(contains("(no description)"))
+        .stdout(contains("open questions: 0 · open comments: 0"));
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "--json"])
+        .assert()
+        .code(0)
+        .stdout(contains(r#"{"ok":true,"data":{"#))
+        .stdout(contains(r#""deleted":false"#));
+
+    // Unknown ticket.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", "TCK-zzzz"])
+        .assert()
+        .code(1)
+        .stderr(contains("ticket TCK-zzzz not found"));
+}
+
+#[test]
+fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Editable");
+    // assert_cmd runs the child with stdin not a TTY.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "edit"])
+        .assert()
+        .code(2)
+        .stdout(is_empty())
+        .stderr(contains("desc set"));
+    // JSON envelope on the error path still carries the invalid code.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["--json", "task", &id, "edit"])
+        .assert()
+        .code(2)
+        .stdout(contains(r#""code":"invalid""#))
+        .stdout(contains("desc set"));
+}
+
+// --- delete / restore / purge ---------------------------------------------------------
+
+/// Wiring only (tombstone summary, banner, exact-state restore and the
+/// double-delete/restore errors are pinned in `task_commands.rs`): the
+/// soft-delete verbs answer on stdout with exit 0, an Invalid refusal exits 1
+/// on stderr.
+#[test]
+fn delete_restore_exit_codes_and_streams() {
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Keep me");
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "delete"])
+        .assert()
+        .code(0)
+        .stdout(contains(format!("deleted {id}")))
+        .stderr(is_empty());
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "restore"])
+        .assert()
+        .code(0)
+        .stdout(contains(" -> (none)"));
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "restore"])
+        .assert()
+        .code(1)
+        .stdout(is_empty())
+        .stderr(contains("not deleted"));
+}
+
+/// Wiring only (confirmation matching, the summary line and the cascade
+/// counts are pinned in `task_commands.rs` / `task_store.rs`): a real non-TTY
+/// child never prompts, `--yes-purge` is the scripted path, and clap rejects
+/// `--yes-purge` without `--purge` as a usage error.
+#[test]
+fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
+    let (world, project) = cli_sandbox("TCK");
+    let id = create_one(&world, &project, "Doomed");
+    let other = create_one(&world, &project, "Survivor");
+
+    // Non-TTY without --yes-purge: never prompts; exit 1 with the hint.
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "delete", "--purge"])
+        .assert()
+        .code(1)
+        .stdout(is_empty())
+        .stderr(contains("--yes-purge"));
+    assert_eq!(table_count(&project, "tickets"), 2, "nothing purged yet");
+
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "delete", "--purge", "--yes-purge"])
+        .assert()
+        .code(0)
+        .stdout(contains(format!("purged {id}")));
+    assert_eq!(table_count(&project, "tickets"), 1);
+    // --yes-purge without --purge is a clap usage error (exit 1).
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &other, "delete", "--yes-purge"])
+        .assert()
+        .code(1)
+        .stderr(contains("--purge"));
+}
+
+// --- concurrency ------------------------------------------------------------------------
+
+#[test]
+fn concurrent_task_new_processes_allocate_unique_ids() {
+    let (world, project) = cli_sandbox("TCK");
+    let spawn = |prefix: &'static str| {
+        let mut command = world.ticket();
+        command.current_dir(project.path());
+        std::thread::spawn(move || {
+            let output = command
+                .args(["task", "new", prefix])
+                .output()
+                .expect("spawn ticket task new");
+            assert!(output.status.success(), "process failed: {prefix}");
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        })
+    };
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        // Interleave: two rounds of two racing processes each.
+        let a = spawn("from-a");
+        let b = spawn("from-b");
+        ids.push(a.join().unwrap());
+        ids.push(b.join().unwrap());
+    }
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "duplicate ids under concurrency: {ids:?}");
+    assert!(
+        ids.iter().all(|id| ticket::ids::is_hash_id("TCK", id)),
+        "{ids:?}"
+    );
+    // The local sequence is still exactly 1..=4 under concurrency.
+    let conn = db(&project);
+    let nums: Vec<i64> = conn
+        .prepare("SELECT num FROM tickets ORDER BY num")
+        .unwrap()
+        .query_map((), |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        nums,
+        vec![1, 2, 3, 4],
+        "local num sequence under concurrency"
+    );
+}
+
+// --- TCK-0128: the legacy-id alias matrix ------------------------------------------------
+
+/// A hermetic world holding a MIGRATED project, built through the
+/// permanent path: hash-id directories whose `ticket.md` carries
+/// `was: TST-0001` … `TST-0003`, adopted by `ticket sync` (adoption records
+/// the aliases). The `old → new` map is the constant [`MIGRATED_MAP`].
+struct Migrated {
+    world: World,
+    project: TempDir,
+}
+
+/// The fixed `old → new` map of [`migrated_world`].
+const MIGRATED_MAP: [(&str, &str); 3] = [
+    ("TST-0001", "TST-k3v9"),
+    ("TST-0002", "TST-m7qa"),
+    ("TST-0003", "TST-r2xd"),
+];
+
+impl Migrated {
+    fn cmd(&self) -> Command {
+        self.world.cli(self.project.path()).cmd()
+    }
+
+    /// Run with argv, exit `code`, return (stdout, stderr).
+    fn run(&self, args: &[&str], stdin: Option<&str>, code: i32) -> (String, String) {
+        let mut cmd = self.cmd();
+        cmd.args(args);
+        if let Some(stdin) = stdin {
+            cmd.write_stdin(stdin);
+        }
+        let out = cmd.assert().code(code).get_output().clone();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn new_id(&self, old: &str) -> &'static str {
+        MIGRATED_MAP
+            .iter()
+            .find(|(legacy, _)| *legacy == old)
+            .map(|(_, new)| *new)
+            .unwrap_or_else(|| panic!("{old} is not in MIGRATED_MAP"))
+    }
+}
+
+fn migrated_world() -> Migrated {
+    let base = World::new();
+    let world = Migrated {
+        project: tempfile::tempdir_in(base.root()).unwrap(),
+        world: base,
+    };
+    world.run(&["init", "TST"], None, 0);
+    let first = MIGRATED_MAP[0].1;
+    for (n, ((old, new), (title, status))) in MIGRATED_MAP
+        .iter()
+        .zip([("Alpha", "todo"), ("Beta", "todo"), ("Gamma", "backlog")])
+        .enumerate()
+    {
+        let day = n + 1;
+        let dir = world
+            .project
+            .path()
+            .join(format!("docs/tasks/{new}-{title}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ticket.md"),
+            format!(
+                "---\nid: {new}\nwas: {old}\ntitle: {title}\nstatus: {status}\ntheme:\n\
+                 release:\ncreated: 2026-01-0{day}T00:00:00Z\nmodified: 2026-01-0{day}T00:00:00Z\n\
+                 closed:\nrevision: x\nblocks: []\nrelated: []\n---\n\n# Description\n\n\
+                 See {first}.\n"
+            ),
+        )
+        .unwrap();
+    }
+    let (out, err) = world.run(&["--json", "sync"], None, 0);
+    let body: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| {
+        panic!("sync json: {e}\n{out}\n{err}");
+    });
+    assert_eq!(
+        body["data"]["adoptions"].as_array().map(Vec::len),
+        Some(3),
+        "{out}"
+    );
+    world
+}
+
+/// Every per-ticket surface accepts the legacy id (any case) and answers
+/// with the canonical hash id.
+#[test]
+fn legacy_ids_resolve_on_every_cli_surface() {
+    let w = migrated_world();
+    let n1 = w.new_id("TST-0001").to_string();
+    let n2 = w.new_id("TST-0002").to_string();
+    let n3 = w.new_id("TST-0003").to_string();
+    for id in [&n1, &n2, &n3] {
+        assert!(ticket::ids::is_hash_id("TST", id), "{id}");
+    }
+
+    // show: canonical header + the `was` segment; JSON carries `was`.
+    let (out, _) = w.run(&["task", "TST-0001"], None, 0);
+    assert!(out.starts_with(&format!("# {n1} · Alpha")), "{out}");
+    assert!(out.contains(" · was TST-0001\n"), "{out}");
+    assert!(
+        out.contains(&format!("See {n1}.")),
+        "mention rewritten: {out}"
+    );
+    let (out, _) = w.run(&["--json", "task", "tst-0001"], None, 0);
+    let body: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(body["data"]["ticket"]["id"], n1.as_str());
+    assert_eq!(body["data"]["ticket"]["was"], "TST-0001");
+    // The hash id in any case, too.
+    let (out, _) = w.run(&["task", &n1.to_ascii_uppercase()], None, 0);
+    assert!(out.starts_with(&format!("# {n1} ·")), "{out}");
+
+    // update (incl. a legacy position target) and move.
+    let (out, _) = w.run(
+        &["task", "TST-0001", "update"],
+        Some(r#"{"title":"Alpha two","position":{"after":"TST-0002"}}"#),
+        0,
+    );
+    assert!(out.contains(&format!("# {n1} · Alpha two")), "{out}");
+    let (out, _) = w.run(&["order", "todo"], None, 0);
+    let p2 = out.find(&n2).expect("n2 listed");
+    let p1 = out.find(&n1).expect("n1 listed");
+    assert!(p2 < p1, "positioned after TST-0002: {out}");
+    let (out, _) = w.run(&["task", "TST-0001", "move", "doing"], None, 0);
+    assert!(
+        out.contains(&format!("# {n1} · Alpha two      [DOING]")),
+        "{out}"
+    );
+    w.run(&["task", "TST-0001", "move", "todo"], None, 0);
+
+    // edit outside a TTY: exit 2, the hint names the canonical id.
+    let (_, err) = w.run(&["task", "TST-0001", "edit"], None, 2);
+    assert!(err.contains(&format!("ticket task {n1} desc set")), "{err}");
+
+    // desc / spec get|set|append.
+    w.run(&["task", "TST-0001", "desc", "set"], Some("Body one.\n"), 0);
+    w.run(
+        &["task", "TST-0001", "desc", "append"],
+        Some("Body two.\n"),
+        0,
+    );
+    let (out, _) = w.run(&["task", "TST-0001", "desc", "get"], None, 0);
+    assert_eq!(out, "Body one.\n\nBody two.\n");
+    w.run(&["task", "TST-0001", "spec", "set"], Some("Spec.\n"), 0);
+    w.run(&["task", "TST-0001", "spec", "append"], Some("More.\n"), 0);
+    let (out, _) = w.run(&["task", "tst-0001", "spec"], None, 0);
+    assert_eq!(out, "Spec.\n\nMore.\n");
+
+    // comments + questions.
+    let (added, _) = w.run(
+        &[
+            "task", "TST-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "L1-C4",
+        ],
+        Some("a note"),
+        0,
+    );
+    // TCK-0131: the random comment id leads the add output.
+    let cid = added.lines().next().unwrap().to_string();
+    assert!(ticket::discussion::is_hash_id(&cid), "{added}");
+    let (out, _) = w.run(&["task", "TST-0001", "comment", "list"], None, 0);
+    assert!(out.contains(&cid), "{out}");
+    let (out, _) = w.run(
+        &["task", "TST-0001", "question", "add"],
+        Some("{\"question\":\"A or B?\"}\n"),
+        0,
+    );
+    assert!(out.contains(&n1), "{out}");
+    let (out, _) = w.run(&["task", "TST-0001", "question", "list"], None, 0);
+    assert!(out.contains("A or B?"), "{out}");
+
+    // links with a legacy OTHER-ID; the links view by legacy id.
+    w.run(
+        &["task", "TST-0001", "link", "add", "blocks", "TST-0002"],
+        None,
+        0,
+    );
+    let (out, _) = w.run(&["task", "TST-0002", "links"], None, 0);
+    assert!(out.contains(&format!("blocked-by:  {n1}")), "{out}");
+
+    // assets.
+    w.run(
+        &[
+            "task", "TST-0001", "asset", "add", "-", "--name", "note.txt",
+        ],
+        Some("bytes"),
+        0,
+    );
+    let (out, _) = w.run(&["task", "TST-0001", "asset", "list"], None, 0);
+    assert!(out.contains("note.txt"), "{out}");
+
+    // brief.
+    let (out, _) = w.run(&["task", "TST-0001", "brief"], None, 0);
+    assert!(out.starts_with(&format!("# Brief · {n1}")), "{out}");
+
+    // --parent on new and list.
+    let (out, _) = w.run(&["task", "new", "Child", "--parent", "TST-0003"], None, 0);
+    let child = out.lines().next().unwrap().to_string();
+    let (out, _) = w.run(&["list", "--parent", "tst-0003"], None, 0);
+    assert!(out.contains(&child), "{out}");
+    let (out, _) = w.run(&["--json", "task", &child], None, 0);
+    let body: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(body["data"]["parent"]["id"], n3.as_str());
+
+    // order set with legacy ids, then next.
+    let (out, _) = w.run(&["order", "todo", "set"], Some("TST-0002\n- tst-0001\n"), 0);
+    let p2 = out.find(&n2).expect("n2");
+    let p1 = out.find(&n1).expect("n1");
+    assert!(p2 < p1, "{out}");
+    // TST-0002 is blocked by TST-0001 (open): next skips it.
+    let (out, err) = w.run(&["next"], None, 0);
+    assert!(out.starts_with(&format!("# {n1} ·")), "{out}");
+    assert!(
+        err.contains(&format!("skipped {n2}: blocked by {n1}")),
+        "{err}"
+    );
+
+    // delete / restore.
+    let (out, _) = w.run(&["task", "TST-0002", "delete"], None, 0);
+    assert!(out.contains(&format!("deleted {n2}")), "{out}");
+    w.run(&["task", "TST-0002", "restore"], None, 0);
+
+    // sync's `<ID>:` form resolves too (no conflict here: the error names
+    // the canonical spec it looked for).
+    let (_, err) = w.run(&["sync", "--keep-db", "TST-0001:*"], None, 1);
+    assert!(err.contains(&format!("'{n1}:*'")), "{err}");
+
+    // An unknown legacy id stays NotFound under its own name.
+    let (_, err) = w.run(&["task", "TST-0099"], None, 1);
+    assert!(err.contains("ticket TST-0099 not found"), "{err}");
+
+    // `similar` resolves the alias too (feature builds only).
+    if cfg!(feature = "embeddings") {
+        let (_, err) = w.run(&["similar", "TST-0001"], None, 1);
+        assert!(!err.contains("TST-0001 not found"), "{err}");
+    }
+}
+
+/// `list --sort created` orders by (created_at, id); the pre-TCK-0128
+/// `--sort num` spelling stays accepted (hidden alias).
+#[test]
+fn list_sort_created_orders_by_creation_and_num_is_an_alias() {
+    let w = migrated_world();
+    let (created, _) = w.run(&["list", "--all", "--sort", "created"], None, 0);
+    let (num, _) = w.run(&["list", "--all", "--sort", "num"], None, 0);
+    assert_eq!(created, num, "num is an alias of created");
+    let positions: Vec<usize> = ["TST-0001", "TST-0002", "TST-0003"]
+        .iter()
+        .map(|old| created.find(w.new_id(old)).expect("listed"))
+        .collect();
+    assert!(
+        positions[0] < positions[1] && positions[1] < positions[2],
+        "created_at order: {created}"
+    );
+    let (help, _) = w.run(&["list", "--help"], None, 0);
+    assert!(help.contains("created (creation order)"), "{help}");
+    assert!(
+        !help.contains("[possible values: board, created, num]"),
+        "{help}"
+    );
+}

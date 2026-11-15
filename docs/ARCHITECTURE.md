@@ -54,7 +54,7 @@ Invariants:
 4. **All SQL lives in `src/store/`.** The FTS index and mirror bookkeeping
    ride the store helpers; a raw SQL write goes unindexed.
 5. **CLI and server are one engine.** HTTP handlers call the CLI's `*_with`
-   cores on `spawn_blocking`; `tests/parity.rs` checks they agree.
+   cores on `spawn_blocking`; `tests/server/parity.rs` checks they agree.
 6. **The SPA ships as committed bytes** in `crates/ticket/spa/dist/`
    (release embeds it, debug reads it from disk), so `cargo build` never
    needs node.
@@ -287,7 +287,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | Browser e2e | `just e2e` |
 | Perf budgets | `cargo test --release perf_ -- --ignored --test-threads=1` |
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
-| Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, plan; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test fuzz_parsers` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
+| Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, plan; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test engine fuzz::` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
 
 Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
@@ -303,14 +303,25 @@ wrappers), `api.rs` (twin builders, parity dumps and asserts), `ids.rs`
 (`mod.rs`). The schema migration matrix is in-source
 (`store/schema.rs`, `cargo test --lib store::schema`).
 
-Notable integration suites in `crates/ticket/tests/`: `api/` (one binary:
-the route matrix in `tasks`/`discussion`/`relations`/`sync`/`routing` and
-the SSE feed in `sse::{contract,external,dedupe,resume,git}` — filter with
-`cargo test --test api sse::dedupe::`; wall-clock SSE budgets live in
-`perf.rs` as `perf_sse_*`), `parity.rs` (CLI vs
-API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),
-`checkout.rs` / `shared_state_sync.rs` / `merge_driver.rs` (real git, two
-clones), `mirror_lock.rs`, `render_golden.rs`, `cli_tree.rs`.
+Integration suites in `crates/ticket/tests/` are six test targets
+(TCK-q9f7): each is `tests/<target>/main.rs` declaring
+`#[path = "../common/mod.rs"] mod common;` (the only `#[path]` uses) and
+one module per area, so test names are `<area>::<file>::<test>`:
+
+| Target | What runs there | Filter example |
+|---|---|---|
+| `engine` | in-process library suites: `store::*` (one per entity), `commands::*`, `mirror::*`, `sync::*`, `project::*`, plus `parents`, `search`, `assets`, `reanchor`, `skill`, `fuzz` | `cargo test --test engine sync::core::` |
+| `cli` | every suite that spawns the binary, one module per command (`task`, `sync`, …) plus `exec`, `errors`, `checkout`, `merge_driver`, `e2e_loop`, …; `embed`/`similar` vs `index`/`similar_stub` are `#[cfg]`-gated on `embeddings` | `cargo test --test cli merge_driver::` |
+| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa` | `cargo test --test server sse::dedupe::` |
+| `contract` | frozen contracts: `render_golden`, `cli_tree`, `envelope` (data in `tests/golden/`) | `cargo test --test contract cli_tree::` |
+| `crash` | `kill_points` (SIGKILL in every crash window, healed by `sync`), `mirror_lock` — kept apart from the CPU-heavy targets | `cargo test --test crash kill_points::` |
+| `perf` | `tests/perf.rs`, the `#[ignore]`d budgets (incl. `perf_sse_*`) | `cargo test --release perf_ -- --ignored --test-threads=1` |
+
+A new suite is a new module file plus a `mod` line in its target (or
+area `mod.rs`); never a new top-level `tests/*.rs`. Suites share a
+process, so no test may mutate the env or the cwd (`clippy.toml`
+`disallowed-methods` enforces it) and a module's helpers cannot add
+inherent methods to a `common` type that another module also defines.
 
 Playwright (`spa/e2e/`): `fixture.ts` (`useProject` — one hermetic
 spawned server per describe, `restart()`, the `settle`/`trackWrites`
