@@ -9,13 +9,19 @@
 # → approve + answer on the HUMAN side (HTTP against a spawned serve) →
 # question list --status answered → resolve both → move done → hand-edit
 # ticket.md → any CLI op auto-imports → both-sides conflict →
-# sync --keep-file → clean → final tree vs golden. Exit codes and the
-# `changed:`/`imported:`/conflict markers are asserted at every step.
+# sync --keep-file → clean → assets → final tree vs golden. Then, in a
+# second project: comments (close/reopen/drift), two-actor claims, board
+# order + next + plan streams, search, delete/restore/purge. The git legs:
+# checkout pause, merge-driver union, and two real clones of a bare origin
+# (separate HOME/registry each) converging through push/pull + sync. Exit
+# codes and the `changed:`/`imported:`/conflict markers are asserted at
+# every step.
 #
 # Hermeticity (the CONVENTIONS twice-bitten rule): the env exports come
 # BEFORE the first binary invocation — temp HOME, temp registry, temp
-# models dir, no TICKET_* inheritance (project, actor, worktree), no git
-# identity or global/system git config. The workdir is disposable.
+# models dir, no TICKET_* inheritance (project, actor, worktree), no
+# XDG_CONFIG_HOME, no git identity or global/system git config (actors are
+# set per call with `run_as`). The workdir is disposable.
 
 set -u
 
@@ -37,10 +43,21 @@ export TICKET_REGISTRY=$REG
 export TICKET_EMBED_MODELS_DIR="$HOME_DIR/models"
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
-unset TICKET_PROJECT TICKET_ACTOR TICKET_WORKTREE || true
+unset TICKET_PROJECT TICKET_ACTOR TICKET_WORKTREE XDG_CONFIG_HOME || true
+# A per-call actor (the claim races); never inherited from the caller.
+run_as() {
+    a=$1
+    shift
+    TICKET_ACTOR=$a "$@"
+}
 
 STEP=0
+# `die` inside `$(t …)` only ends that subshell: it leaves a marker the
+# next `step` (and the final line) turns into a failed run.
+FAILED="$WORK/FAILED"
+rm -f "$FAILED"
 die() {
+    : > "$FAILED"
     echo "FAIL [step $STEP]: $*" >&2
     echo "--- transcript tail ---" >&2
     tail -40 "$LOG" >&2 2>/dev/null || true
@@ -48,6 +65,7 @@ die() {
     exit 1
 }
 step() {
+    [ -f "$FAILED" ] && exit 1
     STEP=$((STEP + 1))
     echo "== step $STEP: $*" | tee -a "$LOG"
 }
@@ -200,7 +218,7 @@ assert_in "$out" "conflicts: 0"
 
 # --- 11b. assets: add → reference → hand-replace imports → clone-adopt --------------------------
 step "asset add + reference"
-printf '\x89PNG\r\n\x1a\nfake-png-bytes' > "$WORK/shot.png"
+printf '\211PNG\r\n\032\nfake-png-bytes' > "$WORK/shot.png"
 out=$(t 0 "$BIN" task "$ID" asset add "$WORK/shot.png" --caption "Loop test shot")
 assert_in "$out" "asset a-000001 · shot.png · image/png"
 assert_in "$out" "reference: ![Loop test shot](assets/shot.png)"
@@ -213,14 +231,14 @@ assert_in "$out" "| a-000001 | shot.png | image/png |"
 out=$(t 0 "$BIN" search "loop shot" --scope assets)
 assert_in "$out" "$ID"
 step "asset byte drift: the file wins, caption stays"
-printf '\x89PNG\r\n\x1a\nREPLACED' > "$DIR/assets/shot.png"
+printf '\211PNG\r\n\032\nREPLACED' > "$DIR/assets/shot.png"
 out=$(t 0 "$BIN" sync)
 assert_in "$out" "imported:"
 assert_in "$out" "assets/shot.png · bytes changed"
 out=$(t 0 "$BIN" sync)
 assert_in "$out" "conflicts: 0"
 step "asset remove leaves no trace (and refuses a bogus id)"
-t 1 "$BIN" task "$ID" asset remove a-009999
+t 1 "$BIN" task "$ID" asset remove a-009999 >/dev/null
 out=$(t 0 "$BIN" task "$ID" asset remove a-000001)
 assert_in "$out" "asset a-000001 removed"
 [ -f "$DIR/assets/shot.png" ] && die "asset file should be gone"
@@ -281,6 +299,126 @@ assert_in "$QMD" "$Q2"
 DLOG=$(cat "$DIR/discussion.jsonl")
 [ "$(printf '%s\n' "$DLOG" | wc -l | tr -d ' ')" = "6" ] || die "expected 6 events: $DLOG"
 assert_in "$DLOG" '"op":"question.resolve"'
+
+# --- TCK-ztck: comments, actors, board + plan, search, delete/purge -------------------
+# A second project, so the golden tree above stays exactly as pinned.
+LPROJ="$WORK/proj2"
+mkdir -p "$LPROJ"
+cd "$LPROJ" || die "cannot enter $LPROJ"
+step "legs: a second project with three tickets"
+t 0 "$BIN" init LEG --task-dir docs/tasks >/dev/null
+LA=$(t 0 "$BIN" task new "Alpha zebrafish" | head -1)
+LB=$(t 0 "$BIN" task new "Bravo" | head -1)
+LC=$(t 0 "$BIN" task new "Charlie" | head -1)
+for id in "$LA" "$LB" "$LC"; do
+    case "$id" in LEG-*) ;; *) die "no id captured: $id" ;; esac
+done
+
+step "comments: add → close → reopen"
+out=$(printf 'Anchor words here.\n' | t 0 "$BIN" task "$LA" desc set)
+assert_in "$out" "desc:"
+out=$(printf 'Watch the octopus anchor.\n' \
+    | t 0 "$BIN" task "$LA" comment add --target desc --from L1-C1 --to L1-C6)
+CID=$(printf '%s\n' "$out" | head -1)
+case "$CID" in c-[0-9a-z]*) ;; *) die "no comment id on line 1: $out" ;; esac
+out=$(t 0 "$BIN" task "$LA" comment close "$CID")
+assert_in "$out" "$CID closed"
+out=$(t 0 "$BIN" task "$LA" comment reopen "$CID")
+assert_in "$out" "$CID reopened"
+
+step "comments: a desc edit that drops the anchor drifts the comment"
+out=$(printf 'Totally different text.\n' | t 0 "$BIN" task "$LA" desc set)
+assert_in "$out" "1 drifted"
+out=$(t 0 "$BIN" task "$LA")
+assert_in "$out" "(drifted · @"
+out=$(t 0 "$BIN" task "$LA" comment list --json)
+assert_in "$out" "\"id\":\"$CID\""
+assert_in "$out" '"status":"open"'
+assert_in "$out" '"drifted":true'
+
+step "actors: alice claims, bob loses, no actor refuses, alice unclaims"
+out=$(t 0 run_as alice "$BIN" task "$LA" claim)
+assert_in "$out" "assignee: alice"
+out=$(t 1 run_as bob "$BIN" task "$LA" claim)
+assert_in "$out" "already claimed by alice"
+out=$(t 1 "$BIN" task "$LA" claim)
+assert_in "$out" "no actor identity"
+out=$(t 0 run_as alice "$BIN" task "$LA" unclaim)
+assert_in "$out" "assignee: alice -> (none)"
+out=$(t 0 "$BIN" task "$LA" move todo)
+assert_in "$out" "status: doing -> todo"
+
+step "board: list, order, next"
+out=$(t 0 "$BIN" list)
+assert_in "$out" "| $LA |"
+assert_in "$out" "| $LB |"
+assert_in "$out" "| $LC |"
+out=$(t 0 "$BIN" list --json)
+ROWS=$(printf '%s' "$out" | grep -o '"id":"LEG-[0-9a-z]*"' | wc -l | tr -d ' ')
+[ "$ROWS" = "3" ] || die "list --json rows: $ROWS, expected 3: $out"
+out=$(printf '%s\n%s\n' "$LC" "$LA" | t 0 "$BIN" order todo set)
+assert_in "$out" "| 1 | $LC |"
+assert_in "$out" "| 2 | $LA |"
+out=$(t 0 "$BIN" next)
+assert_in "$(printf '%s\n' "$out" | head -1)" "# $LC ·"
+
+step "plan: two streams, s2 after s1"
+out=$(printf '## s1\n- %s\n- %s\n\n## s2 after s1\n- %s\n' "$LC" "$LA" "$LB" | t 0 "$BIN" plan set)
+assert_in "$out" "plan set · 2 streams · 3 tickets"
+out=$(t 0 "$BIN" plan ready)
+assert_in "$out" "- s1 ·"
+case "$out" in *"s2"*) die "s2 must wait on s1: $out" ;; esac
+out=$(t 0 run_as alice "$BIN" plan claim s1)
+assert_in "$out" "claimed by alice"
+out=$(t 1 run_as bob "$BIN" plan claim s1)
+assert_in "$out" "already claimed by alice"
+out=$(t 0 run_as bob "$BIN" next --stream s1 --claim)
+assert_in "$(printf '%s\n' "$out" | head -1)" "# $LC ·"
+assert_in "$out" "assignee: bob"
+out=$(t 0 "$BIN" next --stream s2)
+assert_in "$out" "next: nothing — stream s2 waits on s1"
+
+step "search: a title word, a comment-body word"
+out=$(t 0 "$BIN" search zebrafish)
+assert_in "$out" "1 match"
+assert_in "$out" "| $LA |"
+out=$(t 0 "$BIN" search octopus)
+assert_in "$out" "| $LA |"
+assert_in "$out" "comment:"
+
+step "delete: tombstone, search hides it, restore is exact"
+LD=$(t 0 "$BIN" task new "Doomed walrus" | head -1)
+printf 'Doomed description.\n' | t 0 "$BIN" task "$LD" desc set >/dev/null
+out=$(t 0 "$BIN" search walrus)
+assert_in "$out" "1 match"
+# The show view minus its minute-precision `modified` stamp (the restore
+# may land in the next minute); the revision line stays compared.
+show_stable() { t 0 "$BIN" task "$1" | awk '{ sub(/ · modified [^·]*/, ""); print }'; }
+BEFORE=$(show_stable "$LD")
+out=$(t 0 "$BIN" task "$LD" delete)
+assert_in "$out" "deleted $LD · Doomed walrus"
+assert_in "$out" "changed: deleted: (none) ->"
+LDDIR=$(ls -d docs/tasks/"$LD"-*) || die "no mirror dir for $LD"
+assert_in "$(cat "$LDDIR/ticket.md")" "deleted:"
+out=$(t 0 "$BIN" search walrus)
+assert_in "$out" "0 matches"
+out=$(t 0 "$BIN" task "$LD" restore)
+assert_in "$out" "-> (none)"
+AFTER=$(show_stable "$LD")
+[ "$BEFORE" = "$AFTER" ] || die "restore is not exact:
+before:
+$BEFORE
+after:
+$AFTER"
+
+step "purge: the directory goes, _purged.log records it, sync is clean"
+out=$(t 0 "$BIN" task "$LD" delete --purge --yes-purge)
+assert_in "$out" "purged $LD"
+[ -e "$LDDIR" ] && die "purged dir still present: $LDDIR"
+assert_in "$(cat docs/tasks/_purged.log)" "purge $LD"
+out=$(t 0 "$BIN" sync)
+assert_in "$out" "conflicts: 0"
+cd "$PROJ" || die "cannot re-enter $PROJ"
 
 # --- TCK-0134: a checkout of an older commit pauses auto-import ----------------------
 # A separate project (the tree above stays golden). Skipped without git,
@@ -358,10 +496,112 @@ if command -v git >/dev/null 2>&1; then
     out=$(t 0 "$BIN" --json task "$GA" links)
     assert_in "$out" "\"id\":\"$GB\""
     assert_in "$out" "\"id\":\"$GC\""
+    # TCK-ztck: two real clones of one bare origin, each with its own
+    # HOME + registry (separate machines), working concurrently on one
+    # ticket's discussion; the union merge of discussion.jsonl and an
+    # explicit `sync` after every pull converge both databases.
+    step "two clones: A seeds and pushes to a bare origin"
+    G -c init.defaultBranch=main init -q --bare "$WORK/origin.git"
+    CA="$WORK/clone-a"
+    CB="$WORK/clone-b"
+    mkdir -p "$CA" "$WORK/home-a" "$WORK/home-b"
+    TA() {
+        HOME="$WORK/home-a" TICKET_REGISTRY="$WORK/home-a/projects.toml" \
+            TICKET_EMBED_MODELS_DIR="$WORK/home-a/models" "$BIN" "$@"
+    }
+    TB() {
+        HOME="$WORK/home-b" TICKET_REGISTRY="$WORK/home-b/projects.toml" \
+            TICKET_EMBED_MODELS_DIR="$WORK/home-b/models" "$BIN" "$@"
+    }
+    cd "$CA" || die "cannot enter $CA"
+    G -c init.defaultBranch=main init -q
+    G remote add origin "$WORK/origin.git"
+    t 0 TA init CLN >/dev/null
+    printf '/.ticket/\n' > .gitignore
+    CX=$(t 0 TA task new "Shared one" | head -1)
+    CY=$(t 0 TA task new "Shared two" | head -1)
+    printf 'Shared description.\n' | t 0 TA task "$CX" desc set >/dev/null
+    out=$(printf '{"question":"Ship it?"}\n' | t 0 TA task "$CX" question add)
+    CQ=$(printf '%s\n' "$out" | grep -o 'q-[0-9a-z]\{7,\}' | head -1)
+    [ -n "$CQ" ] || die "no question id: $out"
+    out=$(t 0 TA sync)
+    assert_in "$out" "conflicts: 0"
+    G add -A
+    G commit -q -m seed
+    G push -q origin HEAD:main
+    step "two clones: B clones, inits, adopts both tickets"
+    G clone -q "$WORK/origin.git" "$CB"
+    cd "$CB" || die "cannot enter $CB"
+    out=$(t 0 TB init CLN)
+    assert_in "$out" "merge driver: registered"
+    out=$(t 0 TB sync)
+    assert_in "$out" "adopted:"
+    assert_in "$out" "$CX-"
+    assert_in "$out" "$CY-"
+    assert_in "$out" "conflicts: 0"
+    step "two clones: A comments while bob answers in B"
+    cd "$CA" || die "cannot enter $CA"
+    printf 'Comment from clone A.\n' \
+        | t 0 TA task "$CX" comment add --target desc --from L1-C1 --to L1-C7 >/dev/null
+    G add -A
+    G commit -q -m "a: comment"
+    cd "$CB" || die "cannot enter $CB"
+    out=$(t 0 run_as bob TB task "$CX" question answer "$CQ" --text "Yes, from B")
+    assert_in "$out" "by bob"
+    G add -A
+    G commit -q -m "b: answer"
+    step "two clones: A pushes, B pulls (union) + pushes, A pulls"
+    cd "$CA" || die "cannot enter $CA"
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TB sync)
+    assert_in "$out" "imported:"
+    assert_in "$out" "conflicts: 0"
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TA sync)
+    assert_in "$out" "imported:"
+    assert_in "$out" "conflicts: 0"
+    step "two clones: converged discussion, no markers"
+    grep -r '<<<<<<<' "$CA/docs" "$CB/docs" >> "$LOG" 2>&1 && die "conflict markers in a clone"
+    cd "$CA" || die "cannot enter $CA"
+    ACOM=$(t 0 TA --json task "$CX" comment list)
+    AQ=$(t 0 TA --json task "$CX" question list --status answered)
+    cd "$CB" || die "cannot enter $CB"
+    BCOM=$(t 0 TB --json task "$CX" comment list)
+    BQ=$(t 0 TB --json task "$CX" question list --status answered)
+    assert_in "$ACOM" "Comment from clone A."
+    assert_in "$AQ" "\"id\":\"$CQ\""
+    assert_in "$AQ" "Yes, from B"
+    [ "$ACOM" = "$BCOM" ] || die "comment lists differ:
+A: $ACOM
+B: $BCOM"
+    [ "$AQ" = "$BQ" ] || die "question lists differ:
+A: $AQ
+B: $BQ"
+    step "two clones: a ticket born in B reaches A"
+    CZ=$(t 0 TB task new "Born in B" | head -1)
+    t 0 TB sync >/dev/null
+    G add -A
+    G commit -q -m "b: new ticket"
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TA sync)
+    assert_in "$out" "adopted:"
+    assert_in "$out" "$CZ-"
+    out=$(t 0 TA task "$CZ")
+    assert_in "$out" "# $CZ · Born in B"
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
     [ -n "${CI:-}" ] && die "git leg needs git in CI"
     echo "git leg skipped: git not on PATH" | tee -a "$LOG"
 fi
 
+[ -f "$FAILED" ] && exit 1
 echo "E2E LOOP OK ($STEP steps)" | tee -a "$LOG"

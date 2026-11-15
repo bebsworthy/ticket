@@ -3,9 +3,9 @@ id: TCK-ztck
 
 title: 'Extend e2e-loop.sh: comments, two-actor claims, plan, search, purge, real two-clone sync'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:53Z
+status: done
+closed: 2026-11-15T19:53:04Z
+status_changed: 2026-11-15T19:53:04Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 983040
+rank:
 ---
 
 # Description

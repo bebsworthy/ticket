@@ -61,7 +61,7 @@ just check                                   # cargo test · clippy · fmt · go
 cargo test --features embeddings             # the feature-on leg
 cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is required
 just e2e                                     # Playwright, against its own hermetic world
-scripts/e2e-loop.sh <ticket-binary> <workdir>   # the whole agent loop in one shell walk
+scripts/e2e-loop.sh <ticket-binary> <workdir>   # agent loop, comments, claims, plan, search, purge, two-clone sync
 ```
 
 `just check-spa` alone runs `npm ci`, `npm run check` (tsc + svelte-check,
