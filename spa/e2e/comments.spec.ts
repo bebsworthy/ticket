@@ -29,8 +29,9 @@
 //      Comment button wears the theme, and the Comments tab lists the
 //      thread and jumps to it.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
+import { selectInPreview } from "./helpers.ts";
 
 // --- test-side char arithmetic (code points = Rust chars; independent of
 // the SPA engine modules — the CLI is the oracle that makes it honest) ----
@@ -52,32 +53,6 @@ function lineSpan(doc: string, lineNo: number, needle: string): { from: string; 
   }
   if (start === -1) throw new Error(`needle not on line ${lineNo}: ${needle}`);
   return { from: `L${lineNo}-C${start + 1}`, to: `L${lineNo}-C${start + n.length + 1}` };
-}
-
-/** Script a real DOM selection over `needle` inside the preview pane. */
-async function selectInPreview(page: Page, needle: string): Promise<void> {
-  await page.evaluate((needle) => {
-    // D4 (TCK-0035): the same CommentableDoc hosts BOTH the read view and
-    // the split preview — try the read home first.
-    const host =
-      document.querySelector('[data-testid="editor-read"] .cdoc-host') ??
-      document.querySelector('[data-testid="editor-preview"] .cdoc-host');
-    if (!host) throw new Error("no preview host");
-    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-    let node: Node | null = null;
-    while ((node = walker.nextNode())) {
-      if ((node as Text).data.includes(needle)) break;
-    }
-    if (!node || !(node as Text).data.includes(needle)) throw new Error(`needle not rendered: ${needle}`);
-    const start = (node as Text).data.indexOf(needle);
-    const range = document.createRange();
-    range.setStart(node, start);
-    range.setEnd(node, start + needle.length);
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-    document.dispatchEvent(new Event("selectionchange"));
-  }, needle);
 }
 
 interface CommentRow {

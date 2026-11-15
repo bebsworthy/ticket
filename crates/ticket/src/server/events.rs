@@ -541,6 +541,19 @@ fn ensure_hub(root: &Path, project: Option<MirrorWatch>) -> Result<Arc<EventHub>
 
 // --- the hub -------------------------------------------------------------------
 
+/// The newest event seq ever allocated (the persistent `counters` row; 0
+/// before the first allocation). Read-only: the row is created only by
+/// allocation.
+fn allocated_seq(conn: &Connection) -> u64 {
+    conn.query_row(
+        "SELECT value FROM counters WHERE name = ?1",
+        params![EVENT_COUNTER],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|value| value.max(0) as u64)
+    .unwrap_or(0)
+}
+
 /// One project's change feed: a dedicated SQLite connection (event-id
 /// allocation, `data_version` polling, reconcile reads), the replay ring,
 /// and the broadcast fan-out. All mutation of [`HubInner`] happens under
@@ -555,6 +568,14 @@ pub(crate) struct EventHub {
     /// The project root — whose cross-process mirror lock the watcher
     /// try-acquires around every scan (see [`EventHub::poll_external_changes`]).
     root: PathBuf,
+    /// The newest allocated seq when this hub took its boot snapshot
+    /// (TCK-wjqn). A nonzero `Last-Event-ID` at or below it was handed
+    /// out before this hub watched anything — by a previous process, or
+    /// before a hub reset — so writes between that event and the boot
+    /// snapshot (a CLI move while the server was down) are in neither the
+    /// ring nor the reconcile baseline: the resume must answer an honest
+    /// `gap`.
+    boot_seq: u64,
 }
 
 /// The watcher's view of the mirror on disk (TCK-0134): a pull or a
@@ -713,10 +734,12 @@ impl EventHub {
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
+        let boot_seq = allocated_seq(&conn);
         let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
         Ok(EventHub {
             mirror: None,
             root: root.to_path_buf(),
+            boot_seq,
             sender,
             inner: Mutex::new(HubInner {
                 conn,
@@ -805,15 +828,7 @@ impl EventHub {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner
-            .conn
-            .query_row(
-                "SELECT value FROM counters WHERE name = ?1",
-                params![EVENT_COUNTER],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|value| value.max(0) as u64)
-            .unwrap_or(0)
+        allocated_seq(&inner.conn)
     }
 
     /// The in-process emit: seq → ring → broadcast, under one lock hold.
@@ -2235,11 +2250,19 @@ pub(super) async fn events_endpoint(
                 .collect();
             if hub.ring_oldest() > resume.saturating_add(1) {
                 frames.push_front(gap_frame(GapReason::Underflow));
-            } else if replay.is_empty() && resume < newest {
+            } else if (replay.is_empty() && resume < newest)
+                || (resume > 0 && resume <= hub.boot_seq)
+            {
                 // Continuity break: the ring is empty but seqs up to
                 // `newest` were allocated (a server restart or hub reset
                 // wiped the in-memory history) — the resume point cannot
-                // be replayed; refetch.
+                // be replayed; refetch. TCK-wjqn: so is a resume AT a
+                // pre-boot seq — the client saw every event, but writes
+                // made while no hub watched (server down) are inside this
+                // hub's boot snapshot and never announced. Id 0 is the
+                // hello this hub hands a fresh client on an empty ring,
+                // so it stays continuous here (the residue: a restart of
+                // a project that never allocated an event cannot tell).
                 frames.push_front(gap_frame(GapReason::Reset));
             }
             if ahead {

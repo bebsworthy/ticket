@@ -136,6 +136,62 @@ fn stale_resume_after_restart_gets_gap_and_lives() {
     assert_eq!(frame.id, Some(5), "seqs continue past the sentinels");
 }
 
+/// TCK-wjqn: a CURRENT resume after a restart — the client saw every
+/// event (its `Last-Event-ID` IS the newest persisted seq), then a CLI
+/// write landed while the server was down. The new hub's boot snapshot
+/// already contains that write and its ring is empty, so neither the
+/// replay nor the forced reconcile can name it: the resume must still
+/// answer the reset gap, or the client never refetches (the e2e restart
+/// smoke caught this — the old rule only fired for `resume < newest`).
+#[cfg(unix)]
+#[test]
+fn current_resume_after_restart_gets_gap() {
+    let mut server = Server::spawn(ServeOpts::new("TCK"));
+
+    let mut seeding = SseClient::connect(server.port, &[]);
+    let _ = seeding.next_frame(EXPECT); // hello
+    let reply = request(
+        server.port,
+        "POST",
+        "/api/projects/TCK/tasks",
+        &[("content-type", "application/json")],
+        Some(r#"{"title":"before restart"}"#),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let seen = seeding
+        .next_named("task", EXPECT)
+        .expect("pre-restart event")
+        .id
+        .expect("event id");
+    drop(seeding);
+
+    server.sigterm();
+    let code = server.wait_within(SHUTDOWN_DEADLINE + Duration::from_secs(2));
+    assert_eq!(code, 0);
+    run_cli(
+        &server.world,
+        &server.root,
+        ["task", "new", "written during downtime"],
+        None,
+    );
+
+    server.restart();
+    let resume = seen.to_string();
+    let mut client = SseClient::connect(server.port, &[("last-event-id", resume.as_str())]);
+    let hello = client.next_frame(EXPECT).expect("hello");
+    assert_eq!(hello.id, Some(seen), "the resume id stays the floor");
+    let gap = client.next_frame(EXPECT).expect("gap frame");
+    assert_eq!(gap.event.as_deref(), Some("gap"), "frame: {gap:?}");
+    assert!(
+        gap.data_json()["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("reset"),
+        "gap payload: {:?}",
+        gap.data
+    );
+}
+
 /// `Last-Event-ID` mid-stream reconnect: events missed while offline
 /// replay exactly once, then the live tail continues.
 #[test]

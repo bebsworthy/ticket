@@ -3,9 +3,9 @@ id: TCK-wjqn
 
 title: Playwright golden-path journey smoke + missing resilience smokes
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:44:59Z
+status: done
+closed: 2026-11-15T22:10:54Z
+status_changed: 2026-11-15T22:10:54Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: [TCK-c04z, TCK-dfx0]
 
 parent: TCK-k2c1
 
-rank: 327680
+rank:
 ---
 
 # Description

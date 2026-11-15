@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-wjqn — Playwright golden-path journey + resilience smokes
+  (internal test overhaul) — and the restart-resume fix it found.**
+  `spa/e2e/journey.spec.ts` walks one ticket through composer, peek, ⌘S
+  edit, anchored comment, a CLI-asked question answered in the UI, a
+  board drag, the ⌘K jump and a live CLI move, then reads it all back
+  through `--json`. `spa/e2e/resilience.spec.ts` covers server restart,
+  failed write then recovery, a live project switch, the unknown-id deep
+  link and bulk theme/release. Fix: an SSE client that had seen every
+  event and resumed after a server restart got no `gap`, so a write made
+  while the server was down never reached its view; a nonzero
+  `Last-Event-ID` at or below the new hub's boot seq now answers the
+  reset `gap` (refetch).
+
 - **TCK-thyp — Playwright shared fixture, hermetic env, no fixed waits
   (internal test overhaul).** The 14 fixture specs drop their copy-pasted
   spawn/health/teardown blocks for `useProject` (`spa/e2e/fixture.ts`):

@@ -312,6 +312,14 @@ API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),
 `checkout.rs` / `shared_state_sync.rs` / `merge_driver.rs` (real git, two
 clones), `mirror_lock.rs`, `render_golden.rs`, `cli_tree.rs`.
 
+Playwright (`spa/e2e/`): `fixture.ts` (`useProject` — one hermetic
+spawned server per describe, `restart()`, the `settle`/`trackWrites`
+sync points), `helpers.ts` (the data-attribute locators, `selectInPreview`,
+`dragTo`, the node-side `sseProbe`), one spec per surface, plus
+`journey.spec.ts` (the golden path end to end in one serial test, < 60 s)
+and `resilience.spec.ts` (server restart → resume, failed write →
+recovery, live project switch, unknown-id deep link, bulk theme/release).
+
 **Tier rule** — one scenario, one tier; a twin at another tier asserts only
 what its own tier can show:
 

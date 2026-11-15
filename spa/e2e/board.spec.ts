@@ -24,6 +24,7 @@
 
 import { expect, test } from "@playwright/test";
 import { settle, useProject } from "./fixture.ts";
+import { dragTo } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -102,18 +103,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
   test("pointer drag moves the card; the status survives reload", async ({ page }) => {
     await page.goto(`${p.base}/BRD`);
-    const card = page.locator(r('[data-id="BRD-0002"]'));
-    const target = page.locator('[data-status="todo"]');
-    await expect(card).toBeVisible();
-    const from = await card.boundingBox();
-    const to = await target.boundingBox();
-    if (!from || !to) throw new Error("missing card or column box");
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    // Steps matter: the DnD threshold is 5px and the ghost follows the
-    // pointer via elementFromPoint — one hop per frame like a real drag.
-    await page.mouse.move(to.x + to.width / 2, to.y + 24, { steps: 12 });
-    await page.mouse.up();
+    await dragTo(page, page.locator(r('[data-id="BRD-0002"]')), page.locator('[data-status="todo"]'));
 
     await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0002"]'))).toBeVisible();
     await page.reload();
@@ -141,8 +131,8 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.mouse.move(startX, startY);
     await page.mouse.down();
     await page.mouse.move(startX + 8, startY + 8); // cross the 5px threshold
-    const dragTo = { x: startX + 120, y: startY + 140 };
-    await page.mouse.move(dragTo.x, dragTo.y);
+    const dropAt = { x: startX + 120, y: startY + 140 };
+    await page.mouse.move(dropAt.x, dropAt.y);
 
     const mid = await page.evaluate(() => {
       const ghost = document.querySelector<HTMLElement>("[data-drag-ghost]");
@@ -157,8 +147,8 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     });
     expect(mid).not.toBeNull();
     expect(mid!.position).toBe("fixed");
-    expect(Math.abs(mid!.x - (dragTo.x - from.width / 2))).toBeLessThan(1.5);
-    expect(Math.abs(mid!.y - (dragTo.y - from.height / 2))).toBeLessThan(1.5);
+    expect(Math.abs(mid!.x - (dropAt.x - from.width / 2))).toBeLessThan(1.5);
+    expect(Math.abs(mid!.y - (dropAt.y - from.height / 2))).toBeLessThan(1.5);
     expect(Math.abs(mid!.width - from.width)).toBeLessThan(1.5);
 
     await page.keyboard.press("Escape");
@@ -546,15 +536,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page).toHaveURL(/\?group=theme$/);
     const card = page.locator(r('[data-status="todo"] [data-group=""] [data-id="BRD-0006"]'));
     const backlog = page.locator('[data-status="backlog"]');
-    const from = await card.boundingBox();
-    const to = await backlog.boundingBox();
-    if (!from || !to) throw new Error("missing card or column box");
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    // Steps matter: the DnD threshold is 5px and the ghost follows the
-    // pointer via elementFromPoint — one hop per frame like a real drag.
-    await page.mouse.move(to.x + to.width / 2, to.y + 40, { steps: 12 });
-    await page.mouse.up();
+    await dragTo(page, card, backlog, 40);
     await expect(page.locator(r('[data-status="backlog"] [data-group=""] [data-id="BRD-0006"]'))).toBeVisible();
 
     // State-neutral tail: BRD-0006 back in todo, lens off, param gone.
