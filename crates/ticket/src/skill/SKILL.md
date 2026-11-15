@@ -129,8 +129,8 @@ Exit codes:
 | code | meaning |
 | --- | --- |
 | 0 | success — including "nothing found" answers such as an empty `ticket next` |
-| 1 | operational error — read the `error:` line / JSON envelope |
-| 2 | needs attention — mirror drift or a mirror conflict on a write, a write refused over an unadopted backlog (run `ticket sync`), `ticket sync` with conflicts left, `task <ID> edit` without a terminal (clap also exits 2 on usage errors). Open questions never change the exit code |
+| 1 | error — read the `error:` line / JSON envelope; a usage error (unknown command or flag, conflicting flags) is code `usage`: check `--help` |
+| 2 | needs attention — mirror drift or a mirror conflict on a write, a write refused over an unadopted backlog (run `ticket sync`), `ticket sync` with conflicts left, `task <ID> edit` without a terminal. Nothing else exits 2. Open questions never change the exit code |
 
 ## Workflow etiquette
 

@@ -462,12 +462,12 @@ fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
         .code(0)
         .stdout(contains(format!("purged {id}")));
     assert_eq!(table_count(&project, "tickets"), 1);
-    // --yes-purge without --purge is a clap usage error (exit 2).
+    // --yes-purge without --purge is a clap usage error (exit 1).
     ticket(&world)
         .current_dir(project.path())
         .args(["task", &other, "delete", "--yes-purge"])
         .assert()
-        .code(2)
+        .code(1)
         .stderr(contains("--purge"));
 }
 

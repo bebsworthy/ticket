@@ -255,8 +255,8 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 
 - **Exit codes:** 0 ok · 1 error · 2 needs attention (mirror drift on a
   mutation, a mutation refused over an unadopted backlog, `sync` with
-  conflicts/missing/extra, non-TTY `task <ID> edit`).
-  clap usage errors also exit 2.
+  conflicts/missing/extra, non-TTY `task <ID> edit`). clap usage
+  errors exit 1 (code `usage`; `cli::exit_on_parse_error`, TCK-pcmt).
 - **JSON:** `{"ok":true,"data":…}` / `{"ok":false,"error":{code,message,details}}`.
   Over HTTP, needs-attention is 409 with `ok:true`; a stale revision, a lost
   claim, a busy mirror lock or the unadopted-backlog refusal (nothing

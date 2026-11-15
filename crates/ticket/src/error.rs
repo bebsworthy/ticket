@@ -23,6 +23,10 @@ pub enum ErrorKind {
     Io,
     /// Command not implemented yet; `message` names the ticket that lands it.
     NotImplemented,
+    /// CLI usage error (TCK-pcmt): clap rejected the argv — unknown
+    /// command or flag, conflicting flags, a missing argument or value.
+    /// Exit 1 like every kind; built by `cli::usage_error`.
+    Usage,
 }
 
 impl ErrorKind {
@@ -35,6 +39,7 @@ impl ErrorKind {
             ErrorKind::Storage => "storage",
             ErrorKind::Io => "io",
             ErrorKind::NotImplemented => "not-implemented",
+            ErrorKind::Usage => "usage",
         }
     }
 }
@@ -116,10 +121,9 @@ impl TicketError {
     /// (exit 0, carried by the `Output::hints` channel — stderr-only,
     /// never in the JSON envelope, exit-neutral).
     ///
-    /// NOTE: clap itself already exits **2** on unknown commands/flags and
-    /// argument-parse errors. That overloads the "needs attention" code; it
-    /// is accepted and documented (journal Run 1) — parse errors never reach
-    /// this mapping and are unambiguous to callers.
+    /// CLI usage errors (clap rejecting the argv) are [`ErrorKind::Usage`]
+    /// and exit 1 too (TCK-pcmt) — clap's own exit 2 is never used, so 2
+    /// means only "needs attention".
     pub fn exit_code(&self) -> u8 {
         self.exit_code_override.unwrap_or(1)
     }

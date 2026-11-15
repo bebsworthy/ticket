@@ -210,6 +210,8 @@ fn http_status(kind: ErrorKind) -> StatusCode {
         ErrorKind::Conflict => StatusCode::CONFLICT,
         ErrorKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
         ErrorKind::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+        // CLI-only (clap argv errors); no route builds one.
+        ErrorKind::Usage => StatusCode::BAD_REQUEST,
         ErrorKind::Storage | ErrorKind::Io => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

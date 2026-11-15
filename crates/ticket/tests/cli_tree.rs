@@ -229,7 +229,7 @@ fn task_id_crud_commands_parse() {
         Some(TaskIdCommand::Unclaim)
     ));
     assert!(try_parse_task_target(&owned(&["PRJ-0001", "claim", "extra"])).is_err());
-    // --yes-purge without --purge is a usage error (clap exit 2).
+    // --yes-purge without --purge is a usage error (exit 1 at the binary level).
     assert!(try_parse_task_target(&owned(&["PRJ-0001", "delete", "--yes-purge"])).is_err());
 }
 
@@ -520,7 +520,7 @@ fn list_parses_with_all_flags() {
         parse(&["list", "--all"]).command,
         Commands::List { all: true, .. }
     ));
-    // `--open` and `--closed` conflict (clap exit 2 at the binary level).
+    // `--open` and `--closed` conflict (exit 1 at the binary level).
     assert!(Cli::try_parse_from(["ticket", "list", "--open", "--closed"]).is_err());
     assert!(matches!(
         parse(&["list", "--sort", "num"]).command,

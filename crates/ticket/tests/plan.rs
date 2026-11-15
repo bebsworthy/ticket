@@ -620,12 +620,12 @@ fn next_stream_answers_the_current_ticket_or_nothing() {
     // Unknown stream: exit 1, not found.
     let err = world.json(None, &["next", "--stream", "Q"], None, 1);
     assert_eq!(error_code(&err), "not-found");
-    // --stream and --status do not mix (clap usage error, exit 2).
+    // --stream and --status do not mix (clap usage error, exit 1).
     world.run(
         None,
         &["next", "--stream", "A", "--status", "doing"],
         None,
-        2,
+        1,
     );
 }
 

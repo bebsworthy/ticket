@@ -27,7 +27,9 @@ use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAc
 
 fn main() -> ExitCode {
     cli::init_tracing();
-    let cli = Cli::parse();
+    // TCK-pcmt: usage errors exit 1 (and emit the `usage` envelope under
+    // `--json`); `--help`/`--version` keep clap's output and exit 0.
+    let cli = Cli::try_parse().unwrap_or_else(|err| cli::exit_on_parse_error(&err));
     // TCK-0135: the git merge driver runs inside `git merge` — no project,
     // no store, no envelope; its exit code is exactly 0 or 1 (git reads
     // 128+ as a crashed driver and fails the whole merge).

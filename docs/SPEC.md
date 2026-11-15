@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.14 (changelog at the end of this file)
+- **Version:** 0.9.15 (changelog at the end of this file)
 - **Date:** 2026-11-15
 - **Status:** Describes the shipped behavior (storage schema 18, markdown format 10). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -536,6 +536,8 @@ The optional `embeddings` feature adds a per-project derived index (created lazi
 General rules:
 
 - Output: **markdown by default**, JSON with `--json` (envelope `{"ok":bool,"data":…,"error":…}`).
+- Exit codes: **0** ok · **1** error · **2** needs attention (mirror drift or a conflict on a write, a write refused over an unadopted backlog, `ticket sync` with conflicts/missing/extra left, `task <ID> edit` without a terminal) — and nothing else. Error codes (`error.code`): `not-found`, `conflict`, `invalid`, `storage`, `io`, `not-implemented`, `usage`.
+- Usage errors (TCK-pcmt) — argv clap rejects at either parse stage (root or stage-two `task <ID> …`): an unknown command or flag, conflicting flags (`move --top --bottom`, `list --open --closed`), a missing argument, subcommand or value — exit **1**, never clap's own 2. Markdown mode prints clap's text to stderr (stdout empty). With `--json` anywhere in argv before a `--` (argv is scanned, since parsing failed; after a stage-two `task <ID>` too) stdout carries the error envelope `{"ok":false,"error":{"code":"usage","message":<clap's headline>,"details":{"clap_kind":<clap's error kind, kebab-case>,"text":<clap's full text, uncoloured>}}}` and stderr is empty. `--help` and `--version` are not errors: clap's output on stdout, exit 0, `--json` or not.
 - The markdown format is a **versioned contract**: stable section order, always-visible ID, lean tables; agents may parse it, so it must not churn between releases. The root `--help` (the visible command tree) is golden-pinned too (TCK-47ms), and so is every other `--help` page, stage-two `task <ID> …` included (`help-tree.txt`, TCK-5akk): adding, removing or re-describing any command, flag or argument moves a golden, and with it the `MD_FMT_VERSION` line.
 - Every subcommand has full `--help`. Bulky payloads (JSON patches, markdown bodies, JSONL batches) go through stdin so shell-quoting never fights the payload.
 - Mutations print the updated entity (or a diff summary) so an agent can verify.
@@ -826,6 +828,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.15 (2026-11-15, TCK-pcmt):** §6 general rules: the exit-code contract and the error-code list are stated in §6. CLI usage errors exit **1** (was clap's 2, which overlapped needs-attention — 2 now means only needs-attention) and, with `--json` anywhere in argv, print the `usage` error envelope on stdout (was clap text on stderr, empty stdout); new error code `usage`. Markdown-mode usage text, `--help` and `--version` bytes and exit 0 are unchanged. The 0.9.13 "`ticket migrate …` is a clap usage error (exit 2)" now exits 1. No help, markdown-render, schema, API or SPA change: no golden or `MD_FMT_VERSION` move.
 
 - **0.9.14 (2026-11-15, TCK-5akk):** §6 general rules: every `--help` page is golden-pinned, not only the root — `help-tree.txt` holds one section per command path of the live tree (stage-two `task <ID> …` and the hidden `similar`/`index` pages included), so rewording any help moves a golden. §5.2: the mirror file bytes (`ticket.md`, `history.log`, the empty `questions.md`) move from inline test literals to `tests/golden/mirror/` and come under `MD_FMT_VERSION` governance (q-p75zr9n). No output, help or format change: `MD_FMT_VERSION` stays 10 (marker paragraph). No schema, API or SPA change.
 

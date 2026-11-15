@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-pcmt — CLI usage errors exit 1 and emit a `usage` envelope
+  under `--json`.** Unknown commands or flags, conflicting flags and
+  missing arguments exited 2 — the needs-attention code — with clap's
+  text on stderr and nothing on stdout even under `--json`. They now exit
+  1; with `--json` anywhere in argv (stage-two `task <ID> …` included)
+  stdout carries `{"ok":false,"error":{"code":"usage",…}}`. Exit 2 means
+  only needs-attention. `--help`/`--version` unchanged (SPEC 0.9.15 §6).
+
 - **TCK-5akk — every `--help` page and the mirror file bytes are
   golden-pinned (internal test overhaul).** `tests/golden/help-tree.txt`
   pins all 75 help pages below the root, stage-two `task <ID> …`

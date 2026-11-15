@@ -247,7 +247,9 @@ discover a new gotcha, add it here under its area.
   run `cargo fmt` and commit the reflow as its own chore.
 - clap: global flags need `global = true`; `task <ID> …` uses an
   `external_subcommand` capture plus a second parse; keep `wrap_help` off
-  for byte-stable help. clap exits 2 on usage errors (documented overlap
-  with needs-attention).
+  for byte-stable help. Parse with `try_parse`, never `parse()`/`.exit()`:
+  clap's own exit 2 would overlap needs-attention, so every parse failure
+  goes through `cli::exit_on_parse_error` (usage → exit 1, `usage`
+  envelope under `--json`; help/version untouched, TCK-pcmt).
 - `tracing-subscriber` needs `default-features = false, features =
   ["env-filter", "fmt"]`; logging is silent unless `RUST_LOG` is set.

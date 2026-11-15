@@ -275,5 +275,5 @@ fn list_open_closed_conflict_is_a_clap_usage_error() {
         .current_dir(project.path())
         .args(["list", "--open", "--closed"])
         .assert()
-        .code(2);
+        .code(1);
 }

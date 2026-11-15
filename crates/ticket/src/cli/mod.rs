@@ -897,14 +897,92 @@ pub enum AssetCommand {
 
 /// Two-stage parse: re-parse the tokens captured by [`TaskCommand::Other`].
 ///
-/// On failure the clap error is rendered and the process exits 2, exactly
-/// like a stage-one parse failure (accepted overloading of the "needs
-/// attention" exit code — see `TicketError::exit_code`).
+/// On failure it ends the process exactly like a stage-one parse failure
+/// (see [`exit_on_parse_error`]): `--help` prints and exits 0, a usage
+/// error exits 1.
 pub fn parse_task_target(tokens: &[String]) -> TaskTarget {
     try_parse_task_target(tokens).unwrap_or_else(|err| {
         let mut cmd = TaskTarget::command();
-        err.format(&mut cmd).exit()
+        exit_on_parse_error(&err.format(&mut cmd))
     })
+}
+
+/// End the process on a clap parse failure — both stages share it
+/// (TCK-pcmt, SPEC §6 exit codes).
+///
+/// - `--help` / `--version` (clap prints to stdout): clap's own output and
+///   exit 0, unchanged.
+/// - Every other failure is a usage error and exits **1** (never clap's 2,
+///   which SPEC §6 reserves for needs-attention). Markdown mode prints
+///   clap's rendered text to stderr as before; with `--json` anywhere in
+///   argv (scanned raw — parsing failed, so the flag never landed) the
+///   `usage` error envelope goes to stdout and stderr stays empty.
+pub fn exit_on_parse_error(err: &clap::Error) -> ! {
+    if !err.use_stderr() {
+        err.exit();
+    }
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if argv_requests_json(&args) {
+        crate::envelope::emit_error(&usage_error(err), true);
+    } else {
+        // Write errors are ignored like every emit path (EPIPE never
+        // turns into a panic exit).
+        let _ = err.print();
+    }
+    std::process::exit(1)
+}
+
+/// Does the raw argv (without the program name) carry `--json`? Anywhere
+/// counts — before or after a subcommand, after a stage-two `task <ID>` —
+/// up to a `--` separator, past which tokens are positional values.
+pub fn argv_requests_json<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+    args.iter()
+        .map(AsRef::as_ref)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--json")
+}
+
+/// The [`TicketError`](crate::error::TicketError) for a clap usage error:
+/// kind `usage`; `message` is clap's headline without its `error: ` prefix
+/// (or clap's kind description when the rendering is a help page, as for
+/// a missing subcommand); `details` carries `clap_kind` (clap's
+/// `ErrorKind`, kebab-cased — e.g. `unknown-argument`,
+/// `argument-conflict`) and `text`, clap's full rendering without colour.
+pub fn usage_error(err: &clap::Error) -> crate::error::TicketError {
+    let text = err.render().to_string();
+    let headline = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("error: "))
+        .map(str::to_string);
+    let message = headline.unwrap_or_else(|| {
+        err.kind()
+            .as_str()
+            .unwrap_or("a required subcommand or argument is missing")
+            .to_string()
+    });
+    crate::error::TicketError::new(crate::error::ErrorKind::Usage, message).with_details(
+        serde_json::json!({
+            "clap_kind": kebab_case(&format!("{:?}", err.kind())),
+            "text": text,
+        }),
+    )
+}
+
+/// `ArgumentConflict` → `argument-conflict`.
+fn kebab_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, ch) in name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Fallible twin of [`parse_task_target`] (used by tests).

@@ -3,9 +3,9 @@ id: TCK-pcmt
 
 title: 'CLI usage errors: exit 1 and a --json usage envelope'
 
-status: todo
-closed:
-status_changed: 2026-11-15T17:18:44Z
+status: done
+closed: 2026-11-15T19:28:42Z
+status_changed: 2026-11-15T19:28:42Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1376256
+rank:
 ---
 
 # Description

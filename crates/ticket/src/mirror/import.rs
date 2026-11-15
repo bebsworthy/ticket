@@ -1996,7 +1996,9 @@ fn map_store_error(
 ) -> Result<ImportOutcome, TicketError> {
     match err.kind {
         ErrorKind::Invalid | ErrorKind::Conflict | ErrorKind::NotFound => Ok(conflict(err.message)),
-        ErrorKind::Storage | ErrorKind::Io | ErrorKind::NotImplemented => Err(err),
+        ErrorKind::Storage | ErrorKind::Io | ErrorKind::NotImplemented | ErrorKind::Usage => {
+            Err(err)
+        }
     }
 }
 
