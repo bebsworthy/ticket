@@ -28,7 +28,7 @@ download of the embedding model.
                             ▼   both front ends call the SAME `*_with` cores
 ┌─ cores ───────────────────────────────────────────────────────────────┐
 │  task/  theme/  comments  questions  assets  brief  search  plan      │
-│  project/  migrate/  embed/ (feature `embeddings`)                    │
+│  project/  embed/ (feature `embeddings`)                              │
 └───────────────────────────┬───────────────────────────────────────────┘
                             ▼
 ┌─ persistence ─────────────────────────────────────────────────────────┐
@@ -127,7 +127,6 @@ Rust, `crates/ticket/src/`:
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
-| `migrate/` | `ticket migrate ids`: sequential → hash ids, resumable |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
 | `mirror/discussion.rs` | `discussion.jsonl` on disk: set comparison, replay, append |
@@ -264,7 +263,8 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
   written) is 409 with `ok:false`.
 - **Markdown output** is versioned (`MD_FMT_VERSION`) and pinned by
   `crates/ticket/tests/golden/`; `scripts/check-goldens.sh` requires both to
-  move together.
+  move together. The root `--help` (visible command tree) is pinned there
+  too (`root-help.txt`, `root-help-embeddings.txt`; TCK-47ms).
 - **Concurrency:** WAL and last-write-wins by default. Preconditions:
   `expect_revision` on writes; `claim` (one guarded UPDATE, strict);
   stream claims in the plan. Mirror work is serialized across processes by

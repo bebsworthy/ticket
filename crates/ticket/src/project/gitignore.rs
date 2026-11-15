@@ -1,6 +1,6 @@
 //! The committed `.ticket/.gitignore` block `ticket init` maintains
 //! (TCK-7ev9, SPEC §8): everything under `.ticket/` is per-checkout state
-//! (the database, its WAL/SHM, the mirror lock, `migrate ids` backups,
+//! (the database, its WAL/SHM, the mirror lock, the old `migrate ids` backups,
 //! `lost+found/`) except the config and this file, so the block is an
 //! allowlist:
 //!

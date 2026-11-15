@@ -143,7 +143,11 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// `next: nothing — …` lines (rendered in `crate::plan`). No existing
 /// render changes; MD_FMT_VERSION moves to `9` with the new goldens
 /// (plan-show.md, plan-ready.md, plan-empty.md).
-pub const MD_FMT_VERSION: u32 = 9;
+/// TCK-47ms **removes a command**: `ticket migrate ids` leaves the CLI
+/// tree. No markdown render changes, but the root help is now pinned
+/// (root-help.txt, root-help-embeddings.txt), so the visible command tree
+/// is a golden-enforced contract; MD_FMT_VERSION moves to `10` with them.
+pub const MD_FMT_VERSION: u32 = 10;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

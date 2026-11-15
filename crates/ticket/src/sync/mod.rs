@@ -210,47 +210,6 @@ impl Audit {
     }
 }
 
-/// Whether the project's mirror is fully converged (TCK-0128: the
-/// `migrate ids` preflight and its post-file re-audit): `None` when every
-/// ticket's files (tombstones included) and assets are
-/// clean and there is no extra directory and no duplicate id; otherwise a
-/// one-line reason. Read-only.
-pub fn audit_attention(resolved: &ResolvedProject) -> Result<Option<String>, TicketError> {
-    let audit = run_audit(resolved, true)?;
-    let mut reasons: Vec<String> = Vec::new();
-    let unclean: Vec<&str> = audit
-        .tickets
-        .iter()
-        .filter(|entry| {
-            entry.duplicate
-                || entry.state != "clean"
-                || entry
-                    .files
-                    .iter()
-                    .chain(entry.assets.iter())
-                    .any(|(_, verdict)| *verdict != FileAudit::Clean)
-        })
-        .map(|entry| entry.ticket.id.as_str())
-        .collect();
-    if !unclean.is_empty() {
-        let shown: Vec<&str> = unclean.iter().take(5).copied().collect();
-        reasons.push(format!(
-            "{} ticket(s) with drift, conflicts or missing files ({}{})",
-            unclean.len(),
-            shown.join(", "),
-            if unclean.len() > 5 { ", …" } else { "" }
-        ));
-    }
-    if !audit.extra.is_empty() {
-        reasons.push(format!("extra directories: {}", audit.extra.join(", ")));
-    }
-    if !audit.duplicates.is_empty() {
-        let ids: Vec<&str> = audit.duplicates.iter().map(|dup| dup.id.as_str()).collect();
-        reasons.push(format!("duplicate ids: {}", ids.join(", ")));
-    }
-    Ok((!reasons.is_empty()).then(|| format!("{} — run `ticket sync`", reasons.join("; "))))
-}
-
 /// The lib-level entry the TCK-0011/0017 tests drive: audit-only in the
 /// original sense (no resolution flags, no picker). See [`sync_full`].
 pub fn sync_with(

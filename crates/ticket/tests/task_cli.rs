@@ -623,15 +623,22 @@ fn concurrent_task_new_processes_allocate_unique_ids() {
 
 // --- TCK-0128: the legacy-id alias matrix ------------------------------------------------
 
-/// A hermetic world holding a MIGRATED project: legacy `TST-0001..0003`
-/// directories adopted by `sync`, committed, then `ticket migrate ids`.
-/// Returns the world plus the `old → new` map from the migration's JSON.
+/// A hermetic world holding a MIGRATED project, built through the
+/// permanent path: hash-id directories whose `ticket.md` carries
+/// `was: TST-0001` … `TST-0003`, adopted by `ticket sync` (adoption records
+/// the aliases). The `old → new` map is the constant [`MIGRATED_MAP`].
 struct Migrated {
     home: TempDir,
     registry: TempDir,
     project: TempDir,
-    map: std::collections::HashMap<String, String>,
 }
+
+/// The fixed `old → new` map of [`migrated_world`].
+const MIGRATED_MAP: [(&str, &str); 3] = [
+    ("TST-0001", "TST-k3v9"),
+    ("TST-0002", "TST-m7qa"),
+    ("TST-0003", "TST-r2xd"),
+];
 
 impl Migrated {
     fn cmd(&self) -> Command {
@@ -662,75 +669,54 @@ impl Migrated {
         )
     }
 
-    fn new_id(&self, old: &str) -> &str {
-        &self.map[old]
+    fn new_id(&self, old: &str) -> &'static str {
+        MIGRATED_MAP
+            .iter()
+            .find(|(legacy, _)| *legacy == old)
+            .map(|(_, new)| *new)
+            .unwrap_or_else(|| panic!("{old} is not in MIGRATED_MAP"))
     }
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .expect("git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 fn migrated_world() -> Migrated {
-    let home = tempdir().unwrap();
-    let registry = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    let root = project.path();
-    git(root, &["init", "-q"]);
-    git(root, &["config", "user.email", "test@example.invalid"]);
-    git(root, &["config", "user.name", "Test"]);
-    std::fs::write(root.join(".gitignore"), "/.ticket/*.db*\n").unwrap();
-    let mut world = Migrated {
-        home,
-        registry,
-        project,
-        map: Default::default(),
+    let world = Migrated {
+        home: tempdir().unwrap(),
+        registry: tempdir().unwrap(),
+        project: tempdir().unwrap(),
     };
     world.run(&["init", "TST"], None, 0);
-    for (n, title, status) in [
-        (1, "Alpha", "todo"),
-        (2, "Beta", "todo"),
-        (3, "Gamma", "backlog"),
-    ] {
+    let first = MIGRATED_MAP[0].1;
+    for (n, ((old, new), (title, status))) in MIGRATED_MAP
+        .iter()
+        .zip([("Alpha", "todo"), ("Beta", "todo"), ("Gamma", "backlog")])
+        .enumerate()
+    {
+        let day = n + 1;
         let dir = world
             .project
             .path()
-            .join(format!("docs/tasks/TST-000{n}-{title}"));
+            .join(format!("docs/tasks/{new}-{title}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("ticket.md"),
             format!(
-                "---\nid: TST-000{n}\ntitle: {title}\nstatus: {status}\ntheme:\nrelease:\n\
-                 created: 2026-01-0{n}T00:00:00Z\nmodified: 2026-01-0{n}T00:00:00Z\nclosed:\n\
-                 revision: x\nblocks: []\nrelated: []\n---\n\n# Description\n\nSee TST-0001.\n"
+                "---\nid: {new}\nwas: {old}\ntitle: {title}\nstatus: {status}\ntheme:\n\
+                 release:\ncreated: 2026-01-0{day}T00:00:00Z\nmodified: 2026-01-0{day}T00:00:00Z\n\
+                 closed:\nrevision: x\nblocks: []\nrelated: []\n---\n\n# Description\n\n\
+                 See {first}.\n"
             ),
         )
         .unwrap();
     }
-    world.run(&["sync"], None, 0);
-    git(world.project.path(), &["add", "-A"]);
-    git(world.project.path(), &["commit", "-qm", "legacy"]);
-    let (stdout, stderr) = world.run(&["--json", "migrate", "ids"], None, 0);
-    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|err| {
-        panic!("migrate json: {err}\n{stdout}\n{stderr}");
+    let (out, err) = world.run(&["--json", "sync"], None, 0);
+    let body: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| {
+        panic!("sync json: {e}\n{out}\n{err}");
     });
-    for pair in body["data"]["projects"][0]["map"].as_array().expect("map") {
-        world.map.insert(
-            pair["old"].as_str().unwrap().to_string(),
-            pair["new"].as_str().unwrap().to_string(),
-        );
-    }
-    assert_eq!(world.map.len(), 3, "{stdout}");
+    assert_eq!(
+        body["data"]["adoptions"].as_array().map(Vec::len),
+        Some(3),
+        "{out}"
+    );
     world
 }
 

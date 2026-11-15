@@ -98,6 +98,22 @@ fn every_named_subcommand_help_succeeds() {
     }
 }
 
+/// TCK-47ms: the one-shot `ticket migrate ids` (TCK-0128) is gone — a
+/// clap usage error (exit 2), and the root help no longer names it.
+#[test]
+fn migrate_command_is_removed() {
+    ticket()
+        .args(["migrate", "ids"])
+        .assert()
+        .code(2)
+        .stderr(contains("unrecognized subcommand 'migrate'"));
+    ticket()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains("migrate").not());
+}
+
 #[test]
 fn version_markdown_contains_all_three_versions() {
     let expected = format!(

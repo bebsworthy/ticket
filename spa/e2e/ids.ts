@@ -8,7 +8,7 @@
 // a lowercase letter is a different token and is left alone.
 //
 // Never use a placeholder for a deliberately LEGACY id (an alias seeded by
-// `ticket migrate ids`) — spell those literally.
+// a `was:` line on adoption) — spell those literally.
 
 export class Ids {
   private pairs: Array<[string, string]> = [];

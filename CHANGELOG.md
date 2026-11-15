@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-47ms — removed `ticket migrate ids`.** Every project is on hash
+  ids, so the one-shot converter (TCK-0128) and its in-flight
+  `MIGRATING-IDS` marker are gone; `ticket migrate …` is now an unknown
+  command (exit 2). Legacy ids keep resolving everywhere (aliases, `was:`,
+  discussion aliases are permanent). A pre-migration directory from an old
+  branch is still refused, with a hint to copy its edits into the migrated
+  ticket and delete it. The root `--help` is now golden-pinned, so the
+  visible command tree is enforced; markdown format 10 (no render change).
+
 - **TCK-nmah — the project is in the API path; assets open in the right
   project.** Every project-scoped route moved under
   `/api/projects/{CODE}/…` (tasks, assets, questions, themes, history,

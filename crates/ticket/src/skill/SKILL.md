@@ -82,7 +82,6 @@ ticket theme add
 ticket theme rename
 ticket theme delete
 ticket sync
-ticket migrate ids
 ticket skill install
 ticket skill uninstall
 ticket version

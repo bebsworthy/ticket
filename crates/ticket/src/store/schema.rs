@@ -274,8 +274,9 @@ pub(crate) fn migrations() -> &'static [Migration] {
         },
         Migration {
             // TCK-0128: hash ids. `ticket_aliases` is the permanent,
-            // append-only old→new map `ticket migrate ids` writes (one
-            // alias per migrated ticket; mirrored as `was:`). No FK on
+            // append-only old→new map `ticket migrate ids` wrote (TCK-0128,
+            // since removed; one alias per migrated ticket; mirrored as
+            // `was:`). No FK on
             // `new_id`: an alias outlives a purge of its target and then
             // answers NotFound with the canonical id. `num` is demoted to a
             // local sequence, so ordering moves to `(created_at, id)` —

@@ -199,7 +199,6 @@ pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
             computed
         }
     };
-    ensure_not_migrating(&identity.root)?;
     let store = Store::open(&identity.root)?;
     Ok(ResolvedProject {
         shortcode: identity.shortcode.clone(),
@@ -251,7 +250,6 @@ pub fn resolve_with_mode(
     mode: &WorktreeMode,
 ) -> Result<ResolvedProject, TicketError> {
     let identity = resolve_identity(project_arg, start_dir, registry, mode)?;
-    ensure_not_migrating(&identity.root)?;
     let store = Store::open(&identity.root)?;
     Ok(ResolvedProject {
         shortcode: identity.shortcode,
@@ -261,27 +259,6 @@ pub fn resolve_with_mode(
         via_worktree: identity.via_worktree,
         actor: crate::actor::ActorSource::Fixed(None),
     })
-}
-
-/// TCK-0128: while `.ticket/MIGRATING-IDS` exists (an interrupted
-/// `ticket migrate ids`), every command refuses the project — the database
-/// already carries the new ids while the mirror may still carry the old
-/// ones. Only `ticket migrate ids` (which never resolves through here)
-/// finishes the run and removes the marker.
-pub fn ensure_not_migrating(root: &std::path::Path) -> Result<(), TicketError> {
-    let marker = root
-        .join(crate::consts::TICKET_DIR_NAME)
-        .join(crate::consts::MIGRATING_IDS_MARKER);
-    if marker.exists() {
-        return Err(TicketError::new(
-            ErrorKind::Conflict,
-            format!(
-                "ID migration in progress — run `ticket migrate ids` (marker {})",
-                marker.display()
-            ),
-        ));
-    }
-    Ok(())
 }
 
 fn resolve_identity(

@@ -66,8 +66,8 @@ impl TicketStatus {
 /// A ticket row (SPEC §4.1 / schema v1 `tickets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
-    /// `<SHORTCODE>-<suffix>`, e.g. `TCK-k3v9` (TCK-0128 hash id; legacy
-    /// databases may still hold `TCK-0042` until `ticket migrate ids`).
+    /// `<SHORTCODE>-<suffix>`, e.g. `TCK-k3v9` (TCK-0128 hash id; a
+    /// never-migrated legacy database may still hold `TCK-0042`).
     pub id: String,
     /// The legacy id this ticket was migrated from (TCK-0128
     /// `ticket_aliases`), e.g. `TCK-0042`; `None` for tickets born with a

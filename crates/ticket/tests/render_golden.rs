@@ -801,3 +801,22 @@ fn plan_renders_are_pinned() {
     let ready = ticket::plan::plan_ready_with(&resolved).expect("ready");
     check_or_bless("plan-ready.md", &ready.markdown);
 }
+
+// --- the root help / visible CLI tree (TCK-47ms) -------------------------------------------
+
+/// The root `--help` bytes pin the visible command tree (SPEC §6: the CLI
+/// tree is a frozen contract): adding, removing or re-describing a visible
+/// top-level command moves this golden, so it rides with an
+/// `MD_FMT_VERSION` bump. The `embeddings` feature un-hides `similar` and
+/// `index`, so each build leg pins its own file.
+#[test]
+fn golden_root_help() {
+    use clap::CommandFactory;
+    let help = ticket::cli::Cli::command().render_help().to_string();
+    let name = if cfg!(feature = "embeddings") {
+        "root-help-embeddings.txt"
+    } else {
+        "root-help.txt"
+    };
+    check_or_bless(name, help.trim_end());
+}

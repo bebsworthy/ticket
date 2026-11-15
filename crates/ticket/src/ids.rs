@@ -210,21 +210,6 @@ pub fn splitmix64(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The full 51-character derivation stream of a migrated id (TCK-0128
-/// `ticket migrate ids`): `base32(sha256("ticket-id-v1\0{sc}\0{old}"))`.
-/// The migration takes its first `suffix_len` characters, extended one at
-/// a time while the prefix is all digits or already assigned in the run —
-/// so the same ticket set always yields the same map.
-pub fn migration_stream(shortcode: &str, old: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"ticket-id-v1\0");
-    hasher.update(shortcode.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(old.as_bytes());
-    encode(&hasher.finalize())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

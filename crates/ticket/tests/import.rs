@@ -1169,7 +1169,9 @@ fn adoption_refuses_a_was_line_that_is_not_legacy_shaped() {
         );
     }
     assert!(resolved.store.get_ticket("TCK-k3v9").unwrap().is_none());
-    assert!(resolved.store.list_aliases().unwrap().is_empty());
+    for was in ["TCK-m2x7", "KITE-0004"] {
+        assert!(resolved.store.alias_target(was).unwrap().is_none(), "{was}");
+    }
 }
 
 /// `was:` already aliased to another ticket → conflict, nothing adopted.
@@ -1193,8 +1195,9 @@ fn adoption_refuses_a_was_line_aliased_elsewhere() {
 }
 
 /// A legacy-shaped directory whose id is already an alias predates the
-/// migration (an unmigrated branch merged later): conflict naming
-/// `ticket migrate ids`, files preserved, never adopted.
+/// migration (an unmigrated branch merged later): conflict whose hint says
+/// to copy edits into the migrated ticket and delete the directory (TCK-47ms:
+/// no longer `ticket migrate ids`), files preserved, never adopted.
 #[test]
 fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
     let sb = sandbox();
@@ -1211,7 +1214,9 @@ fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
         reason.contains(&format!("TCK-0042 was migrated to {live}")),
         "{reason}"
     );
-    assert!(reason.contains("ticket migrate ids"), "{reason}");
+    assert!(reason.contains("predates the id migration"), "{reason}");
+    assert!(reason.contains("delete this directory"), "{reason}");
+    assert!(!reason.contains("ticket migrate"), "{reason}");
     assert!(resolved.store.get_ticket("TCK-0042").unwrap().is_none());
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
     assert!(out.needs_attention_code());

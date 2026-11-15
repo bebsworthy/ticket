@@ -15,7 +15,7 @@
 // row and Enter jumps; an unknown id shows no row; TCK-0128: the ids are
 // hash ids, so the queries are the real id in either case (`PAL-K3V9`,
 // `pal-k3v9` → canonical `PAL-k3v9`) — the legacy number forms (`pal-4`,
-// a bare `4`) need a migrated ticket and are covered by the shell spec's
+// a bare `4`) need a migrated (`was:`-aliased) ticket and are covered by the shell spec's
 // alias test instead;
 // and Enter pressed right after typing acts on the NEW query, never the
 // previous query's still-listed rows.

@@ -34,7 +34,6 @@ pub mod envelope;
 pub mod error;
 pub mod hashes;
 pub mod ids;
-pub mod migrate;
 pub mod mirror;
 pub mod model;
 pub mod plan;

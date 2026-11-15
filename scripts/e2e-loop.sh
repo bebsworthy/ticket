@@ -279,11 +279,10 @@ DLOG=$(cat "$DIR/discussion.jsonl")
 [ "$(printf '%s\n' "$DLOG" | wc -l | tr -d ' ')" = "6" ] || die "expected 6 events: $DLOG"
 assert_in "$DLOG" '"op":"question.resolve"'
 
-# --- TCK-0128: a hash-id project is already migrated -------------------------------
-step "migrate ids --dry-run reports the project as already migrated"
-out=$(t 0 "$BIN" migrate ids --dry-run)
-assert_in "$out" "| E2E |"
-assert_in "$out" "already"
+# --- TCK-47ms: the one-shot `migrate ids` (TCK-0128) is gone -----------------------
+step "migrate ids is no longer a command (clap usage error)"
+out=$(t 2 "$BIN" migrate ids --dry-run)
+assert_in "$out" "unrecognized subcommand 'migrate'"
 
 # --- TCK-0134: a checkout of an older commit pauses auto-import ----------------------
 # A separate project (the tree above stays golden). Skipped without git.

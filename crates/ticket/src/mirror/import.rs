@@ -112,7 +112,7 @@
 //! without one an open ticket appends to its column tail. Invalid
 //! anything → conflict, file preserved. TCK-0128: the id is a hash id, or a legacy id that is not
 //! already an alias (a pre-migration directory next to its migrated
-//! ticket is a conflict pointing at `ticket migrate ids`); a `was:` line
+//! ticket is a conflict); a `was:` line
 //! records its alias in the adoption transaction.
 
 use std::borrow::Cow;
@@ -2199,8 +2199,9 @@ pub(crate) fn adopt_dir(
     if crate::ids::is_legacy_id(sc, dir_id) {
         if let Some(new) = resolved.store.alias_target(dir_id)? {
             return Ok(conflict(format!(
-                "{dir_id} was migrated to {new}; this directory predates the migration — run \
-                 `ticket migrate ids`"
+                "{dir_id} was migrated to {new}; this directory predates the id migration (a \
+                 branch from before it was merged) — copy any edits worth keeping into {new}, \
+                 then delete this directory"
             )));
         }
         if parsed.was.is_some() {

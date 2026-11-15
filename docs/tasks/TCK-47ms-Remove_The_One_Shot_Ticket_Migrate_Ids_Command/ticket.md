@@ -3,9 +3,9 @@ id: TCK-47ms
 
 title: Remove the one-shot ticket migrate ids command
 
-status: todo
-closed:
-status_changed: 2026-11-14T18:01:24Z
+status: done
+closed: 2026-11-15T00:29:09Z
+status_changed: 2026-11-15T00:29:09Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 10027008
+rank:
 ---
 
 # Description

@@ -36,7 +36,10 @@ discover a new gotcha, add it here under its area.
   column stays orphaned.
 - The CLI tree, help text and markdown output are frozen contracts. A
   change to a golden file must move `MD_FMT_VERSION` in the same diff
-  (`scripts/check-goldens.sh`). New JSON keys are additive; keys that are
+  (`scripts/check-goldens.sh`). The root `--help` is a golden
+  (`root-help.txt`; `root-help-embeddings.txt` for the feature leg), so a
+  visible top-level command change re-pins both with `BLESS=1 cargo test
+  --test render_golden` (and again with `--features embeddings`). New JSON keys are additive; keys that are
   only sometimes known (actors) are added only when known, so existing
   payloads keep their exact shape.
 - New mutation cores: take `mirror::lock::acquire` at the top, run the
@@ -189,8 +192,7 @@ discover a new gotcha, add it here under its area.
   run no import pass and regenerate nothing. Never derive a `blocks` link or
   a rank from a stream's `after`.
 - States are computed on read (`plan::plan_view`); never store one.
-- Code that re-keys ticket ids (`migrate ids`) must re-key
-  `plan_items.ticket_id` too.
+- Any code that re-keys ticket ids must re-key `plan_items.ticket_id` too.
 - Schema-regression fixtures (`PRAGMA user_version = N` over a newer
   database) must drop what later versions added: the plan tables below v17,
   the actor columns below v16 (`ADD COLUMN` is not idempotent).

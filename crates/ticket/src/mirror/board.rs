@@ -12,8 +12,7 @@
 //! `_board.md` is no longer generated, read or imported — not even as a
 //! read-only view: any committed aggregate of every ticket conflicts on
 //! concurrent drags. What remains is the one-time retirement
-//! [`retire_board_file`], run by the mutating `ticket sync` (and by
-//! `ticket migrate ids`): a clean file (its bytes match a recorded
+//! [`retire_board_file`], run by the mutating `ticket sync`: a clean file (its bytes match a recorded
 //! generation, or the canonical render of the current order) is deleted
 //! with its `mirror_state` row — the user commits the deletion; a drifted
 //! or unparseable one is left in place with its row dropped and a stderr

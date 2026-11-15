@@ -40,8 +40,8 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
   let home = "";
   let project = "";
   let server: ChildProcess;
-  /** The hash id `ticket migrate ids` gave the legacy SHL-0042. */
-  let migrated = "";
+  /** The fixed hash id of the migrated ticket whose legacy id is SHL-0042. */
+  const migrated = "SHL-k3v9";
 
   function cliRaw(args: string[]): string {
     return execFileSync(bin, args, {
@@ -63,30 +63,19 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     project = join(home, "proj");
     mkdirSync(project, { recursive: true });
     cli(["init", "SHL", "--path", project]);
-    // TCK-0128: one MIGRATED ticket — a legacy `SHL-0042` directory, adopted
-    // by `ticket sync`, then `ticket migrate ids` (git-backed, this spec's
-    // own HOME registry) — so the legacy alias URL has something to hit.
-    const git = (args: string[]): void => {
-      execFileSync("git", args, { cwd: project, env: { ...process.env, HOME: home }, stdio: "ignore" });
-    };
-    git(["init", "-q"]);
-    git(["config", "user.email", "e2e@example.invalid"]);
-    git(["config", "user.name", "e2e"]);
-    writeFileSync(join(project, ".gitignore"), "/.ticket/*.db*\n");
-    const legacyDir = join(project, "docs", "tasks", "SHL-0042-Legacy_ticket");
-    mkdirSync(legacyDir, { recursive: true });
+    // TCK-0128: one MIGRATED ticket — a hash-id directory carrying
+    // `was: SHL-0042`, adopted by `ticket sync` (adoption records the alias;
+    // TCK-47ms: no `ticket migrate ids` any more) — so the legacy alias URL
+    // has something to hit.
+    const migratedDir = join(project, "docs", "tasks", `${migrated}-Legacy_ticket`);
+    mkdirSync(migratedDir, { recursive: true });
     writeFileSync(
-      join(legacyDir, "ticket.md"),
-      "---\nid: SHL-0042\ntitle: Legacy ticket\nstatus: todo\ntheme:\nrelease:\n" +
+      join(migratedDir, "ticket.md"),
+      `---\nid: ${migrated}\nwas: SHL-0042\ntitle: Legacy ticket\nstatus: todo\ntheme:\nrelease:\n` +
         "created: 2026-01-01T00:00:00Z\nmodified: 2026-01-01T00:00:00Z\nclosed:\nrevision: x\n" +
         "blocks: []\nrelated: []\n---\n\n# Description\n\nMigrated from SHL-0042.\n",
     );
     cli(["sync"]);
-    git(["add", "-A"]);
-    git(["commit", "-qm", "legacy"]);
-    cli(["migrate", "ids"]);
-    migrated = (JSON.parse(cli(["--json", "task", "SHL-0042"])) as { data: { ticket: { id: string } } }).data
-      .ticket.id;
     cli(["task", "new", "Shell fixture one", "--status", "todo"]); // SHL-0001
     cli(["task", "new", "Shell fixture two", "--status", "doing"]); // SHL-0002
 

@@ -59,11 +59,6 @@ pub const MOVE_MTIME_SLACK_SECS: i64 = 2;
 /// to 4096, 6 up to 23170 ([`crate::ids::suffix_len`]).
 pub const ID_BIRTHDAY_BUDGET: f64 = 0.25;
 
-/// The marker file of an in-flight `ticket migrate ids` run (TCK-0128),
-/// under `.ticket/`: it holds the backup path and the old→new map. While
-/// it exists every other command refuses the project (Conflict, exit 1).
-pub const MIGRATING_IDS_MARKER: &str = "MIGRATING-IDS";
-
 /// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly
 /// the same files (parity by construction). The CLI enforces it while

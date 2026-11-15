@@ -315,12 +315,6 @@ pub enum Commands {
         keep_db: Option<String>,
     },
 
-    /// One-shot migrations of every registered project (TCK-0128)
-    Migrate {
-        #[command(subcommand)]
-        command: MigrateCommand,
-    },
-
     /// Install the Ticket skill for coding agents (SPEC §9)
     Skill {
         #[command(subcommand)]
@@ -352,30 +346,6 @@ pub enum Commands {
         /// The file's path in the repository, for messages (git's %P)
         #[arg(long, value_name = "P")]
         path: Option<String>,
-    },
-}
-
-/// `ticket migrate …` subcommands (TCK-0128). Removable in a later
-/// release, once every project has migrated.
-#[derive(Debug, Subcommand)]
-pub enum MigrateCommand {
-    /// Convert every registered project from sequential ids (PRJ-0042) to
-    /// hash ids (PRJ-k3v9)
-    ///
-    /// Runs over EVERY project in the registry at once (`--project` is
-    /// refused): mentions of old ids in titles, descriptions, specs,
-    /// comments and questions are rewritten across projects, directories
-    /// are renamed, `was: <old id>` is recorded (old ids keep resolving
-    /// everywhere). Per project: refuses a dirty git tree or an unclean
-    /// `ticket sync` audit, backs up the database to
-    /// .ticket/ticket.db.pre-ids-<utc>, and makes one git commit per
-    /// repository. Stop `ticket serve` first. Re-running is a no-op for
-    /// migrated projects and resumes an interrupted one.
-    Ids {
-        /// Print the verdicts, id lengths, mapping heads and mention
-        /// counts; write nothing
-        #[arg(long)]
-        dry_run: bool,
     },
 }
 
