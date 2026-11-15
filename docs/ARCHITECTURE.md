@@ -287,7 +287,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | Browser e2e | `just e2e` |
 | Perf budgets | `cargo test --release perf_ -- --ignored --test-threads=1` |
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
-| Fuzz targets (4: `ticket.md`, frontmatter, merge, history fold; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (a deterministic harness and the `fuzz/regressions` + `fuzz/seeds` replay run in `cargo test`) |
+| Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, plan; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test fuzz_parsers` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
 
 Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,

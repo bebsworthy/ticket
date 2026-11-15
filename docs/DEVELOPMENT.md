@@ -115,6 +115,13 @@ file through a stable mirror of its target's property, so the crash stays
 fixed without nightly. When you change a target's body, change its arm in
 `fuzz_target_property` (`crates/ticket/tests/fuzz_parsers.rs`) too.
 
+The same file is the stable property harness: one `#[test]` per parser
+(no panic, classified errors, render→parse round trips), each with a
+fixed seed. `TICKET_FUZZ_ITERS` sets the per-property budget (default
+100 000; a soak: `TICKET_FUZZ_ITERS=1000000 cargo test --release --test
+fuzz_parsers`). The private parsers carry in-crate `fuzz_props` modules
+(`cargo test --lib fuzz_props`).
+
 ## Contracts you can break by accident
 
 - **CLI tree, help text, markdown output** are frozen (SPEC §6, golden files

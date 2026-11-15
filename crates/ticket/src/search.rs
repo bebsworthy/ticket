@@ -573,3 +573,127 @@ fn count_terms(fts_query: &str) -> usize {
     }
     terms
 }
+
+#[cfg(test)]
+mod fuzz_props {
+    //! TCK-w7ea: [`title_query`] properties (private, so in-crate). Its
+    //! doc promises "never an error": every generated title's query is
+    //! accepted by a real FTS5 index (no MATCH syntax error), and a title
+    //! without one alphanumeric rune yields the EMPTY query (the caller's
+    //! zero-rows short-circuit).
+    use super::*;
+    use crate::model::TicketStatus;
+    use crate::store::{NewTicket, Store};
+    use crate::test_rng::{Rng, ITERATIONS};
+
+    /// FTS5 query syntax, punctuation, and unicode edges (marks that are
+    /// Alphabetic to Rust but no token to the unicode61 tokenizer).
+    const TOKENS: &[&str] = &[
+        "fix",
+        "Bug",
+        "AND",
+        "OR",
+        "NOT",
+        "NEAR",
+        "NEAR(",
+        "*",
+        "^",
+        "\"",
+        "'",
+        "(",
+        ")",
+        ":",
+        "-",
+        "--",
+        "+",
+        "title:",
+        "{",
+        "}",
+        "[",
+        "]",
+        ",",
+        ".",
+        "\u{2014}",
+        "\u{ab}",
+        "\u{bb}",
+        "\u{e9}",
+        "\u{4e2d}\u{6587}",
+        "\u{1f600}",
+        "_",
+        "PRJ-0042",
+        "kebab-case",
+        "x*",
+        "-a",
+        "a-",
+        "\u{b2}",
+        "\u{a0}",
+        "\u{200b}",
+        "e\u{301}",
+        "\u{301}",
+        "\u{93e}",
+        "\u{345}",
+        "\u{df}",
+        "\u{130}",
+        "0",
+        "42",
+        " ",
+        "  ",
+        "\u{3000}",
+        "\u{ff01}",
+        "\u{2160}",
+    ];
+
+    const PUNCT: &[&str] = &[
+        "!", "?", "(", ")", "\"", "'", ":", ";", ",", ".", "*", "^", "\u{2014}", "\u{ab}",
+        "\u{bb}", "-", "_", "  ", "\u{301}", "\u{200b}", "\u{3000}",
+    ];
+
+    fn gen_title(rng: &mut Rng, vocab: &[&str]) -> String {
+        let mut title = String::new();
+        for _ in 0..=rng.below(8) {
+            title.push_str(rng.pick(vocab));
+            if rng.below(2) == 0 {
+                title.push(' ');
+            }
+        }
+        title
+    }
+
+    #[test]
+    fn title_query_never_a_match_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let mut rng = Rng::new(0x7ea0_0002_2026_1115);
+        // A few real rows so queries run against a populated index.
+        for _ in 0..8 {
+            let title = format!("seed {}", gen_title(&mut rng, TOKENS));
+            store
+                .create_ticket(
+                    "TCK",
+                    NewTicket {
+                        title: title.trim().to_string(),
+                        status: TicketStatus::Todo,
+                        theme: None,
+                        release: None,
+                    },
+                )
+                .expect("seed ticket");
+        }
+        for index in 0..ITERATIONS {
+            let title = gen_title(&mut rng, TOKENS);
+            let query = title_query(&title);
+            assert_eq!(query, title_query(&title), "deterministic");
+            if !query.is_empty() {
+                if let Err(err) = store.search_fts(&query, SearchScope::Title.sources()) {
+                    panic!("iteration {index}: title {title:?} → query {query:?}: {err:?}");
+                }
+            }
+            let punct = gen_title(&mut rng, PUNCT);
+            assert_eq!(
+                title_query(&punct),
+                "",
+                "iteration {index}: an all-punctuation title {punct:?} yields no query"
+            );
+        }
+    }
+}

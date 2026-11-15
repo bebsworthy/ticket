@@ -403,3 +403,74 @@ mod tests {
         assert_eq!(short_sha("refs/heads/x@unborn orig=none"), "unborn");
     }
 }
+
+#[cfg(test)]
+mod fuzz_props {
+    //! TCK-w7ea: [`parse_packed_refs`] properties (private, so in-crate):
+    //! no panic on any text, and a rendered `packed-refs` file (header,
+    //! peeled `^` lines, CRLF endings) parses back to exactly its map.
+    use super::*;
+    use crate::test_rng::{Rng, ITERATIONS};
+
+    const TOKENS: &[&str] = &[
+        "# pack-refs with: peeled fully-peeled sorted \n",
+        "^",
+        "#",
+        " ",
+        "\n",
+        "\r\n",
+        "refs/heads/main",
+        "refs/tags/v1",
+        "0123456789abcdef0123456789abcdef01234567",
+        "deadbeef",
+        "\u{e9}",
+    ];
+
+    fn gen_sha(rng: &mut Rng) -> String {
+        let len = if rng.below(4) == 0 { 64 } else { 40 };
+        (0..len)
+            .map(|_| char::from(b"0123456789abcdefABCDEF"[rng.below(22)]))
+            .collect()
+    }
+
+    fn gen_map(rng: &mut Rng) -> (String, HashMap<String, String>) {
+        let mut text = String::new();
+        if rng.below(2) == 0 {
+            text.push_str("# pack-refs with: peeled fully-peeled sorted \n");
+        }
+        let mut map = HashMap::new();
+        for index in 0..rng.below(6) {
+            let name = format!(
+                "refs/{}/{}{index}",
+                rng.pick(&["heads", "tags", "remotes/origin"]),
+                rng.pick(&["main", "feature/x", "v1.0", "\u{e9}t\u{e9}", "a-b_c"])
+            );
+            let sha = gen_sha(rng);
+            let eol = rng.pick(&["\n", "\r\n"]);
+            text.push_str(&format!("{sha} {name}{eol}"));
+            if rng.below(3) == 0 {
+                text.push_str(&format!("^{}{eol}", gen_sha(rng)));
+            }
+            map.insert(name, sha);
+        }
+        (text, map)
+    }
+
+    #[test]
+    fn parse_packed_refs_round_trip_no_panic() {
+        let mut rng = Rng::new(0x7ea0_0003_2026_1115);
+        for index in 0..ITERATIONS {
+            let (text, map) = gen_map(&mut rng);
+            assert_eq!(
+                parse_packed_refs(&text),
+                map,
+                "iteration {index}: a rendered packed-refs parses back:\n{text:?}"
+            );
+            let mutated = rng.mutate(&text, TOKENS);
+            for (name, sha) in parse_packed_refs(&mutated) {
+                assert!(is_object_name(&sha), "{sha:?} for {name:?}");
+                assert_eq!(name.trim(), name, "names come back trimmed");
+            }
+        }
+    }
+}

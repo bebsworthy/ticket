@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-w7ea — fuzz harness: one parallel property per parser, round
+  trips, two new cargo-fuzz targets (internal test overhaul) — and two
+  mirror round-trip fixes it found.** A title or assignee holding
+  U+2028/U+2029 lost the space next to it on every import (the YAML 1.1
+  parser folds those as line breaks inside the single-quoted form); such
+  values now render double-quoted with `\uXXXX` escapes. A rank-only
+  conflict hunk quoted inside a description was resolved like a
+  frontmatter one (its marker lines vanished on import); the TCK-0133
+  resolution now rewrites the frontmatter only. `fuzz/` gains
+  `parse_patch` and `parse_plan`. No CLI or golden change.
+
 - **TCK-pcmt — CLI usage errors exit 1 and emit a `usage` envelope
   under `--json`.** Unknown commands or flags, conflicting flags and
   missing arguments exited 2 — the needs-attention code — with clap's

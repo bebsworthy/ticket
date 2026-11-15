@@ -575,3 +575,103 @@ fn require_ticket(
         )
     })
 }
+
+#[cfg(test)]
+mod fuzz_props {
+    //! TCK-w7ea: [`parse_batch`] properties (private, so in-crate): no
+    //! panic on any text, every error is `Invalid` and names a real line
+    //! (or is the empty-batch guard), and a generated valid batch parses
+    //! back to exactly the questions it was rendered from.
+    use super::*;
+    use crate::test_rng::{Rng, ITERATIONS};
+
+    const TOKENS: &[&str] = &[
+        "{",
+        "}",
+        "\"question\":",
+        "\"suggestions\":",
+        "\"text\":",
+        "\"extra\": 1",
+        "[",
+        "]",
+        ",",
+        "\"\"",
+        "\"  \"",
+        "null",
+        "\n",
+        "\r\n",
+        "\\u0000",
+        "\\ud800",
+        "\u{1f600}",
+        "   ",
+    ];
+
+    const TEXTS: &[&str] = &[
+        "Which way?",
+        "a",
+        " padded ",
+        "\"quoted\"",
+        "multi\nline",
+        "tab\there",
+        "\u{e9}caf\u{e9}",
+        "\u{1f600}",
+        "back\\slash",
+    ];
+
+    fn gen_batch(rng: &mut Rng) -> (String, Vec<NewQuestion>) {
+        let mut text = String::new();
+        let mut expected = Vec::new();
+        for _ in 0..=rng.below(4) {
+            for _ in 0..rng.below(3) {
+                text.push_str(rng.pick(&["", "   ", "\t"]));
+                text.push('\n');
+            }
+            let question = format!("{}{}", rng.pick(TEXTS), rng.below(100));
+            let suggestions: Vec<String> = (0..rng.below(4))
+                .map(|index| format!("{} {index}", rng.pick(TEXTS)))
+                .collect();
+            let mut object = serde_json::json!({ "question": question });
+            if !suggestions.is_empty() || rng.below(2) == 0 {
+                object["suggestions"] = suggestions
+                    .iter()
+                    .map(|text| serde_json::json!({ "text": text }))
+                    .collect();
+            }
+            text.push_str(&object.to_string());
+            text.push_str(rng.pick(&["\n", "\r\n", "\n"]));
+            expected.push(NewQuestion {
+                question,
+                suggestions,
+            });
+        }
+        (text, expected)
+    }
+
+    #[test]
+    fn parse_batch_round_trip_and_line_numbered_errors() {
+        let mut rng = Rng::new(0x7ea0_0001_2026_1115);
+        for index in 0..ITERATIONS {
+            let (text, expected) = gen_batch(&mut rng);
+            assert_eq!(
+                parse_batch(&text).ok(),
+                Some(expected),
+                "iteration {index}: a rendered batch parses back:\n{text}"
+            );
+            let mutated = rng.mutate(&text, TOKENS);
+            if let Err(err) = parse_batch(&mutated) {
+                assert_eq!(err.kind, ErrorKind::Invalid, "{err:?}");
+                let lines = mutated.lines().count();
+                let line_numbered = err
+                    .message
+                    .strip_prefix("line ")
+                    .and_then(|rest| rest.split_once(": "))
+                    .and_then(|(number, _)| number.parse::<usize>().ok())
+                    .is_some_and(|number| (1..=lines).contains(&number));
+                assert!(
+                    line_numbered || err.message.starts_with("empty question batch"),
+                    "iteration {index}: error without a real line: {err:?} on:\n{mutated:?}"
+                );
+            }
+        }
+    }
+}

@@ -15,7 +15,8 @@
 //!
 //! 1. `\r\n` and lone `\r` become `\n` (same content hashes identically on
 //!    every platform).
-//! 2. A leading UTF-8 BOM is stripped (a BOM mid-document is content).
+//! 2. Leading UTF-8 BOMs are stripped (a BOM mid-document is content), so
+//!    canonicalization is idempotent.
 //! 3. Exactly one trailing `\n` is ensured; the empty document stays the
 //!    empty string (no newline).
 //!
@@ -94,8 +95,11 @@ pub fn canonicalize_document(content: &str) -> String {
     } else {
         content.to_string()
     };
-    // 2. Strip a leading UTF-8 BOM (`\u{feff}` mid-document stays).
-    let debommed = unified.strip_prefix('\u{feff}').unwrap_or(&unified);
+    // 2. Strip leading UTF-8 BOMs (`\u{feff}` mid-document stays). ALL
+    // of them (TCK-w7ea): stripping one left a doc that opened with two
+    // non-canonical — the mirror's re-read stripped the second, a
+    // spurious edit.
+    let debommed = unified.trim_start_matches('\u{feff}');
     // 3. Exactly one trailing LF; the empty document stays empty.
     let body = debommed.trim_end_matches('\n');
     if body.is_empty() {

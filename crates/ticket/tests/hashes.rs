@@ -78,6 +78,8 @@ fn canonicalization_matrix() {
         // BOM stripped at the start only; mid-document it is content.
         ("\u{feff}hello\n", "hello\n"),
         ("a\u{feff}b\n", "a\u{feff}b\n"),
+        // TCK-w7ea: every leading BOM (one left behind broke idempotence).
+        ("\u{feff}\u{feff}hello\n", "hello\n"),
         // Missing trailing newline → exactly one added.
         ("hello", "hello\n"),
         ("hello\n", "hello\n"),

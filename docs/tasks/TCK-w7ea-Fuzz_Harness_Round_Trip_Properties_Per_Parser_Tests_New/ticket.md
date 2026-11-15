@@ -3,9 +3,9 @@ id: TCK-w7ea
 
 title: 'Fuzz harness: round-trip properties, per-parser tests, new targets'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:19Z
+status: done
+closed: 2026-11-15T21:30:18Z
+status_changed: 2026-11-15T21:30:18Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 720896
+rank:
 ---
 
 # Description

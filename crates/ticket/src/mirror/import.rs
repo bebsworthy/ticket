@@ -485,9 +485,17 @@ fn parse_ticket_md_inner(
 ) -> Result<ParsedTicketMd, TicketError> {
     let text = utf8_or_conflict(bytes, "ticket.md")?;
     let text = canonicalize_newlines(&text);
-    // TCK-0133: a git conflict on the `rank:` line alone resolves here.
-    let text = resolve_rank_markers(&text);
     let (frontmatter, body) = split_frontmatter(&text)?;
+    // TCK-0133: a git conflict on the `rank:` line alone resolves here.
+    // Every hunk in the FILE must be rank-only, but only the frontmatter's
+    // are rewritten (TCK-w7ea: resolving the whole text also rewrote
+    // rank-shaped hunks inside the description, so a description quoting
+    // such a conflict lost its marker lines on import).
+    let frontmatter = match (rank_hunks(frontmatter), rank_hunks(body)) {
+        (RankHunks::Resolved(front), RankHunks::None | RankHunks::Resolved(_)) => Cow::Owned(front),
+        _ => Cow::Borrowed(frontmatter),
+    };
+    let frontmatter: &str = &frontmatter;
     // A leading newline offsets serde_yaml's line numbers so an error's
     // "at line N" names the line IN THE FILE (the frontmatter begins on
     // file line 2, right after the opening `---`); an empty first line is
@@ -577,10 +585,30 @@ fn parse_ticket_md_inner(
 /// the file clean. Any other hunk (or one with no valid side) returns the
 /// text unchanged: markers in the frontmatter fail the YAML parse — a
 /// conflict, as for any marked file. Text without a `<<<<<<<` line is
-/// returned borrowed, untouched.
+/// returned borrowed, untouched. (`parse_ticket_md` applies the same rule
+/// with the rewrite confined to the frontmatter — the description is
+/// content.)
 pub fn resolve_rank_markers(text: &str) -> Cow<'_, str> {
+    match rank_hunks(text) {
+        RankHunks::Resolved(out) => Cow::Owned(out),
+        RankHunks::None | RankHunks::Blocked => Cow::Borrowed(text),
+    }
+}
+
+/// What [`rank_hunks`] found in a text.
+enum RankHunks {
+    /// No conflict hunk at all.
+    None,
+    /// Every hunk was rank-only: the text with each replaced.
+    Resolved(String),
+    /// Some hunk is not rank-only (or unterminated, or has no valid side).
+    Blocked,
+}
+
+/// The [`resolve_rank_markers`] scan.
+fn rank_hunks(text: &str) -> RankHunks {
     if !text.contains("<<<<<<<") {
-        return Cow::Borrowed(text);
+        return RankHunks::None;
     }
     let mut out = String::with_capacity(text.len());
     let mut lines = text.split_inclusive('\n');
@@ -603,13 +631,13 @@ pub fn resolve_rank_markers(text: &str) -> Cow<'_, str> {
                 closed = true;
                 break;
             } else if is_conflict_marker(inner, '<') {
-                return Cow::Borrowed(text);
+                return RankHunks::Blocked;
             } else {
                 sections[part].push(inner);
             }
         }
         if !closed || sections[1].len() > 1 {
-            return Cow::Borrowed(text);
+            return RankHunks::Blocked;
         }
         let side = |lines: &[&str]| -> Option<Option<i64>> {
             match lines {
@@ -629,18 +657,18 @@ pub fn resolve_rank_markers(text: &str) -> Cow<'_, str> {
         let (Some(ours), Some(theirs), true) =
             (side(&sections[0]), side(&sections[2]), base_is_rank)
         else {
-            return Cow::Borrowed(text);
+            return RankHunks::Blocked;
         };
         let Some(lower) = [ours, theirs].into_iter().flatten().min() else {
-            return Cow::Borrowed(text);
+            return RankHunks::Blocked;
         };
         out.push_str(&format!("rank: {lower}\n"));
         resolved_any = true;
     }
     if resolved_any {
-        Cow::Owned(out)
+        RankHunks::Resolved(out)
     } else {
-        Cow::Borrowed(text)
+        RankHunks::None
     }
 }
 

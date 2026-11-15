@@ -1113,6 +1113,7 @@ name = "ticket-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "serde_json",
  "ticket",
 ]
 

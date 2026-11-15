@@ -971,7 +971,8 @@ fn flow_list(field: &str, ids: &[String]) -> String {
 }
 
 /// YAML-safe scalar rendering: plain when unambiguous, single-quoted
-/// otherwise (`'` doubled). Plain values are exactly the SPEC §5.2
+/// otherwise (`'` doubled) — double-quoted with `\uXXXX` escapes when
+/// the value holds a control char or a YAML 1.1 line break. Plain values are exactly the SPEC §5.2
 /// example's rendering; quoting fires for any value a YAML parser could
 /// not round-trip as the same plain STRING — a `": "` interior or trailing
 /// `:` (mapping/value indicators), indicator characters, leading/trailing
@@ -980,9 +981,33 @@ fn flow_list(field: &str, ids: &[String]) -> String {
 fn yaml_scalar(value: &str) -> String {
     if plain_safe(value) {
         value.to_string()
+    } else if value.chars().any(yaml_break_or_control) {
+        // TCK-w7ea: a single-quoted scalar FOLDS line breaks, and the YAML
+        // 1.1 parser counts U+0085/U+2028/U+2029 as breaks — `' a\u{2028}'`
+        // read back with its space eaten. Double quotes with escapes are
+        // exact for every char.
+        let mut out = String::from("\"");
+        for ch in value.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                ch if yaml_break_or_control(ch) => {
+                    out.push_str(&format!("\\u{:04X}", u32::from(ch)));
+                }
+                ch => out.push(ch),
+            }
+        }
+        out.push('"');
+        out
     } else {
         format!("'{}'", value.replace('\'', "''"))
     }
+}
+
+/// A char a single-quoted YAML scalar cannot carry verbatim: a control
+/// character or a YAML 1.1 line break (NEL, LINE/PARAGRAPH SEPARATOR).
+fn yaml_break_or_control(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
 }
 
 /// May `value` be written as a YAML plain scalar? Two gates, both

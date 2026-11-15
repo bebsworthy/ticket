@@ -9,6 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# parse_patch writes an accepted patch back as JSON (the round trip).
+serde_json = "1"
 
 # cargo-fuzz targets (TCK-0031, revived by TCK-mkp8). Nightly-only, so
 # the root workspace excludes this crate; Cargo.lock here is committed so
@@ -52,6 +54,20 @@ bench = false
 [[bin]]
 name = "merge_ticket_md"
 path = "fuzz_targets/merge_ticket_md.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_patch"
+path = "fuzz_targets/parse_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_plan"
+path = "fuzz_targets/parse_plan.rs"
 test = false
 doc = false
 bench = false

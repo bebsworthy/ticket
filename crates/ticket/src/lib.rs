@@ -47,3 +47,6 @@ pub mod sync;
 pub mod task;
 pub mod theme;
 pub mod tty;
+
+#[cfg(test)]
+pub(crate) mod test_rng;
