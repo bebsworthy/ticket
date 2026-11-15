@@ -4,9 +4,9 @@ was: TCK-0089
 
 title: 'Flaky under load: sse api_theme_and_link_writes_stay_single_events_with_fingerprints'
 
-status: backlog
-closed:
-status_changed: 2026-09-09T17:44:48Z
+status: done
+closed: 2026-11-15T23:06:54Z
+status_changed: 2026-11-15T23:06:54Z
 
 theme: quality
 
@@ -20,7 +20,7 @@ related: [TCK-96sw]
 
 parent:
 
-rank: 5505024
+rank:
 ---
 
 # Description
