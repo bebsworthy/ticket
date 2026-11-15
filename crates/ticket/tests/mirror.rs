@@ -7,7 +7,8 @@
 //! writes/renames/purge, and the no-mirror-writes-for-project-ops audit.
 
 mod common;
-use common::{new_ticket, owned_dir, Sandbox};
+use common::ids::Ids;
+use common::{check_or_bless, new_ticket, owned_dir, Sandbox};
 
 use std::path::{Path, PathBuf};
 
@@ -250,6 +251,19 @@ fn assert_mirror_matches_db(resolved: &ResolvedProject, id: &str) {
 
 // --- golden renders ----------------------------------------------------------------
 
+/// A mirror file's bytes as a golden body: real ids rewritten to their
+/// placeholders, the one canonical trailing newline stripped
+/// (`check_or_bless` adds it back, so an extra or missing newline still
+/// fails the pin).
+fn mirror_golden(ids: &Ids, path: &Path) -> String {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let text = ids.fake(&text);
+    text.strip_suffix('\n')
+        .unwrap_or_else(|| panic!("{} ends in a newline", path.display()))
+        .to_string()
+}
+
 #[test]
 fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
     let sb = Sandbox::new();
@@ -291,54 +305,26 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
     );
     regenerate_ticket(&resolved, &id).expect("regen");
 
-    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
-    let expected = format!(
-        "---\n\
-         id: {id}\n\
-         \n\
-         title: Implement the smurf in the zorglub\n\
-         \n\
-         status: done\n\
-         closed: 2026-08-24T12:30:00Z\n\
-         status_changed: 2026-08-24T12:30:00Z\n\
-         \n\
-         theme: mirror-sync\n\
-         \n\
-         release: 2\n\
-         \n\
-         created: 2026-08-24T10:00:00Z\n\
-         \n\
-         blocks: [{other}]\n\
-         \n\
-         related: [{other2}]\n\
-         \n\
-         parent:\n\
-         \n\
-         rank:\n\
-         ---\n\
-         \n\
-         # Description\n\
-         \n\
-         The zorglub needs a smurf because …\n",
-        id = ticket.id,
-        other = other,
-        other2 = other2,
-    );
     let dir = owned_dir(&resolved, &id);
     assert_eq!(
         dir.file_name().unwrap().to_string_lossy(),
         format!("{id}-Implement_The_Smurf_In_The_Zorglub")
     );
-    assert_eq!(
-        std::fs::read(dir.join("ticket.md")).unwrap(),
-        expected.as_bytes(),
-        "ticket.md must match SPEC §5.2's example byte-for-byte (field order, flow lists, \
-         filled closed:)"
+    // SPEC §5.2's example byte-for-byte (field order, flow lists, filled
+    // `closed:`), ids rewritten to placeholders (TCK-5akk: mirror bytes
+    // are a golden-governed contract).
+    let ids = Ids::new();
+    for real in [&id, &other, &other2] {
+        ids.learn(real);
+    }
+    check_or_bless(
+        "mirror/ticket-md-full.md",
+        &mirror_golden(&ids, &dir.join("ticket.md")),
     );
     // TCK-0130: the history sits beside it, one token per line.
-    assert_eq!(
-        std::fs::read_to_string(dir.join("history.log")).unwrap(),
-        "todo@2026-08-24T10:00:00Z\ndoing@2026-08-24T12:30:00Z\ndone@2026-08-24T12:30:00Z\n"
+    check_or_bless(
+        "mirror/history-log.txt",
+        &mirror_golden(&ids, &dir.join("history.log")),
     );
     sb.assert_fts_consistent();
 }
@@ -356,42 +342,14 @@ fn golden_ticket_md_empty_optionals_render_bare_fields() {
         None,
     );
     regenerate_ticket(&resolved, &id).expect("regen");
-    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
-    let expected = format!(
-        "---\n\
-         id: {id}\n\
-         \n\
-         title: Empty optional ticket\n\
-         \n\
-         status: todo\n\
-         closed:\n\
-         status_changed: 2026-08-24T10:00:00Z\n\
-         \n\
-         theme:\n\
-         \n\
-         release:\n\
-         \n\
-         created: 2026-08-24T10:00:00Z\n\
-         \n\
-         blocks: []\n\
-         \n\
-         related: []\n\
-         \n\
-         parent:\n\
-         \n\
-         rank: 65536\n\
-         ---\n\
-         \n\
-         # Description\n",
-        id = ticket.id,
-    );
-    let dir = owned_dir(&resolved, &id);
-    assert_eq!(
-        std::fs::read(dir.join("ticket.md")).unwrap(),
-        expected.as_bytes(),
-        "optional fields render bare (the example's `closed:` null style), empty lists flow-empty; \
-         an empty description ends at the heading (TCK-0040: the separator blank alone would be \
-         a blank line at EOF)"
+    // Optional fields render bare (the example's `closed:` null style),
+    // empty lists flow-empty; an empty description ends at the heading
+    // (TCK-0040: the separator blank alone would be a blank line at EOF).
+    let ids = Ids::new();
+    ids.learn(&id);
+    check_or_bless(
+        "mirror/ticket-md-empty.md",
+        &mirror_golden(&ids, &owned_dir(&resolved, &id).join("ticket.md")),
     );
     sb.assert_fts_consistent();
 }
@@ -415,6 +373,20 @@ fn golden_ticket_md_tombstone_keeps_dir_and_adds_deleted() {
             ticket.deleted_at.as_deref().unwrap()
         )),
         "tombstone frontmatter carries deleted: {text}"
+    );
+    // The file is the renderer's bytes; pin that render with the write-time
+    // stamps fixed (TCK-5akk).
+    assert_eq!(text, render_ticket_md(&ticket, &[], &[]));
+    let mut frozen = ticket.clone();
+    frozen.created_at = "2026-08-24T10:00:00Z".to_string();
+    frozen.status_changed_at = "2026-08-24T10:00:00Z".to_string();
+    frozen.deleted_at = Some("2026-08-24T12:00:00Z".to_string());
+    let ids = Ids::new();
+    ids.learn(&id);
+    let rendered = ids.fake(&render_ticket_md(&frozen, &[], &[]));
+    check_or_bless(
+        "mirror/ticket-md-tombstone.md",
+        rendered.strip_suffix('\n').expect("one trailing newline"),
     );
     // And restore drops the line again.
     restore_with(&mut resolved, &id).expect("restore");
@@ -467,9 +439,12 @@ fn golden_questions_md_is_the_generated_header_and_none() {
         "no-questions questions.md (Q-034): header comment, heading, _None._ — \
          byte-identical to the pre-TCK-0015 placeholder"
     );
-    assert_eq!(
-        bytes, b"<!-- generated by ticket; edits are not imported -->\n\n# Questions\n\n_None._\n",
-        "the placeholder bytes stay frozen (existing mirrors never churn)"
+    // The placeholder bytes stay frozen (existing mirrors never churn).
+    let ids = Ids::new();
+    ids.learn(&id);
+    check_or_bless(
+        "mirror/questions-md-none.md",
+        &mirror_golden(&ids, &owned_dir(&resolved, &id).join("questions.md")),
     );
     sb.assert_fts_consistent();
 }

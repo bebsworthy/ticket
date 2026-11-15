@@ -147,6 +147,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// tree. No markdown render changes, but the root help is now pinned
 /// (root-help.txt, root-help-embeddings.txt), so the visible command tree
 /// is a golden-enforced contract; MD_FMT_VERSION moves to `10` with them.
+/// TCK-5akk **pins without changing**: every `--help` page below the root,
+/// stage-two `task <ID> …` included, is golden-pinned (help-tree.txt), and
+/// the mirror byte pins move under `golden/mirror/` (ticket.md full / empty
+/// / tombstone, history.log, the no-questions questions.md), putting the
+/// mirror file format under the same governance (SPEC §5.2). No render or
+/// help text changes; MD_FMT_VERSION stays `10`, with this paragraph as the
+/// paired marker.
 pub const MD_FMT_VERSION: u32 = 10;
 
 /// One `ticket sync` report line for a purge propagated from another

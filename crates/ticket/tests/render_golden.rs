@@ -20,40 +20,11 @@
 
 mod common;
 
-use std::path::PathBuf;
-
-use common::Fixture;
+use common::{check_or_bless, Fixture};
 use serde_json::json;
 use ticket::model::Ticket;
 use ticket::render;
 use ticket::task::{list_with, show_with, ListQuery};
-
-fn golden_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("golden")
-        .join(name)
-}
-
-/// Byte-compare `rendered` (one trailing newline added) against the golden
-/// file — or rewrite the file when `BLESS` is set (re-pinning mode).
-fn check_or_bless(name: &str, rendered: &str) {
-    let path = golden_path(name);
-    if std::env::var_os("BLESS").is_some() {
-        std::fs::write(&path, format!("{rendered}\n"))
-            .unwrap_or_else(|err| panic!("cannot write golden {name} ({}): {err}", path.display()));
-        return;
-    }
-    let pinned = std::fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("cannot read golden {name} ({}): {err}", path.display()));
-    assert_eq!(
-        format!("{rendered}\n"),
-        pinned,
-        "{name} drifted from the golden file — if the change is intentional, \
-         re-pin with `BLESS=1 cargo test --test render_golden` and bump \
-         render::MD_FMT_VERSION in the same change"
-    );
-}
 
 /// The CLI's list query: board order is `ticket list`'s default (TCK-0122).
 fn query() -> ListQuery {
@@ -819,4 +790,55 @@ fn golden_root_help() {
         "root-help.txt"
     };
     check_or_bless(name, help.trim_end());
+}
+
+/// The `--help` page of one [`ticket::cli::live_command_paths`] entry,
+/// rendered in-process exactly as the binary renders it: the root parser
+/// for stage-one paths, the stage-two [`ticket::cli::try_parse_task_target`]
+/// for `task <ID> …` (the help never prints the id, so any one stands in).
+/// Not `render_help()` on a sub-command: without the parser's `build()`
+/// it loses the propagated `bin_name` and the usage line.
+fn help_page(path: &str) -> String {
+    let words: Vec<&str> = path.split(' ').skip(1).collect();
+    let err = match words.as_slice() {
+        ["task", "<ID>", rest @ ..] => {
+            let mut tokens = vec!["TST-0001".to_string()];
+            tokens.extend(rest.iter().map(|word| word.to_string()));
+            tokens.push("--help".to_string());
+            ticket::cli::try_parse_task_target(&tokens).expect_err("--help is an early exit")
+        }
+        _ => {
+            use clap::Parser;
+            let argv = std::iter::once("ticket")
+                .chain(words.iter().copied())
+                .chain(["--help"]);
+            ticket::cli::Cli::try_parse_from(argv).expect_err("--help is an early exit")
+        }
+    };
+    assert_eq!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelp,
+        "`{path} --help` must render help: {err}"
+    );
+    err.render().to_string()
+}
+
+/// Every help page below the root (TCK-5akk; the root is
+/// [`golden_root_help`]): one `===== <path> --help =====` section per
+/// [`ticket::cli::live_command_paths`] entry, in walk order, stage two
+/// (`task <ID> …`) included. One file catches added and removed commands
+/// alike, so any help, flag or subcommand change moves this golden and
+/// rides with an `MD_FMT_VERSION` line change. The `embeddings` feature
+/// only changes which commands the root lists, so both legs share it.
+#[test]
+fn golden_help_tree() {
+    let paths = ticket::cli::live_command_paths();
+    assert_eq!(paths[0], "ticket", "the walk starts at the root");
+    let mut out = String::new();
+    for path in &paths[1..] {
+        out.push_str(&format!("===== {path} --help =====\n"));
+        out.push_str(help_page(path).trim_end());
+        out.push_str("\n\n");
+    }
+    check_or_bless("help-tree.txt", out.trim_end());
 }

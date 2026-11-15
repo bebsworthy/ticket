@@ -1,0 +1,1215 @@
+===== ticket init --help =====
+Initialize a Ticket project: create `.ticket/` (config + database), create the task directory, register the project (SPEC §8)
+
+Usage: ticket init [OPTIONS] <SHORTCODE>
+
+Arguments:
+  <SHORTCODE>  Project shortcode (`[A-Z][A-Z0-9-]{1,9}`, e.g. PRJ)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --path <DIR>      Project root directory
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --task-dir <DIR>  Task directory relative to the project root (default: docs/tasks)
+      --force-register  Re-register in the global registry even if already initialized
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket serve --help =====
+Serve the local web UI (127.0.0.1 only, no auth — SPEC §7)
+
+Usage: ticket serve [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --port <N>        Port to bind [default: 7878]
+      --no-open         Do not open the browser
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project --help =====
+Manage the global project registry (SPEC §5.3)
+
+Usage: ticket project [OPTIONS] <COMMAND>
+
+Commands:
+  list        List registered projects (markdown table: shortcode, path, #tickets)
+  show        Show the resolved project: config + counts
+  register    Register the current project (re-register on a fresh machine)
+  unregister  Remove a project from the registry (files on disk untouched)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project list --help =====
+List registered projects (markdown table: shortcode, path, #tickets)
+
+Usage: ticket project list [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project show --help =====
+Show the resolved project: config + counts
+
+Usage: ticket project show [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project register --help =====
+Register the current project (re-register on a fresh machine)
+
+Usage: ticket project register [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]  Project root directory (default: current directory)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project unregister --help =====
+Remove a project from the registry (files on disk untouched)
+
+Usage: ticket project unregister [OPTIONS] <SHORTCODE>
+
+Arguments:
+  <SHORTCODE>  Shortcode of the registry entry to remove
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket task --help =====
+Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
+
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen · link add|remove · links · asset add|list|get|remove · brief
+
+Usage: ticket task [OPTIONS] <COMMAND>
+
+Commands:
+  new  Create a new ticket; prints the new ID
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket task new --help =====
+Create a new ticket; prints the new ID
+
+Usage: ticket task new [OPTIONS] <TITLE>
+
+Arguments:
+  <TITLE>  Ticket title (one line)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --status <S>      Initial status (default: todo)
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --theme <T>       Theme slug
+      --release <N>     Target application release
+      --parent <ID>     Parent ticket ID (the new ticket becomes its child)
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket task <ID> --help =====
+Operate on an existing ticket by ID (`ticket task <ID> …`)
+
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen · link add|remove · links · asset add|list|get|remove · brief
+
+Usage: ticket task [OPTIONS] <ID> [COMMAND]
+
+Commands:
+  update    Merge a JSON patch from stdin into the ticket (fields: title, status, theme, release, position, assignee)
+  edit      Open the description in $EDITOR (humans; needs a TTY — scripts use `desc set`)
+  move      Set the status (convenience for `update {"status": …}`); the ticket lands at the bottom of the target column unless --top is given
+  delete    Soft-delete the ticket (hidden from list; `restore` recovers it)
+  restore   Restore a soft-deleted ticket (clears the tombstone)
+  claim     Claim the ticket: assign it to you and move it to doing, atomically
+  unclaim   Release your claim (clears the assignee; the status is unchanged)
+  desc      Description markdown (`get` is the default)
+  spec      Technical spec markdown (`get` is the default)
+  comment   Anchored comments on the description or spec (SPEC §4.2)
+  question  Agent↔human question loop (SPEC §4.3)
+  link      Links to other tickets (SPEC §4.4)
+  asset     Media files attached to the ticket (SPEC §5.3)
+  links     List all links of the ticket
+  brief     Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
+
+Arguments:
+  <ID>
+          Ticket ID (e.g. PRJ-k3v9); bare `task <ID>` shows the ticket
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> update --help =====
+Merge a JSON patch from stdin into the ticket (fields: title, status, theme, release, position, assignee)
+
+Example: `{"status":"doing"}`. `null` clears theme, release and assignee. `position` places the ticket in its board column: "top", "bottom", or {"after"|"before": "<ID>"}. The description and spec are not fields — use `desc set` / `spec set`. Add `"expect_revision": "<revision>"` (from `--json` output) to refuse the write when the ticket changed since you read it (exit 1, conflict); without it the last write wins.
+
+Usage: ticket task <ID> update [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> edit --help =====
+Open the description in $EDITOR (humans; needs a TTY — scripts use `desc set`)
+
+Usage: ticket task <ID> edit [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> move --help =====
+Set the status (convenience for `update {"status": …}`); the ticket lands at the bottom of the target column unless --top is given
+
+Usage: ticket task <ID> move [OPTIONS] <STATUS>
+
+Arguments:
+  <STATUS>  New status (idea|backlog|todo|doing|done|canceled); the current status with --top/--bottom reorders within the column
+
+Options:
+      --top             Place the ticket at the top of the column (open statuses only)
+      --bottom          Place the ticket at the bottom of the column (open statuses only)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> delete --help =====
+Soft-delete the ticket (hidden from list; `restore` recovers it)
+
+Usage: ticket task <ID> delete [OPTIONS]
+
+Options:
+      --purge           Hard-delete the ticket and its dependents (typed confirmation)
+      --yes-purge       Skip the typed confirmation for scripts (use together with --purge)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> restore --help =====
+Restore a soft-deleted ticket (clears the tombstone)
+
+Usage: ticket task <ID> restore [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> claim --help =====
+Claim the ticket: assign it to you and move it to doing, atomically
+
+You are TICKET_ACTOR, else git config user.name (one is required). Only an unassigned ticket can be claimed — a ticket anyone holds, you included, exits 1 (conflict) naming the holder; a closed ticket exits 1.
+
+Usage: ticket task <ID> claim [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> unclaim --help =====
+Release your claim (clears the assignee; the status is unchanged)
+
+An unassigned ticket is a no-op; a ticket someone else holds exits 1 (conflict). Use `move todo` to put the ticket back in the queue.
+
+Usage: ticket task <ID> unclaim [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> desc --help =====
+Description markdown (`get` is the default)
+
+Usage: ticket task <ID> desc [OPTIONS] [COMMAND]
+
+Commands:
+  get     Print the raw description markdown (default)
+  set     Replace the description from stdin (prints the one-line summary)
+  append  Append to the description from stdin (one blank line between blocks)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> desc get --help =====
+Print the raw description markdown (default)
+
+Usage: ticket task <ID> desc get [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> desc set --help =====
+Replace the description from stdin (prints the one-line summary)
+
+Usage: ticket task <ID> desc set [OPTIONS]
+
+Options:
+      --allow-empty     Store the empty document without the empty-input guard
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> desc append --help =====
+Append to the description from stdin (one blank line between blocks)
+
+Usage: ticket task <ID> desc append [OPTIONS]
+
+Options:
+      --allow-empty     Allow empty input (appending nothing is then a no-op)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> spec --help =====
+Technical spec markdown (`get` is the default)
+
+Usage: ticket task <ID> spec [OPTIONS] [COMMAND]
+
+Commands:
+  get     Print the raw spec markdown (default)
+  set     Replace the spec from stdin (prints the one-line summary)
+  append  Append to the spec from stdin (one blank line between blocks)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> spec get --help =====
+Print the raw spec markdown (default)
+
+Usage: ticket task <ID> spec get [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> spec set --help =====
+Replace the spec from stdin (prints the one-line summary)
+
+Usage: ticket task <ID> spec set [OPTIONS]
+
+Options:
+      --allow-empty     Store the empty document without the empty-input guard
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> spec append --help =====
+Append to the spec from stdin (one blank line between blocks)
+
+Usage: ticket task <ID> spec append [OPTIONS]
+
+Options:
+      --allow-empty     Allow empty input (appending nothing is then a no-op)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> comment --help =====
+Anchored comments on the description or spec (SPEC §4.2)
+
+Usage: ticket task <ID> comment [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add an anchored comment (comment text arrives on stdin)
+  list    List comments (id, target, range, status, text preview)
+  close   Close a comment
+  reopen  Reopen a closed comment
+  edit    Edit a comment (new text from stdin, or --text)
+  remove  Remove a comment (soft delete; hidden unless `comment list --all`)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> comment add --help =====
+Add an anchored comment (comment text arrives on stdin)
+
+Usage: ticket task <ID> comment add [OPTIONS] --target <desc|spec> --from <L3-C1> --to <L6-C270>
+
+Options:
+      --target <desc|spec>  Document the comment anchors to
+      --from <L3-C1>        Span start, 1-based line-char position (chars, not bytes)
+      --to <L6-C270>        Span end, 1-based line-char position (required; chars, not bytes)
+      --src-text <TEXT>     Expected anchor text (cross-check only: a mismatch warns and the text extracted from the document wins)
+      --json                Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>      Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help                Print help
+
+===== ticket task <ID> comment list --help =====
+List comments (id, target, range, status, text preview)
+
+Usage: ticket task <ID> comment list [OPTIONS]
+
+Options:
+      --target <desc|spec>        Only comments on this document
+      --status <open|closed|all>  Only comments in this state (all = open and closed; the default)
+      --all                       Include removed (soft-deleted) comments
+      --json                      Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>            Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help                      Print help
+
+===== ticket task <ID> comment close --help =====
+Close a comment
+
+Usage: ticket task <ID> comment close [OPTIONS] <CID>
+
+Arguments:
+  <CID>  Comment ID (e.g. c-000123)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> comment reopen --help =====
+Reopen a closed comment
+
+Usage: ticket task <ID> comment reopen [OPTIONS] <CID>
+
+Arguments:
+  <CID>  Comment ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> comment edit --help =====
+Edit a comment (new text from stdin, or --text)
+
+Usage: ticket task <ID> comment edit [OPTIONS] <CID>
+
+Arguments:
+  <CID>  Comment ID
+
+Options:
+      --text <TEXT>     The new text (default: read it from stdin)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> comment remove --help =====
+Remove a comment (soft delete; hidden unless `comment list --all`)
+
+Usage: ticket task <ID> comment remove [OPTIONS] <CID>
+
+Arguments:
+  <CID>  Comment ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question --help =====
+Agent↔human question loop (SPEC §4.3)
+
+Usage: ticket task <ID> question [OPTIONS] <COMMAND>
+
+Commands:
+  add      Add questions (JSONL batch from stdin)
+  list     List questions
+  answer   Answer a question with free-form text
+  approve  Approve suggestion N (marks the question answered)
+  resolve  Mark a question resolved (agent confirms it acted on the answer)
+  reopen   Reopen a resolved question to change its decision (clears approvals)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question add --help =====
+Add questions (JSONL batch from stdin)
+
+Usage: ticket task <ID> question add [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question list --help =====
+List questions
+
+Usage: ticket task <ID> question list [OPTIONS]
+
+Options:
+      --status <open>   Only questions in this state (open|answered|resolved)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question answer --help =====
+Answer a question with free-form text
+
+Usage: ticket task <ID> question answer [OPTIONS] --text <TEXT> <QID>
+
+Arguments:
+  <QID>  Question ID (e.g. q-000045)
+
+Options:
+      --text <TEXT>     The answer text
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question approve --help =====
+Approve suggestion N (marks the question answered)
+
+Usage: ticket task <ID> question approve [OPTIONS] --suggestion <N> <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --suggestion <N>  Index of the suggestion to approve (1-based)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question resolve --help =====
+Mark a question resolved (agent confirms it acted on the answer)
+
+Usage: ticket task <ID> question resolve [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question reopen --help =====
+Reopen a resolved question to change its decision (clears approvals)
+
+Usage: ticket task <ID> question reopen [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> link --help =====
+Links to other tickets (SPEC §4.4)
+
+Usage: ticket task <ID> link [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a link to another ticket
+  remove  Remove a link to another ticket
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> link add --help =====
+Add a link to another ticket
+
+Usage: ticket task <ID> link add [OPTIONS] <blocks|blocked-by|related|parent> <OTHER-ID>
+
+Arguments:
+  <blocks|blocked-by|related|parent>  Link kind (parent: OTHER-ID becomes this ticket's parent, replacing any current one)
+  <OTHER-ID>                          The other ticket's ID (e.g. PRJ-k3v9)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> link remove --help =====
+Remove a link to another ticket
+
+Usage: ticket task <ID> link remove [OPTIONS] <blocks|blocked-by|related|parent> <OTHER-ID>
+
+Arguments:
+  <blocks|blocked-by|related|parent>  Link kind (parent: OTHER-ID is this ticket's parent)
+  <OTHER-ID>                          The other ticket's ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset --help =====
+Media files attached to the ticket (SPEC §5.3)
+
+Usage: ticket task <ID> asset [OPTIONS] <COMMAND>
+
+Commands:
+  add     Attach a file to the ticket (bytes land in the ticket's assets/ mirror directory; `-` reads them from stdin)
+  list    List the ticket's assets
+  get     Copy an asset's bytes to a file (binary never prints to a terminal)
+  remove  Remove an asset (soft delete; the mirror file is deleted — git history keeps the bytes)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset add --help =====
+Attach a file to the ticket (bytes land in the ticket's assets/ mirror directory; `-` reads them from stdin)
+
+Usage: ticket task <ID> asset add [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  File to attach (or `-` to read the bytes from stdin)
+
+Options:
+      --name <FILE>     Stored filename (default: the source basename; sanitized)
+      --caption <TEXT>  Alt/caption text (searchable; the markdown alt text)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset list --help =====
+List the ticket's assets
+
+Usage: ticket task <ID> asset list [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset get --help =====
+Copy an asset's bytes to a file (binary never prints to a terminal)
+
+Usage: ticket task <ID> asset get [OPTIONS] <ASSET>
+
+Arguments:
+  <ASSET>  Asset ID (e.g. a-000012)
+
+Options:
+  -o, --out <FILE>      Destination file for the bytes
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset remove --help =====
+Remove an asset (soft delete; the mirror file is deleted — git history keeps the bytes)
+
+Usage: ticket task <ID> asset remove [OPTIONS] <ASSET>
+
+Arguments:
+  <ASSET>  Asset ID (e.g. a-000012)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> links --help =====
+List all links of the ticket
+
+Usage: ticket task <ID> links [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> brief --help =====
+Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
+
+Usage: ticket task <ID> brief [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket list --help =====
+List tickets (default scope: open statuses, not deleted)
+
+Sorted by board order: the open lanes doing, todo, backlog, idea, each top to bottom as arranged on the board (board order is the priority order), then done and canceled, most recently closed first. `#` is the ticket's position in its column. Reorder with `ticket order <status> set` or `task <ID> move <status> --top`.
+
+Usage: ticket list [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --status <STATUS>
+          Filter by status (repeatable, AND across uses): a status name (idea|backlog|todo|doing|done|canceled) or a group word (open|closed)
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+      --theme <THEME>
+          Filter by theme slug (repeatable)
+
+      --release <N>
+          Filter by target application release
+
+      --open
+          Only open tickets (idea, backlog, todo, doing) — the default scope
+
+      --closed
+          Only closed tickets (done, canceled)
+
+      --all
+          Include closed AND soft-deleted tickets (disables both defaults)
+
+      --limit <N>
+          Maximum number of tickets to print (default: 50; 0 = unlimited)
+
+      --parent <ID>
+          Only the direct children of this parent ticket
+
+      --sort <ORDER>
+          Row order: board (status lanes, then position in the column) or created (creation order)
+          
+          [default: board]
+          [possible values: board, created]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket order --help =====
+Read or set the order of one board column (board order is the priority order)
+
+`order <status>` prints the column top to bottom. `order <status> set` reads ticket IDs from stdin, one per line (a leading `-`/`*` bullet or `N.` is allowed; the rest of a line after the ID is ignored): the listed tickets move to the top of the column in that order, and every unlisted ticket keeps its relative order after them. One transaction; prints the new column. Only open statuses (idea|backlog|todo|doing) have an order.
+
+Usage: ticket order [OPTIONS] <STATUS> [COMMAND]
+
+Commands:
+  get  Print the column top to bottom (default)
+  set  Reorder the column from stdin (ticket IDs, one per line, top first)
+
+Arguments:
+  <STATUS>
+          Open status whose column to read or set (idea|backlog|todo|doing)
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket order get --help =====
+Print the column top to bottom (default)
+
+Usage: ticket order <STATUS> get [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket order set --help =====
+Reorder the column from stdin (ticket IDs, one per line, top first)
+
+Usage: ticket order <STATUS> set [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket next --help =====
+Show the next ticket to work on: the first ticket of the todo column (board order) that no open ticket blocks and nobody is assigned to
+
+Skipped blocked or assigned tickets are reported on stderr. Exits 0 with an empty result when no ticket in the column is eligible or the column is empty. With --claim the pick is claimed for you (assignee + doing, atomically; needs TICKET_ACTOR or git user.name): a ticket someone else claims first is skipped for the next eligible one, and only when every one is lost does it exit 1.
+
+With --stream S the pick is the current ticket of plan stream S (`ticket plan`): its first ticket that is not closed — never a later one. Exits 0 with an empty result and one explanatory line when the stream is done, waits on other streams, or its current ticket is blocked by an open ticket or assigned to someone else. With --claim a lost claim exits 1 (no other ticket is tried).
+
+Usage: ticket next [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --status <STATUS>
+          Column to pick from (idea|backlog|todo|doing)
+          
+          [default: todo]
+
+      --brief
+          Print the ticket's agent briefing instead of the show view
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+      --claim
+          Claim the pick (as `task <ID> claim` does)
+
+      --stream <S>
+          Pick the current ticket of this plan stream instead of a column
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket plan --help =====
+The parallel work plan: streams of tickets for several implementers
+
+One plan per project, kept in the database only (not mirrored, not in git): advisory sequencing that never changes a ticket, a link or the board order, and can be rewritten at any time. A stream is a name and an ordered list of tickets (the work sequence); `after` orders streams (never a `blocks` link) — streams with no `after` path between them run in parallel. Bare `plan` prints the plan with each stream's state (done|active|ready|waiting), progress, current ticket and claimant, then the unplanned todo tickets — in the format `plan set` reads, so the output round-trips after edits.
+
+Usage: ticket plan [OPTIONS] [COMMAND]
+
+Commands:
+  set      Replace the whole plan from stdin (markdown)
+  ready    List the streams ready to start: every stream they come after is done and nobody works on them yet
+  claim    Claim a stream: record you (TICKET_ACTOR, else git config user.name) as its owner
+  release  Release your claim on a stream (no-op when unclaimed; exit 1 when someone else holds it)
+  clear    Delete the plan (claims included)
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket plan set --help =====
+Replace the whole plan from stdin (markdown)
+
+One `## <name>` heading per stream (`[A-Za-z0-9_-]+`), optionally `## <name> after <name>[, <name>…]`, then its tickets in work order, one `- <ID>` per line (anything after the ID is ignored). Other lines are ignored; a `# ` heading ends a stream. Refused (exit 1, plan unchanged): an unknown or deleted ticket, an idea ticket, a ticket in two streams, an unknown `after` stream, a cycle, a duplicate name, no stream at all (use `plan clear`). Warned, saved: a closed ticket (counts as done), a ticket blocked by one in a later or parallel stream, todo tickets left unplanned. Claims of streams whose names survive are kept.
+
+Usage: ticket plan set [OPTIONS]
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket plan ready --help =====
+List the streams ready to start: every stream they come after is done and nobody works on them yet
+
+Usage: ticket plan ready [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket plan claim --help =====
+Claim a stream: record you (TICKET_ACTOR, else git config user.name) as its owner
+
+Strict: a stream someone holds — you included — exits 1 (conflict) naming the holder. Independent of ticket claims: `next --stream S --claim` claims each ticket.
+
+Usage: ticket plan claim [OPTIONS] <STREAM>
+
+Arguments:
+  <STREAM>
+          Stream name
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket plan release --help =====
+Release your claim on a stream (no-op when unclaimed; exit 1 when someone else holds it)
+
+Usage: ticket plan release [OPTIONS] <STREAM>
+
+Arguments:
+  <STREAM>  Stream name
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket plan clear --help =====
+Delete the plan (claims included)
+
+Usage: ticket plan clear [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket search --help =====
+Full-text search across tickets (FTS5)
+
+Searchable: title, description, spec, comments, questions (open and closed), asset filenames and captions; deleted tickets never match. The query is FTS5 syntax: bare words (implicit AND), "exact phrase", OR / AND / NOT operators (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`, `title:bar` — several filters union their sources, and the union ANDs with --scope). Hyphenated tokens (PRJ-k3v9, kebab-case) and snake_case match as single tokens; diacritics fold (cafe finds café). CJK runs are single tokens — match a prefix with 中文* (no bare-word split). Queries are capped at 32 FTS5 terms — over the cap exits 1 (narrow the query).
+
+Usage: ticket search [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>
+          Search query (FTS5: "exact phrase", OR, prefix foo*, NOT / -term, col:term)
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --scope <title|desc|spec|comments|questions|assets|all>
+          Where to search (default: all sources)
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket similar --help =====
+Rank tickets by embedding similarity to <ID> (TCK-0030, SPEC §6/Q-021): scores every other live ticket against the target's indexed chunks (max cosine over chunk pairs) and prints the top-k table with scores and shared-theme/release markers. Needs the optional `embeddings` feature and a built index (`ticket index build`). HIDDEN from help in default builds (Q-021: `similar` plumbing is invisible unless the feature is on); visible and working under `--features embeddings`
+
+Usage: ticket similar [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Ticket ID (e.g. PRJ-k3v9)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --limit <N>       Maximum rows to print (default: 10; 0 = unlimited)
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket index --help =====
+Manage the local embedding index (optional `embeddings` feature, TCK-0029): status, and the incremental builder behind `ticket similar` (TCK-0030). Compiled in every build so the command answers with a helpful error, but HIDDEN from help in default builds (Q-021: `similar` plumbing is invisible unless the feature is on) — the frozen help bytes never change
+
+Usage: ticket index [OPTIONS] <COMMAND>
+
+Commands:
+  status  Show the index status: model (name/revision/present), chunk counts, stale tickets, dims — read-only, never downloads
+  build   Build or refresh the embedding index: downloads the pinned model on first run (~23 MB, sha256-verified), then embeds title/desc/spec chunks of every live ticket whose revision changed (incremental; chunks of deleted tickets are removed)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket index status --help =====
+Show the index status: model (name/revision/present), chunk counts, stale tickets, dims — read-only, never downloads
+
+Usage: ticket index status [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket index build --help =====
+Build or refresh the embedding index: downloads the pinned model on first run (~23 MB, sha256-verified), then embeds title/desc/spec chunks of every live ticket whose revision changed (incremental; chunks of deleted tickets are removed)
+
+Usage: ticket index build [OPTIONS]
+
+Options:
+      --force           Re-embed every live ticket, even up-to-date ones
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket theme --help =====
+Manage the theme registry (SPEC §4.5)
+
+Usage: ticket theme [OPTIONS] <COMMAND>
+
+Commands:
+  list    List themes (markdown table: slug, name, description, color, #tickets)
+  add     Add a theme; the slug is derived from the name unless --slug is given
+  rename  Change a theme's display fields (name, description, color)
+  delete  Delete a theme (blocked while tickets reference it)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket theme list --help =====
+List themes (markdown table: slug, name, description, color, #tickets)
+
+Usage: ticket theme list [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket theme add --help =====
+Add a theme; the slug is derived from the name unless --slug is given
+
+Usage: ticket theme add [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Human-readable theme name (single line)
+
+Options:
+      --json                Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --slug <SLUG>         Explicit slug (default: derived from the name; [a-z0-9-], max 32)
+      --description <TEXT>  Theme description
+      --project <CODE>      Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --color <COLOR>       Theme color #rrggbb (case-insensitive hex; consumed by the web UI)
+  -h, --help                Print help
+  -V, --version             Print version
+
+===== ticket theme rename --help =====
+Change a theme's display fields (name, description, color)
+
+The slug is the stable identity and never changes: to "rename the slug", add a new theme and update the tickets referencing the old one (`ticket task <ID> update` with {"theme": "new-slug"}).
+
+Usage: ticket theme rename [OPTIONS] <SLUG>
+
+Arguments:
+  <SLUG>
+          Existing theme slug
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --name <TEXT>
+          New display name (the slug stays)
+
+      --description <TEXT>
+          New description (empty string clears it)
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+      --color <COLOR>
+          New color #rrggbb (empty string clears it)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket theme delete --help =====
+Delete a theme (blocked while tickets reference it)
+
+Deletion is recoverable only by re-adding the theme with the same slug (`ticket theme add <name> --slug <slug>`); ticket references must be gone first (they block the delete).
+
+Usage: ticket theme delete [OPTIONS] <SLUG>
+
+Arguments:
+  <SLUG>
+          Theme slug
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket sync --help =====
+Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md or spec.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
+
+Usage: ticket sync [OPTIONS]
+
+Options:
+      --all               Include soft-deleted (tombstoned) tickets in the sync
+      --json              Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>    Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --repair            Create ONLY missing files/directories (never overwrites a hand-edited file; conflicts are resolved with --keep-file/ --keep-db, never here)
+      --reindex           Rebuild the full-text search index from the database before the audit (repair hammer for a stale index; a database write, never blocked by mirror drift)
+      --keep-file <PATH>  Resolve a conflict by keeping the FILE: force-import the hand edit into the database (unparsable file → error, nothing applied). PATH = exact relative path, <ID>:<basename>, or <ID>:* for every conflicted file of the ticket
+      --keep-db <PATH>    Resolve a conflict by keeping the DATABASE: archive the hand edit to .ticket/lost+found/ and regenerate the canonical file (same PATH forms; composes with --keep-file)
+  -h, --help              Print help
+  -V, --version           Print version
+
+===== ticket skill --help =====
+Install the Ticket skill for coding agents (SPEC §9)
+
+Usage: ticket skill [OPTIONS] <COMMAND>
+
+Commands:
+  install    Install the skill and usage instructions (idempotent, local only). Prompts only on a TTY and only for missing decisions; non-TTY runs use detection defaults and print the choices they made
+  uninstall  Remove the managed usage block from AGENTS.md / CLAUDE.md (skill files are left in place; the report lists them)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket skill install --help =====
+Install the skill and usage instructions (idempotent, local only). Prompts only on a TTY and only for missing decisions; non-TTY runs use detection defaults and print the choices they made
+
+Usage: ticket skill install [OPTIONS]
+
+Options:
+      --agent <zcode|claude|cursor|all>
+          Target agent (default: detected — .claude/ → claude, .cursor/ → cursor, else zcode)
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --instructions <agents|claude|both|none>
+          Where to append the usage block (default: the agent's pairing — zcode/cursor → AGENTS.md, claude → CLAUDE.md, all → both)
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --yes
+          Accept all defaults; never prompt (non-interactive runs)
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+
+===== ticket skill uninstall --help =====
+Remove the managed usage block from AGENTS.md / CLAUDE.md (skill files are left in place; the report lists them)
+
+Usage: ticket skill uninstall [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket version --help =====
+Print version information (CLI semver, storage schema, markdown format)
+
+Usage: ticket version [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version

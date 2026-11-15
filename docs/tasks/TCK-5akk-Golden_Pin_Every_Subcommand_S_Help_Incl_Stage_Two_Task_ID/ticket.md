@@ -3,9 +3,9 @@ id: TCK-5akk
 
 title: 'Golden-pin every subcommand''s --help (incl. stage-two task <ID> …)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:44:12Z
+status: done
+closed: 2026-11-15T19:12:37Z
+status_changed: 2026-11-15T19:12:37Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 131072
+rank:
 ---
 
 # Description

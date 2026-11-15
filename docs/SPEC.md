@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.13 (changelog at the end of this file)
+- **Version:** 0.9.14 (changelog at the end of this file)
 - **Date:** 2026-11-15
 - **Status:** Describes the shipped behavior (storage schema 18, markdown format 10). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -416,6 +416,7 @@ The zorglub needs a smurf because …
 - `parent:` (TCK-0116) is the ticket's stored parent id, or a bare `parent:` when it has none (the `closed:` convention); it follows `related:`. Children are derived and never written to the parent's file. Files written before 0.6.21 lack the line and read as "no parent"; each file gains it on its next regeneration.
 - `ticket.md` ends on the canonical description bytes — exactly one terminating newline. When the description is **empty** the file ends at the `# Description` heading plus that single newline: the heading's separator blank line only ever precedes content, so a lone separator would read as a blank line at EOF and fail `git diff --check` (TCK-0040). The import path strips at most one newline after the heading, so both shapes round-trip to the same stored description.
 - Mirror writes are atomic (temp file + rename) so git never observes partial states.
+- **The mirror format is a versioned contract (TCK-5akk).** `ticket.md` (all fields, bare optionals, tombstone), `history.log` and the no-questions `questions.md` are byte-pinned by the goldens under `tests/golden/mirror/`, beside the CLI goldens; changing their bytes moves a golden and so needs the `MD_FMT_VERSION` line in the same change (`scripts/check-goldens.sh`), exactly as the CLI markdown does. Earlier changelog entries saying a mirror change needs "no golden or `MD_FMT_VERSION` move" predate this rule.
 
 **Merge driver (TCK-0135).** An optional git merge driver for `ticket.md`, installed per clone by `ticket init` (§8): the committed `.gitattributes` line `<task_dir>/**/ticket.md merge=ticket` selects it, and `merge.ticket.driver` in the clone's local `.git/config` (never committed) provides it. A clone without the driver merges with git's built-in text merge and stays correct; the driver only settles more. git runs it as `ticket merge-file %O %A %B --marker-size %L --path %P` (hidden command, §6) with the repository root as working directory; it opens no project and no database, takes no mirror lock, writes nothing to stdout, writes the result over `%A`, and exits exactly 0 (clean) or 1 (conflicts left) — never 128 or more, which git reads as a failed merge.
 
@@ -535,7 +536,7 @@ The optional `embeddings` feature adds a per-project derived index (created lazi
 General rules:
 
 - Output: **markdown by default**, JSON with `--json` (envelope `{"ok":bool,"data":…,"error":…}`).
-- The markdown format is a **versioned contract**: stable section order, always-visible ID, lean tables; agents may parse it, so it must not churn between releases. The root `--help` (the visible command tree) is golden-pinned too (TCK-47ms), so adding, removing or re-describing a visible top-level command moves `MD_FMT_VERSION`.
+- The markdown format is a **versioned contract**: stable section order, always-visible ID, lean tables; agents may parse it, so it must not churn between releases. The root `--help` (the visible command tree) is golden-pinned too (TCK-47ms), and so is every other `--help` page, stage-two `task <ID> …` included (`help-tree.txt`, TCK-5akk): adding, removing or re-describing any command, flag or argument moves a golden, and with it the `MD_FMT_VERSION` line.
 - Every subcommand has full `--help`. Bulky payloads (JSON patches, markdown bodies, JSONL batches) go through stdin so shell-quoting never fights the payload.
 - Mutations print the updated entity (or a diff summary) so an agent can verify.
 - Writes are last-write-wins unless they say otherwise (TCK-0137): `update` accepts `"expect_revision": "<revision>"`, a precondition (not a field) refused with exit 1 `conflict` (`details: {expected_revision, current_revision}`, nothing written) when the ticket's revision moved since it was read. Rank-only writes never move the revision, so a concurrent drag never stales a reader. The CLI `desc|spec set` has no such flag (the API's content PUT does, §7).
@@ -825,6 +826,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.14 (2026-11-15, TCK-5akk):** §6 general rules: every `--help` page is golden-pinned, not only the root — `help-tree.txt` holds one section per command path of the live tree (stage-two `task <ID> …` and the hidden `similar`/`index` pages included), so rewording any help moves a golden. §5.2: the mirror file bytes (`ticket.md`, `history.log`, the empty `questions.md`) move from inline test literals to `tests/golden/mirror/` and come under `MD_FMT_VERSION` governance (q-p75zr9n). No output, help or format change: `MD_FMT_VERSION` stays 10 (marker paragraph). No schema, API or SPA change.
 
 - **0.9.13 (2026-11-15, TCK-47ms):** §6: the one-shot `ticket migrate ids` (TCK-0128) is removed — every registered project is on hash ids. `ticket migrate …` is now a clap usage error (exit 2); the `.ticket/MIGRATING-IDS` marker refusal goes with it. Permanent and unchanged: `ticket_aliases`, the `was:` line and its adoption, legacy-id resolution on every surface, discussion aliases, `list --sort num`. §5.2.1: the pre-migration-directory adoption conflict stays, its hint now says to copy edits into the migrated ticket and delete the directory. §6 general rules: the root `--help` is golden-pinned (`root-help.txt`, `root-help-embeddings.txt` for the `embeddings` leg), so the visible CLI tree is a mechanically enforced contract (q-hp6pgn1); `MD_FMT_VERSION` → 10 (no markdown render changes). No schema, API or SPA change.
 

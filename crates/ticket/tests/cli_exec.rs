@@ -26,71 +26,48 @@ fn ticket() -> Command {
     world.cli(world.root()).cmd()
 }
 
+/// TCK-5akk: the real binary prints the pinned help bytes. The goldens
+/// are rendered in-process (`render_golden.rs`); this proves the binary
+/// path matches them — the root page, and a stage-two page, which shows
+/// stage one's external capture hands `--help` to the `task <ID>` parser.
 #[test]
-fn root_help_lists_every_top_level_command() {
-    // `similar` is NOT asserted here: it is hidden in default builds
-    // (Q-021/TCK-0030) and visible only under `--features embeddings` —
-    // the hidden-from-help default test lives in tests/similar_cli.rs,
-    // the visible-feature-on one in tests/similar.rs.
-    ticket()
+fn binary_help_matches_the_goldens() {
+    let root = if cfg!(feature = "embeddings") {
+        "root-help-embeddings.txt"
+    } else {
+        "root-help.txt"
+    };
+    let out = ticket()
         .arg("--help")
         .assert()
         .success()
-        // Every SPEC §6 top-level command appears in the help tree.
-        .stdout(contains("init"))
-        .stdout(contains("serve"))
-        .stdout(contains("project"))
-        .stdout(contains("task"))
-        .stdout(contains("list"))
-        .stdout(contains("search"))
-        .stdout(contains("theme"))
-        .stdout(contains("sync"))
-        .stdout(contains("skill"))
-        .stdout(contains("version"))
-        // Global flags are documented on the root.
-        .stdout(contains("--json"))
-        .stdout(contains("--project"));
-}
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        String::from_utf8(out).expect("utf-8 help"),
+        common::read_golden(root)
+    );
 
-#[test]
-fn every_named_subcommand_help_succeeds() {
-    // Stage-two (`task <ID> …`) help is covered separately below.
-    let paths: [&[&str]; 26] = [
-        &["init"],
-        &["serve"],
-        &["project"],
-        &["project", "list"],
-        &["project", "show"],
-        &["project", "register"],
-        &["project", "unregister"],
-        &["task"],
-        &["task", "new"],
-        &["list"],
-        &["search"],
-        &["plan"],
-        &["plan", "set"],
-        &["plan", "ready"],
-        &["plan", "claim"],
-        &["similar"],
-        &["theme"],
-        &["theme", "list"],
-        &["theme", "add"],
-        &["theme", "rename"],
-        &["theme", "delete"],
-        &["sync"],
-        &["skill"],
-        &["skill", "install"],
-        &["skill", "uninstall"],
-        &["version"],
-    ];
-    for path in paths {
-        ticket()
-            .args(path)
-            .arg("--help")
-            .assert()
-            .success()
-            .stdout(contains("Usage:"));
-    }
+    let tree = common::read_golden("help-tree.txt");
+    let header = "===== ticket task <ID> comment add --help =====\n";
+    let start = tree.find(header).expect("comment add section") + header.len();
+    let section = tree[start..]
+        .split("\n===== ")
+        .next()
+        .expect("section body")
+        .trim_end();
+    let out = ticket()
+        .args(["task", "TST-0001", "comment", "add", "--help"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        String::from_utf8(out).expect("utf-8 help"),
+        format!("{section}\n")
+    );
 }
 
 /// TCK-47ms: the one-shot `ticket migrate ids` (TCK-0128) is gone — a

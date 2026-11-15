@@ -263,8 +263,10 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
   written) is 409 with `ok:false`.
 - **Markdown output** is versioned (`MD_FMT_VERSION`) and pinned by
   `crates/ticket/tests/golden/`; `scripts/check-goldens.sh` requires both to
-  move together. The root `--help` (visible command tree) is pinned there
-  too (`root-help.txt`, `root-help-embeddings.txt`; TCK-47ms).
+  move together. Every `--help` page is pinned there too (`root-help.txt`,
+  `root-help-embeddings.txt`; TCK-47ms; every other page in
+  `help-tree.txt`, TCK-5akk), and so are the mirror file bytes
+  (`golden/mirror/`, TCK-5akk).
 - **Concurrency:** WAL and last-write-wins by default. Preconditions:
   `expect_revision` on writes; `claim` (one guarded UPDATE, strict);
   stream claims in the plan. Mirror work is serialized across processes by
@@ -291,7 +293,8 @@ Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
 `Cli`, `Out` — the only way a suite spawns the binary), `api.rs` (server
 spawner, HTTP client, parity dumps), `ids.rs` (placeholder ids),
-`old_db.rs` (genuine old-schema databases) and the golden `Fixture`
+`old_db.rs` (genuine old-schema databases), `golden.rs`
+(`check_or_bless`, the `BLESS=1` re-pin) and the golden `Fixture`
 (`mod.rs`). The schema migration matrix is in-source
 (`store/schema.rs`, `cargo test --lib store::schema`).
 

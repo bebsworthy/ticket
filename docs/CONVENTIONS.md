@@ -42,10 +42,16 @@ discover a new gotcha, add it here under its area.
   `common::rebuild_at_version` to keep rows written by the current paths.
 - The CLI tree, help text and markdown output are frozen contracts. A
   change to a golden file must move `MD_FMT_VERSION` in the same diff
-  (`scripts/check-goldens.sh`). The root `--help` is a golden
-  (`root-help.txt`; `root-help-embeddings.txt` for the feature leg), so a
-  visible top-level command change re-pins both with `BLESS=1 cargo test
-  --test render_golden` (and again with `--features embeddings`). New JSON keys are additive; keys that are
+  (`scripts/check-goldens.sh`). Every `--help` page is a golden: the
+  root in `root-help.txt` (`root-help-embeddings.txt` for the feature
+  leg), every other page, stage-two `task <ID> …` included, in
+  `help-tree.txt`. So any command, flag or help-text change re-pins with
+  `BLESS=1 cargo test --test render_golden` (and again with `--features
+  embeddings`). Mirror file bytes (`ticket.md`, `history.log`,
+  `questions.md`) are goldens too, under `golden/mirror/`: re-pin with
+  `BLESS=1 cargo test --test mirror golden_`. A golden change whose value
+  stays (an additive pin) pairs with a marker paragraph on the
+  `MD_FMT_VERSION` doc comment instead of a bump. New JSON keys are additive; keys that are
   only sometimes known (actors) are added only when known, so existing
   payloads keep their exact shape.
 - New mutation cores: take `mirror::lock::acquire` at the top, run the

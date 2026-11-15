@@ -85,6 +85,10 @@ pub mod old_db;
 /// `assert_fts_consistent_at`).
 pub mod fts;
 
+/// TCK-5akk: the golden-file comparison (`check_or_bless`, `read_golden`)
+/// shared by every suite that pins bytes under `tests/golden/`.
+pub mod golden;
+
 #[allow(unused_imports)]
 pub use cli::{Out, BIN};
 #[allow(unused_imports)]
@@ -93,6 +97,8 @@ pub use clones::TwoClones;
 pub use fts::{assert_fts_consistent, assert_fts_consistent_at};
 #[allow(unused_imports)]
 pub use git::{commit_all, git, git_raw, pull, require_git, require_tool};
+#[allow(unused_imports)]
+pub use golden::{check_or_bless, read_golden};
 #[allow(unused_imports)]
 pub use old_db::rebuild_at_version;
 #[allow(unused_imports)]

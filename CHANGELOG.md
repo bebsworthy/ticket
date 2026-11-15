@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-5akk — every `--help` page and the mirror file bytes are
+  golden-pinned (internal test overhaul).** `tests/golden/help-tree.txt`
+  pins all 75 help pages below the root, stage-two `task <ID> …`
+  included, and a binary smoke test checks the real binary prints the
+  same bytes. The `ticket.md`/`history.log`/`questions.md` byte pins move
+  from inline literals to `tests/golden/mirror/`, so the mirror format
+  now moves `MD_FMT_VERSION` like the CLI markdown (SPEC 0.9.14 §5.2).
+  `scripts/check-goldens.sh` also counts untracked new goldens. No
+  output change; `MD_FMT_VERSION` stays 10.
+
 - **TCK-zx2w — a schema-1 database with comments or questions upgrades
   again (internal test overhaul).** The v2 FTS backfill read the
   creation-order columns that only exist from v13, so upgrading a genuine
