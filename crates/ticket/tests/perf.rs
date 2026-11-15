@@ -14,6 +14,13 @@
 //! files are materialized once via `ticket sync --repair` so the sync
 //! budget measures a real clean audit over 30k files.
 //!
+//! TCK-96sw: the SSE feed's latency budgets live here too (moved off the
+//! correctness suite, where wall-clock asserts flaked under load): a
+//! cross-process CLI write surfaces on a connected feed in < 1 s, and
+//! SIGTERM ends open streams and the process in < 2 s. They spawn their
+//! own small server (not the 10k fixture) and assert the budget itself,
+//! not a ±3× ceiling — the 1 s / 2 s numbers already are the ceilings.
+//!
 //! Run: `cargo test --release perf_ -- --ignored --test-threads=1` (CI: the
 //! `perf` job; serial is load-bearing — the fixture world is shared).
 //! The budgets are USER-FACING numbers — the release binary is what a
@@ -26,6 +33,9 @@
 
 mod common;
 use common::copy_tree;
+use common::ids::Ids;
+use common::serve::{ServeOpts, Server};
+use common::sse::{SseClient, EXPECT};
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -499,4 +509,162 @@ fn perf_probe_plans() {
         }
         println!("best of 3 for {args:?}: {best:?}");
     }
+}
+
+// --- TCK-96sw: the SSE budgets ---------------------------------------------------------
+
+/// A CLI-subprocess write surfaces on a connected feed within this: the
+/// watcher's 250 ms cadence plus the commit↦emit grace (acceptance
+/// ~300 ms).
+const SSE_CLI_WRITE: Duration = Duration::from_secs(1);
+/// SIGTERM → every stream ended and the process exited 0 (the server's
+/// 2 s graceful-drain deadline must never be waited out by a live SSE
+/// connection).
+const SSE_SHUTDOWN: Duration = Duration::from_secs(2);
+
+/// Assert a hard ceiling (no ±3×) and print the measured number.
+fn assert_ceiling(what: &str, measured: Duration, ceiling: Duration) {
+    println!("perf {what}: {measured:?} (ceiling {ceiling:?})");
+    assert!(
+        measured < ceiling,
+        "{what} took {measured:?} — over the {ceiling:?} ceiling; investigate the \
+         regression and record evidence, never widen silently"
+    );
+}
+
+/// Every cross-process write shape the old `sse.rs` budgeted: a create, a
+/// move, a comment and a question mutation (the child fingerprints), a
+/// theme rename, a link add and a plan claim — each timed from the CLI
+/// spawn to its frame on the feed.
+#[test]
+#[ignore]
+fn perf_sse_cli_write_latency() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    let ids = Ids::new();
+    let cli = |args: &[&str], stdin: &str| {
+        let args: Vec<String> = args.iter().map(|arg| ids.real(arg)).collect();
+        let out = server
+            .world
+            .cli(&server.root)
+            .actor("agent-perf")
+            .stdin(ids.real(stdin))
+            .run(&args);
+        out.ok();
+        if args
+            .windows(2)
+            .any(|pair| pair[0] == "task" && pair[1] == "new")
+        {
+            ids.learn_output(&out.stdout);
+        }
+        if args.windows(2).any(|pair| pair[1] == "add") {
+            ids.learn_new_ids(&out.stdout);
+        }
+    };
+    cli(&["task", "new", "Latency one"], "");
+    cli(&["task", "new", "Latency two"], "");
+    cli(&["task", "TCK-0001", "desc", "set"], "hello line\n");
+    cli(
+        &[
+            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "L1-C5",
+        ],
+        "a note",
+    );
+    cli(
+        &["task", "TCK-0001", "question", "add"],
+        r#"{"question":"ship it?"}"#,
+    );
+    cli(&["plan", "set"], "## A\n- TCK-0002\n");
+
+    let mut client = SseClient::connect(server.port, &[]);
+    client.next_frame(EXPECT).expect("hello");
+    // (what, argv, event, kind): each write's own frame is recognised by
+    // its kind, so a straggler of the previous probe cannot stop a clock.
+    let probes: &[(&str, &[&str], &str, &str)] = &[
+        (
+            "sse create",
+            &["task", "new", "Latency three"],
+            "task",
+            "created",
+        ),
+        (
+            "sse move",
+            &["task", "TCK-0001", "move", "doing"],
+            "task",
+            "updated",
+        ),
+        (
+            "sse comment edit",
+            &[
+                "task",
+                "TCK-0001",
+                "comment",
+                "edit",
+                "c-000001",
+                "--text",
+                "a longer note",
+            ],
+            "comment",
+            "updated",
+        ),
+        (
+            "sse question answer",
+            &[
+                "task",
+                "TCK-0001",
+                "question",
+                "answer",
+                "q-000001",
+                "--text",
+                "yes indeed",
+            ],
+            "question",
+            "answered",
+        ),
+        (
+            "sse theme rename",
+            &["theme", "rename", "core", "--name", "Kernl"],
+            "theme",
+            "updated",
+        ),
+        (
+            "sse link add",
+            &["task", "TCK-0001", "link", "add", "related", "TCK-0002"],
+            "link",
+            "changed",
+        ),
+        ("sse plan claim", &["plan", "claim", "A"], "plan", "changed"),
+    ];
+    for (what, args, event, kind) in probes {
+        let started = Instant::now();
+        cli(args, "");
+        loop {
+            let frame = client
+                .next_named(event, EXPECT)
+                .unwrap_or_else(|| panic!("{what}: no {event} {kind} frame"));
+            if frame.data_json()["kind"] == *kind {
+                break;
+            }
+        }
+        assert_ceiling(what, started.elapsed(), SSE_CLI_WRITE);
+    }
+}
+
+/// SIGTERM with two live streams: both end and the server exits 0
+/// inside the drain budget.
+#[test]
+#[ignore]
+fn perf_sse_shutdown_budget() {
+    let mut server = Server::spawn(ServeOpts::new("TCK"));
+    let mut one = SseClient::connect(server.port, &[]);
+    let mut two = SseClient::connect(server.port, &[]);
+    one.next_frame(EXPECT).expect("hello one");
+    two.next_frame(EXPECT).expect("hello two");
+
+    let signalled = Instant::now();
+    server.sigterm();
+    assert!(one.ends_within(SSE_SHUTDOWN), "first stream did not end");
+    assert!(two.ends_within(SSE_SHUTDOWN), "second stream did not end");
+    assert_eq!(server.wait_within(SSE_SHUTDOWN), 0);
+    assert_ceiling("sse shutdown", signalled.elapsed(), SSE_SHUTDOWN);
 }

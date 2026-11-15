@@ -56,6 +56,17 @@ pub mod api;
 /// TCK-0128: placeholder ↔ real id map (hash ids are random).
 pub mod ids;
 
+/// TCK-96sw: the thread-local id-learning wrappers (`r`, `request`,
+/// `run_cli`, …) over [`ids::Ids`].
+pub mod learn;
+
+/// TCK-96sw: the one `ticket serve` spawner ([`serve::Server`]) and the
+/// one HTTP client ([`serve::Reply`]).
+pub mod serve;
+
+/// TCK-96sw: the recorder SSE client and the two-sentinel quiet barrier.
+pub mod sse;
+
 /// TCK-46ek: the hermetic world (home, registry, models, project dirs)
 /// and its env-scrubbed `Command` — shared with the engine sandbox.
 pub mod world;

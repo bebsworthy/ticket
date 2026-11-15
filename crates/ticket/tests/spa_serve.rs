@@ -12,13 +12,9 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
-use std::time::Duration;
 
-use common::World;
+use common::serve::{http_get, ServeOpts, Server, Spa};
 
 /// The repo's committed SPA build output (the rust-embed folder contents).
 fn dist_dir() -> PathBuf {
@@ -27,119 +23,11 @@ fn dist_dir() -> PathBuf {
         .join("dist")
 }
 
-struct Serve {
-    child: Child,
-    port: u16,
-    _world: World,
-}
-
-impl Drop for Serve {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Spawn `ticket serve --port 0 --no-open` on a tempdir project, serving
-/// the repo's real `spa/dist`. Panics upfront (with a fix hint) when the
-/// SPA was never built — same contract as the justfile/CI ordering.
-fn spawn_serve() -> Serve {
-    let dist = dist_dir();
-    assert!(
-        dist.join("index.html").is_file(),
-        "no SPA build output in {} — run `npm run build` in spa/ (CI: the spa job builds before cargo test)",
-        dist.display()
-    );
-
-    let world = World::new();
-    let project = world.dir("project");
-    world.cli(&project).run(["init", "TCK"]).ok();
-
-    let mut child = world
-        .ticket()
-        .env("TICKET_SPA_DIR", &dist)
-        .current_dir(&project)
-        .args(["serve", "--port", "0", "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ticket serve");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let mut reader = BufReader::new(stderr);
-    let mut startup = String::new();
-    reader.read_line(&mut startup).expect("startup line");
-    assert!(
-        startup.contains("ticket serve · TCK · http://127.0.0.1:"),
-        "bad startup line: {startup:?}"
-    );
-    let port: u16 = startup
-        .rsplit(':')
-        .next()
-        .and_then(|tail| tail.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
-
-    Serve {
-        child,
-        port,
-        _world: world,
-    }
-}
-
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn header(&self, name: &str) -> &str {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or_default()
-    }
-
-    fn body_str(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
-    }
-}
-
-fn http_get(port: u16, path: &str) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("read timeout");
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    )
-    .expect("write request");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read reply");
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("header terminator");
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().expect("status line");
-    let status: u16 = status_line
-        .split(' ')
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("bad status line: {status_line}"));
-    let headers = lines
-        .map(|line| match line.split_once(':') {
-            Some((name, value)) => (name.trim().to_ascii_lowercase(), value.trim().to_string()),
-            None => panic!("bad header line: {line}"),
-        })
-        .collect();
-    Reply {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
-    }
+/// `ticket serve --port 0 --no-open` on a hermetic project, serving the
+/// repo's real `spa/dist` (panics upfront, with a fix hint, when the SPA
+/// was never built — same contract as the justfile/CI ordering).
+fn serve_dist() -> Server {
+    Server::spawn(ServeOpts::new("TCK").spa(Spa::Dist))
 }
 
 /// All file names directly under `dist/assets/` (unsorted).
@@ -170,7 +58,7 @@ fn hashed_entry(dist: &Path) -> String {
 
 #[test]
 fn root_serves_the_real_spa_index_not_the_placeholder() {
-    let server = spawn_serve();
+    let server = serve_dist();
     let reply = http_get(server.port, "/");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type"), "text/html");
@@ -190,7 +78,7 @@ fn root_serves_the_real_spa_index_not_the_placeholder() {
 
 #[test]
 fn deep_link_routes_serve_the_spa_shell_with_no_cache() {
-    let server = spawn_serve();
+    let server = serve_dist();
     for path in ["/TCK", "/TCK/t/TCK-0001", "/TCK/themes", "/TCK/q"] {
         let reply = http_get(server.port, path);
         assert_eq!(reply.status, 200, "{path}");
@@ -206,7 +94,7 @@ fn deep_link_routes_serve_the_spa_shell_with_no_cache() {
 fn hashed_assets_are_served_immutable() {
     let dist = dist_dir();
     let entry = hashed_entry(&dist);
-    let server = spawn_serve();
+    let server = serve_dist();
     let reply = http_get(server.port, &format!("/{entry}"));
     assert_eq!(reply.status, 200, "{entry}");
     assert_eq!(reply.header("content-type"), "text/javascript");
@@ -232,7 +120,7 @@ fn the_built_stylesheet_is_served() {
         .collect();
     names.sort();
     let css = names.first().expect("a css chunk").clone();
-    let server = spawn_serve();
+    let server = serve_dist();
     let reply = http_get(server.port, &format!("/assets/{css}"));
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type"), "text/css");

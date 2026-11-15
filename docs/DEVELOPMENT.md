@@ -70,6 +70,14 @@ warnings fail), `npm test` (vitest), the build and the bundle budget.
 config seeds a temp world and serves it on port 7879 (`just e2e
 smoke.spec.ts` runs one spec).
 
+The HTTP and SSE suites are one binary, `cargo test --test api`, with a
+module per area — `cargo test --test api sse::` runs the SSE feed tests,
+`cargo test --test api sse::dedupe::` one area, `cargo test --test api
+tasks::` the task routes. SSE latency and shutdown budgets are perf tests
+(`perf_sse_*`); the correctness tests only wait (up to 10 s) for frames
+they expect and prove silence with the sentinel barrier
+(`common::sse::assert_quiet`), so they hold under load.
+
 **Definition of done:** `just check` green; `cargo test --features
 embeddings` green; the perf leg when touching hot paths; `just e2e` when
 touching the SPA; `scripts/e2e-loop.sh` when touching sync or the mirror.

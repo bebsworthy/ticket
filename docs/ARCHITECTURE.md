@@ -291,14 +291,23 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 
 Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
-`Cli`, `Out` — the only way a suite spawns the binary), `api.rs` (server
-spawner, HTTP client, parity dumps), `ids.rs` (placeholder ids),
+`Cli`, `Out` — the only way a suite spawns the binary), `serve.rs` (the
+one `ticket serve` spawner `Server`/`ServeOpts` and the HTTP client
+`Reply`/`request`), `sse.rs` (the recorder `SseClient` and the
+two-sentinel `assert_quiet` barrier that replaces timed absence windows),
+`learn.rs` (the thread-local id-learning `r`/`request`/`run_cli`
+wrappers), `api.rs` (twin builders, parity dumps and asserts), `ids.rs`
+(placeholder ids),
 `old_db.rs` (genuine old-schema databases), `golden.rs`
 (`check_or_bless`, the `BLESS=1` re-pin) and the golden `Fixture`
 (`mod.rs`). The schema migration matrix is in-source
 (`store/schema.rs`, `cargo test --lib store::schema`).
 
-Notable integration suites in `crates/ticket/tests/`: `parity.rs` (CLI vs
+Notable integration suites in `crates/ticket/tests/`: `api/` (one binary:
+the route matrix in `tasks`/`discussion`/`relations`/`sync`/`routing` and
+the SSE feed in `sse::{contract,external,dedupe,resume,git}` — filter with
+`cargo test --test api sse::dedupe::`; wall-clock SSE budgets live in
+`perf.rs` as `perf_sse_*`), `parity.rs` (CLI vs
 API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),
 `checkout.rs` / `shared_state_sync.rs` / `merge_driver.rs` (real git, two
 clones), `mirror_lock.rs`, `render_golden.rs`, `cli_tree.rs`.

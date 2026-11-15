@@ -11,46 +11,37 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::{tempdir, TempDir};
 
+use common::serve::{http_get, request, sigterm, Reply, ServeOpts, Server, Spa};
 use common::World;
 const PLACEHOLDER_MARKER: &str = "SPA lands in TCK-0023";
 
-/// A running `ticket serve` child: parsed port, the startup lines, and the
-/// world that must outlive it. `Drop` hard-kills the child so a failed
-/// test never leaks a listener.
-struct Serve {
-    child: Child,
-    port: u16,
-    _stderr: BufReader<ChildStderr>,
-    _world: World,
-}
-
-impl Drop for Serve {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 /// The standard hermetic SPA fixture: placeholder index, a hashed bundle,
 /// a plain stylesheet.
+fn spa_files() -> Vec<(String, String)> {
+    vec![
+        (
+            "index.html".to_string(),
+            format!("<html><body><h1>{PLACEHOLDER_MARKER}</h1></body></html>"),
+        ),
+        ("app.9f8e7d6c.js".to_string(), "console.log(1)".to_string()),
+        ("style.css".to_string(), "body{}".to_string()),
+    ]
+}
+
+/// [`spa_files`] written into `dir` (the hand-spawned servers below).
 fn write_spa(dir: &Path) {
-    std::fs::write(
-        dir.join("index.html"),
-        format!("<html><body><h1>{PLACEHOLDER_MARKER}</h1></body></html>"),
-    )
-    .expect("spa index");
-    std::fs::write(dir.join("app.9f8e7d6c.js"), "console.log(1)").expect("spa js");
-    std::fs::write(dir.join("style.css"), "body{}").expect("spa css");
+    for (name, contents) in spa_files() {
+        std::fs::write(dir.join(name), contents).expect("spa file");
+    }
 }
 
 /// Init a tempdir project (the binary's own init — config, db, registry
@@ -59,140 +50,17 @@ fn init_project(world: &World, project: &Path, shortcode: &str) {
     world.cli(project).run(["init", shortcode]).ok();
 }
 
-/// Spawn `ticket serve --port 0` inside a fresh project, wait for the
-/// startup lines, and parse the actual (ephemeral) port. `no_open`
-/// controls the browser opener (the `$TICKET_BROWSER` injection tests run
-/// it; everything else suppresses). The startup URL host is asserted
-/// loopback here — the listener-level 127.0.0.1 assertion is the
-/// `bind_listener_is_loopback_only` unit test.
-fn spawn_serve(extra_env: &[(&str, &str)], extra_args: &[&str], no_open: bool) -> Serve {
-    let world = World::new();
-    let project = world.dir("project");
-    let spa = world.dir("spa");
-    write_spa(&spa);
-    init_project(&world, &project, "TCK");
-
-    let mut command = world.ticket();
-    command
-        .env("TICKET_SPA_DIR", &spa)
-        .current_dir(&project)
-        .args(["serve", "--port", "0"]);
-    if no_open {
-        command.arg("--no-open");
-    }
-    command
-        .args(extra_args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    let mut child = command.spawn().expect("spawn ticket serve");
-
-    let stderr = child.stderr.take().expect("piped stderr");
-    let mut reader = BufReader::new(stderr);
-
-    // Line 1: `ticket serve · TCK · http://127.0.0.1:<port>` (loopback
-    // host asserted). Line 2: the registry summary.
-    let mut startup = String::new();
-    reader.read_line(&mut startup).expect("read startup line");
-    assert!(
-        startup.contains("ticket serve · TCK · http://127.0.0.1:"),
-        "bad startup line: {startup:?}"
-    );
-    let port: u16 = startup
-        .rsplit(':')
-        .next()
-        .and_then(|tail| tail.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
-
-    let mut registry_line = String::new();
-    reader
-        .read_line(&mut registry_line)
-        .expect("read registry line");
-    assert!(
-        registry_line.starts_with("registry: "),
-        "bad registry line: {registry_line:?}"
-    );
-
-    Serve {
-        child,
-        port,
-        _stderr: reader,
-        _world: world,
-    }
+/// `ticket serve --port 0 --no-open` on a fresh TCK project serving the
+/// [`spa_files`] fixture (`common::serve::Server` asserts the loopback
+/// startup line — the listener-level 127.0.0.1 assertion is the
+/// `bind_listener_is_loopback_only` unit test).
+fn opts() -> ServeOpts {
+    ServeOpts::new("TCK").spa(Spa::Files(spa_files()))
 }
 
-/// One parsed HTTP reply.
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn header(&self, name: &str) -> &str {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or_default()
-    }
-
-    fn body_str(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
-    }
-
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).expect("json body")
-    }
-}
-
-/// Minimal HTTP/1.1 client (Connection: close — the reply ends at EOF; no
-/// client dependency needed).
+/// `METHOD path` with no headers or body.
 fn http_request(port: u16, method: &str, path: &str) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("read timeout");
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    )
-    .expect("write request");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read reply");
-    parse_reply(&raw)
-}
-
-fn http_get(port: u16, path: &str) -> Reply {
-    http_request(port, "GET", path)
-}
-
-fn parse_reply(raw: &[u8]) -> Reply {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("header terminator");
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().expect("status line");
-    let status: u16 = status_line
-        .split(' ')
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("bad status line: {status_line}"));
-    let headers = lines
-        .map(|line| match line.split_once(':') {
-            Some((name, value)) => (name.trim().to_ascii_lowercase(), value.trim().to_string()),
-            None => panic!("bad header line: {line}"),
-        })
-        .collect();
-    Reply {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
-    }
+    request(port, method, path, &[], None)
 }
 
 /// Run `serve` to completion (error paths); returns (exit code, stderr).
@@ -214,34 +82,11 @@ fn serve_to_completion(
     )
 }
 
-#[cfg(unix)]
-fn send_sigterm(child: &Child) {
-    let ok = Command::new("kill")
-        .args(["-s", "TERM", &child.id().to_string()])
-        .status()
-        .expect("spawn kill");
-    assert!(ok.success(), "kill -TERM failed");
-}
-
-/// Wait for exit, panicking if it takes longer than `limit` (the test's
-/// own deadline — tighter than the server's 2 s shutdown budget).
-fn wait_within(child: &mut Child, limit: Duration) -> i32 {
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait().expect("try_wait") {
-            Some(status) => return status.code().unwrap_or(-1),
-            None if Instant::now() > deadline => panic!("server did not exit within {limit:?}"),
-            // Sub-second poll for the exit, bounded by `limit`.
-            None => thread::sleep(Duration::from_millis(10)),
-        }
-    }
-}
-
 // --- static + SPA fallback -------------------------------------------------
 
 #[test]
 fn index_serves_the_placeholder_with_short_cache() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     let reply = http_get(server.port, "/");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type"), "text/html");
@@ -251,7 +96,7 @@ fn index_serves_the_placeholder_with_short_cache() {
 
 #[test]
 fn deep_route_falls_back_to_the_index_shell() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     let reply = http_get(server.port, "/board/doing");
     assert_eq!(reply.status, 200);
     assert!(reply.body_str().contains(PLACEHOLDER_MARKER));
@@ -262,13 +107,13 @@ fn deep_route_falls_back_to_the_index_shell() {
 
 #[test]
 fn missing_asset_with_extension_is_404() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     assert_eq!(http_get(server.port, "/missing.png").status, 404);
 }
 
 #[test]
 fn hashed_and_plain_assets_get_split_cache_headers() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     let hashed = http_get(server.port, "/app.9f8e7d6c.js");
     assert_eq!(hashed.status, 200);
     assert_eq!(hashed.header("content-type"), "text/javascript");
@@ -288,7 +133,7 @@ fn hashed_and_plain_assets_get_split_cache_headers() {
 fn disk_spa_dir_serves_the_injected_tree() {
     // TICKET_SPA_DIR disk mode with a custom tree (the traversal guard is
     // unit-tested; this pins the end-to-end env wiring).
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     let reply = http_get(server.port, "/style.css");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body_str(), "body{}");
@@ -296,7 +141,7 @@ fn disk_spa_dir_serves_the_injected_tree() {
 
 #[test]
 fn health_returns_the_house_envelope() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     let reply = http_get(server.port, "/api/health");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type"), "application/json");
@@ -325,7 +170,7 @@ fn health_returns_the_house_envelope() {
 
 #[test]
 fn unknown_api_routes_are_envelope_404s() {
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     for (method, path) in [
         ("GET", "/api/nope"),
         ("POST", "/api/projects/TCK/tasks/1/wat"),
@@ -348,7 +193,7 @@ fn method_misses_on_known_api_routes_are_envelope_405s() {
     // The V2 fold-in (TCK-0019 → TCK-0020): the SPA never sees a raw
     // axum error shape — a known path with an unsupported method gets
     // the house envelope with 405.
-    let server = spawn_serve(&[], &[], true);
+    let server = Server::spawn(opts());
     for (method, path) in [
         ("PUT", "/api/projects/TCK/tasks"),
         ("PATCH", "/api/health"),
@@ -449,7 +294,7 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
     // The stub delay hook holds an /api request in flight across SIGTERM:
     // it must complete (drain) and the server must exit 0 within 2 s of
     // the signal — a 1 s stub leaves ample headroom under the deadline.
-    let mut server = spawn_serve(&[("TICKET_SERVE_SLOW_MS", "1000")], &[], true);
+    let mut server = Server::spawn(opts().env("TICKET_SERVE_SLOW_MS", "1000"));
     let port = server.port;
     let requester = thread::spawn(move || {
         let started = Instant::now();
@@ -461,7 +306,7 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
 
     thread::sleep(Duration::from_millis(150)); // let the request go in-flight
     let signalled = Instant::now();
-    send_sigterm(&server.child);
+    server.sigterm();
 
     // The in-flight reply arrives (drained), THEN the process exits 0.
     let started = requester.join().expect("request thread");
@@ -469,7 +314,7 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
         started.elapsed() >= Duration::from_millis(800),
         "reply was not held by the stub delay"
     );
-    let code = wait_within(&mut server.child, Duration::from_secs(2));
+    let code = server.wait_within(Duration::from_secs(2));
     assert_eq!(code, 0);
     assert!(
         signalled.elapsed() < Duration::from_millis(1900),
@@ -481,12 +326,12 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_and_plain_sigterm_exit_zero() {
-    let mut server = spawn_serve(&[], &[], true);
+    let mut server = Server::spawn(opts());
     // Sub-second: the signal lands on a server that has been up a moment
     // (an idle steady state, not a race with startup).
     thread::sleep(Duration::from_millis(100));
-    send_sigterm(&server.child);
-    let code = wait_within(&mut server.child, Duration::from_secs(2));
+    server.sigterm();
+    let code = server.wait_within(Duration::from_secs(2));
     assert_eq!(code, 0);
 }
 
@@ -499,14 +344,14 @@ fn idle_server_outlives_the_shutdown_deadline() {
     // has NO deadline: 3.5 s in — well past 2 s — the server is still
     // alive and still serving, and only SIGTERM stops it, cleanly and
     // quickly even this long after startup.
-    let mut server = spawn_serve(&[], &[], true);
+    let mut server = Server::spawn(opts());
 
     // Deliberate (TCK-9zgt keeps it): the probe IS elapsed time — it must
     // outlive the 2 s shutdown budget to prove there is no startup deadline.
     thread::sleep(Duration::from_millis(3500));
 
     assert!(
-        server.child.try_wait().expect("try_wait").is_none(),
+        server.child().try_wait().expect("try_wait").is_none(),
         "serve died on its own within 3.5 s — the shutdown deadline is bounding uptime (V1)"
     );
     let reply = http_get(server.port, "/api/health");
@@ -514,8 +359,8 @@ fn idle_server_outlives_the_shutdown_deadline() {
     assert_eq!(reply.header("content-type"), "application/json");
 
     let signalled = Instant::now();
-    send_sigterm(&server.child);
-    let code = wait_within(&mut server.child, Duration::from_secs(2));
+    server.sigterm();
+    let code = server.wait_within(Duration::from_secs(2));
     assert_eq!(code, 0);
     assert!(
         signalled.elapsed() < Duration::from_millis(1900),
@@ -553,14 +398,10 @@ fn no_open_suppresses_the_browser() {
     let marker_dir = tempdir().expect("marker tempdir");
     let marker = marker_dir.path().join("opened.txt");
     let recorder = recorder(&marker);
-    let _server = spawn_serve(
-        &[(
-            "TICKET_BROWSER",
-            recorder.script.to_str().expect("utf8 path"),
-        )],
-        &[],
-        true,
-    );
+    let _server = Server::spawn(opts().env(
+        "TICKET_BROWSER",
+        recorder.script.to_str().expect("utf8 path"),
+    ));
     // An absence check: give an (unwanted) opener the time the positive
     // test's poll normally needs to see the marker appear.
     thread::sleep(Duration::from_millis(400));
@@ -576,13 +417,13 @@ fn ticket_browser_injection_receives_the_url() {
     let marker_dir = tempdir().expect("marker tempdir");
     let marker = marker_dir.path().join("opened.txt");
     let recorder = recorder(&marker);
-    let mut server = spawn_serve(
-        &[(
-            "TICKET_BROWSER",
-            recorder.script.to_str().expect("utf8 path"),
-        )],
-        &[],
-        false,
+    let mut server = Server::spawn(
+        opts()
+            .env(
+                "TICKET_BROWSER",
+                recorder.script.to_str().expect("utf8 path"),
+            )
+            .open(),
     );
     // The opener spawns at startup; poll briefly for the marker.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -600,8 +441,8 @@ fn ticket_browser_injection_receives_the_url() {
         server.port
     );
     // Tidy shutdown still works alongside the spawned recorder child.
-    send_sigterm(&server.child);
-    let code = wait_within(&mut server.child, Duration::from_secs(2));
+    server.sigterm();
+    let code = server.wait_within(Duration::from_secs(2));
     assert_eq!(code, 0);
 }
 
@@ -639,7 +480,7 @@ fn signal_immediately_after_the_startup_line_is_always_captured() {
         stderr.read_line(&mut startup).expect("startup line");
         assert!(startup.contains("ticket serve · TCK · http://127.0.0.1:"));
         // Fastest possible reaction: signal NOW, before anything else.
-        send_sigterm(&child);
+        sigterm(&child);
         let mut stdout = child.stdout.take().expect("stdout");
         let mut out = String::new();
         stdout.read_to_string(&mut out).expect("read stdout");

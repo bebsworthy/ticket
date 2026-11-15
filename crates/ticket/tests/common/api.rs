@@ -12,14 +12,13 @@
 //! `--port 0` (ephemeral) and `--no-open`. Nothing touches the real home
 //! or the repo's own dogfood project.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Output, Stdio};
-use std::time::Duration;
+use std::process::{Output, Stdio};
 
 use serde_json::Value;
 
+use super::serve::{ServeOpts, Server};
 use super::world::World;
 
 // --- twin builders ----------------------------------------------------------------
@@ -86,28 +85,14 @@ where
     );
 }
 
-/// A running API twin: `ticket serve` inside its own world's project,
-/// ephemeral port parsed from the startup log. `Drop` kills the child
-/// (fields drop in order: the child is reaped before the world goes).
-pub struct ApiServer {
-    pub port: u16,
-    pub root: PathBuf,
-    child: Child,
-    _stderr: BufReader<ChildStderr>,
-    pub world: World,
-}
-
-impl Drop for ApiServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+/// A running API twin (TCK-96sw: the shared [`Server`] — port, project
+/// root and the world it lives in).
+pub type ApiServer = Server;
 
 /// Spawn an API twin serving a fresh project registered in its world's
 /// registry (`--port 0`, `--no-open`, injected SPA dir).
 pub fn api_server(shortcode: &str) -> ApiServer {
-    api_server_pair(shortcode, None).0
+    Server::spawn(ServeOpts::new(shortcode))
 }
 
 /// [`api_server`] plus (optionally) a SECOND project registered in the
@@ -115,167 +100,30 @@ pub fn api_server(shortcode: &str) -> ApiServer {
 /// server (serving the primary) and the other project's root (inside the
 /// server's world, so it stays resolvable for the server's lifetime).
 pub fn api_server_pair(shortcode: &str, other: Option<&str>) -> (ApiServer, Option<PathBuf>) {
-    api_server_full(shortcode, other, &[])
+    let mut opts = ServeOpts::new(shortcode);
+    if let Some(code) = other {
+        opts = opts.project(code, "second");
+    }
+    let server = Server::spawn(opts);
+    let other_root = server.extra_roots.first().cloned();
+    (server, other_root)
 }
 
 /// [`api_server`] with extra environment for the server process (TCK-0137:
 /// `TICKET_ACTOR`).
-#[allow(dead_code)]
 pub fn api_server_with_env(shortcode: &str, env: &[(&str, &str)]) -> ApiServer {
-    api_server_full(shortcode, None, env).0
+    let opts = env
+        .iter()
+        .fold(ServeOpts::new(shortcode), |opts, (key, value)| {
+            opts.env(key, value)
+        });
+    Server::spawn(opts)
 }
 
-fn api_server_full(
-    shortcode: &str,
-    other: Option<&str>,
-    env: &[(&str, &str)],
-) -> (ApiServer, Option<PathBuf>) {
-    let world = World::new();
-    let project = world.dir("project");
-    let spa = world.dir("spa");
-    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
-    run_cli(&world, &project, ["init", shortcode], None);
-    let other_root = other.map(|code| {
-        let second = world.dir("second");
-        run_cli(&world, &second, ["init", code], None);
-        second
-    });
-
-    let mut command = world.ticket();
-    command
-        .env("TICKET_SPA_DIR", &spa)
-        .current_dir(&project)
-        .args(["serve", "--port", "0", "--no-open"])
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn ticket serve");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let mut reader = BufReader::new(stderr);
-
-    let mut startup = String::new();
-    reader.read_line(&mut startup).expect("startup line");
-    assert!(
-        startup.contains(&format!("ticket serve · {shortcode} · http://127.0.0.1:")),
-        "bad startup line: {startup:?}"
-    );
-    let port: u16 = startup
-        .rsplit(':')
-        .next()
-        .and_then(|tail| tail.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
-    let mut registry_line = String::new();
-    reader.read_line(&mut registry_line).expect("registry line");
-    assert!(
-        registry_line.starts_with("registry: "),
-        "bad registry line: {registry_line:?}"
-    );
-
-    (
-        ApiServer {
-            port,
-            root: project,
-            child,
-            _stderr: reader,
-            world,
-        },
-        other_root,
-    )
-}
-
-// --- minimal HTTP client -----------------------------------------------------------
-
-/// One parsed HTTP reply.
-pub struct Reply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl Reply {
-    pub fn header(&self, name: &str) -> &str {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or_default()
-    }
-
-    pub fn body_str(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
-    }
-
-    pub fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).expect("json body")
-    }
-}
-
-/// One request over a fresh connection (`Connection: close` — the reply
-/// ends at EOF; no client dependency needed). `body` is sent verbatim
-/// with a Content-Length.
-pub fn request(
-    port: u16,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<&str>,
-) -> Reply {
-    request_bytes(port, method, path, headers, body.map(str::as_bytes))
-}
-
-/// The binary-body twin (TCK-0087: asset uploads post raw bytes).
-pub fn request_bytes(
-    port: u16,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<&[u8]>,
-) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .expect("read timeout");
-    let body_bytes = body.unwrap_or_default();
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
-    for (name, value) in headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
-    }
-    head.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body_bytes.len()
-    ));
-    stream.write_all(head.as_bytes()).expect("write head");
-    stream.write_all(body_bytes).expect("write body");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read reply");
-    parse_reply(&raw)
-}
-
-fn parse_reply(raw: &[u8]) -> Reply {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("header terminator");
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().expect("status line");
-    let status: u16 = status_line
-        .split(' ')
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("bad status line: {status_line}"));
-    let headers = lines
-        .map(|line| match line.split_once(':') {
-            Some((name, value)) => (name.trim().to_ascii_lowercase(), value.trim().to_string()),
-            None => panic!("bad header line: {line}"),
-        })
-        .collect();
-    Reply {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
-    }
-}
+// The one HTTP client lives in `common/serve.rs`; these paths stay for
+// the suites that always imported it from here.
+#[allow(unused_imports)]
+pub use super::serve::{http_get, request, request_bytes, Reply};
 
 // --- normalization + world dumps -----------------------------------------------------
 
@@ -522,22 +370,122 @@ fn collect(root: &Path, dir: &Path, entries: &mut Vec<(String, String)>) {
     }
 }
 
-/// Compare the twins' databases and mirror trees (the parity assertion).
-/// TCK-0128: compares raw bytes, so it only holds for two worlds with
-/// IDENTICAL ids — the CLI/API twins allocate different random ids and
-/// use the id-normalizing twins in `parity.rs` / `parents.rs` instead.
-pub fn assert_worlds_equal(cli_root: &Path, api_root: &Path, api_task_dir: &Path) {
-    let cli_dump = dump_db(cli_root);
-    let api_dump = dump_db(api_root);
+/// A dump with its world's ids mapped back to placeholders, then made
+/// order-independent where the engine sorts by id: lines sorted within
+/// each `== section ==` (rowid order follows id-sorted write loops), the
+/// two cells of a normalized `related` row (`a < b` over the REAL ids)
+/// sorted, and the board file's id-bearing hash masked.
+pub fn canonical_dump(dump: &str) -> String {
+    let mut out = String::new();
+    let mut section: Vec<String> = Vec::new();
+    let mut header: Option<String> = None;
+    let flush = |header: &Option<String>, section: &mut Vec<String>, out: &mut String| {
+        section.sort();
+        if let Some(header) = header {
+            out.push_str(header);
+            out.push('\n');
+        }
+        for line in section.drain(..) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    };
+    for line in dump.lines() {
+        if line.starts_with("== ") && line.ends_with(" ==") {
+            flush(&header, &mut section, &mut out);
+            header = Some(line.to_string());
+            continue;
+        }
+        let mut line = line.to_string();
+        if header.as_deref() == Some("== related ==") {
+            let cells: Vec<(&str, &str)> = line
+                .split(" | ")
+                .filter_map(|cell| cell.split_once('='))
+                .collect();
+            let mut values: Vec<&str> = cells.iter().map(|(_, value)| *value).collect();
+            values.sort_unstable();
+            line = cells
+                .iter()
+                .zip(values)
+                .map(|((key, _), value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        // The board file's bytes name real ids (its hash differs per world);
+        // its CONTENT is compared, id-mapped, by the mirror-tree dump.
+        if line.starts_with("path=\"") && line.contains("/_board.md\" | hash=\"") {
+            line = line
+                .split(" | ")
+                .map(|cell| {
+                    if cell.starts_with("hash=") {
+                        "hash=<ID-HASH>".to_string()
+                    } else {
+                        cell.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        section.push(line);
+    }
+    flush(&header, &mut section, &mut out);
+    out
+}
+
+/// A mirror-tree dump with ids mapped back: entries re-sorted by their
+/// (placeholder) path, file lines kept in order except the items of the
+/// id-sorted `blocks:`/`related:` flow lists.
+pub fn canonical_tree(dump: &str) -> String {
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    for line in dump.lines() {
+        if line.starts_with("== ") && line.ends_with(" ==") {
+            entries.push((line.to_string(), Vec::new()));
+            continue;
+        }
+        let mut line = line.to_string();
+        for key in ["blocks: [", "related: ["] {
+            if let Some(rest) = line.strip_prefix(key).and_then(|r| r.strip_suffix(']')) {
+                let mut items: Vec<&str> = rest.split(", ").filter(|i| !i.is_empty()).collect();
+                items.sort();
+                line = format!("{key}{}]", items.join(", "));
+            }
+        }
+        if let Some((_, lines)) = entries.last_mut() {
+            lines.push(line);
+        }
+    }
+    entries.sort();
+    entries
+        .into_iter()
+        .map(|(header, lines)| format!("{header}\n{}\n", lines.join("\n")))
+        .collect()
+}
+
+/// The parity assertion: the twins' databases and mirror trees, each
+/// side's real ids mapped back to placeholders by its own `fake` (the
+/// CLI/API twins allocate different random ids — TCK-0128), the
+/// discussion log's timing-dependent parts masked, then canonicalized
+/// ([`canonical_dump`], [`canonical_tree`]).
+pub fn assert_worlds_equal(
+    cli_root: &Path,
+    api_root: &Path,
+    api_task_dir: &Path,
+    cli_fake: impl Fn(&str) -> String,
+    api_fake: impl Fn(&str) -> String,
+) {
+    let cli_dump = canonical_dump(&mask_discussion(&cli_fake(&dump_db(cli_root))));
+    let api_dump = canonical_dump(&mask_discussion(&api_fake(&dump_db(api_root))));
     assert_eq!(
         cli_dump, api_dump,
-        "sqlite dumps differ (modulo timestamps)"
+        "sqlite dumps differ (modulo timestamps and ids)"
     );
-    let cli_tree = dump_mirror_tree(&cli_root.join("docs/tasks"));
-    let api_tree = dump_mirror_tree(api_task_dir);
+    let cli_tree = canonical_tree(&mask_discussion(&cli_fake(&dump_mirror_tree(
+        &cli_root.join("docs/tasks"),
+    ))));
+    let api_tree = canonical_tree(&mask_discussion(&api_fake(&dump_mirror_tree(api_task_dir))));
     assert_eq!(
         cli_tree, api_tree,
-        "mirror trees differ (modulo timestamps)"
+        "mirror trees differ (modulo timestamps and ids)"
     );
 }
 

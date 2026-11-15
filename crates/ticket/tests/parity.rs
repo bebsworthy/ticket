@@ -19,7 +19,9 @@ mod common;
 
 use std::path::Path;
 
-use common::api::{api_server, cli_project, dump_db, dump_mirror_tree, mask_discussion, Reply};
+use common::api::{
+    api_server, assert_error_envelopes_equal, assert_worlds_equal, cli_project, Reply,
+};
 use common::ids::Ids;
 use serde_json::Value;
 
@@ -130,121 +132,6 @@ fn cli_fake(text: &str) -> String {
 
 fn api_fake(text: &str) -> String {
     API_IDS.with(|ids| ids.fake(text))
-}
-
-/// A dump with its world's ids mapped back to placeholders, then made
-/// order-independent where the engine sorts by id: lines sorted within
-/// each `== section ==` (rowid order follows id-sorted write loops), the
-/// two cells of a normalized `related` row (`a < b` over the REAL ids)
-/// sorted, and the board file's id-bearing hash masked.
-fn canonical_dump(dump: &str) -> String {
-    let mut out = String::new();
-    let mut section: Vec<String> = Vec::new();
-    let mut header: Option<String> = None;
-    let flush = |header: &Option<String>, section: &mut Vec<String>, out: &mut String| {
-        section.sort();
-        if let Some(header) = header {
-            out.push_str(header);
-            out.push('\n');
-        }
-        for line in section.drain(..) {
-            out.push_str(&line);
-            out.push('\n');
-        }
-    };
-    for line in dump.lines() {
-        if line.starts_with("== ") && line.ends_with(" ==") {
-            flush(&header, &mut section, &mut out);
-            header = Some(line.to_string());
-            continue;
-        }
-        let mut line = line.to_string();
-        if header.as_deref() == Some("== related ==") {
-            let cells: Vec<(&str, &str)> = line
-                .split(" | ")
-                .filter_map(|cell| cell.split_once('='))
-                .collect();
-            let mut values: Vec<&str> = cells.iter().map(|(_, value)| *value).collect();
-            values.sort_unstable();
-            line = cells
-                .iter()
-                .zip(values)
-                .map(|((key, _), value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join(" | ");
-        }
-        // The board file's bytes name real ids (its hash differs per world);
-        // its CONTENT is compared, id-mapped, by the mirror-tree dump.
-        if line.starts_with("path=\"") && line.contains("/_board.md\" | hash=\"") {
-            line = line
-                .split(" | ")
-                .map(|cell| {
-                    if cell.starts_with("hash=") {
-                        "hash=<ID-HASH>".to_string()
-                    } else {
-                        cell.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" | ");
-        }
-        section.push(line);
-    }
-    flush(&header, &mut section, &mut out);
-    out
-}
-
-/// A mirror-tree dump with ids mapped back: entries re-sorted by their
-/// (placeholder) path, file lines kept in order except the items of the
-/// id-sorted `blocks:`/`related:` flow lists.
-fn canonical_tree(dump: &str) -> String {
-    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
-    for line in dump.lines() {
-        if line.starts_with("== ") && line.ends_with(" ==") {
-            entries.push((line.to_string(), Vec::new()));
-            continue;
-        }
-        let mut line = line.to_string();
-        for key in ["blocks: [", "related: ["] {
-            if let Some(rest) = line.strip_prefix(key).and_then(|r| r.strip_suffix(']')) {
-                let mut items: Vec<&str> = rest.split(", ").filter(|i| !i.is_empty()).collect();
-                items.sort();
-                line = format!("{key}{}]", items.join(", "));
-            }
-        }
-        if let Some((_, lines)) = entries.last_mut() {
-            lines.push(line);
-        }
-    }
-    entries.sort();
-    entries
-        .into_iter()
-        .map(|(header, lines)| format!("{header}\n{}\n", lines.join("\n")))
-        .collect()
-}
-
-/// The parity assertion (TCK-0128 form of `common::api::assert_worlds_equal`).
-fn assert_worlds_equal(cli_root: &Path, api_root: &Path, api_task_dir: &Path) {
-    let cli_dump = canonical_dump(&mask_discussion(&cli_fake(&dump_db(cli_root))));
-    let api_dump = canonical_dump(&mask_discussion(&api_fake(&dump_db(api_root))));
-    assert_eq!(
-        cli_dump, api_dump,
-        "sqlite dumps differ (modulo timestamps and ids)"
-    );
-    let cli_tree = canonical_tree(&mask_discussion(&cli_fake(&dump_mirror_tree(
-        &cli_root.join("docs/tasks"),
-    ))));
-    let api_tree = canonical_tree(&mask_discussion(&api_fake(&dump_mirror_tree(api_task_dir))));
-    assert_eq!(
-        cli_tree, api_tree,
-        "mirror trees differ (modulo timestamps and ids)"
-    );
-}
-
-/// [`common::api::assert_error_envelopes_equal`] with each side's ids
-/// mapped back to placeholders.
-fn assert_error_envelopes_equal(cli_envelope: &str, api_body: &str, what: &str) {
-    common::api::assert_error_envelopes_equal(&cli_fake(cli_envelope), &api_fake(api_body), what);
 }
 
 /// Run one API step and require 200 + `ok:true`; returns the parsed body.
@@ -645,7 +532,13 @@ fn cli_and_api_produce_identical_worlds() {
     );
 
     // THE assertion: same database, same mirror tree.
-    assert_worlds_equal(&cli.root, &api.root, &api.root.join("docs/tasks"));
+    assert_worlds_equal(
+        &cli.root,
+        &api.root,
+        &api.root.join("docs/tasks"),
+        cli_fake,
+        api_fake,
+    );
 }
 
 #[test]
@@ -932,8 +825,8 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             entry.what
         );
         assert_error_envelopes_equal(
-            &String::from_utf8_lossy(&cli_run.stdout),
-            &reply.body_str(),
+            &cli_fake(&String::from_utf8_lossy(&cli_run.stdout)),
+            &api_fake(&reply.body_str()),
             entry.what,
         );
     }

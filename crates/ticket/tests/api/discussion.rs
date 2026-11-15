@@ -1,0 +1,338 @@
+//! The discussion routes: comment and question lifecycles, the
+//! project-wide questions inbox, and TCK-0131's legacy discussion ids.
+
+use crate::common;
+use common::api::api_server;
+use common::learn::{create, error_code, ok, r, status};
+use serde_json::json;
+
+#[test]
+fn comments_and_questions_lifecycles() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Lifecycle");
+    ok(
+        port,
+        "PUT",
+        &r("/api/projects/TCK/tasks/TCK-0001/spec"),
+        Some(r#"{"content":"One two three four.\n"}"#),
+    );
+
+    // comment add / list / patch(text) / patch(status) / delete
+    let comment = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments"),
+        Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first word"}"#),
+    );
+    assert_eq!(comment["id"], json!(r("c-000001")));
+    assert_eq!(comment["from"], json!("L1-C1"));
+    let listed = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments?status=open"),
+        None,
+    );
+    assert_eq!(listed["total"], json!(1));
+    ok(
+        port,
+        "PATCH",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments/c-000001"),
+        Some(r#"{"text":"edited text"}"#),
+    );
+    let closed = ok(
+        port,
+        "PATCH",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments/c-000001"),
+        Some(r#"{"status":"closed"}"#),
+    );
+    assert_eq!(closed["status"], json!("closed"));
+    let listed = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments?status=open"),
+        None,
+    );
+    assert_eq!(listed["total"], json!(0));
+    ok(
+        port,
+        "DELETE",
+        &r("/api/projects/TCK/tasks/TCK-0001/comments/c-000001"),
+        None,
+    );
+
+    // question add (single + array), approve, answer, resolve
+    let question = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(r#"{"question":"Proceed?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
+    );
+    assert_eq!(question["rows"][0]["id"], json!(r("q-000001")));
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(r#"[{"question":"Second?"},{"question":"Third?"}]"#),
+    );
+    let open = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        None,
+    );
+    assert_eq!(open["total"], json!(3));
+    let answered = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(r#"[{"question":"Second?"}]"#),
+    );
+    assert_eq!(answered["added"], json!(1));
+    let approved = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve"),
+        Some(r#"{"suggestion":1}"#),
+    );
+    assert_eq!(approved["suggestions"][0]["approved"], json!(true));
+    let answered = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer"),
+        Some(r#"{"text":"go"}"#),
+    );
+    assert_eq!(answered["status"], json!("answered"));
+    assert_eq!(answered["answer"]["text"], json!("go"));
+    let resolved = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/resolve"),
+        None,
+    );
+    assert_eq!(resolved["status"], json!("resolved"));
+}
+
+#[test]
+fn questions_inbox_project_wide_join() {
+    let server = api_server("TCK");
+    let port = server.port;
+
+    // An empty project answers with the house envelope, zero rows.
+    let empty = ok(port, "GET", "/api/projects/TCK/questions", None);
+    assert_eq!(empty["total"], json!(0));
+    assert_eq!(empty["rows"].as_array().map(Vec::len), Some(0));
+
+    create(port, "Alpha ticket");
+    create(port, "Beta ticket");
+    create(port, "Gamma ticket");
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(r#"{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0002/questions"),
+        Some(r#"{"question":"Still open?"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0003/questions"),
+        Some(r#"{"question":"Settled?"}"#),
+    );
+    // q-000001 answered via approve, q-000003 answered then resolved.
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve"),
+        Some(r#"{"suggestion":1}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0003/questions/q-000003/answer"),
+        Some(r#"{"text":"went with none"}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0003/questions/q-000003/resolve"),
+        None,
+    );
+
+    // Absent status = the CLI default `open`.
+    let open = ok(port, "GET", "/api/projects/TCK/questions", None);
+    assert_eq!(open["total"], json!(1));
+    assert_eq!(open["rows"][0]["id"], json!(r("q-000002")));
+
+    // TCK-0100: the join also carries the owning ticket's status + theme.
+    ok(
+        port,
+        "PATCH",
+        &r("/api/projects/TCK/tasks/TCK-0002"),
+        Some(r#"{"status":"doing","theme":"web-ui"}"#),
+    );
+
+    // The inbox's ONE call: open + answered, oldest first, every row
+    // joined with its ticket id + title and carrying the SPEC §4.3 view.
+    let both = ok(
+        port,
+        "GET",
+        "/api/projects/TCK/questions?status=open&status=answered",
+        None,
+    );
+    assert_eq!(both["total"], json!(2));
+    assert_eq!(both["shown"], json!(2));
+    assert_eq!(both["rows"][0]["id"], json!(r("q-000001")));
+    assert_eq!(both["rows"][0]["ticket"], json!(&r("TCK-0001")));
+    assert_eq!(both["rows"][0]["ticket_title"], json!("Alpha ticket"));
+    assert_eq!(both["rows"][0]["suggestions"][0]["approved"], json!(true));
+    assert_eq!(both["rows"][1]["id"], json!(r("q-000002")));
+    assert_eq!(both["rows"][1]["ticket"], json!(&r("TCK-0002")));
+    assert_eq!(both["rows"][1]["ticket_title"], json!("Beta ticket"));
+    // The soft-delete flag rides every row (Run 2 F3), false until a
+    // ticket is soft-deleted — asserted below on the deleted corner.
+    assert_eq!(both["rows"][0]["ticket_deleted"], json!(false));
+    assert_eq!(both["rows"][1]["ticket_deleted"], json!(false));
+    assert_eq!(both["rows"][1]["ticket_status"], json!("doing"));
+    assert_eq!(both["rows"][1]["ticket_theme"], json!("web-ui"));
+    assert_eq!(both["rows"][0]["ticket_theme"], json!(null));
+    assert!(both["rows"][0]["ticket_status"].is_string());
+
+    // Single-status and the resolved corner.
+    let answered = ok(
+        port,
+        "GET",
+        "/api/projects/TCK/questions?status=answered",
+        None,
+    );
+    assert_eq!(answered["total"], json!(1));
+    assert_eq!(answered["rows"][0]["id"], json!(r("q-000001")));
+    let resolved = ok(
+        port,
+        "GET",
+        "/api/projects/TCK/questions?status=resolved",
+        None,
+    );
+    assert_eq!(resolved["total"], json!(1));
+    assert_eq!(
+        resolved["rows"][0]["answer"]["text"],
+        json!("went with none")
+    );
+
+    // Strict query + the SHARED invalid-status message (question list's).
+    let (code, body) = status(port, "GET", "/api/projects/TCK/questions?status=wat", None);
+    assert_eq!(code, 422);
+    assert_eq!(error_code(&body), "invalid");
+    assert!(body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("must be one of open|answered|resolved"));
+    let (code, body) = status(port, "GET", "/api/projects/TCK/questions?bogus=1", None);
+    assert_eq!(code, 422);
+    assert!(body["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("unknown query parameter"));
+
+    // Known path, wrong method: envelope 405.
+    let (code, body) = status(port, "POST", "/api/projects/TCK/questions", Some("{}"));
+    assert_eq!(code, 405);
+    assert_eq!(error_code(&body), "method-not-allowed");
+
+    // A soft-deleted ticket's questions stay listed, the row flagged
+    // (the inbox's deleted chip, Run 2 F3).
+    ok(port, "DELETE", &r("/api/projects/TCK/tasks/TCK-0002"), None);
+    let after = ok(port, "GET", "/api/projects/TCK/questions", None);
+    assert_eq!(after["total"], json!(1));
+    assert_eq!(after["rows"][0]["id"], json!(r("q-000002")));
+    assert_eq!(after["rows"][0]["ticket_deleted"], json!(true));
+}
+
+/// TCK-0131: legacy comment/question ids (`c-000007`, `q-000003` — rows a
+/// pre-v13 database carried, backfilled to random ids) resolve through the
+/// per-ticket aliases on every comment/question route, any case; the
+/// question view names its legacy id as `was`.
+#[test]
+fn legacy_discussion_ids_resolve_on_the_api_routes() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let created = create(port, "Legacy discussion");
+    let id = created["ticket"]["id"].as_str().unwrap().to_string();
+    ok(
+        port,
+        "PUT",
+        &format!("/api/projects/TCK/tasks/{id}/desc"),
+        Some(r#"{"content":"alpha beta\n"}"#),
+    );
+    {
+        // The rows a pre-v13 database held, then the v13 backfill.
+        let store = ticket::store::Store::open(&server.root).unwrap();
+        let ticket = store.get_ticket(&id).unwrap().unwrap();
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+             src_text, text, status) VALUES ('c-000007', ?1, '2026-08-22T10:00:00Z', 'desc', ?2, \
+             'L1-C1', 'L1-C6', 'alpha', 'legacy note', 'open')",
+            rusqlite::params![id, ticket.desc_hash],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO questions (id, ticket, date, status, question) VALUES \
+             ('q-000003', ?1, '2026-08-22T09:00:00Z', 'open', 'Legacy?')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        store.backfill_discussion().unwrap();
+    }
+    let closed = ok(
+        port,
+        "PATCH",
+        &format!("/api/projects/TCK/tasks/{id}/comments/C-000007"),
+        Some(r#"{"status":"closed"}"#),
+    );
+    let cid = closed["id"].as_str().unwrap().to_string();
+    assert!(ticket::discussion::is_hash_id(&cid), "{closed}");
+    assert_eq!(closed["status"], json!("closed"));
+    let answered = ok(
+        port,
+        "POST",
+        &format!("/api/projects/TCK/tasks/{id}/questions/q-000003/answer"),
+        Some(r#"{"text":"yes"}"#),
+    );
+    assert!(
+        ticket::discussion::is_hash_id(answered["id"].as_str().unwrap()),
+        "{answered}"
+    );
+    assert_eq!(answered["was"], json!("q-000003"));
+    ok(
+        port,
+        "POST",
+        &format!("/api/projects/TCK/tasks/{id}/questions/q-000003/resolve"),
+        None,
+    );
+    let listed = ok(
+        port,
+        "GET",
+        &format!("/api/projects/TCK/tasks/{id}/questions?status=resolved"),
+        None,
+    );
+    assert_eq!(listed["rows"][0]["was"], json!("q-000003"));
+    let (code, body) = status(
+        port,
+        "DELETE",
+        &format!("/api/projects/TCK/tasks/{id}/comments/c-000008"),
+        None,
+    );
+    assert_eq!(code, 404, "{body}");
+    ok(
+        port,
+        "DELETE",
+        &format!("/api/projects/TCK/tasks/{id}/comments/c-000007"),
+        None,
+    );
+}

@@ -18,7 +18,9 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use common::serve::{ServeOpts, ServeProcess};
+
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -26,7 +28,6 @@ use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use serde_json::Value;
-use tempfile::TempDir;
 
 struct World {
     base: common::World,
@@ -283,43 +284,13 @@ fn concurrent_updates_of_one_ticket_never_report_a_spurious_conflict() {
 
 // --- server: the bounded wait -------------------------------------------------------
 
-struct Serve {
-    child: Child,
-    port: u16,
-    _stderr: BufReader<std::process::ChildStderr>,
-    _spa: TempDir,
-}
-
-impl Drop for Serve {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn serve(w: &World, wait_ms: &str) -> Serve {
-    let spa = tempfile::tempdir_in(w.base.root()).expect("spa tempdir");
-    std::fs::write(spa.path().join("index.html"), "<html></html>").expect("spa index");
-    let mut child = command(w, &[("TICKET_TEST_SERVER_LOCK_WAIT_MS", wait_ms)], &[])
-        .env("TICKET_SPA_DIR", spa.path())
-        .args(["serve", "--port", "0", "--no-open"])
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("spawn serve");
-    let mut reader = BufReader::new(child.stderr.take().expect("stderr"));
-    let mut startup = String::new();
-    reader.read_line(&mut startup).expect("startup line");
-    let port: u16 = startup
-        .rsplit(':')
-        .next()
-        .and_then(|tail| tail.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no port in startup line: {startup:?}"));
-    Serve {
-        child,
-        port,
-        _stderr: reader,
-        _spa: spa,
-    }
+/// `ticket serve` on the shared project with the server's mirror-lock
+/// wait shortened to `wait_ms` (the test hook).
+fn serve(w: &World, wait_ms: &str) -> ServeProcess {
+    let spa = w.base.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html></html>").expect("spa index");
+    let opts = ServeOpts::new("KITE").env("TICKET_TEST_SERVER_LOCK_WAIT_MS", wait_ms);
+    ServeProcess::start(&w.base, &w.root, &spa, &opts)
 }
 
 /// One HTTP/1.1 request (Connection: close) → (status, JSON body).

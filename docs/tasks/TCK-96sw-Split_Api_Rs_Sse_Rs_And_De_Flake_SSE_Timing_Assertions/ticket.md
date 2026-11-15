@@ -3,9 +3,9 @@ id: TCK-96sw
 
 title: Split api.rs / sse.rs and de-flake SSE timing assertions
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:19Z
+status: done
+closed: 2026-11-15T20:52:21Z
+status_changed: 2026-11-15T20:52:21Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: [TCK-18yy]
 
 parent: TCK-k2c1
 
-rank: 851968
+rank:
 ---
 
 # Description

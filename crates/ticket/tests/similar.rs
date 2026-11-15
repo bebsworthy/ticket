@@ -24,9 +24,9 @@
 #![cfg(feature = "embeddings")]
 
 mod common;
+use common::serve::{ServeOpts, ServeProcess};
 use common::Sandbox;
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -1110,20 +1110,7 @@ fn run_binary_help() -> String {
 /// A running `ticket serve` inside the seeded world, with the models
 /// dir injected (the handler resolves the models root through the env).
 /// Its SPA and models dirs live in the seeded world, which outlives it.
-struct SimilarServe {
-    port: u16,
-    child: std::process::Child,
-    _stderr: BufReader<std::process::ChildStderr>,
-}
-
-impl Drop for SimilarServe {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn spawn_serve(world: &SimilarWorld) -> SimilarServe {
+fn serve_seeded(world: &SimilarWorld) -> ServeProcess {
     let spa = world.sb.world().dir("spa");
     std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
     // The handler resolves the models root through the env with the
@@ -1131,58 +1118,16 @@ fn spawn_serve(world: &SimilarWorld) -> SimilarServe {
     // (fixture bytes; presence is all `similar` checks).
     let models = world.sb.world().dir("serve-models");
     seed_production_layout(&models);
-    let mut cmd = world.sb.world().ticket();
-    cmd.env("TICKET_EMBED_MODELS_DIR", &models)
-        .env("TICKET_SPA_DIR", &spa)
-        .current_dir(world.sb.root())
-        .args(["serve", "--port", "0", "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn serve");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let mut reader = BufReader::new(stderr);
-    let mut startup = String::new();
-    reader.read_line(&mut startup).expect("startup line");
-    assert!(
-        startup.contains("ticket serve · SIM · http://127.0.0.1:"),
-        "startup: {startup:?}"
-    );
-    let port: u16 = startup
-        .rsplit(':')
-        .next()
-        .and_then(|tail| tail.trim().parse().ok())
-        .unwrap_or_else(|| panic!("port in {startup:?}"));
-    SimilarServe {
-        port,
-        child,
-        _stderr: reader,
-    }
+    let opts = ServeOpts::new("SIM").models(&models);
+    ServeProcess::start(world.sb.world(), world.sb.root(), &spa, &opts)
 }
 
+/// `GET path`: (status, JSON body or null, raw body).
 fn http_get(port: u16, path: &str) -> (u16, Value, String) {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
-        .expect("timeout");
-    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).expect("write");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read");
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let status: u16 = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .expect("status");
-    let body = text
-        .split("\r\n\r\n")
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
+    let reply = common::serve::http_get(port, path);
+    let body = reply.body_str();
     let json: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    (status, json, body)
+    (reply.status, json, body)
 }
 
 #[test]
@@ -1209,7 +1154,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
     )
     .expect("core rows");
 
-    let server = spawn_serve(&world);
+    let server = serve_seeded(&world);
 
     // The twin: same data as the core (parity by construction — this
     // pins the wiring: route, handler, models-root env, envelope).
@@ -1290,7 +1235,7 @@ fn api_twin_serves_the_cores_rows_and_maps_stale_to_409() {
 #[test]
 fn api_twin_answers_200_on_a_fresh_index() {
     let world = seeded_world();
-    let server = spawn_serve(&world);
+    let server = serve_seeded(&world);
     let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0001/similar"));
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
@@ -1320,7 +1265,7 @@ fn api_similar_falls_back_to_fts_for_a_never_built_target() {
     // embedded, so the cosine core answers Invalid and the handler serves
     // the FTS core instead — 200 + engine "fts", never a 422.
     let world = seeded_world();
-    let server = spawn_serve(&world);
+    let server = serve_seeded(&world);
     let (status, body, raw) = http_get(server.port, &r("/api/projects/SIM/tasks/SIM-0006/similar"));
     assert_eq!(status, 200, "{raw}");
     assert_eq!(body["ok"], Value::from(true));
