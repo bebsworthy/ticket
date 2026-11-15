@@ -116,6 +116,7 @@ fn add_file_first_lands_file_state_row_and_metadata() {
             .unwrap()
             .desc_hash
     );
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -142,6 +143,7 @@ fn add_rejects_over_cap_and_empty_input() {
     )
     .expect_err("empty");
     assert!(err.message.contains("piping mistake"), "{}", err.message);
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -208,6 +210,7 @@ fn add_suffixes_colliding_names() {
         names,
         vec!["shot.png".to_string(), "shot-2.png".to_string()]
     );
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 // --- list / get / remove -----------------------------------------------------------
@@ -284,6 +287,7 @@ fn list_get_and_remove_round_trip() {
     );
     // A second remove is NotFound (idempotent-error house rule).
     assert!(remove_with(&mut resolved, &fx.ids.real("TCK-0005"), "a-000001").is_err());
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 // --- the reconcile ------------------------------------------------------------------
@@ -363,6 +367,7 @@ fn reconcile_adopts_orphans_the_fresh_clone_story() {
         ticket.revision, revision_before,
         "adoption is bookkeeping: no revision churn"
     );
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -408,6 +413,7 @@ fn reconcile_imports_byte_drift_and_raises_missing_conflicts() {
     );
     assert!(report.conflicts[0].reason.contains("asset remove"));
     assert!(!report.is_clean());
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -507,6 +513,7 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
         .root
         .join(kept.archived_to.expect("archive"))
         .is_file());
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 // --- rename / purge / show / FTS -------------------------------------------------------
@@ -548,6 +555,7 @@ fn directory_rename_moves_assets_and_remaps_state() {
         "sync must be clean after a rename:\n{}",
         out.markdown
     );
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -570,6 +578,7 @@ fn purge_counts_assets_and_removes_their_files() {
     assert_eq!(report.assets, 1);
     mirror::purge_ticket(&resolved, &fx.ids.real("TCK-0005")).expect("mirror purge");
     assert!(!path.exists());
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -615,6 +624,7 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
         .search_fts("safari", &[ticket::store::SOURCE_ASSET])
         .expect("search");
     assert!(hits.is_empty());
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 // --- the sync end-to-end walk --------------------------------------------------------
@@ -658,6 +668,7 @@ fn sync_reports_and_resolves_asset_conflicts_exit_2_to_0() {
     std::fs::write(&path, PNG_BYTES).expect("restore");
     let out = ticket::sync::sync_with(&resolved, false, false, false).expect("sync");
     assert!(!out.needs_attention_code(), "{}", out.markdown);
+    common::assert_fts_consistent(&fx.resolved().store);
 }
 
 #[test]
@@ -724,4 +735,5 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("shot.png"), "{stdout}");
     assert!(stdout.contains("a-000001"), "{stdout}");
+    common::assert_fts_consistent_at(root);
 }

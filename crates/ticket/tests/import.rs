@@ -100,6 +100,7 @@ fn parser_reads_the_canonical_render_back_exactly() {
     let text = String::from_utf8(bytes).expect("utf8");
     assert!(!text.contains("\nrevision:"), "{text}");
     assert!(!text.contains("\nmodified:"), "{text}");
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -269,6 +270,7 @@ fn matrix_clean_file_regenerates_normally() {
     assert_eq!(out.data["counts"]["clean"], 1);
     assert_eq!(out.data["imports"].as_array().unwrap().len(), 0);
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// THE acceptance: hand edit of description, then any CLI op → imported,
@@ -307,6 +309,7 @@ fn matrix_hand_edited_desc_imports_on_single_op_and_sync() {
     let out = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(out.data["counts"]["conflicts"], 0);
     assert_eq!(out.data["counts"]["clean"], 1, "{}", out.markdown);
+    sb.assert_fts_consistent();
 }
 
 /// Both sides changed → conflict, file untouched, DB keeps its write.
@@ -353,6 +356,7 @@ fn matrix_both_sides_changed_conflicts_and_preserves_the_file() {
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(ticket.title, "DB retitled", "DB is the truth");
     assert!(out.needs_attention_code(), "exit 2");
+    sb.assert_fts_consistent();
 }
 
 /// Unparsable file → conflict with the parse error, byte-preserved (the
@@ -372,6 +376,7 @@ fn matrix_unparsable_file_conflicts() {
         std::fs::read(dir.join("ticket.md")).unwrap(),
         b"garbage, not markdown\n"
     );
+    sb.assert_fts_consistent();
 }
 
 /// The dedicated crash-ordering test (spec): `mirror_state`'s
@@ -422,6 +427,7 @@ fn matrix_stale_revision_with_matching_hash_heals_instead_of_conflicting() {
         FileAudit::Clean,
         "fully healed"
     );
+    sb.assert_fts_consistent();
 }
 
 // --- apply rules --------------------------------------------------------------------
@@ -466,6 +472,7 @@ fn apply_imports_only_the_changed_fields() {
         .unwrap()
         .to_string_lossy()
         .ends_with("Hand_Retitled"));
+    sb.assert_fts_consistent();
 }
 
 /// Frontmatter edits import with full validation: an unknown theme fails
@@ -496,6 +503,7 @@ fn apply_invalid_theme_conflicts_and_preserves_the_file() {
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(ticket.theme, None, "DB untouched");
+    sb.assert_fts_consistent();
 }
 
 /// TCK-0132: blocks/related import like `parent:` — a hand-edited link
@@ -522,6 +530,7 @@ fn apply_links_import() {
     assert_eq!(links.blocks, vec![b.clone()], "the edge was created");
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     assert!(text.contains(&format!("blocks: [{b}]")), "{text}");
+    sb.assert_fts_consistent();
 }
 
 /// `revision` frontmatter is never trusted: a bogus value imports as
@@ -551,6 +560,7 @@ fn apply_revision_frontmatter_is_never_trusted() {
     // drops it (the revision is database state).
     let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
     assert!(!text.contains("revision:"), "{text}");
+    sb.assert_fts_consistent();
 }
 
 /// TCK-0132: `deleted:` is honored — a hand-added tombstone line on a
@@ -615,6 +625,7 @@ fn apply_deleted_frontmatter_tombstones_and_restores() {
         .unwrap()
         .deleted_at
         .is_none());
+    sb.assert_fts_consistent();
 }
 
 /// A joint hand edit of ticket.md AND spec.md (one editing session) must
@@ -652,6 +663,7 @@ fn matrix_joint_hand_edit_of_ticket_md_and_spec_md_imports_both() {
     let out = sync_with(&resolved, false, false, false).expect("sync again");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(out.data["counts"]["clean"], 1);
+    sb.assert_fts_consistent();
 }
 
 /// A control-character title is rejected at the boundary with a precise
@@ -680,6 +692,7 @@ fn apply_control_char_title_conflicts_never_invalid_yaml() {
         "{reason}"
     );
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
+    sb.assert_fts_consistent();
 }
 
 /// The hardened validate_title also refuses control characters at the
@@ -699,6 +712,7 @@ fn create_with_control_char_title_is_rejected() {
     }
     .expect_err("control chars rejected");
     assert!(err.message.contains("control character"), "{}", err.message);
+    sb.assert_fts_consistent();
 }
 
 // --- idempotence: FTS + re-anchoring ------------------------------------------------
@@ -725,6 +739,7 @@ fn idempotence_fts_reflects_the_imported_desc() {
         .expect("search");
     assert_eq!(hits.len(), 1, "the imported desc is searchable");
     assert_eq!(hits[0].ticket_id, id);
+    sb.assert_fts_consistent();
 }
 
 /// Re-anchoring ran on an imported description change: a planted comment
@@ -782,6 +797,7 @@ fn idempotence_reanchor_runs_on_imported_desc_change() {
         out.markdown
     );
     assert_eq!(note["reanchor_drifted"], 0, "{}", out.markdown);
+    sb.assert_fts_consistent();
 }
 
 /// GATE-2 hardening pin: an import whose description change could not
@@ -839,6 +855,7 @@ fn import_note_reports_drifted_comments() {
         comments.first().expect("the planted comment").drifted,
         "the import drifted the comment"
     );
+    sb.assert_fts_consistent();
 }
 
 // --- adoption ------------------------------------------------------------------------
@@ -938,6 +955,7 @@ fn adoption_adopts_a_whole_hand_authored_backlog() {
     let out = sync_with(&resolved, false, false, false).expect("sync again");
     assert_eq!(out.data["counts"]["clean"], 2);
     assert_eq!(out.data["adoptions"].as_array().unwrap().len(), 0);
+    sb.assert_fts_consistent();
 }
 
 /// TCK-0128: adopting legacy-shaped directories (an unmigrated project, a
@@ -995,6 +1013,7 @@ fn adoption_keeps_the_counter_coherent_across_gaps() {
         [3, 4, 5],
         "the local sequence keeps counting in insertion order: {nums:?}"
     );
+    sb.assert_fts_consistent();
 }
 
 // --- TCK-0128: hash-id directories and the `was:` line ------------------------------
@@ -1022,6 +1041,7 @@ fn adoption_takes_a_hash_id_directory() {
     assert_eq!(ticket.was, None);
     assert!(resolved.task_dir.join("TCK-k3v9-Hashed").is_dir());
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// Write a `was:` line right after `id:` of a hand-authored ticket.md.
@@ -1077,6 +1097,7 @@ fn adoption_records_the_was_line_as_an_alias() {
     let shown = ticket::task::show_with(&mut resolved, "TCK-0004").expect("show by alias");
     assert_eq!(shown.data["ticket"]["id"], "TCK-k3v9");
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// `was:` must name a legacy id of THIS project.
@@ -1107,6 +1128,7 @@ fn adoption_refuses_a_was_line_that_is_not_legacy_shaped() {
     for was in ["TCK-m2x7", "KITE-0004"] {
         assert!(resolved.store.alias_target(was).unwrap().is_none(), "{was}");
     }
+    sb.assert_fts_consistent();
 }
 
 /// `was:` already aliased to another ticket → conflict, nothing adopted.
@@ -1127,6 +1149,7 @@ fn adoption_refuses_a_was_line_aliased_elsewhere() {
     assert!(reason.contains(&live), "{reason}");
     assert!(resolved.store.get_ticket("TCK-k3v9").unwrap().is_none());
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
+    sb.assert_fts_consistent();
 }
 
 /// A legacy-shaped directory whose id is already an alias predates the
@@ -1155,6 +1178,7 @@ fn adoption_refuses_a_pre_migration_directory_of_a_migrated_ticket() {
     assert!(resolved.store.get_ticket("TCK-0042").unwrap().is_none());
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
     assert!(out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// The `was:` line is DB-owned: a hand edit (or removal) of it imports
@@ -1186,6 +1210,7 @@ fn hand_edits_of_the_was_line_are_ignored_and_restored() {
         let text = std::fs::read_to_string(dir.join("ticket.md")).unwrap();
         assert!(text.contains("\nwas: TCK-0007\n"), "restored: {text}");
     }
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -1279,6 +1304,7 @@ fn adoption_invalid_anything_is_a_conflict_files_preserved() {
         foreign_before
     );
     assert!(out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// A hand-authored dir whose frontmatter id disagrees with the directory
@@ -1307,6 +1333,7 @@ fn adoption_id_dir_mismatch_conflicts() {
         conflicts[0]["reason"]
     );
     assert_eq!(std::fs::read(dir.join("ticket.md")).unwrap(), before);
+    sb.assert_fts_consistent();
 }
 
 /// Directories without a ticket.md stay extra (never adopted, never
@@ -1324,6 +1351,7 @@ fn adoption_requires_a_ticket_md() {
         serde_json::json!(["docs/tasks/TCK-9999-Empty"])
     );
     assert!(out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 // --- helpers -------------------------------------------------------------------------

@@ -102,6 +102,12 @@ impl World {
 }
 
 impl Side {
+    /// TCK-4c29: this clone's FTS index equals a rebuild.
+    #[track_caller]
+    fn assert_fts_consistent(&self) {
+        common::assert_fts_consistent_at(&self.root);
+    }
+
     fn ticket(&self) -> Command {
         assert!(
             self.root.starts_with(&self.base),
@@ -281,6 +287,7 @@ fn a_checkout_of_an_older_commit_pauses_and_checking_back_out_clears_it() {
     assert!(!stderr(&out).contains(PAUSE), "{}", stderr(&out));
     main.run(&["sync"], 0);
     assert_eq!(std::fs::read(main.ticket_md(x)).unwrap(), current);
+    main.assert_fts_consistent();
 }
 
 // --- (b) a stash of an uncommitted generation -------------------------------------
@@ -314,6 +321,7 @@ fn a_stash_of_an_uncommitted_generation_is_regressed_and_stash_pop_is_clean() {
     assert!(!stderr(&out).contains("regressed"), "{}", stderr(&out));
     assert!(!stderr(&out).contains(PAUSE), "{}", stderr(&out));
     main.run(&["sync"], 0);
+    main.assert_fts_consistent();
 }
 
 // --- (c) a pull: imported and adopted on the next mutation ------------------------
@@ -343,6 +351,8 @@ fn a_pull_imports_and_adopts_on_the_next_unrelated_mutation() {
         "Created on a"
     );
     b.run(&["sync"], 0);
+    a.assert_fts_consistent();
+    b.assert_fts_consistent();
 }
 
 // --- (d) a big pull pauses; sync imports ------------------------------------------
@@ -384,6 +394,8 @@ fn a_pull_touching_many_tickets_pauses_and_sync_imports_them() {
     }
     let out = b.update(bystander, r#"{"release": 1}"#, 0);
     assert!(!stderr(&out).contains(PAUSE), "{}", stderr(&out));
+    a.assert_fts_consistent();
+    b.assert_fts_consistent();
 }
 
 // --- (e) the deliberate rollback --------------------------------------------------
@@ -412,6 +424,7 @@ fn keep_file_rolls_back_a_regressed_file() {
     assert_eq!(main.release(x), Value::Null, "rolled back to the file");
     let out = main.update(x, r#"{"theme": "core"}"#, 0);
     assert!(!stderr(&out).contains(PAUSE), "{}", stderr(&out));
+    main.assert_fts_consistent();
 }
 
 // --- (f) reads stay silent --------------------------------------------------------
@@ -436,6 +449,7 @@ fn read_commands_stay_silent_after_head_moves() {
     assert!(!stderr(&after).contains(PAUSE));
     assert_eq!(after_json.stdout, before_json.stdout);
     main.run(&["task", &ids[0]], 0);
+    main.assert_fts_consistent();
 }
 
 // --- (g) a fresh database ---------------------------------------------------------
@@ -491,6 +505,8 @@ fn a_fresh_database_refuses_mutations_until_sync() {
         rows.contains(&fresh.as_str()) && rows.contains(&ids[0].as_str()),
         "{listed}"
     );
+    a.assert_fts_consistent();
+    b.assert_fts_consistent();
 }
 
 // --- (h) candidate selection is mtime-gated ---------------------------------------
@@ -523,4 +539,5 @@ fn a_rewritten_file_dated_before_its_generation_is_not_read() {
     assert!(!err.contains(PAUSE), "{err}");
     assert!(!err.contains("regressed"), "{err}");
     assert_eq!(main.release(x), 2, "the old file was never imported");
+    main.assert_fts_consistent();
 }

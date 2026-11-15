@@ -282,6 +282,7 @@ fn row1_db_commit_vs_mirror_write_heals_clean() {
     assert!(text.contains("status: todo"), "{text}");
     let report = sync_clean(&w);
     assert!(!report.contains("stale:"), "converged: {report}");
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// Row 2 — kill between the mirror file write (the atomic rename) and
@@ -338,6 +339,7 @@ fn row2_mirror_write_vs_state_update_heals_through_one_resolution() {
     );
 
     sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// Row 3 — kill between the local-sequence increment and the ticket
@@ -389,6 +391,7 @@ fn row3_counter_gap_is_accepted_and_never_reused() {
         "the burned local num 3 is skipped, never reused"
     );
     sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// Row 4 — kill between transaction begin and commit (any op): a REAL
@@ -416,6 +419,7 @@ fn sigkill_mid_transaction_applies_nothing_and_heals() {
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     let report = sync_clean(&w);
     assert!(report.contains("clean: 1"), "{report}");
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// Row 5 — kill between the regeneration's temp write and the rename
@@ -467,6 +471,7 @@ fn row5_regen_temp_write_vs_rename_old_file_intact_retry_wins() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("status: doing"), "{text}");
     sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// Row 6 — kill between the lost+found archive write and the canonical
@@ -548,6 +553,7 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
         );
     }
     sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// TCK-0130 — kill between the `ticket.md` write and the `history.log`
@@ -587,6 +593,7 @@ fn history_log_crash_window_heals_on_the_next_sync() {
     );
     let report = sync_clean(&w);
     assert!(!report.contains("reformatted"), "converged: {report}");
+    common::assert_fts_consistent_at(&w.root);
 }
 
 /// TCK-0131 — kill between a question op's database commit and its
@@ -651,6 +658,7 @@ fn discussion_log_crash_window_heals_on_the_next_sync() {
     assert_eq!(healed.lines().count(), 2, "{healed}");
     let report = sync_clean(&w);
     assert!(!report.contains("reformatted"), "converged: {report}");
+    common::assert_fts_consistent_at(&w.root);
 }
 
 // --- row 8: the mutation pre-flight (TCK-0134) --------------------------------------
@@ -735,4 +743,5 @@ fn row8_preflight_imports_vs_fingerprint_record_heals_clean() {
         both(&out)
     );
     sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
 }

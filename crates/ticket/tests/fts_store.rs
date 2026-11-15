@@ -7,9 +7,12 @@
 //! fts5 syntax-error mapping. CLI/output behavior lives in search.rs and
 //! search_cli.rs; the markdown golden in render_golden.rs.
 
+mod common;
+
 use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
+use common::assert_fts_consistent;
 use ticket::comments::Anchor;
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::model::TicketStatus;
@@ -651,42 +654,13 @@ fn search_scope_maps_to_sources() {
 /// TCK-stcf: every index row has exactly one `fts_rows` owner entry, so a
 /// ticket's rows are deleted by rowid. Reindexing, soft delete, restore,
 /// purge and a raw wipe + rebuild keep the map and the index in step, and
-/// a reindex never leaves an earlier generation's row behind.
+/// a reindex never leaves an earlier generation's row behind (the shared
+/// TCK-4c29 check: owner map plus the in-memory rebuild).
 #[test]
 fn the_fts_row_map_tracks_every_index_row() {
     let (_tmp, store) = open();
     populate(&store);
-    let consistent = |store: &Store| {
-        let unmapped: i64 = store
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM fts WHERE rowid NOT IN \
-                 (SELECT fts_rowid FROM fts_rows WHERE fts_rows.ticket_id = fts.ticket_id)",
-                (),
-                |row| row.get(0),
-            )
-            .expect("unmapped");
-        let dangling: i64 = store
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM fts_rows WHERE fts_rowid NOT IN (SELECT rowid FROM fts)",
-                (),
-                |row| row.get(0),
-            )
-            .expect("dangling");
-        assert_eq!((unmapped, dangling), (0, 0));
-        for id in [tid(1), tid(2)] {
-            let mut got: Vec<_> = dump(store).into_iter().filter(|row| row.0 == id).collect();
-            let mut want = match store.get_ticket(&id).expect("get") {
-                Some(ticket) if ticket.deleted_at.is_none() => expected_rows(store, &id),
-                _ => Vec::new(),
-            };
-            got.sort();
-            want.sort();
-            assert_eq!(got, want, "{id}");
-        }
-    };
-    consistent(&store);
+    assert_fts_consistent(&store);
     for round in 0..3 {
         store
             .set_ticket_content(
@@ -695,15 +669,15 @@ fn the_fts_row_map_tracks_every_index_row() {
                 &format!("Round {round} paragraph.\n\nAnother {round}.\n"),
             )
             .expect("desc");
-        consistent(&store);
+        assert_fts_consistent(&store);
     }
     store.soft_delete_ticket(&tid(2)).expect("delete");
-    consistent(&store);
+    assert_fts_consistent(&store);
     store.restore_ticket(&tid(2)).expect("restore");
-    consistent(&store);
+    assert_fts_consistent(&store);
     store.conn().execute("DELETE FROM fts", ()).expect("wipe");
     store.rebuild_fts().expect("rebuild");
-    consistent(&store);
+    assert_fts_consistent(&store);
     store.purge_ticket(&tid(2)).expect("purge");
-    consistent(&store);
+    assert_fts_consistent(&store);
 }

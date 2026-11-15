@@ -205,6 +205,7 @@ fn keep_file_force_imports_over_a_moved_database() {
         serde_json::json!({"conflicts": 0, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// Both sides changed + `--keep-db`: the database wins — the hand edit is
@@ -239,6 +240,7 @@ fn keep_db_archives_then_regenerates() {
     let out = sync_with(&resolved, false, false, false).expect("audit");
     assert_eq!(out.data["counts"]["conflicts"], 0);
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 /// Parse failure during `--keep-file`: hard error, NOTHING applied — the
@@ -269,6 +271,7 @@ fn keep_file_on_unparsable_file_applies_nothing() {
     // The conflict is still standing.
     let out = sync_with(&resolved, false, false, false).expect("audit");
     assert_eq!(out.data["counts"]["conflicts"], 1);
+    sb.assert_fts_consistent();
 }
 
 // --- the named deleted-with-recorded-hash case ----------------------------------------
@@ -306,6 +309,7 @@ fn deleted_with_recorded_hash_resolves_both_ways() {
     let out = sync_with(&resolved, false, false, false).expect("audit");
     assert_eq!(out.data["counts"]["conflicts"], 0);
     assert!(!out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 // --- questions.md ---------------------------------------------------------------------
@@ -343,6 +347,7 @@ fn questions_md_keep_file_refuses_and_keep_db_regenerates() {
     );
     let text = std::fs::read_to_string(dir.join("questions.md")).unwrap();
     assert!(text.contains("_None._"), "regenerated view: {text}");
+    sb.assert_fts_consistent();
 }
 
 // --- lost+found -----------------------------------------------------------------------
@@ -373,6 +378,7 @@ fn lost_and_found_is_never_pruned_and_never_overwrites() {
     }
     assert!(resolved.root.join(&a).is_file(), "never pruned");
     assert!(resolved.root.join(&b).is_file(), "never pruned");
+    sb.assert_fts_consistent();
 }
 
 /// The full engine through the lib: flags compose in one run — the
@@ -435,6 +441,7 @@ fn flags_compose_in_one_run() {
         .as_str()
         .unwrap()
         .starts_with(&format!(".ticket/lost+found/{b}-ticket-")));
+    sb.assert_fts_consistent();
 }
 
 // --- both flags on one path -----------------------------------------------------------
@@ -462,6 +469,7 @@ fn both_flags_on_one_path_is_an_error() {
     // Nothing was applied.
     let out = sync_with(&resolved, false, false, false).expect("audit");
     assert_eq!(out.data["counts"]["conflicts"], 1);
+    sb.assert_fts_consistent();
 }
 
 /// TCK-0128: the `<ID>:` form takes a legacy id (any case) — it resolves
@@ -489,4 +497,5 @@ fn keep_spec_resolves_a_legacy_alias() {
         out.data["resolutions"]["kept_db"][0]["path"],
         format!("docs/tasks/{id}-Aliased_Conflict/ticket.md").as_str()
     );
+    sb.assert_fts_consistent();
 }

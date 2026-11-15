@@ -81,10 +81,16 @@ pub mod mtime;
 /// TCK-zx2w: genuine old-schema databases (`rebuild_at_version`).
 pub mod old_db;
 
+/// TCK-4c29: the FTS consistency assertion (`assert_fts_consistent`,
+/// `assert_fts_consistent_at`).
+pub mod fts;
+
 #[allow(unused_imports)]
 pub use cli::{Out, BIN};
 #[allow(unused_imports)]
 pub use clones::TwoClones;
+#[allow(unused_imports)]
+pub use fts::{assert_fts_consistent, assert_fts_consistent_at};
 #[allow(unused_imports)]
 pub use git::{commit_all, git, git_raw, pull, require_git, require_tool};
 #[allow(unused_imports)]
@@ -506,6 +512,9 @@ impl Fixture {
         // (deterministic: the seeded ticket ids feed the derivation; the
         // legacy ids stay as aliases) and synthesizes their event log.
         store.backfill_discussion().expect("fixture backfill");
+        // TCK-4c29: raw SQL bypasses the FTS index — index the seeded
+        // comments and questions the way the write paths would have.
+        store.rebuild_fts().expect("fixture fts rebuild");
 
         // 6. Fixed timestamps. The store wrote real `now_utc()` values;
         //    rewrite them with constants so renders are byte-stable. The

@@ -415,7 +415,8 @@ impl Store {
     /// The FTS consistency check (see [`consistency`]) for tests: the live
     /// index against an in-memory rebuild, plus the `fts_rows` owner map.
     /// The caller runs it with no transaction open; its reads see one
-    /// snapshot (TCK-4c29 adds the suite helper on top).
+    /// snapshot. The integration suites assert it through
+    /// `tests/common/fts.rs` (TCK-4c29).
     #[doc(hidden)]
     pub fn fts_consistency(&self) -> Result<FtsConsistency, TicketError> {
         let conn = &self.conn;
@@ -531,4 +532,203 @@ fn map_fts_row(row: &Row<'_>) -> rusqlite::Result<FtsRow> {
         source: row.get(1)?,
         body: row.get(2)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! [`consistency`] itself (TCK-4c29): a store written only through the
+    //! product paths is consistent (so the oracle chunks exactly like the
+    //! live index), and each kind of raw corruption shows up in the field
+    //! that names it.
+
+    use rusqlite::params;
+    use tempfile::{tempdir, TempDir};
+
+    use super::{FtsConsistency, FtsRow};
+    use crate::comments::Anchor;
+    use crate::model::TicketStatus;
+    use crate::store::{ContentTarget, NewAsset, NewQuestion, NewTicket, Store};
+
+    /// A store with every indexed source on one ticket (title, two desc
+    /// chunks, spec, a comment, a question, a captioned asset) and a
+    /// soft-deleted second ticket. Returns the live ticket's id.
+    fn populated() -> (TempDir, Store, String) {
+        let tmp = tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open").with_id_seed(7);
+        let new = |title: &str| NewTicket {
+            title: title.to_string(),
+            status: TicketStatus::Todo,
+            theme: None,
+            release: None,
+        };
+        let live = store
+            .create_ticket("TCK", new("Live ticket"))
+            .expect("live")
+            .id;
+        store
+            .set_ticket_content(&live, ContentTarget::Desc, "First para.\n\nSecond para.\n")
+            .expect("desc");
+        store
+            .set_ticket_content(&live, ContentTarget::Spec, "Spec body.\n")
+            .expect("spec");
+        store
+            .add_comment(
+                &live,
+                ContentTarget::Desc,
+                Anchor::parse("L1-C1").expect("from"),
+                Anchor::parse("L1-C5").expect("to"),
+                None,
+                "a comment",
+            )
+            .expect("comment");
+        store
+            .add_questions(
+                &live,
+                &[NewQuestion {
+                    question: "Which way?".to_string(),
+                    suggestions: vec!["left".to_string()],
+                }],
+            )
+            .expect("question");
+        store
+            .add_asset(
+                &live,
+                NewAsset {
+                    filename: "shot.png".to_string(),
+                    mime: "image/png".to_string(),
+                    size: 3,
+                    sha256: "0".repeat(64),
+                    caption: Some("a screenshot".to_string()),
+                },
+            )
+            .expect("asset");
+        let gone = store
+            .create_ticket("TCK", new("Gone ticket"))
+            .expect("gone")
+            .id;
+        store
+            .set_ticket_content(&gone, ContentTarget::Desc, "Deleted words.\n")
+            .expect("gone desc");
+        store.soft_delete_ticket(&gone).expect("delete");
+        (tmp, store, live)
+    }
+
+    fn check(store: &Store) -> FtsConsistency {
+        store.fts_consistency().expect("consistency")
+    }
+
+    #[test]
+    fn product_writes_leave_a_consistent_index() {
+        let (_tmp, store, live) = populated();
+        let report = check(&store);
+        assert!(report.is_consistent(), "{report:?}");
+        // Every source is present (the oracle saw them all, not nothing),
+        // and the soft-deleted ticket has no rows.
+        let rows = store.fts_rows().expect("rows");
+        let sources: Vec<&str> = rows.iter().map(|row| row.source.as_str()).collect();
+        for source in ["title", "desc", "spec", "comment", "question", "asset"] {
+            assert!(sources.contains(&source), "{source} in {sources:?}");
+        }
+        assert!(rows.iter().all(|row| row.ticket_id == live), "{rows:?}");
+    }
+
+    #[test]
+    fn a_deleted_row_is_missing_and_its_map_entry_dangles() {
+        let (_tmp, store, live) = populated();
+        store
+            .conn()
+            .execute(
+                "DELETE FROM fts WHERE ticket_id = ?1 AND source = 'spec'",
+                params![live],
+            )
+            .expect("raw delete");
+        let report = check(&store);
+        assert_eq!(
+            report.missing,
+            vec![FtsRow {
+                ticket_id: live,
+                source: "spec".to_string(),
+                body: "Spec body.".to_string(),
+            }]
+        );
+        assert!(report.extra.is_empty(), "{report:?}");
+        assert_eq!((report.unmapped, report.dangling), (0, 1));
+        assert!(!report.is_consistent());
+    }
+
+    #[test]
+    fn a_raw_insert_is_extra_and_unmapped() {
+        let (_tmp, store, live) = populated();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO fts (ticket_id, source, body) VALUES (?1, 'desc', 'stray')",
+                params![live],
+            )
+            .expect("raw insert");
+        let report = check(&store);
+        assert_eq!(
+            report.extra,
+            vec![FtsRow {
+                ticket_id: live,
+                source: "desc".to_string(),
+                body: "stray".to_string(),
+            }]
+        );
+        assert!(report.missing.is_empty(), "{report:?}");
+        assert_eq!((report.unmapped, report.dangling), (1, 0));
+    }
+
+    /// A duplicate of an expected row is still extra (multiset, not set).
+    #[test]
+    fn a_duplicated_row_is_extra() {
+        let (_tmp, store, live) = populated();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO fts (ticket_id, source, body) VALUES (?1, 'title', 'Live ticket')",
+                params![live],
+            )
+            .expect("raw duplicate");
+        let report = check(&store);
+        assert_eq!(report.extra.len(), 1, "{report:?}");
+        assert!(report.missing.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_wiped_index_leaves_every_map_entry_dangling() {
+        let (_tmp, store, _live) = populated();
+        let rows = store.fts_rows().expect("rows").len() as i64;
+        store.conn().execute("DELETE FROM fts", ()).expect("wipe");
+        let report = check(&store);
+        assert_eq!(report.dangling, rows);
+        assert_eq!(report.missing.len() as i64, rows);
+        assert_eq!((report.unmapped, report.extra.len()), (0, 0));
+        store.rebuild_fts().expect("rebuild");
+        assert!(check(&store).is_consistent());
+    }
+
+    /// Rows for a soft-deleted ticket are extra: deleted tickets expect none.
+    #[test]
+    fn rows_of_a_deleted_ticket_are_extra() {
+        let (_tmp, store, _live) = populated();
+        let gone: String = store
+            .conn()
+            .query_row(
+                "SELECT id FROM tickets WHERE deleted_at IS NOT NULL",
+                (),
+                |row| row.get(0),
+            )
+            .expect("gone id");
+        store
+            .conn()
+            .execute(
+                "INSERT INTO fts (ticket_id, source, body) VALUES (?1, 'title', 'Gone ticket')",
+                params![gone],
+            )
+            .expect("raw insert");
+        let report = check(&store);
+        assert_eq!(report.extra.len(), 1, "{report:?}");
+        assert_eq!(report.extra[0].ticket_id, gone);
+    }
 }

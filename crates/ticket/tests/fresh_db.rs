@@ -233,6 +233,7 @@ fn task_new_on_a_fresh_db_refuses_until_sync_and_renames_nothing() {
     expected.push(delta);
     expected.sort();
     assert_eq!(listed, expected);
+    common::assert_fts_consistent_at(fresh.path());
 }
 
 /// The TCK-gchx regression: a database that already holds a ticket row
@@ -311,6 +312,7 @@ fn one_ticket_row_does_not_hide_the_unadopted_backlog() {
         .code(0)
         .stderr(contains("not in the database").not());
     assert_eq!(listed_ids(&world, fresh.path()).len(), 4);
+    common::assert_fts_consistent_at(fresh.path());
 }
 
 /// A brand-new project (empty task dir) bootstraps lazily on its first
@@ -353,6 +355,7 @@ fn a_brand_new_project_bootstraps_on_its_first_write() {
         listed.contains(&ids[0]) && listed.contains(&first),
         "{listed:?}"
     );
+    common::assert_fts_consistent_at(project.path());
 }
 
 /// An upgraded, complete database (every directory adopted, marker
@@ -411,6 +414,7 @@ fn an_upgraded_complete_database_checks_once_then_never() {
         .code(0)
         .stdout(contains("adopted").not());
     assert_eq!(listed_ids(&world, source.path()).len(), 3, "no readdir ran");
+    common::assert_fts_consistent_at(source.path());
 }
 
 /// The bootstrap hint: an empty DB over adoption-shaped directories warns
@@ -462,6 +466,8 @@ fn empty_db_over_ticket_dirs_hints_at_sync_on_stderr_only() {
         .assert()
         .code(0)
         .stderr(contains("not in the database").not());
+    common::assert_fts_consistent_at(fresh.path());
+    common::assert_fts_consistent_at(source.path());
 }
 
 /// Creation-time guard (fix part 2, TCK-0128 form): a drawn id whose
@@ -526,6 +532,7 @@ fn creating_over_an_existing_directory_is_a_conflict_not_a_rename() {
     let out = new_with(&mut resolved, "Next", TicketStatus::Todo, None, None).unwrap();
     assert_ne!(out.data["id"], first_draw.as_str());
     assert!(squatter.is_dir());
+    common::assert_fts_consistent(&resolved.store);
 }
 
 #[test]
@@ -628,4 +635,5 @@ fn adopt_all_renames_onto_canonical_slugs_across_the_pass() {
         .assert()
         .code(0)
         .stdout(contains("adopted").not());
+    common::assert_fts_consistent_at(fresh.path());
 }

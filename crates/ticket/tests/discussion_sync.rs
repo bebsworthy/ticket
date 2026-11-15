@@ -252,6 +252,8 @@ fn comment_and_answer_from_two_clones_merge_and_converge() {
         assert!(out.data.get("reformatted").is_none(), "{}", out.markdown);
         assert_eq!(git(path, &["status", "--porcelain"]), "");
     }
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -275,6 +277,8 @@ fn a_comment_pulled_with_its_document_edit_lands_verbatim() {
     assert!(!comments[0].drifted);
     let ticket = c.b.store.get_ticket(&c.id).unwrap().unwrap();
     assert_eq!(comments[0].target_revision, ticket.desc_hash);
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -299,6 +303,8 @@ fn a_comment_on_an_older_description_re_anchors_with_its_hints() {
     assert!(!comments[0].drifted, "the exact phase found the quote");
     let ticket = c.b.store.get_ticket(&c.id).unwrap().unwrap();
     assert_eq!(comments[0].target_revision, ticket.desc_hash);
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -356,6 +362,8 @@ fn a_resolve_that_missed_an_answer_is_a_sync_note() {
     assert!(!pull(&c.a_path));
     sync_with(&c.a, false, false, false).expect("a imports");
     assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 /// TCK-h33c's required two-clone test: both clones add and answer
@@ -417,6 +425,8 @@ fn questions_on_both_clones_merge_without_a_view_conflict() {
                 assert_eq!(status, "", "clean tree");
             }
         }
+        common::assert_fts_consistent(&c.a.store);
+        common::assert_fts_consistent(&c.b.store);
     }
 }
 
@@ -454,6 +464,8 @@ fn an_absent_view_is_regenerated_quietly_never_missing() {
         .expect("question");
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(std::fs::read_to_string(&path).unwrap().contains("Again?"));
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&b.store);
 }
 
 /// TCK-h33c: git moves only tracked files, so a rename pulled from the
@@ -489,6 +501,8 @@ fn a_pulled_rename_leaves_no_view_husk_behind() {
     assert!(new_dir.ends_with("-Moved"), "{new_dir}");
     assert!(c.b_path.join(&new_dir).join("questions.md").is_file());
     assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -515,6 +529,8 @@ fn conflict_markers_without_the_attribute_fold_both_sides() {
         "{log}"
     );
     ticket::discussion::parse_log(log.as_bytes()).expect("a clean log again");
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -544,6 +560,8 @@ fn duplicate_and_shuffled_lines_are_clean_and_never_rewritten() {
     // Recorded now: the next audit takes the fast path and stays clean.
     let audit = audit_with(&c.a, false).expect("audit");
     assert_eq!(audit.data["counts"]["conflicts"], 0);
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -558,6 +576,8 @@ fn a_deleted_log_is_regenerated_quietly() {
     let out = sync_with(&c.b, false, false, false).expect("sync");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -644,6 +664,8 @@ fn a_malformed_line_is_a_conflict_until_keep_db_or_a_fixed_keep_file() {
         comments[0].status, "closed",
         "the fixed file's event replayed"
     );
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 #[test]
@@ -681,6 +703,8 @@ fn a_cross_clone_id_collision_is_a_conflict() {
         out.markdown
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "preserved");
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }
 
 // --- legacy ids and the upgrade ----------------------------------------------------
@@ -714,6 +738,8 @@ fn upgraded_project() -> (Sandbox, String) {
         (),
     )
     .unwrap();
+    // The pre-upgrade binary indexed those rows (raw SQL bypasses FTS).
+    resolved.store.rebuild_fts().unwrap();
     // The pre-upgrade binary's questions.md (legacy ids), recorded clean.
     ticket::mirror::regenerate_ticket(&resolved, &id).unwrap();
     drop(resolved);
@@ -779,6 +805,7 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     let err = ticket::comments::set_status_with(&mut resolved, &id, "c-000008", false)
         .expect_err("unknown legacy id");
     assert_eq!(err.kind, ticket::error::ErrorKind::NotFound);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -802,4 +829,6 @@ fn a_fresh_clone_restores_aliases_from_the_log() {
     assert_eq!(state(&fresh, &id), state(&resolved, &id));
     let out = ticket::questions::answer_with(&mut fresh, &id, "q-000003", "yes").expect("alias");
     assert_eq!(out.data["id"], qid);
+    sb.assert_fts_consistent();
+    osb.assert_fts_consistent();
 }

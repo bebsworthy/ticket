@@ -87,6 +87,7 @@ fn moves_of_different_tickets_merge_clean_end_to_end() {
     assert_eq!(statuses(&c.b, &x), ["todo", "doing"]);
     assert_eq!(statuses(&c.b, &y), ["todo", "done"]);
     assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -159,6 +160,7 @@ fn concurrent_moves_of_one_ticket_union_merge_the_log() {
     assert_eq!(a_ticket.status_changed_at, last);
     assert_eq!(a_ticket.revision, ticket.revision);
     assert_eq!(git(&c.a_path, &["status", "--porcelain"]), "");
+    c.assert_fts_consistent();
 }
 
 /// The pulled side of a close (TCK-j36d): B fast-forwards onto A's commit
@@ -200,6 +202,7 @@ fn pulled_close_keeps_the_movers_closed_stamp() {
     move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
     commit_all(&c.a_path, "a: done");
     assert_pulled_side_agrees(&c, &id);
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -212,6 +215,7 @@ fn pulled_cancel_keeps_the_movers_closed_stamp() {
     move_with(&mut c.a, &id, TicketStatus::Canceled).expect("a cancels");
     commit_all(&c.a_path, "a: canceled");
     assert_pulled_side_agrees(&c, &id);
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -231,6 +235,7 @@ fn pulled_closed_to_closed_move_refreshes_to_the_movers_stamp() {
     assert_pulled_side_agrees(&c, &id);
     let second = c.b.store.get_ticket(&id).unwrap().unwrap().closed_at;
     assert_ne!(second, first, "closed→closed refreshes the stamp");
+    c.assert_fts_consistent();
 }
 
 /// Register the field-level `ticket.md` merge driver (TCK-0135) in `dir`
@@ -314,6 +319,7 @@ fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
     assert_eq!(tokens(&c.a, &id), tokens(&c.b, &id));
     assert_eq!(git(&c.a_path, &["status", "--porcelain"]), "");
     assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -365,6 +371,7 @@ fn picking_the_older_status_is_a_conflict_until_the_log_agrees() {
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     assert_eq!(statuses(&c.b, &id), ["todo", "doing", "done", "doing"]);
     assert_eq!(c.b.store.get_ticket(&id).unwrap().unwrap().status, "doing");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -398,6 +405,7 @@ fn a_merge_without_the_attribute_leaves_markers_the_fold_skips() {
     assert_eq!(statuses(&c.b, &id), ["todo", "doing", "done"]);
     let log = std::fs::read_to_string(dir.join("history.log")).unwrap();
     assert!(!log.contains("<<<<<<<"), "regenerated: {log}");
+    c.assert_fts_consistent();
 }
 
 // --- the catch-up of old `history:` frontmatter ----------------------------------------
@@ -475,6 +483,7 @@ fn a_clean_history_block_is_caught_up_into_the_log_once_and_quietly() {
         again.markdown
     );
     assert!(again.data.get("outdated").is_none(), "{}", again.markdown);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -507,6 +516,7 @@ fn a_hand_edited_history_block_still_imports_and_moves_to_the_log() {
     assert!(std::fs::read_to_string(dir.join("history.log"))
         .unwrap()
         .starts_with("backlog@2026-01-01T00:00:00Z\n"));
+    sb.assert_fts_consistent();
 }
 
 // --- resolution -------------------------------------------------------------------------
@@ -565,6 +575,7 @@ fn keep_file_on_the_log_imports_it() {
     assert_eq!(statuses(&resolved, &id), ["backlog", "todo"]);
     let again = sync_with(&resolved, false, false, false).expect("sync");
     assert_eq!(again.data["counts"]["conflicts"], 0, "{}", again.markdown);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -584,6 +595,7 @@ fn keep_db_on_the_log_archives_and_regenerates_it() {
         .unwrap()
         .count();
     assert_eq!(archived, 1);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -604,4 +616,5 @@ fn a_deleted_log_is_a_conflict_and_keep_db_restores_it() {
         std::fs::read_to_string(dir.join("history.log")).unwrap(),
         log
     );
+    sb.assert_fts_consistent();
 }

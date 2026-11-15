@@ -3,9 +3,9 @@ id: TCK-4c29
 
 title: 'assert_fts_consistent helper on every write path (import, adopt, sync, replay, kill points)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:49:14Z
+status: done
+closed: 2026-11-15T18:47:16Z
+status_changed: 2026-11-15T18:47:16Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1179648
+rank:
 ---
 
 # Description

@@ -130,6 +130,7 @@ fn unparsable_hand_edit_survives_regeneration_and_conflict_persists() {
         hand_edit,
         "second pass also refuses"
     );
+    sb.assert_fts_consistent();
 }
 
 /// An externally deleted file is a conflict (spec: "file absent →
@@ -158,6 +159,7 @@ fn externally_deleted_file_conflicts_and_is_not_recreated() {
     );
     assert_eq!(report.conflicts[0].file_hash.len(), 64, "the recorded hash");
     assert!(!dir.join("spec.md").exists(), "deleted file stays deleted");
+    sb.assert_fts_consistent();
 }
 
 /// Crash-artifact continuity (TCK-0010's invariant, now through the
@@ -183,6 +185,7 @@ fn unchanged_file_with_recorded_hash_is_not_drift_and_self_heals() {
     let after = std::fs::read(dir.join("ticket.md")).unwrap();
     assert_ne!(before, after, "the stale file was rewritten (self-heal)");
     assert!(String::from_utf8(after).unwrap().contains("status: doing"));
+    sb.assert_fts_consistent();
 }
 
 /// Journal decision, pinned: a title change (directory rename) under a
@@ -224,6 +227,7 @@ fn rename_under_conflict_proceeds_and_keeps_the_hand_edit() {
     // The siblings were rewritten in the new directory.
     assert!(new_dir.join("spec.md").is_file());
     assert!(new_dir.join("questions.md").is_file());
+    sb.assert_fts_consistent();
 }
 
 /// A mutation reaching BOTH endpoints (link add) reports conflicts from
@@ -269,6 +273,7 @@ fn link_add_reports_conflicts_from_both_endpoints() {
         std::fs::read(owned_dir(&resolved, &b).join("ticket.md")).unwrap(),
         edit_b
     );
+    sb.assert_fts_consistent();
 }
 
 // --- audit classification --------------------------------------------------------
@@ -377,6 +382,7 @@ hash is recorded — never resurrected; --keep-db regenerates it
     // User files and non-matching dirs appear nowhere.
     assert!(!out.markdown.contains("README.md"));
     assert!(!out.markdown.contains("random-notes"));
+    sb.assert_fts_consistent();
 }
 
 /// A clean project audits clean (exit-0 path) with the zero-counts line.
@@ -391,6 +397,7 @@ fn clean_project_audits_clean() {
         "sync audit · TCK\n  conflicts: 0 · missing: 0 · extra: 0 · clean: 1"
     );
     assert!(!out.needs_attention_code(), "exit 0 when clean");
+    sb.assert_fts_consistent();
 }
 
 /// `--all` pulls tombstoned tickets into the sync; without it they are
@@ -432,6 +439,7 @@ fn all_includes_tombstoned_tickets() {
     assert!(out
         .markdown
         .contains(&r("  missing:  1  docs/tasks/TCK-0002-Dead_Ticket")));
+    sb.assert_fts_consistent();
 }
 
 /// Stray `.tmp*` crash artifacts are reported informationally — one line
@@ -456,6 +464,7 @@ fn stray_temp_files_are_informational_only() {
         !out.needs_attention_code(),
         "strays alone are not attention"
     );
+    sb.assert_fts_consistent();
 }
 
 // --- repair -----------------------------------------------------------------------
@@ -504,6 +513,7 @@ fn repair_recreates_a_missing_directory_and_lands_clean() {
         serde_json::json!({"conflicts": 0, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(!out.needs_attention_code(), "repaired to clean exits 0");
+    sb.assert_fts_consistent();
 }
 
 /// `--repair` never touches conflicts: the hand-edited file keeps its
@@ -540,6 +550,7 @@ fn repair_never_touches_conflicted_files() {
         serde_json::json!({"conflicts": 1, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(out.needs_attention_code());
+    sb.assert_fts_consistent();
 }
 
 // --- extra-dir shape ---------------------------------------------------------------
@@ -664,4 +675,5 @@ fn purged_tickets_directory_renamed_back_is_a_conflict_until_keep_file() {
         before,
         "identical content renders identical bytes"
     );
+    sb.assert_fts_consistent();
 }

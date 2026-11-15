@@ -359,6 +359,7 @@ fn merged_duplicate_dirs_case(dup: &str) {
     }
     assert_eq!(snapshot(&root.path().join(&dir_a)), before_a);
     assert_eq!(snapshot(&root.path().join(&dir_b)), before_b);
+    common::assert_fts_consistent_at(root.path());
 }
 
 /// Following the printed hint literally — rename the directory, set its
@@ -401,6 +402,7 @@ fn following_the_manual_hint_converges_with_both_tickets() {
         assert!(ticket::ids::is_hash_id("KITE", &next), "{next}");
         assert!(next != dup && next != new_id);
         world.ticket(root.path()).args(["sync"]).assert().code(0);
+        common::assert_fts_consistent_at(root.path());
     }
 }
 
@@ -571,6 +573,7 @@ fn registered_duplicate_case(dup: &str) {
     let fresh = world.new_ticket(root.path(), "Next");
     assert!(ticket::ids::is_hash_id("KITE", &fresh) && fresh != moved && fresh != dup);
     world.ticket(root.path()).args(["sync"]).assert().code(0);
+    common::assert_fts_consistent_at(root.path());
 }
 
 /// What carries an id: a directory holding a `ticket.md`, or the one this
@@ -602,5 +605,6 @@ fn registered_dir_counts_even_without_ticket_md_but_bare_dirs_do_not() {
             "{stdout}"
         );
         assert!(!stdout.contains(&format!("{dup}-Bare ·")), "{stdout}");
+        common::assert_fts_consistent_at(root.path());
     }
 }

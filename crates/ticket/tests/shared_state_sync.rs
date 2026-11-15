@@ -189,6 +189,7 @@ fn a_one_sided_related_edit_lands_on_both_endpoints_without_ping_pong() {
     update_with(&mut r, &a, "{\"release\": 3}".as_bytes()).expect("update");
     assert_eq!(r.store.ticket_links(&a).unwrap().blocks, vec![b.clone()]);
     assert!(read_md(&r, &a).contains(&format!("blocks: [{b}]")));
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -223,6 +224,7 @@ fn a_stale_file_never_reverts_a_db_side_link_add() {
         md.contains(&format!("blocks: [{}, {}]", both[0], both[1])),
         "{md}"
     );
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -243,6 +245,7 @@ fn an_imported_edge_closing_a_blocks_cycle_applies_with_the_cycle_note() {
     assert!(out.markdown.contains(" → "), "{}", out.markdown);
     assert_eq!(r.store.ticket_links(&b).unwrap().blocks, vec![a.clone()]);
     assert!(out.data["imports"][0]["cycles"].is_array(), "{}", out.data);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -280,6 +283,7 @@ fn bad_link_targets_conflict_before_anything_applies() {
         let out = sync_full(&r, None, Some(&path), false, false, false, false).expect("keep-db");
         assert_clean(&out);
     }
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -306,6 +310,7 @@ fn a_tombstoned_target_and_parent_are_accepted_on_import() {
     assert_eq!(links.parent.as_deref(), Some(dead.as_str()));
     // `link add` stays strict.
     assert!(link_with(&mut r, &a, LinkAction::Add, LinkKind::Related, &dead).is_err());
+    sb.assert_fts_consistent();
 }
 
 // --- themes, one project -----------------------------------------------------------
@@ -343,6 +348,7 @@ fn the_upgrade_writes_every_theme_file_quietly_once() {
         std::fs::read_to_string(theme_path(&r, "core")).unwrap(),
         core
     );
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -427,6 +433,7 @@ fn theme_ops_write_and_remove_their_files_and_hand_edits_import() {
         out.markdown
     );
     assert!(r.store.get_theme("dropped-in").unwrap().is_some());
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -487,6 +494,7 @@ fn both_sides_changing_a_theme_is_a_conflict_with_both_resolutions() {
             .as_deref(),
         Some("#445566")
     );
+    sb.assert_fts_consistent();
 }
 
 // --- adoption (a fresh clone, no git) ------------------------------------------------
@@ -560,6 +568,8 @@ fn a_fresh_clone_adopts_custom_themes_links_and_tombstones() {
         "{}",
         again.markdown
     );
+    a_sb.assert_fts_consistent();
+    b_sb.assert_fts_consistent();
 }
 
 #[test]
@@ -596,6 +606,7 @@ fn adopting_a_purged_id_is_a_conflict_until_keep_db_removes_it() {
         "archived first: {}",
         out.markdown
     );
+    sb.assert_fts_consistent();
 }
 
 /// Every file under `dir` with its bytes (sorted, relative).
@@ -666,6 +677,7 @@ fn a_purge_propagates_to_the_other_clone() {
         "the survivor's pulled file already matched"
     );
     assert_clean(&sync(&c.b));
+    c.assert_fts_consistent();
 }
 
 /// The two resolutions of a purge meeting local work (a modify/delete
@@ -701,6 +713,7 @@ fn a_purge_meeting_local_drift_is_a_conflict_keep_db_purges() {
     assert_clean(&out);
     assert!(c.b.store.get_ticket(&doomed).unwrap().is_none());
     assert!(out.markdown.contains("lost+found"), "{}", out.markdown);
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -721,6 +734,7 @@ fn a_purge_meeting_local_drift_is_a_conflict_keep_file_restores() {
         c.a.store.get_ticket(&doomed).unwrap().unwrap().title,
         "Doomed but edited"
     );
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -761,6 +775,7 @@ fn a_tombstone_and_its_restore_propagate() {
         .deleted_at
         .is_none());
     assert_eq!(status(&c.b_path), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -780,6 +795,7 @@ fn theme_adds_on_both_clones_merge_and_import() {
     }
     assert_eq!(status(&c.a_path), "");
     assert_eq!(status(&c.b_path), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -801,6 +817,7 @@ fn a_theme_deletion_propagates_without_regeneration() {
     assert!(c.b.store.get_theme("x").unwrap().is_none());
     assert!(!theme_path(&c.b, "x").exists(), "never regenerated");
     assert_eq!(status(&c.b_path), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -841,6 +858,7 @@ fn a_theme_deletion_against_a_db_side_change_is_a_conflict() {
     assert_clean(&out);
     assert!(theme_path(&c.b, "x").exists());
     assert_eq!(c.b.store.get_theme("x").unwrap().unwrap().name, "Ex prime");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -865,6 +883,7 @@ fn a_theme_deletion_with_a_retarget_lands_in_one_pass() {
     );
     assert!(c.b.store.get_theme("x").unwrap().is_none());
     assert_eq!(status(&c.b_path), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -890,4 +909,5 @@ fn different_link_edits_on_two_clones_merge_cleanly() {
     assert_eq!(status(&c.a_path), "");
     assert_eq!(status(&c.b_path), "");
     assert_eq!(tree(&c.a.task_dir), tree(&c.b.task_dir));
+    c.assert_fts_consistent();
 }

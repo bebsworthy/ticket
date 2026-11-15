@@ -96,6 +96,7 @@ fn rank_renders_as_its_own_group_and_round_trips() {
     let out = audit_with(&resolved, false).unwrap();
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     assert!(out.data.get("outdated").is_none(), "{}", out.markdown);
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -128,6 +129,7 @@ fn a_drag_rewrites_only_the_rank_line_and_keeps_the_revision() {
         column(&resolved, TicketStatus::Todo),
         [b.clone(), a.clone()]
     );
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -153,6 +155,7 @@ fn out_of_range_and_non_integer_ranks_conflict_with_the_file_preserved() {
     .unwrap_err();
     assert!(err.message.contains("out of range"), "{}", err.message);
     assert!(err.message.contains("(line "), "{}", err.message);
+    sb.assert_fts_consistent();
 }
 
 // --- import ----------------------------------------------------------------------------
@@ -182,6 +185,7 @@ fn a_rank_only_edit_reorders_and_moves_modified_at_not_the_revision() {
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     assert_eq!(rank_of(&resolved, &b).as_deref(), Some("000000000100"));
     assert!(ticket_md(&resolved, &b).contains("\nrank: 100\n"));
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -224,6 +228,7 @@ fn a_status_edit_with_a_new_rank_keeps_it_and_alone_appends() {
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     assert_eq!(rank_of(&resolved, &d1), None);
     assert!(ticket_md(&resolved, &d1).contains("\n\nrank:\n---\n"));
+    sb.assert_fts_consistent();
 }
 
 // --- conflict markers --------------------------------------------------------------------
@@ -350,6 +355,7 @@ fn a_fresh_db_restores_column_order_from_rank_lines_alone() {
         assert_eq!(rank_of(&fresh, id), rank_of(&resolved, id), "{id}");
         assert_eq!(ticket_md(&fresh, id), ticket_md(&resolved, id), "{id}");
     }
+    sb.assert_fts_consistent();
 }
 
 #[test]
@@ -417,6 +423,7 @@ fn equal_keys_order_deterministically_and_an_insert_between_respaces_narrowly() 
             "{id}"
         );
     }
+    sb.assert_fts_consistent();
 }
 
 // --- upgrade: catch-up + retirement ----------------------------------------------------------
@@ -478,6 +485,7 @@ fn the_catch_up_adds_the_rank_line_quietly() {
         "once: {}",
         out.markdown
     );
+    sb.assert_fts_consistent();
 }
 
 fn legacy_board(sections: &[(&str, &[&String])]) -> String {
@@ -549,6 +557,7 @@ fn a_clean_board_file_is_deleted_and_a_drifted_one_is_kept() {
     )
     .unwrap();
     assert_eq!(std::fs::read_to_string(&board).unwrap(), edited);
+    sb.assert_fts_consistent();
 }
 
 // --- two clones, real git ---------------------------------------------------------------------
@@ -607,6 +616,7 @@ fn drags_of_different_cards_merge_clean_and_import_both() {
         column(&c.b, TicketStatus::Todo)
     );
     assert_eq!(git(&c.a_path, &["status", "--porcelain"]), "");
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -666,6 +676,7 @@ fn both_dragging_one_card_conflicts_on_the_rank_line_and_imports_the_lower_key()
         column(&c.a, TicketStatus::Todo),
         column(&c.b, TicketStatus::Todo)
     );
+    c.assert_fts_consistent();
 }
 
 #[test]
@@ -728,4 +739,5 @@ fn both_appending_to_one_tail_ties_deterministically_and_a_drag_heals() {
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);
     assert_eq!(column(&c.b, TicketStatus::Todo), healed);
     assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+    c.assert_fts_consistent();
 }
