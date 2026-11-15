@@ -16,7 +16,7 @@ created: 2026-08-27T19:07:36Z
 
 blocks: []
 
-related: []
+related: [TCK-adk5]
 
 parent:
 
