@@ -177,7 +177,6 @@ fn comment_and_question_adds_leave_ticket_md_byte_identical() {
     .expect("desc");
     let before = ticket_md(&resolved, &id);
     let modified_before = resolved.store.get_ticket(&id).unwrap().unwrap().modified_at;
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     comments::add_with(
         &mut resolved,
         &id,

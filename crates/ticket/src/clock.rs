@@ -7,6 +7,8 @@
 //! 1:1 match between the spec's `format("%Y-%m-%dT%H:%M:%SZ")` and chrono's
 //! format string; the choice is logged in the TCK-0002 journal.
 
+use std::cell::Cell;
+
 use chrono::{NaiveDateTime, Utc};
 
 /// The canonical timestamp format (SPEC §4.1): ISO-8601 UTC, second
@@ -16,9 +18,28 @@ pub const TS_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 /// Current UTC time as a canonical timestamp string (see [`TS_FORMAT`]).
 ///
 /// Tests that need deterministic timestamps use fixed literals in this same
-/// format rather than calling this function.
+/// format rather than calling this function; tests that only need the clock
+/// to *move* call [`advance_for_tests`] instead of sleeping.
 pub fn now_utc() -> String {
-    Utc::now().format(TS_FORMAT).to_string()
+    let offset = TEST_OFFSET_SECS.with(Cell::get);
+    (Utc::now() + chrono::TimeDelta::seconds(offset))
+        .format(TS_FORMAT)
+        .to_string()
+}
+
+thread_local! {
+    /// TCK-9zgt: seconds added to the wall clock on this thread. Always 0
+    /// in the binary; only [`advance_for_tests`] moves it.
+    static TEST_OFFSET_SECS: Cell<i64> = const { Cell::new(0) };
+}
+
+/// TCK-9zgt: move [`now_utc`] forward by `secs` on the calling thread —
+/// the in-process stand-in for sleeping until the next second-precision
+/// stamp. Thread-local, so parallel `#[test]`s never see each other's
+/// offset; it does not reach spawned binaries. Test-only surface.
+#[doc(hidden)]
+pub fn advance_for_tests(secs: i64) {
+    TEST_OFFSET_SECS.with(|offset| offset.set(offset.get().saturating_add(secs)));
 }
 
 /// `max(now, last + 1s)` in the canonical format — the strictly-monotonic
@@ -64,6 +85,20 @@ mod tests {
         assert_eq!(parsed.format(TS_FORMAT).to_string(), s);
         assert_eq!(s.len(), "2026-08-24T18:00:00Z".len());
         assert!(s.ends_with('Z'));
+    }
+
+    #[test]
+    fn advance_for_tests_moves_only_this_threads_clock() {
+        let parse = |s: &str| NaiveDateTime::parse_from_str(s, TS_FORMAT).unwrap();
+        let before = parse(&now_utc());
+        advance_for_tests(3600);
+        let after = parse(&now_utc());
+        assert!(
+            after - before >= chrono::TimeDelta::seconds(3600),
+            "{before} → {after}"
+        );
+        let other = std::thread::spawn(now_utc).join().unwrap();
+        assert!(parse(&other) < after, "another thread keeps the wall clock");
     }
 
     #[test]

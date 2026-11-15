@@ -4,7 +4,10 @@
 //! `status_changed:` stamps, plus an uncommitted working-tree move. The
 //! seeded file must parse under the strict importer and carry the real
 //! transition sequence, pinned to the file's current status + stamp.
-//! Skips (passes) when `git` or `python3` is unavailable.
+//! A missing `git` or `python3` fails the run (`common::require_tool`;
+//! `TICKET_TEST_SKIP_GIT=1` / `TICKET_TEST_SKIP_PYTHON3=1` skip loudly).
+
+mod common;
 
 use std::path::Path;
 use std::process::Command;
@@ -12,13 +15,6 @@ use std::process::Command;
 use tempfile::tempdir;
 use ticket::mirror::import::parse_ticket_md;
 use ticket::model::fold_status_history;
-
-fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success())
-}
 
 fn git(root: &Path, args: &[&str], date: Option<&str>) {
     let mut cmd = Command::new("git");
@@ -61,8 +57,7 @@ fn write(root: &Path, dir: &str, text: &str) {
 
 #[test]
 fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
-    if !have("git") || !have("python3") {
-        eprintln!("skipping: git and python3 are required");
+    if !common::require_tool("git") || !common::require_tool("python3") {
         return;
     }
     let tmp = tempdir().unwrap();

@@ -22,7 +22,6 @@ mod common;
 use common::{commit_all, copy_tree, git, new_ticket, pull, Sandbox, TwoClones, World};
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use ticket::project::resolution::ResolvedProject;
 use ticket::store::{CommentFilter, QuestionFilter};
@@ -168,8 +167,11 @@ fn comment(resolved: &mut ResolvedProject, id: &str, from: &str, to: &str, text:
 
 /// Distinct stamps for the two sides (two seconds: a write right after
 /// another can be stamped a second ahead by the monotonic floors).
+///
+/// TCK-9zgt: the in-process test clock moves instead of the wall clock
+/// (both clones run on this test's thread).
 fn next_second() {
-    std::thread::sleep(Duration::from_millis(2100));
+    ticket::clock::advance_for_tests(2);
 }
 
 // --- two clones, real git ------------------------------------------------------------

@@ -3,9 +3,9 @@ id: TCK-9zgt
 
 title: Remove wall-clock sleeps and silent environment skips from the Rust suites
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:19Z
+status: done
+closed: 2026-11-15T18:07:18Z
+status_changed: 2026-11-15T18:07:18Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 786432
+rank:
 ---
 
 # Description

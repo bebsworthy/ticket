@@ -14,12 +14,15 @@
 //!   `ticket sync` imports them deliberately;
 //! - (e) `sync --keep-file <path>` is the deliberate rollback;
 //! - (f) read commands stay silent after HEAD moved;
-//! - (g) a fresh database keeps only the TCK-0102 hint.
+//! - (g) a fresh database keeps only the TCK-0102 hint;
+//! - (h) a rewritten file whose mtime is not past its generation is never
+//!   read (the control for forwarding every mtime).
 //!
-//! Every test skips (with a message on stderr) when `git` is not on PATH.
-//! Git writes mtime = now and the check pass only reads files touched more
-//! than two seconds after their generation, so each scenario sleeps three
-//! seconds between generating a file and git rewriting it. Hermetic
+//! A missing `git` fails the run (`common::require_git`). Git writes
+//! mtime = now and the check pass only reads files touched more than two
+//! seconds after their generation, so [`Side::git`] forwards every mirror
+//! mtime after a tree-rewriting command (`common::mtime::forward`, TCK-9zgt)
+//! instead of sleeping between generating a file and git rewriting it. Hermetic
 //! (TCK-46ek): each clone lives in its own `common::World` (own HOME,
 //! registry and model dir); every binary and git spawn starts from the
 //! world's empty env (no `GIT_*` overrides, no identity, no `TICKET_*`)
@@ -29,17 +32,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serde_json::Value;
 
 const PAUSE: &str = "git HEAD moved since the last `ticket sync`";
-
-/// Let git's rewrite land well after our generation (see the module docs).
-fn settle() {
-    std::thread::sleep(Duration::from_secs(3));
-}
 
 /// The scenario: a factory of clones.
 struct World;
@@ -185,6 +182,7 @@ impl Side {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        forward_after(&self.root, args);
         String::from_utf8(out.stdout).unwrap()
     }
 
@@ -213,6 +211,17 @@ impl Side {
     }
 }
 
+/// After a git command that rewrites the work tree, forward the mirror's
+/// mtimes past the checkout slack (see the module docs).
+fn forward_after(root: &Path, args: &[&str]) {
+    if matches!(
+        args.first(),
+        Some(&("checkout" | "merge" | "pull" | "stash" | "reset"))
+    ) {
+        common::mtime::forward(&root.join("docs/tasks"));
+    }
+}
+
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -228,11 +237,9 @@ fn a_checkout_of_an_older_commit_pauses_and_checking_back_out_clears_it() {
     let (main, ids) = world.repo("main", &["Edited later", "Unrelated"]);
     let (x, y) = (&ids[0], &ids[1]);
     main.git(&["tag", "old"]);
-    settle();
     main.update(x, r#"{"release": 2}"#, 0);
     main.commit("edit x");
     let current = std::fs::read(main.ticket_md(x)).unwrap();
-    settle();
     main.git(&["checkout", "-q", "old"]);
     let old_bytes = std::fs::read(main.ticket_md(x)).unwrap();
     assert_ne!(old_bytes, current);
@@ -286,10 +293,8 @@ fn a_stash_of_an_uncommitted_generation_is_regressed_and_stash_pop_is_clean() {
     let world = World::new();
     let (main, ids) = world.repo("main", &["Stashed"]);
     let x = &ids[0];
-    settle();
     main.update(x, r#"{"release": 3}"#, 0);
     let newer = std::fs::read(main.ticket_md(x)).unwrap();
-    settle();
     main.git(&["stash", "-q"]);
     let older = std::fs::read(main.ticket_md(x)).unwrap();
     assert_ne!(older, newer);
@@ -325,7 +330,6 @@ fn a_pull_imports_and_adopts_on_the_next_unrelated_mutation() {
     a.update(x, r#"{"release": 7}"#, 0);
     let z = a.new_ticket("Created on a");
     a.commit("a: edit x, create z");
-    settle();
     b.git(&["pull", "-q", "--no-rebase", "origin", "main"]);
 
     let out = b.update(y, r#"{"release": 1}"#, 0);
@@ -349,24 +353,28 @@ fn a_pull_touching_many_tickets_pauses_and_sync_imports_them() {
         return;
     }
     let world = World::new();
-    // 30 edited tickets plus one bystander the mutation touches.
-    let titles: Vec<String> = (0..31).map(|n| format!("Bulk {n}")).collect();
+    // One edited ticket past the cap, plus one bystander the mutation
+    // touches (the smallest bulk that pauses: every ticket is two spawns).
+    let bulk = ticket::consts::MOVE_AUTO_IMPORT_MAX + 1;
+    let titles: Vec<String> = (0..=bulk).map(|n| format!("Bulk {n}")).collect();
     let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
     let (a, ids) = world.repo("a", &titles);
     let b = world.clone_of(&a, "b");
-    let (edited, bystander) = (&ids[..30], &ids[30]);
+    let (edited, bystander) = (&ids[..bulk], &ids[bulk]);
     for id in edited {
         a.update(id, r#"{"release": 9}"#, 0);
     }
     a.commit("a: bulk edit");
-    settle();
     b.git(&["pull", "-q", "--no-rebase", "origin", "main"]);
 
     let out = b.update(bystander, r#"{"theme": "core"}"#, 2);
     let err = stderr(&out);
     assert!(err.contains(PAUSE), "{err}");
     assert!(err.contains("(advance: "), "{err}");
-    assert!(err.contains("30 files changed, 0 regressed"), "{err}");
+    assert!(
+        err.contains(&format!("{bulk} files changed, 0 regressed")),
+        "{err}"
+    );
     assert_eq!(b.release(&edited[0]), Value::Null, "nothing auto-imported");
 
     let sync = b.json(&["sync"], 0);
@@ -389,10 +397,8 @@ fn keep_file_rolls_back_a_regressed_file() {
     let (main, ids) = world.repo("main", &["Rolled back"]);
     let x = &ids[0];
     main.git(&["tag", "old"]);
-    settle();
     main.update(x, r#"{"release": 2}"#, 0);
     main.commit("edit x");
-    settle();
     main.git(&["checkout", "-q", "old"]);
     let path = main.rel(&main.ticket_md(x));
 
@@ -418,12 +424,10 @@ fn read_commands_stay_silent_after_head_moves() {
     let world = World::new();
     let (main, ids) = world.repo("main", &["Listed", "Also listed"]);
     main.git(&["tag", "old"]);
-    settle();
     main.update(&ids[0], r#"{"release": 2}"#, 0);
     main.commit("edit");
     let before = main.run(&["list"], 0);
     let before_json = main.run(&["--json", "list"], 0);
-    settle();
     main.git(&["checkout", "-q", "old"]);
     let after = main.run(&["list"], 0);
     let after_json = main.run(&["--json", "list"], 0);
@@ -487,4 +491,36 @@ fn a_fresh_database_refuses_mutations_until_sync() {
         rows.contains(&fresh.as_str()) && rows.contains(&ids[0].as_str()),
         "{listed}"
     );
+}
+
+// --- (h) candidate selection is mtime-gated ---------------------------------------
+
+/// The control for forwarding every mtime (TCK-9zgt): a file git rewrote
+/// but whose mtime is NOT past its generation is never read — the same
+/// checkout that pauses in (a) stays silent.
+#[test]
+fn a_rewritten_file_dated_before_its_generation_is_not_read() {
+    if !common::require_git() {
+        return;
+    }
+    let world = World::new();
+    let (main, ids) = world.repo("main", &["Edited later", "Unrelated"]);
+    let (x, y) = (&ids[0], &ids[1]);
+    main.git(&["tag", "old"]);
+    main.update(x, r#"{"release": 2}"#, 0);
+    main.commit("edit x");
+    main.git(&["checkout", "-q", "old"]);
+    // Undo `Side::git`'s forwarding for this one file: date it at the epoch.
+    std::fs::File::options()
+        .write(true)
+        .open(main.ticket_md(x))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    let out = main.update(y, r#"{"release": 5}"#, 0);
+    let err = stderr(&out);
+    assert!(!err.contains(PAUSE), "{err}");
+    assert!(!err.contains("regressed"), "{err}");
+    assert_eq!(main.release(x), 2, "the old file was never imported");
 }

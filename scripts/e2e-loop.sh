@@ -283,13 +283,22 @@ DLOG=$(cat "$DIR/discussion.jsonl")
 assert_in "$DLOG" '"op":"question.resolve"'
 
 # --- TCK-0134: a checkout of an older commit pauses auto-import ----------------------
-# A separate project (the tree above stays golden). Skipped without git.
+# A separate project (the tree above stays golden). Skipped without git,
+# except under CI (where a missing git fails the run).
 if command -v git >/dev/null 2>&1; then
     G() {
         GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
             GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid \
             GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.invalid \
             git "$@" >> "$LOG" 2>&1 || die "git $*"
+    }
+    # Git writes mtime = now; the check pass reads only files touched more
+    # than 2 s after their generation. Instead of sleeping out that slack,
+    # date every mirror file far ahead after git rewrote the tree (POSIX
+    # `touch -t`; unchanged bytes are skipped by hash, so this only widens
+    # the candidate set).
+    forward_mtimes() {
+        find docs/tasks -type f -exec touch -t 209901010000 {} + || die "touch mirror mtimes"
     }
     GPROJ="$WORK/gitproj"
     mkdir -p "$GPROJ"
@@ -304,15 +313,12 @@ if command -v git >/dev/null 2>&1; then
     G add -A
     G commit -q -m seed
     G tag old
-    # Git writes mtime = now; the check pass reads files touched more than
-    # 2 s after their generation — let the clock move between the two.
-    sleep 3
     printf '{"release": 2}' | t 0 "$BIN" task "$GA" update >/dev/null
     G add -A
     G commit -q -m edit
-    sleep 3
     step "git leg: checkout the earlier commit → the mutation pauses"
     G checkout -q old
+    forward_mtimes
     out=$(printf '{"release": 5}' | t 2 "$BIN" task "$GB" update)
     assert_in "$out" "git HEAD moved since the last"
     assert_in "$out" "auto-import is paused"
@@ -320,6 +326,7 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$out" '"release":2'
     step "git leg: checkout back → clean"
     G checkout -q -
+    forward_mtimes
     out=$(printf '{"release": 6}' | t 0 "$BIN" task "$GB" update)
     case "$out" in *"auto-import is paused"*) die "still paused: $out" ;; esac
     t 0 "$BIN" sync >/dev/null
@@ -338,11 +345,12 @@ if command -v git >/dev/null 2>&1; then
         "$GMD" > "$GMD.tmp" && mv "$GMD.tmp" "$GMD"
     G commit -q -a -m "side: $GA blocks $GB"
     G checkout -q -
+    forward_mtimes
     t 0 "$BIN" task "$GA" link add blocks "$GC" >/dev/null
     G add -A
     G commit -q -m "main: $GA blocks $GC"
-    sleep 3
     G merge -q --no-edit side
+    forward_mtimes
     out=$(cat "$GMD")
     case "$out" in *"<<<<<<<"*) die "markers after a driver merge: $out" ;; esac
     out=$(t 0 "$BIN" sync)
@@ -352,6 +360,7 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$out" "\"id\":\"$GC\""
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
+    [ -n "${CI:-}" ] && die "git leg needs git in CI"
     echo "git leg skipped: git not on PATH" | tee -a "$LOG"
 fi
 

@@ -164,7 +164,6 @@ fn a_rank_only_edit_reorders_and_moves_modified_at_not_the_revision() {
     let a = new_ticket(&mut resolved, "Alpha");
     let b = new_ticket(&mut resolved, "Beta");
     let old = resolved.store.get_ticket(&b).unwrap().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     set_rank_line(&resolved, &b, "rank: 100");
     let out = sync_with(&resolved, false, false, false).unwrap();
     assert_eq!(conflicts(&out), 0, "{}", out.markdown);

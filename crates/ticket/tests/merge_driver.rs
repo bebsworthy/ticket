@@ -17,27 +17,23 @@
 //! - the registered binary is gone → the guard's `git merge-file`;
 //! - init: fresh / re-run / fresh clone / non-git directory.
 //!
-//! Every test skips when `git` is not on PATH. Hermetic (TCK-46ek): each
+//! A missing `git` fails the run (`common::require_git`). Hermetic (TCK-46ek): each
 //! clone lives in its own `common::World` (own HOME, registry and model
 //! dir); ticket and git spawn from the world's empty env
 //! (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, no `GIT_*`
 //! overrides, no identity); every binary and git CWD lies inside it. Git writes mtime = now
 //! and the check pass only reads files touched more than two seconds after
-//! their generation, so scenarios sleep three seconds between generating a
-//! file and git rewriting it (CONVENTIONS, TCK-0134).
+//! their generation, so [`Side::git_out`] forwards every mirror mtime after
+//! a tree-rewriting command (`common::mtime::forward`; CONVENTIONS,
+//! TCK-0134, TCK-9zgt) instead of sleeping.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serde_json::Value;
-
-fn settle() {
-    std::thread::sleep(Duration::from_secs(3));
-}
 
 /// The scenario: scratch space plus a factory of clones.
 struct World {
@@ -161,7 +157,8 @@ impl Side {
             self.base.clone()
         };
         assert!(cwd.starts_with(&self.base), "git CWD inside the temp world");
-        self.world
+        let out = self
+            .world
             .command("git")
             .current_dir(&cwd)
             .args([
@@ -176,7 +173,14 @@ impl Side {
             ])
             .args(args)
             .output()
-            .expect("git runs")
+            .expect("git runs");
+        if matches!(
+            args.first(),
+            Some(&("checkout" | "merge" | "pull" | "stash" | "reset"))
+        ) {
+            common::mtime::forward(&self.root.join("docs/tasks"));
+        }
+        out
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -280,12 +284,10 @@ fn title_vs_status_merges_like_plain_git_and_sync_imports_cleanly() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Seed title"]);
     let id = &ids[0];
-    settle();
     a.update(id, r#"{"title": "Renamed on A"}"#);
     a.commit("a: title");
     b.run(&["task", id, "move", "doing"], 0);
     b.commit("b: status");
-    settle();
 
     // The control: a plain clone of A (no `ticket init`, so no driver in
     // its .git/config) merging the same B commit.
@@ -331,12 +333,10 @@ fn both_sides_adding_blocks_union_where_plain_git_conflicts() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Blocker", "First", "Second"]);
     let (t, x, y) = (&ids[0], &ids[1], &ids[2]);
-    settle();
     a.run(&["task", t, "link", "add", "blocks", x], 0);
     a.commit("a: blocks x");
     b.run(&["task", t, "link", "add", "blocks", y], 0);
     b.commit("b: blocks y");
-    settle();
 
     // Control first: without the driver git conflicts on the blocks line.
     b.unset_driver();
@@ -380,7 +380,6 @@ fn both_sides_reranking_one_card_take_the_lower_rank() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["One", "Two", "Three"]);
     let moved = &ids[1];
-    settle();
     a.run(&["task", moved, "move", "todo", "--top"], 0);
     a.commit("a: top");
     b.run(&["task", moved, "move", "todo", "--bottom"], 0);
@@ -393,7 +392,6 @@ fn both_sides_reranking_one_card_take_the_lower_rank() {
     };
     let (top, bottom) = (rank(&a), rank(&b));
     assert!(top.parse::<i64>().unwrap() < bottom.parse::<i64>().unwrap());
-    settle();
 
     let out = b.merge_from(&a);
     assert_merged_clean(&out);
@@ -423,15 +421,12 @@ fn a_same_field_conflict_marks_only_that_field_and_a_hand_fix_converges() {
     let id = &ids[0];
     b.run_stdin(&["task", id, "desc", "set"], Some("Keep me.\n"), 0);
     b.commit("b: desc");
-    settle();
     assert_merged_clean(&a.merge_from(&b));
     a.sync_clean();
-    settle();
     a.update(id, r#"{"release": 3, "theme": "core"}"#);
     a.commit("a: release 3");
     b.update(id, r#"{"release": 4}"#);
     b.commit("b: release 4");
-    settle();
 
     let out = b.merge_from(&a);
     assert!(!out.status.success(), "a conflict:\n{}", text(&out));
@@ -487,14 +482,12 @@ fn a_same_line_description_edit_marks_only_the_body() {
     b.run_stdin(&["task", id, "desc", "set"], Some("one\ntwo\nthree\n"), 0);
     b.commit("b: desc");
     a.merge_from(&b);
-    settle();
     a.run_stdin(&["task", id, "desc", "set"], Some("one\nTWO-A\nthree\n"), 0);
     a.run_stdin(&["task", id, "update"], Some(r#"{"release": 7}"#), 0);
     a.commit("a");
     b.run_stdin(&["task", id, "desc", "set"], Some("one\nTWO-B\nthree\n"), 0);
     b.run(&["task", id, "move", "todo"], 0);
     b.commit("b");
-    settle();
 
     let out = b.merge_from(&a);
     assert!(!out.status.success(), "{}", text(&out));
@@ -523,7 +516,6 @@ fn an_unparseable_side_falls_back_to_a_line_merge() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Fallback"]);
     let id = &ids[0];
-    settle();
     a.update(id, r#"{"title": "Fallback A"}"#);
     a.commit("a");
     // B hand-adds a key this format does not know (a NEWER format, say).
@@ -533,7 +525,6 @@ fn an_unparseable_side_falls_back_to_a_line_merge() {
         .replace("\nrank:", "\nreviewer: someone\n\nrank:");
     std::fs::write(&path, edited).unwrap();
     b.commit("b: unknown key");
-    settle();
 
     let out = b.merge_from(&a);
     let all = text(&out);
@@ -553,12 +544,10 @@ fn a_missing_binary_degrades_to_git_merge_file() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Guard", "Other"]);
     let (t, x) = (&ids[0], &ids[1]);
-    settle();
     a.run(&["task", t, "link", "add", "related", x], 0);
     a.commit("a");
     b.update(t, r#"{"title": "Guard B"}"#);
     b.commit("b");
-    settle();
     let gone = world.base.join("no-such-ticket");
     let value = ticket::project::git_driver::driver_command(&gone);
     b.git(&["config", "--local", "merge.ticket.driver", &value]);
@@ -766,12 +755,10 @@ fn a_claim_merges_with_an_edit_on_the_other_side() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Claimable"]);
     let id = &ids[0];
-    settle();
     claim_as(&a, id, "alice");
     a.commit("a: claim");
     b.update(id, r#"{"title": "Claimable, renamed"}"#);
     b.commit("b: title");
-    settle();
 
     let out = b.merge_from(&a);
     assert_merged_clean(&out);
@@ -800,12 +787,10 @@ fn two_clones_claiming_one_ticket_conflict_on_the_assignee() {
     let world = World::new();
     let (a, b, ids) = world.pair(&["Contested"]);
     let id = &ids[0];
-    settle();
     claim_as(&a, id, "alice");
     a.commit("a: claim");
     claim_as(&b, id, "bob");
     b.commit("b: claim");
-    settle();
 
     let out = b.merge_from(&a);
     assert!(

@@ -231,6 +231,7 @@ fn wait_within(child: &mut Child, limit: Duration) -> i32 {
         match child.try_wait().expect("try_wait") {
             Some(status) => return status.code().unwrap_or(-1),
             None if Instant::now() > deadline => panic!("server did not exit within {limit:?}"),
+            // Sub-second poll for the exit, bounded by `limit`.
             None => thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -481,6 +482,8 @@ fn sigterm_drains_the_inflight_request_and_exits_cleanly() {
 #[test]
 fn ctrl_c_and_plain_sigterm_exit_zero() {
     let mut server = spawn_serve(&[], &[], true);
+    // Sub-second: the signal lands on a server that has been up a moment
+    // (an idle steady state, not a race with startup).
     thread::sleep(Duration::from_millis(100));
     send_sigterm(&server.child);
     let code = wait_within(&mut server.child, Duration::from_secs(2));
@@ -498,6 +501,8 @@ fn idle_server_outlives_the_shutdown_deadline() {
     // quickly even this long after startup.
     let mut server = spawn_serve(&[], &[], true);
 
+    // Deliberate (TCK-9zgt keeps it): the probe IS elapsed time — it must
+    // outlive the 2 s shutdown budget to prove there is no startup deadline.
     thread::sleep(Duration::from_millis(3500));
 
     assert!(
@@ -556,6 +561,8 @@ fn no_open_suppresses_the_browser() {
         &[],
         true,
     );
+    // An absence check: give an (unwanted) opener the time the positive
+    // test's poll normally needs to see the marker appear.
     thread::sleep(Duration::from_millis(400));
     assert!(
         !marker.exists(),

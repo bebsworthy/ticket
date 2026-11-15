@@ -118,7 +118,9 @@ discover a new gotcha, add it here under its area.
   fixed count. Every new ticket has a one-entry history, so file counts
   include the log.
 - `modified_at` is strictly monotonic: two-clone tests that move one ticket
-  on both sides sleep two seconds between the moves.
+  on both sides need distinct second-precision stamps — they call
+  `ticket::clock::advance_for_tests(2)` (a thread-local offset on
+  `now_utc()`, in-process only), never sleep.
 - `discussion.jsonl` is set-based, not hash-guarded, and is not in
   `MIRROR_FILES`. Never write `comments`/`questions`/`suggestions` rows
   directly: append an event (`store::discussion::append_local_tx`) or replay
@@ -163,10 +165,14 @@ discover a new gotcha, add it here under its area.
 - `ticket sync` runs inside `checkout::deliberate()` and ends with
   `record_reconciled`. Write `mirror_meta` only when a value changed, or the
   SSE watcher announces a bookkeeping-only commit as a `gap`.
-- Real-git tests sleep ~3 s between generating a file and git rewriting it:
-  the check pass only reads files whose mtime is more than 2 s past their
-  generation (`settle()` in `tests/checkout.rs`). Fabricated-HEAD tests set
-  the mtime forward instead.
+- The check pass only reads files whose mtime is more than 2 s past their
+  generation, and git stamps what it rewrites with the wall clock. Real-git
+  tests call `common::mtime::forward(<task dir>)` right after a checkout,
+  merge, pull, stash or reset (unchanged bytes are skipped by hash, so
+  counts hold); `scripts/e2e-loop.sh` uses `touch -t`. Never sleep it out.
+- A test needing git or python3 calls `common::require_tool` (git:
+  `require_git`): a missing tool panics, `TICKET_TEST_SKIP_<TOOL>=1` skips
+  with a `skipping:` line. Never a silent early return.
 - `.gitattributes`: only the `# >>> ticket` … `# <<< ticket` block is
   ours. A new union-merged file adds its line in `managed_lines`; re-running
   `ticket init` installs it.

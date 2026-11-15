@@ -5,15 +5,12 @@
 //! author and committer — nothing of the developer's git config or
 //! identity reaches the repository. A `dir` outside every world panics.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Output;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::world::{command_at, world_root_of, World};
-
-/// Opt-out for a machine without git: [`require_git`] then skips instead
-/// of failing.
-pub const SKIP_GIT_ENV: &str = "TICKET_TEST_SKIP_GIT";
 
 /// `git <args>` in `dir`, whatever the exit status.
 pub fn git_raw(dir: &Path, args: &[&str]) -> Output {
@@ -57,26 +54,38 @@ pub fn pull(dir: &Path) -> bool {
         .success()
 }
 
-/// Whether the calling test may use git. A missing git is a broken test
-/// environment (CI always has it), so this panics — unless
-/// `TICKET_TEST_SKIP_GIT=1`, when it returns `false` and the caller
-/// returns early.
+/// Whether the calling test may use git ([`require_tool`]`("git")`).
 pub fn require_git() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    let available = *AVAILABLE.get_or_init(|| {
-        World::new()
-            .command("git")
-            .arg("--version")
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false)
-    });
+    require_tool("git")
+}
+
+/// Whether the calling test may use the external `tool` (probed once per
+/// binary with `tool --version` on the World's PATH). A missing tool is a
+/// broken test environment (CI always has git and python3), so this
+/// panics — unless `TICKET_TEST_SKIP_<TOOL>=1` (e.g.
+/// `TICKET_TEST_SKIP_GIT=1`), when it prints `skipping: …` to stderr and
+/// returns `false`; the caller then returns early. Never a silent pass.
+pub fn require_tool(tool: &str) -> bool {
+    static AVAILABLE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let available = *AVAILABLE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(tool.to_string())
+        .or_insert_with(|| {
+            World::new()
+                .command(tool)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
     if available {
         return true;
     }
-    if std::env::var(SKIP_GIT_ENV).as_deref() == Ok("1") {
-        eprintln!("skipping: `git` not found on PATH ({SKIP_GIT_ENV}=1)");
+    let skip_env = format!("TICKET_TEST_SKIP_{}", tool.to_ascii_uppercase());
+    if std::env::var(&skip_env).as_deref() == Ok("1") {
+        eprintln!("skipping: this test needs `{tool}`, not found on PATH ({skip_env}=1)");
         return false;
     }
-    panic!("`git` not found on PATH — install it, or set {SKIP_GIT_ENV}=1 to skip git tests");
+    panic!("`{tool}` not found on PATH — install it, or set {skip_env}=1 to skip the tests that need it");
 }

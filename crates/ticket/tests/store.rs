@@ -233,62 +233,117 @@ fn open_reports_an_actionable_error_when_the_directory_cannot_be_created() {
 }
 
 // --- constraint enforcement ------------------------------------------------
+//
+// Raw SQL on purpose (the documented exception to "all SQL in store/"):
+// these rows test the schema itself. Every row names the constraint it
+// expects, so an unrelated failure (a typo in a column name, a missing
+// table) cannot pass for enforcement.
+
+/// What a constraint row must produce.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Expect {
+    /// Rejected by a foreign key (`SQLITE_CONSTRAINT_FOREIGNKEY`).
+    ForeignKey,
+    /// Rejected by a CHECK (`SQLITE_CONSTRAINT_CHECK`).
+    Check,
+    /// Accepted (a positive control).
+    Ok,
+}
+
+/// Assert each `(label, result, expected)` row, in order.
+fn assert_constraints(rows: Vec<(&str, rusqlite::Result<usize>, Expect)>) {
+    use rusqlite::ffi::{SQLITE_CONSTRAINT_CHECK, SQLITE_CONSTRAINT_FOREIGNKEY};
+    for (label, result, expected) in rows {
+        let code = match expected {
+            Expect::Ok => {
+                if let Err(e) = result {
+                    panic!("{label}: expected the insert to succeed, got {e}");
+                }
+                continue;
+            }
+            Expect::ForeignKey => SQLITE_CONSTRAINT_FOREIGNKEY,
+            Expect::Check => SQLITE_CONSTRAINT_CHECK,
+        };
+        match result {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.extended_code == code => {}
+            other => panic!("{label}: expected {expected:?} (extended code {code}), got {other:?}"),
+        }
+    }
+}
 
 #[test]
 fn foreign_keys_reject_rows_referencing_missing_entities() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    // `storage` is a seeded theme; the ticket exists only later in the test.
-    assert!(
-        try_insert_ticket(&store, "TCK-0001", Some("no-such-theme"), "todo").is_err(),
-        "ticket with unknown theme slug must be rejected"
-    );
-    insert_ticket(&store, "TCK-0001", Some("storage"));
-
-    // Comments / questions must reference an existing ticket.
-    assert!(try_insert_comment(&store, "c-000001", "TCK-9999", "desc", "open").is_err());
-    assert!(try_insert_question(&store, "q-000001", "TCK-9999", "open").is_err());
-    // Link edges: a missing endpoint fails in either position.
-    assert!(store
-        .conn()
-        .execute(
-            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-9999')",
-            ()
-        )
-        .is_err());
-    assert!(store
-        .conn()
-        .execute(
-            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-9999', 'TCK-0001')",
-            ()
-        )
-        .is_err());
-    assert!(store
-        .conn()
-        .execute(
-            "INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-9999')",
-            ()
-        )
-        .is_err());
-    // Positive controls: everything valid goes through (proves the failures
-    // above are FK enforcement, not a broken setup).
-    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "open").is_ok());
-    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "open").is_ok());
-    insert_ticket(&store, "TCK-0002", None);
-    assert!(store
-        .conn()
-        .execute(
-            "INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-0002')",
-            ()
-        )
-        .is_ok());
-    assert!(store
-        .conn()
-        .execute(
-            "INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-0002')",
-            ()
-        )
-        .is_ok());
+    let exec = |sql: &str| store.conn().execute(sql, ());
+    use Expect::{ForeignKey, Ok};
+    // `storage` is a seeded theme; TCK-0001 exists from the second row on,
+    // TCK-0002 only for the positive controls at the end.
+    assert_constraints(vec![
+        (
+            "ticket with unknown theme slug",
+            try_insert_ticket(&store, "TCK-0001", Some("no-such-theme"), "todo"),
+            ForeignKey,
+        ),
+        (
+            "ticket with a seeded theme",
+            try_insert_ticket(&store, "TCK-0001", Some("storage"), "todo"),
+            Ok,
+        ),
+        // Comments / questions must reference an existing ticket.
+        (
+            "comment on a missing ticket",
+            try_insert_comment(&store, "c-000001", "TCK-9999", "desc", "open"),
+            ForeignKey,
+        ),
+        (
+            "question on a missing ticket",
+            try_insert_question(&store, "q-000001", "TCK-9999", "open"),
+            ForeignKey,
+        ),
+        // Link edges: a missing endpoint fails in either position.
+        (
+            "blocks: missing blocked",
+            exec("INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-9999')"),
+            ForeignKey,
+        ),
+        (
+            "blocks: missing blocker",
+            exec("INSERT INTO blocks (blocker, blocked) VALUES ('TCK-9999', 'TCK-0001')"),
+            ForeignKey,
+        ),
+        (
+            "related: missing endpoint",
+            exec("INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-9999')"),
+            ForeignKey,
+        ),
+        // Positive controls: everything valid goes through.
+        (
+            "comment on an existing ticket",
+            try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "open"),
+            Ok,
+        ),
+        (
+            "question on an existing ticket",
+            try_insert_question(&store, "q-000001", "TCK-0001", "open"),
+            Ok,
+        ),
+        (
+            "second ticket",
+            try_insert_ticket(&store, "TCK-0002", None, "todo"),
+            Ok,
+        ),
+        (
+            "blocks between existing tickets",
+            exec("INSERT INTO blocks (blocker, blocked) VALUES ('TCK-0001', 'TCK-0002')"),
+            Ok,
+        ),
+        (
+            "related between existing tickets",
+            exec("INSERT INTO related (a, b) VALUES ('TCK-0001', 'TCK-0002')"),
+            Ok,
+        ),
+    ]);
 }
 
 #[test]
@@ -296,23 +351,52 @@ fn check_constraints_reject_invalid_enum_values() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     insert_ticket(&store, "TCK-0001", None);
-
-    // Ticket status outside the six allowed values.
-    assert!(try_insert_ticket(&store, "TCK-0002", None, "bogus").is_err());
-    assert!(
-        try_insert_ticket(&store, "TCK-0002", None, "Doing").is_err(),
-        "case-sensitive"
-    );
-    assert!(try_insert_ticket(&store, "TCK-0002", None, "todo").is_ok());
-
-    // Comment target outside {desc, spec}, and bad comment status.
-    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "title", "open").is_err());
-    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "bogus").is_err());
-    assert!(try_insert_comment(&store, "c-000001", "TCK-0001", "spec", "open").is_ok());
-
-    // Question status outside {open, answered, resolved}.
-    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "closed").is_err());
-    assert!(try_insert_question(&store, "q-000001", "TCK-0001", "answered").is_ok());
+    use Expect::{Check, Ok};
+    assert_constraints(vec![
+        // Ticket status outside the six allowed values (case-sensitive).
+        (
+            "ticket status bogus",
+            try_insert_ticket(&store, "TCK-0002", None, "bogus"),
+            Check,
+        ),
+        (
+            "ticket status is case-sensitive",
+            try_insert_ticket(&store, "TCK-0002", None, "Doing"),
+            Check,
+        ),
+        (
+            "ticket status todo",
+            try_insert_ticket(&store, "TCK-0002", None, "todo"),
+            Ok,
+        ),
+        // Comment target outside {desc, spec}, and bad comment status.
+        (
+            "comment target title",
+            try_insert_comment(&store, "c-000001", "TCK-0001", "title", "open"),
+            Check,
+        ),
+        (
+            "comment status bogus",
+            try_insert_comment(&store, "c-000001", "TCK-0001", "desc", "bogus"),
+            Check,
+        ),
+        (
+            "comment on spec, open",
+            try_insert_comment(&store, "c-000001", "TCK-0001", "spec", "open"),
+            Ok,
+        ),
+        // Question status outside {open, answered, resolved}.
+        (
+            "question status closed",
+            try_insert_question(&store, "q-000001", "TCK-0001", "closed"),
+            Check,
+        ),
+        (
+            "question status answered",
+            try_insert_question(&store, "q-000001", "TCK-0001", "answered"),
+            Ok,
+        ),
+    ]);
 }
 
 // --- concurrency -----------------------------------------------------------

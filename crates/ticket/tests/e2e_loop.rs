@@ -21,15 +21,18 @@ const DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/e2e-loo
 /// prints its transcript and the test re-prints the whole log.
 #[test]
 fn the_full_loop_walks_clean_through_the_real_binary() {
+    // TCK-9zgt: the script's git leg is never silently skipped — a missing
+    // git fails here (unless TICKET_TEST_SKIP_GIT=1), and `CI` reaches the
+    // script so it dies on its own there too.
+    let git = common::require_git();
     let world = common::World::new();
     let work = world.dir("work");
-    let output = world
-        .command("sh")
-        .arg(DRIVER)
-        .arg(BIN)
-        .arg(&work)
-        .output()
-        .expect("run the e2e driver");
+    let mut driver = world.command("sh");
+    driver.arg(DRIVER).arg(BIN).arg(&work);
+    if let Some(ci) = std::env::var_os("CI") {
+        driver.env("CI", ci);
+    }
+    let output = driver.output().expect("run the e2e driver");
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -40,6 +43,9 @@ fn the_full_loop_walks_clean_through_the_real_binary() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("E2E LOOP OK"), "{stdout}");
+    if git {
+        assert!(!stdout.contains("git leg skipped"), "{stdout}");
+    }
 }
 
 // --- the TTY leg: the conflict picker under a pty -----------------------------------
