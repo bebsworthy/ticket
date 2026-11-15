@@ -1446,7 +1446,7 @@
                         data-idx={index}
                       >
                         <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
-                        <span class="stext"><MarkdownView source={suggestion.text} inline /></span>
+                        <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline /></span>
                         {#if suggestion.approved}
                           <span class="tag" data-testid="suggestion-approved">approved</span>
                         {:else if isApprovable(view, index)}

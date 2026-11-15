@@ -10,63 +10,16 @@
 // selection, per-kind duplicate/self exclusion, tombstoned rows), and the
 // cycle banner golden-matched against the CLI's own warning bytes.
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { Ids, isTaskNew } from "./ids.ts";
-
-const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
-const repoRoot = resolve(here, "..", "..");
-const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
-const bin = join(repoRoot, "target", "debug", "ticket");
-// unique; see TCK-thyp
-const port = Number(process.env.TICKET_E2E_THEMES_PORT ?? 7890);
-const base = `http://127.0.0.1:${port}`;
-
-// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
-const ids = new Ids();
-const r = (text: string): string => ids.real(text);
-
-if (!existsSync(bin)) throw new Error("themes e2e needs `cargo build` first");
-if (!existsSync(join(dist, "index.html"))) throw new Error("themes e2e needs `npm run build` first");
+import { roundTrip, settle, trackWrites, useProject } from "./fixture.ts";
 
 test.describe.configure({ mode: "serial" });
 
 test.describe("themes + links (spawned server, hermetic temp project)", () => {
-  let home = "";
-  let project = "";
-  let server: ChildProcess;
   /** The CLI's own cycle-warning bytes on this world (the golden string). */
   let cliCycleWarning = "";
 
-  function cliRaw(args: string[], options: { json?: boolean } = {}): string {
-    return execFileSync(
-      bin,
-      options.json ? ["--json", ...args] : args,
-      {
-        cwd: project,
-        env: { ...process.env, HOME: home },
-        encoding: "utf8",
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-  }
-
-  function cli(args: string[], options: { json?: boolean } = {}): string {
-    const out = cliRaw(ids.args(args), options);
-    if (isTaskNew(args)) ids.learnOutput(out);
-    return out;
-  }
-
-  test.beforeAll(async () => {
-    home = mkdtempSync(join(tmpdir(), "ticket-themes-e2e-home-"));
-    project = join(home, "proj");
-    mkdirSync(project, { recursive: true });
-    cli(["init", "THM", "--path", project]);
-
+  const p = useProject("THM", () => {
     // THM-0001 rides the SEEDED web-ui theme (delete-refusal referrer).
     cli(["task", "new", "Theme user", "--status", "todo", "--theme", "web-ui"]); // THM-0001
     cli(["task", "new", "Unblocked work", "--status", "todo"]); // THM-0002
@@ -100,38 +53,8 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     // The tombstoned PICKER row (surfaced by the exact-id probe).
     cli(["task", "new", "Ghost candidate", "--status", "todo"]); // THM-0010
     cli(["task", r("THM-0010"), "delete"]);
-
-    server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
-      cwd: project,
-      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.stdout?.on("data", () => undefined);
-    server.stderr?.on("data", () => undefined);
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        const response = await fetch(`${base}/api/health`);
-        if (response.ok) break;
-      } catch {
-        // not up yet
-      }
-      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
-      await new Promise((resolve_) => setTimeout(resolve_, 200));
-    }
   });
-
-  test.afterAll(async () => {
-    server?.kill("SIGTERM");
-    await new Promise((resolve_) => {
-      const timer = setTimeout(resolve_, 2000);
-      server?.once("exit", () => {
-        clearTimeout(timer);
-        resolve_(null);
-      });
-    });
-    if (home) rmSync(home, { recursive: true, force: true });
-  });
+  const { cli, ids, r } = p;
 
   // --- the slug-preview parity acceptance (20 fixture names) ------------------------
 
@@ -164,7 +87,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   ];
 
   test("slug preview == server derivation over 20 fixture names (create / collision / refusal)", async ({ page }) => {
-    await page.goto(`${base}/THM/themes`);
+    await page.goto(`${p.base}/THM/themes`);
     await expect(page.getByTestId("themes-table")).toBeVisible();
     const name = page.getByTestId("theme-create-name");
     const preview = page.getByTestId("theme-slug-preview");
@@ -185,7 +108,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
           );
         }
         // …and the server refuses the same name (both sides refuse).
-        const response = await page.request.post(`${base}/api/projects/THM/themes`, {
+        const response = await page.request.post(`${p.base}/api/projects/THM/themes`, {
           data: { name: fixture.name },
         });
         expect(response.status()).toBe(422);
@@ -222,7 +145,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   // --- the theme manager CRUD --------------------------------------------------------
 
   test("create → table row with usage 0; edit modal renames display fields, slug immutable; delete cleans up", async ({ page }) => {
-    await page.goto(`${base}/THM/themes`);
+    await page.goto(`${p.base}/THM/themes`);
     await expect(page.getByTestId("themes-table")).toBeVisible();
 
     await page.getByTestId("theme-create-name").fill("Ops Backend");
@@ -283,7 +206,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   });
 
   test("usage counts live refs only; delete of a referenced theme is refused with the guard's list + guidance", async ({ page }) => {
-    await page.goto(`${base}/THM/themes`);
+    await page.goto(`${p.base}/THM/themes`);
     const row = page.locator('[data-testid="themes-row"][data-slug="web-ui"]');
     await expect(row.getByTestId("theme-usage")).toHaveText("1"); // the tombstoned THM-0009 does not count
     await expect(row.getByTestId("theme-usage")).toHaveAttribute("title", /2/); // guard number keeps it
@@ -315,12 +238,12 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     const context2 = await browser.newContext();
     const page2 = await context2.newPage();
     try {
-      await page.goto(`${base}/THM`);
+      await page.goto(`${p.base}/THM`);
       const chip = page.locator(r('[data-id="THM-0001"] [data-testid="theme-chip"]'));
       await expect(chip).toBeVisible();
       await expect(chip).toHaveText("Web UI");
 
-      await page2.goto(`${base}/THM/themes`);
+      await page2.goto(`${p.base}/THM/themes`);
       const row = page2.locator('[data-testid="themes-row"][data-slug="web-ui"]');
       await row.getByTestId("theme-edit").click();
       const modal = page2.getByTestId("theme-edit-modal");
@@ -341,19 +264,19 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   // --- the chain line ------------------------------------------------------------------
 
   test("detail sidebar: the transitive chain line on the 4-deep fixture, absent when unblocked", async ({ page }) => {
-    await page.goto(r(`${base}/THM/t/THM-0006`));
+    await page.goto(r(`${p.base}/THM/t/THM-0006`));
     await expect(page.getByTestId("chain-line")).toHaveText(
       r("blocked by THM-0005 ← THM-0004 ← THM-0003"),
     );
     // The chain API shape, pinned alongside the UI:
-    const response = await page.request.get(r(`${base}/api/projects/THM/tasks/THM-0006/chain`));
+    const response = await page.request.get(r(`${p.base}/api/projects/THM/tasks/THM-0006/chain`));
     expect(response.status()).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
       data: { id: r("THM-0006"), chain: [r("THM-0005"), r("THM-0004"), r("THM-0003")] },
     });
 
-    await page.goto(r(`${base}/THM/t/THM-0002`));
+    await page.goto(r(`${p.base}/THM/t/THM-0002`));
     await expect(page.getByTestId("relations-panel")).toBeVisible();
     await expect(page.getByTestId("chain-line")).toHaveCount(0);
   });
@@ -361,27 +284,58 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   // --- the picker upgrades ---------------------------------------------------------------
 
   test("picker: debounced search bounds the request count (no storm)", async ({ page }) => {
-    await page.goto(r(`${base}/THM/t/THM-0002`));
+    // A fake clock (installed before the app boots, so the picker's
+    // debounce timer is fake) — here only: it also drives the SSE retry
+    // and fallback-poll timers.
+    await page.clock.install();
+    await page.goto(r(`${p.base}/THM/t/THM-0002`));
+    // The openPicker("") burst: one open + one closed list request.
+    const burst = page.waitForResponse((response) => /\/api\/projects\/THM\/tasks\?.*status=closed/.test(response.url()));
     await page.getByTestId("relations-add").click();
     const search = page.getByTestId("relations-picker-search");
     await expect(page.getByTestId("relations-picker-results")).toBeVisible();
-    await page.waitForTimeout(400); // the openPicker("") burst settles
+    await burst;
+    // Freeze time: every keystroke lands inside one debounce window.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1);
     let requests = 0;
     const onRequest = (request: { url: () => string }): void => {
       if (request.url().includes("/api/projects/THM/tasks?")) requests += 1;
     };
     page.on("request", onRequest);
-    // Six keystrokes inside one 200 ms window.
-    await search.pressSequentially("Chain", { delay: 40 });
-    await page.waitForTimeout(80);
+    await search.pressSequentially("Chain");
+    await page.clock.runFor(150);
+    await roundTrip(page);
     expect(requests).toBe(0); // nothing until the window closes
-    await page.waitForTimeout(400);
-    expect(requests).toBe(2); // ONE search: the open + closed group pair
+    await page.clock.runFor(100);
+    await expect.poll(() => requests).toBe(2); // ONE search: the open + closed group pair
+    await roundTrip(page);
+    expect(requests).toBe(2); // …and nothing more
     page.off("request", onRequest);
   });
 
+  /** Fill the picker search and wait for THAT needle's reply (the
+   * closed-group half of the pair) — no fixed debounce wait. */
+  async function searchFor(
+    page: Page,
+    text: string,
+    how: "fill" | "type" = "fill",
+  ): Promise<void> {
+    const search = page.getByTestId("relations-picker-search");
+    const reply = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/api/projects/THM/tasks" &&
+        url.searchParams.get("status") === "closed" &&
+        url.searchParams.get("q") === text
+      );
+    });
+    if (how === "fill") await search.fill(text);
+    else await search.pressSequentially(text);
+    await reply;
+  }
+
   test("picker: keyboard selection adds the highlighted row; self + per-kind duplicates excluded; tombstones dimmed", async ({ page }) => {
-    await page.goto(r(`${base}/THM/t/THM-0002`));
+    await page.goto(r(`${p.base}/THM/t/THM-0002`));
     await page.getByTestId("relations-add").click();
     const search = page.getByTestId("relations-picker-search");
 
@@ -389,8 +343,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     // tickets, in creation order (TCK-0128: `created_at`, then the hash id,
     // so same-second siblings follow id order) — arrow down to THM-0004,
     // enter.
-    await search.fill("Chain");
-    await page.waitForTimeout(400);
+    await searchFor(page, "Chain");
     const results = page.getByTestId("relations-picker-result");
     await expect(results).toHaveCount(4);
     const order = await results.evaluateAll((els) => els.map((el) => el.getAttribute("data-id") ?? ""));
@@ -408,8 +361,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     // are how cycles close).
     await page.getByTestId("relations-add").click();
     await page.getByTestId("relations-picker-kind").selectOption("blocks");
-    await search.fill(r("THM-0004"));
-    await page.waitForTimeout(400);
+    await searchFor(page, r("THM-0004"));
     await expect(page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0004"]'))).toBeDisabled();
     await expect(page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0004"]'))).toHaveAttribute(
       "title",
@@ -418,16 +370,14 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     await page.getByTestId("relations-picker-kind").selectOption("related");
     await expect(page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0004"]'))).toBeEnabled();
     // Self is excluded with its own hint.
-    await search.fill(r("THM-0002"));
-    await page.waitForTimeout(400);
+    await searchFor(page, r("THM-0002"));
     await expect(page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0002"]'))).toBeDisabled();
     await expect(page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0002"]'))).toHaveAttribute(
       "title",
       "this ticket",
     );
     // A tombstoned id (the exact-id probe surfaces it): dimmed, unselectable.
-    await search.fill(r("THM-0010"));
-    await page.waitForTimeout(400);
+    await searchFor(page, r("THM-0010"));
     const ghost = page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0010"]'));
     await expect(ghost).toBeVisible();
     await expect(ghost).toBeDisabled();
@@ -440,12 +390,10 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
 
   test("closing a cycle from the picker renders the CLI's warning bytes VERBATIM (golden)", async ({ page }) => {
     test.skip(cliCycleWarning === "", "golden string missing");
-    await page.goto(r(`${base}/THM/t/THM-0007`));
+    await page.goto(r(`${p.base}/THM/t/THM-0007`));
     await page.getByTestId("relations-add").click();
     await page.getByTestId("relations-picker-kind").selectOption("blocks");
-    const search = page.getByTestId("relations-picker-search");
-    await search.type(r("THM-0008"));
-    await page.waitForTimeout(400);
+    await searchFor(page, r("THM-0008"), "type");
     await page.locator(r('[data-testid="relations-picker-result"][data-id="THM-0008"]')).click();
     // Byte-verbatim against the CLI's own line on the SAME world+ids.
     await expect(page.getByTestId("cycle-warning-text")).toHaveText(cliCycleWarning);
@@ -456,7 +404,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   // --- TCK-0100: colors + the in-use link -------------------------------------------
 
   test("TCK-0100: a create with no chosen color gets the least-used preset", async ({ page }) => {
-    await page.goto(`${base}/THM/themes`);
+    await page.goto(`${p.base}/THM/themes`);
     await expect(page.getByTestId("themes-table")).toBeVisible();
     await page.getByTestId("theme-create-name").fill("Auto Hue");
     await expect(page.getByTestId("theme-create-color-auto")).toHaveAttribute("aria-pressed", "true");
@@ -474,7 +422,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   });
 
   test("TCK-0100: the In use count routes to the board filtered by that theme", async ({ page }) => {
-    await page.goto(`${base}/THM/themes`);
+    await page.goto(`${p.base}/THM/themes`);
     const row = page.locator('[data-testid="themes-row"][data-slug="web-ui"]');
     await expect(row.getByTestId("theme-usage")).toHaveAttribute("href", "/THM?theme=web-ui");
     await row.getByTestId("theme-usage").click();
@@ -492,10 +440,12 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
     };
     const uncolored = before.data.filter((row) => !row.color).length;
     expect(uncolored).toBeGreaterThan(0);
-    await page.goto(`${base}/THM/themes`);
+    const writes = trackWrites(page);
+    await page.goto(`${p.base}/THM/themes`);
     const assign = page.getByTestId("themes-assign-colors");
     await expect(assign).toBeVisible();
-    await page.waitForTimeout(300);
+    await settle(page);
+    expect(writes()).toEqual([]); // the page sent no write on load
     // Nothing was recolored on load.
     const onLoad = JSON.parse(cli(["theme", "list"], { json: true })) as {
       data: Array<{ slug: string; color: string | null }>;

@@ -301,6 +301,7 @@
   class:selected
   class:picked
   data-testid="ticket-card"
+  data-picked={picked ? "true" : undefined}
   data-id={ticket.id}
   use:cardInteractions
 >

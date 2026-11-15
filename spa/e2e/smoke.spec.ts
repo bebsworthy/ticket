@@ -97,8 +97,8 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     await page.goto(`/${code}/t/${encodeURIComponent(row.id)}`);
     await expect(page.getByTestId("detail-title")).toHaveText(row.title);
     // The desc/spec went through the no-innerHTML renderer.
-    await expect(page.locator(".md-render").first()).toBeVisible();
-    await expect(page.locator(".md-render script")).toHaveCount(0);
+    await expect(page.getByTestId("md-render").first()).toBeVisible();
+    await expect(page.getByTestId("md-render").locator("script")).toHaveCount(0);
   });
 
   test("a seeded sync 409 renders the byte-pinned commands verbatim", async ({ page, request }) => {

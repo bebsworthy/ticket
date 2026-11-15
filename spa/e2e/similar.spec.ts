@@ -8,17 +8,8 @@
 // mock-don't-mutate pattern as the smoke spec's 409), so the click lands
 // on a genuinely rendered detail page.
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, test, type APIResponse } from "@playwright/test";
-import { Ids, isTaskNew } from "./ids.ts";
-
-// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
-const ids = new Ids();
-const r = (text: string): string => ids.real(text);
+import { useProject } from "./fixture.ts";
 
 interface TaskRow {
   id: string;
@@ -107,80 +98,19 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
 // The `+ related` affordance (TCK-0084) MUTATES — so it can never run
 // against the read-only dogfood server the rest of this file reads (the
 // first draft did exactly that and linked two real dogfood tickets; the
-// fixture below is the same spawned-server shape as mobile.spec).
-// unique; see TCK-thyp
-const linkPort = Number(process.env.TICKET_E2E_SIMILAR_LINK_PORT ?? 7894);
-const linkBase = `http://127.0.0.1:${linkPort}`;
-const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
-const repoRoot = resolve(here, "..", "..");
-const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
-const bin = join(repoRoot, "target", "debug", "ticket");
+// fixture below is its own `useProject` world).
 
 test.describe("the + related affordance (spawned server, hermetic temp project)", () => {
-  let home = "";
-  let project = "";
-  let server: ChildProcess;
-
-  function cliRaw(args: string[]): string {
-    return execFileSync(bin, args, {
-      cwd: project,
-      env: { ...process.env, HOME: home },
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-  }
-
-  function cli(args: string[]): string {
-    const out = cliRaw(ids.args(args));
-    if (isTaskNew(args)) ids.learnOutput(out);
-    return out;
-  }
-
-  test.beforeAll(async () => {
-    if (!existsSync(bin)) throw new Error("the + related e2e needs `cargo build` first");
-    home = mkdtempSync(join(tmpdir(), "ticket-similar-link-e2e-home-"));
-    project = join(home, "proj");
-    mkdirSync(project, { recursive: true });
-    cli(["init", "REL", "--path", project]);
+  const p = useProject("REL", () => {
     // Identical titles: the FTS fallback's similar is an ALL-title-words
     // conjunction, so the second ticket is the first's one true sibling.
     cli(["task", "new", "Sibling title words shared for the FTS match"]); // REL-0001
     cli(["task", "new", "Sibling title words shared for the FTS match"]); // REL-0002
-
-    server = spawn(bin, ["serve", "--port", String(linkPort), "--no-open"], {
-      cwd: project,
-      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.stdout?.on("data", () => undefined);
-    server.stderr?.on("data", () => undefined);
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        const response = await fetch(`${linkBase}/api/health`);
-        if (response.ok) break;
-      } catch {
-        // not up yet
-      }
-      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
-      await new Promise((resolve_) => setTimeout(resolve_, 200));
-    }
   });
-
-  test.afterAll(async () => {
-    server?.kill("SIGTERM");
-    await new Promise((resolve_) => {
-      const timer = setTimeout(resolve_, 2000);
-      server?.once("exit", () => {
-        clearTimeout(timer);
-        resolve_(null);
-      });
-    });
-    if (home) rmSync(home, { recursive: true, force: true });
-  });
+  const { cli, r } = p;
 
   test("one click links the suggestion and flips the row to its marked state", async ({ page }) => {
-    await page.goto(r(`${linkBase}/REL/t/REL-0001`));
+    await page.goto(r(`${p.base}/REL/t/REL-0001`));
     const row = page.getByTestId("similar-row");
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-id", r("REL-0002"));

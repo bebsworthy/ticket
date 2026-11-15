@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-thyp — Playwright shared fixture, hermetic env, no fixed waits
+  (internal test overhaul).** The 14 fixture specs drop their copy-pasted
+  spawn/health/teardown blocks for `useProject` (`spa/e2e/fixture.ts`):
+  `ticket serve --port 0` with the bound port read from the startup line,
+  every inherited `TICKET_*` variable dropped and HOME / registry / models
+  in a temp world — so `just e2e` from a `just dev-env` shell no longer
+  registers fixture projects in the dev registry. The shared server uses
+  the same scrubbed env. All `waitForTimeout` calls are gone (`page.clock`
+  for the picker debounce, write counters plus a sync point for "nothing
+  happened"), CSS hooks become test ids (`md-render`,
+  `question-suggestion-text`, `board-columns`, `project-switcher-label`,
+  `data-drag-ghost`, `data-picked`), and CI fails on flaky tests.
+
 - **TCK-w7ea — fuzz harness: one parallel property per parser, round
   trips, two new cargo-fuzz targets (internal test overhaul) — and two
   mirror round-trip fixes it found.** A title or assignee holding

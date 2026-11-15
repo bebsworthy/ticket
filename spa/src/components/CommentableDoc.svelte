@@ -417,7 +417,7 @@
        the spec's read-only document model. -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="cdoc-host" bind:this={host} onclick={onHostClick}></div>
+  <div class="cdoc-host" data-testid="md-render" bind:this={host} onclick={onHostClick}></div>
 
   {#if action && !composer && !thread}
     <!-- TCK-0099: the themed secondary button (it was an inverted

@@ -37,7 +37,7 @@
 </script>
 
 <label class="switcher">
-  <span class="sr">Project</span>
+  <span class="sr" data-testid="project-switcher-label">Project</span>
   <select data-testid="project-switcher" value={code} onchange={change} title="Switch project">
     {#if !listed}
       <!-- Loading, or served-but-unregistered: the current project still

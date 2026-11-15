@@ -234,6 +234,12 @@ discover a new gotcha, add it here under its area.
   (`tokens.test.ts` pins the rules).
 - Playwright serves its own hermetic world on port 7879 and never reuses a
   server already there; a busy port fails the run.
+- Fixture specs use `useProject` (`spa/e2e/fixture.ts`: port 0, scrubbed
+  env — every inherited `TICKET_*` dropped, HOME / registry / models in a
+  temp world). Never spawn `ticket serve` or pass `process.env` from a spec.
+- No `waitForTimeout` in e2e: await a positive condition, or prove "nothing
+  happened" with `trackWrites` + `settle`; `page.clock` for debounces. A
+  wait that cannot be converted carries `// wait-ok: <reason>`.
 
 ## Environment
 

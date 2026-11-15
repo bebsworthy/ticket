@@ -6,63 +6,19 @@
 // and the two-step removal. Playwright grants clipboard permissions for
 // the copy assertion.
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { Ids, isTaskNew } from "./ids.ts";
-
-const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
-const repoRoot = resolve(here, "..", "..");
-const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
-const bin = join(repoRoot, "target", "debug", "ticket");
-// unique; see TCK-thyp
-const port = Number(process.env.TICKET_E2E_ASSET_PORT ?? 7895);
-const base = `http://127.0.0.1:${port}`;
-
-// TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.
-const ids = new Ids();
-const r = (text: string): string => ids.real(text);
-
-if (!existsSync(bin)) throw new Error("assets e2e needs `cargo build` first");
-if (!existsSync(join(dist, "index.html"))) throw new Error("assets e2e needs `npm run build` first");
+import { useProject } from "./fixture.ts";
 
 test.describe.configure({ mode: "serial" });
 
 test.describe("assets (spawned server, hermetic temp project)", () => {
-  let home = "";
-  let project = "";
-  let other = "";
-  let server: ChildProcess;
-
-  function cliRaw(args: string[], options: { input?: string } = {}): string {
-    return execFileSync(bin, args, {
-      cwd: project,
-      env: { ...process.env, HOME: home },
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      ...(options.input !== undefined ? { input: options.input } : {}),
-    });
-  }
-
-  function cli(args: string[], options: { input?: string } = {}): string {
-    const input = options.input !== undefined ? { input: ids.real(options.input) } : {};
-    const out = cliRaw(ids.args(args), { ...options, ...input });
-    if (isTaskNew(args)) ids.learnOutput(out);
-    return out;
-  }
-
-  test.beforeAll(async () => {
-    home = mkdtempSync(join(tmpdir(), "ticket-assets-e2e-home-"));
-    project = join(home, "proj");
-    mkdirSync(project, { recursive: true });
-    cli(["init", "AST", "--path", project]);
+  const p = useProject("AST", () => {
     cli(["task", "new", "Asset panel probe"]);
     // A tiny valid PNG (1x1) for the inline/allowlist path.
     writeFileSync(
-      join(project, "probe.png"),
+      join(p.dir, "probe.png"),
       Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "base64",
@@ -70,55 +26,26 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     );
 
     // TCK-nmah: a second registered project, not the one serve boots in.
-    other = join(home, "other");
+    const other = join(p.world, "other");
     mkdirSync(other, { recursive: true });
     cli(["init", "ASB", "--path", other]);
     cli(["--project", "ASB", "task", "new", "Other project asset"]);
-    cli(["--project", "ASB", "task", "ASB-0001", "asset", "add", join(project, "probe.png")]);
+    cli(["--project", "ASB", "task", "ASB-0001", "asset", "add", join(p.dir, "probe.png")]);
     cli(["--project", "ASB", "task", "ASB-0001", "desc", "set"], {
       input: "Embedded: ![probe](assets/probe.png)\n\nLinked: [the probe file](assets/probe.png)\n",
     });
-
-    server = spawn(bin, ["serve", "--port", String(port), "--no-open"], {
-      cwd: project,
-      env: { ...process.env, HOME: home, TICKET_SPA_DIR: dist },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.stdout?.on("data", () => undefined);
-    server.stderr?.on("data", () => undefined);
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        const response = await fetch(`${base}/api/health`);
-        if (response.ok) break;
-      } catch {
-        // not up yet
-      }
-      if (Date.now() > deadline) throw new Error("fixture server never became healthy");
-      await new Promise((resolve_) => setTimeout(resolve_, 200));
-    }
   });
-
-  test.afterAll(async () => {
-    server?.kill("SIGTERM");
-    await new Promise((resolve_) => {
-      const timer = setTimeout(resolve_, 2000);
-      server?.once("exit", () => {
-        clearTimeout(timer);
-        resolve_(null);
-      });
-    });
-  });
+  const { cli, ids, r } = p;
 
   test("upload, thumbnail, copy-markdown, renderer rewrite, remove", async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await page.goto(r(`${base}/AST/t/AST-0001`));
+    await page.goto(r(`${p.base}/AST/t/AST-0001`));
     await expect(page.getByTestId("detail-sidebar")).toBeVisible();
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: p.base });
 
     // Upload via the file input.
-    await page.setInputFiles('[data-testid="asset-add-input"]', join(project, "probe.png"));
+    await page.setInputFiles('[data-testid="asset-add-input"]', join(p.dir, "probe.png"));
     await expect(page.getByTestId("asset-a-000001")).toBeVisible();
     await expect(page.locator('[data-testid="asset-grid"] img')).toHaveAttribute(
       "src",
@@ -143,7 +70,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   test("a non-boot project's assets load by URL alone: thumbnail, new tab, embed, link (TCK-nmah)", async ({
     page,
   }) => {
-    await page.goto(r(`${base}/ASB/t/ASB-0001`));
+    await page.goto(r(`${p.base}/ASB/t/ASB-0001`));
     await expect(page.getByTestId("detail-sidebar")).toBeVisible();
     const bytesPath = r(`/api/projects/ASB/tasks/ASB-0001/assets/a-000001`);
 
@@ -156,13 +83,13 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
       .toBeGreaterThan(0);
 
     // The description's embedded `![…](assets/probe.png)` renders from ASB…
-    const embedded = page.locator(`.md-render img[src="${bytesPath}"]`).first();
+    const embedded = page.getByTestId("md-render").locator(`img[src="${bytesPath}"]`).first();
     await expect(embedded).toBeVisible();
     await expect
       .poll(() => embedded.evaluate((img) => (img as HTMLImageElement).naturalWidth))
       .toBeGreaterThan(0);
     // …and the `[…](assets/probe.png)` link points at the same byte route.
-    await expect(page.locator(".md-render a", { hasText: "the probe file" }).first()).toHaveAttribute(
+    await expect(page.getByTestId("md-render").locator("a", { hasText: "the probe file" }).first()).toHaveAttribute(
       "href",
       bytesPath,
     );
@@ -187,7 +114,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   });
 
   test("paste-to-attach attaches the clipboard image", async ({ page }) => {
-    await page.goto(r(`${base}/AST/t/AST-0001`));
+    await page.goto(r(`${p.base}/AST/t/AST-0001`));
     await expect(page.getByTestId("detail-sidebar")).toBeVisible();
     // 1x1 PNG on the clipboard, dispatched as a paste event with files.
     await page.evaluate(() => {
@@ -211,13 +138,13 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   });
 
   test("removal is a two-step confirm and the asset disappears", async ({ page }) => {
-    await page.goto(r(`${base}/AST/t/AST-0001`));
+    await page.goto(r(`${p.base}/AST/t/AST-0001`));
     await expect(page.getByTestId("asset-a-000001")).toBeVisible();
     await page.getByTestId("asset-remove-a-000001").click();
     await page.getByTestId("asset-remove-confirm-a-000001").click();
     await expect(page.getByTestId("asset-a-000001")).toBeHidden();
     // The mirror file is really gone (the CLI's truth is the file system).
-    const assets = await (await fetch(r(`${base}/api/projects/AST/tasks/AST-0001/assets`))).json();
+    const assets = await (await fetch(r(`${p.base}/api/projects/AST/tasks/AST-0001/assets`))).json();
     expect(assets.data.assets).toHaveLength(1); // the pasted one remains
   });
 });

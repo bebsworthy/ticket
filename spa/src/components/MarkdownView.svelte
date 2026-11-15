@@ -47,7 +47,7 @@
 </script>
 
 {#if inline}
-  <span class="md-view">
+  <span class="md-view" data-testid="md-render">
     {#if warnings.length > 0}
       <span class="md-warnings" data-testid="md-warnings">
         {warnings.length} rendering warning(s): {warnings.join("; ")}
@@ -56,7 +56,7 @@
     <span bind:this={host}></span>
   </span>
 {:else}
-  <div class="md-view">
+  <div class="md-view" data-testid="md-render">
     {#if warnings.length > 0}
       <p class="md-warnings" data-testid="md-warnings">
         {warnings.length} rendering warning(s): {warnings.join("; ")}

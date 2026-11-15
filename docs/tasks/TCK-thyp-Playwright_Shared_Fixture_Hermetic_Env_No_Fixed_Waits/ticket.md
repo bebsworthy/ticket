@@ -3,9 +3,9 @@ id: TCK-thyp
 
 title: 'Playwright shared fixture, hermetic env, no fixed waits'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:44:58Z
+status: done
+closed: 2026-11-15T21:47:06Z
+status_changed: 2026-11-15T21:47:06Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 262144
+rank:
 ---
 
 # Description

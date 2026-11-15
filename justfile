@@ -30,14 +30,14 @@ check-goldens:
 # then the bundle budget (initial JS <= 300 KB gzip). node comes from nvm
 # (CONVENTIONS: not on the default PATH); installs stay inside spa/.
 check-spa:
-	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npm ci && npm run check && npm test && npm run build && npm run check:bundle
+	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npm ci && npm run check && npm test && npm run build && npm run check:bundle
 
 # The SPA alone, gates-free (TCK-0037): npm ci is lockfile-pinned, and
 # vite writes STRAIGHT into crates/ticket/spa/dist (the rust-embed
 # folder) — so anything that compiles the binary afterwards ships this
 # exact UI in release builds (release EMBEDS dist; debug reads the disk).
 spa:
-	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npm ci && npm run build
+	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npm ci && npm run build
 
 # Build everything the binary ships: fresh SPA first, then both Rust
 # profiles stay honest against it.
@@ -77,7 +77,7 @@ dev-reset:
 # serves its own hermetic world — safe to run from the dogfood checkout.
 e2e *args: spa
 	cargo build --bin ticket
-	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npx playwright test {{args}}
+	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npx playwright test {{args}}
 
 # cargo-fuzz (TCK-mkp8): needs a nightly toolchain and `cargo install
 # cargo-fuzz` (docs/DEVELOPMENT.md "Fuzzing"). CI builds these on every

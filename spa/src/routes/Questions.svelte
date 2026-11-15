@@ -412,7 +412,7 @@
                     <span class="mark" aria-hidden="true">
                       {#if suggestion.approved}✓{:else if row.status === "open" && index < 9}{index + 1}{:else}○{/if}
                     </span>
-                    <span class="stext"><MarkdownView source={suggestion.text} inline /></span>
+                    <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline /></span>
                     {#if suggestion.approved}
                       <span class="tag">approved</span>
                     {:else if row.status === "open"}

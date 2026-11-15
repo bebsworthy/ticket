@@ -1014,6 +1014,7 @@
   function onDragStart(ticket: Ticket, element: HTMLElement, grab: DragGrab): void {
     drag = { id: ticket.id, from: ticket.status, over: null, before: null, el: element, grab };
     element.classList.add("drag-ghost");
+    element.dataset.dragGhost = ""; // the e2e hook (`[data-drag-ghost]`)
     // position/width go INLINE, not in the .drag-ghost class: TicketCard's
     // scoped `.card.svelte-x { position: relative; width: 100% }` (0-2-0)
     // beats an unscoped class (0-1-0), and relative + left/top offsets from
@@ -1075,6 +1076,7 @@
     if (!current) return;
     window.removeEventListener("keydown", onDragKey);
     current.el.classList.remove("drag-ghost");
+    delete current.el.dataset.dragGhost;
     current.el.style.cssText = "";
     drag = null;
     if (cancelled || !current.over) return;
@@ -1726,7 +1728,7 @@
             {/each}
           </div>
         {:else}
-          <div class="columns">
+          <div class="columns" data-testid="board-columns">
             {#each model.open as col (col.status)}
               {@render columnView(col, true, true)}
             {/each}
