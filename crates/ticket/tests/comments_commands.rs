@@ -586,6 +586,18 @@ fn soft_deleted_ticket_refuses_comment_ops_but_lists() {
     );
     let err = set_status_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), false).unwrap_err();
     assert!(err.message.contains("restore"));
+    let err = edit_with(&mut resolved, &r("TCK-0001"), &r("c-000001"), "x").unwrap_err();
+    assert!(
+        err.message.contains("is deleted") && err.message.contains("restore"),
+        "{}",
+        err.message
+    );
+    let err = remove_with(&mut resolved, &r("TCK-0001"), &r("c-000001")).unwrap_err();
+    assert!(
+        err.message.contains("is deleted") && err.message.contains("restore"),
+        "{}",
+        err.message
+    );
     // list still answers on the tombstoned ticket.
     let out = list_with(&mut resolved, &r("TCK-0001"), None, None, false).unwrap();
     assert_eq!(out.data["total"], 1);
@@ -604,6 +616,29 @@ fn unknown_cid_is_not_found() {
     );
     let err = remove_with(&mut resolved, &r("TCK-0001"), "c-999999").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
+    let err = add_with(
+        &mut resolved,
+        "TCK-0042",
+        "desc",
+        "L1-C1",
+        "L1-C1",
+        None,
+        "x",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(
+        err.message.contains("ticket TCK-0042 not found"),
+        "{}",
+        err.message
+    );
+    let err = list_with(&mut resolved, &r("TCK-0001"), None, Some("bogus"), false).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message.contains("must be one of open|closed|all"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]

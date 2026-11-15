@@ -192,6 +192,18 @@ fn sugar_spellings_produce_identical_output() {
 
     assert_eq!(out_a.markdown, out_b.markdown);
     assert_eq!(out_a.data, out_b.data);
+    assert_eq!(out_a.markdown, t("link added: TCK-0002 blocks TCK-0001"));
+
+    // Sugar removal finds the stored direction from either side.
+    let out = link_with(
+        &mut a,
+        &t("TCK-0001"),
+        LinkAction::Remove,
+        LinkKind::BlockedBy,
+        &t("TCK-0002"),
+    )
+    .unwrap();
+    assert_eq!(out.markdown, t("link removed: TCK-0002 blocks TCK-0001"));
 }
 
 // --- cycle warning ----------------------------------------------------------------
@@ -311,10 +323,15 @@ fn four_cycle_and_dag() {
         ])
     );
 
-    // `links` on the cyclic graph terminates and renders.
+    // `links` on the cyclic graph terminates and renders, from every node.
     let out = links_with(&mut resolved, &t("TCK-0002")).unwrap();
     assert!(out.markdown.starts_with(&t("# TCK-0002 · links")));
     assert!(out.markdown.contains(&t("TCK-0003 (Ticket 3)")));
+    for k in 1..=4 {
+        let id = t(&format!("TCK-{k:04}"));
+        let out = links_with(&mut resolved, &id).unwrap();
+        assert!(out.markdown.starts_with(&format!("# {id} · links")));
+    }
 }
 
 // --- links view --------------------------------------------------------------------

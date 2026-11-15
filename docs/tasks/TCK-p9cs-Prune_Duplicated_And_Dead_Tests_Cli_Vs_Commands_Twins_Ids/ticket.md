@@ -3,9 +3,9 @@ id: TCK-p9cs
 
 title: 'Prune duplicated and dead tests (_cli vs _commands twins, ids, status walk)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:46:33Z
+status: done
+closed: 2026-11-15T12:52:55Z
+status_changed: 2026-11-15T12:52:55Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 589824
+rank:
 ---
 
 # Description

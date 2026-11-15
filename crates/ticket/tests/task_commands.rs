@@ -330,7 +330,7 @@ fn edit_non_tty_exits_2_with_a_desc_set_hint() {
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert_eq!(err.exit_code(), 2, "SPEC §8 needs-attention exit code");
     assert!(
-        err.message.contains("desc set"),
+        err.message.contains("needs an interactive terminal") && err.message.contains("desc set"),
         "hint must point at desc set: {}",
         err.message
     );
@@ -623,10 +623,54 @@ fn purge_with_yes_purge_skips_confirmation_for_scripts() {
         .as_str()
         .unwrap()
         .to_string();
+    let t2 = new_with(&mut resolved, "Survivor", TicketStatus::Todo, None, None)
+        .unwrap()
+        .data["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Dependents, so the summary line carries real cascade counts (the
+    // cascade itself is pinned in `task_store.rs`).
+    let conn = resolved.store.conn();
+    conn.execute(
+        "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
+         src_text, text, status) VALUES ('c-000001', ?1, '2026-08-24T00:00:00Z', 'desc', 'r', \
+         'L1-C1', 'L2-C1', 'quoted', 'comment body', 'open')",
+        [&t1],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO questions (id, ticket, date, status, question) VALUES ('q-000001', ?1, \
+         '2026-08-24T00:00:00Z', 'open', 'A or B?')",
+        [&t1],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO suggestions (question, idx, text, approved) VALUES ('q-000001', 0, 'A', 0)",
+        (),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO blocks (blocker, blocked) VALUES (?1, ?2)",
+        [&t2, &t1],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO related (a, b) VALUES (?1, ?2)", [&t1, &t2])
+        .unwrap();
     let out = delete_with(&mut resolved, &t1, true, true, false, &mut panic_line).unwrap();
-    assert!(out.markdown.contains(&format!("purged {t1}")));
+    assert!(
+        out.markdown.contains(&format!(
+            "purged {t1} (removed 1 comments, 1 questions, 1 suggestions, 2 links)"
+        )),
+        "{}",
+        out.markdown
+    );
     assert_eq!(out.data["purged"], t1.as_str());
     assert!(resolved.store.get_ticket(&t1).unwrap().is_none());
+    // Purging again: the id is gone.
+    let err = delete_with(&mut resolved, &t1, true, true, false, &mut panic_line).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(err.message.contains("not found"), "{}", err.message);
 }
 
 #[test]

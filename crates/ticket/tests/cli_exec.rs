@@ -279,16 +279,6 @@ fn list_open_conflicts_with_closed_exits_2() {
 }
 
 #[test]
-fn ticket_project_env_does_not_break_parsing() {
-    ticket()
-        .env("TICKET_PROJECT", "PRJ")
-        .args(["task", "PRJ-0001", "--json"])
-        .assert()
-        .code(1)
-        .stdout(contains("\"ok\":false"));
-}
-
-#[test]
 fn ticket_project_env_folds_into_the_binary() {
     // Moved from tests/cli_tree.rs (TCK-0003 forward note: set_var was a
     // parallel-test race; assert_cmd `.env()` injects a child-process env).

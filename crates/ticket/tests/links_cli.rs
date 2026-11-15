@@ -1,7 +1,7 @@
 //! TCK-0007 end-to-end tests through the real binary (real exit codes):
-//! sugar equivalence at the stdout-byte level, the spec-exact cycle warning
-//! line (2-cycle, 4-cycle, DAG silence), the `links` view in markdown and
-//! JSON, the error matrix, the TCK-0005 invariance (ticket rows
+//! the rows the sugar spellings store, the cycle warning's stream, exit code
+//! and `--json` envelope (its bytes live in `links_commands.rs`), the `links`
+//! view in markdown and JSON, the error matrix, the TCK-0005 invariance (ticket rows
 //! byte-identical across link ops, read back over raw SQL), and the purge
 //! cascade re-verified with CLI-created links. Hermeticity: tempdir
 //! registry/project per test (`task_cli.rs` convention).
@@ -122,45 +122,32 @@ fn link(registry: &TempDir, project: &TempDir, args: &[&str]) -> assert_cmd::ass
 
 // --- sugar equivalence ------------------------------------------------------------
 
+/// The stored rows only (the identical stdout bytes and the sugar-removal
+/// line are pinned in `links_commands.rs`): `A link add blocked-by B` and
+/// `B link add blocks A` each store exactly one (B, A) row, and sugar
+/// removal deletes it.
 #[test]
-fn sugar_spellings_print_identical_stdout_and_one_row() {
-    // `A link add blocked-by B` ≡ `B link add blocks A`: identical stdout
-    // bytes, one (B, A) row.
+fn sugar_spellings_store_one_row_and_sugar_removal_deletes_it() {
     let (reg_a, proj_a) = sandbox("TCK");
     create_one(&reg_a, &proj_a, "First");
     create_one(&reg_a, &proj_a, "Second");
-    let out_a = link(
+    link(
         &reg_a,
         &proj_a,
         &["TCK-0001", "link", "add", "blocked-by", "TCK-0002"],
     )
-    .code(0)
-    .get_output()
-    .stdout
-    .clone();
+    .code(0);
 
     let (reg_b, proj_b) = sandbox("TCK");
     create_one(&reg_b, &proj_b, "First");
     create_one(&reg_b, &proj_b, "Second");
-    let out_b = link(
+    link(
         &reg_b,
         &proj_b,
         &["TCK-0002", "link", "add", "blocks", "TCK-0001"],
     )
-    .code(0)
-    .get_output()
-    .stdout
-    .clone();
+    .code(0);
 
-    let text_a = String::from_utf8(out_a).unwrap();
-    let text_b = String::from_utf8(out_b).unwrap();
-    assert_eq!(
-        f(&proj_a, &text_a),
-        f(&proj_b, &text_b),
-        "byte-identical output for the two sugar spellings (up to the random ids)"
-    );
-    assert_eq!(text_a, r(&proj_a, "link added: TCK-0002 blocks TCK-0001\n"));
-    assert_eq!(text_b, r(&proj_b, "link added: TCK-0002 blocks TCK-0001\n"));
     for proj in [&proj_a, &proj_b] {
         let conn = db(proj);
         let (rows, stored): (i64, i64) = conn
@@ -177,17 +164,12 @@ fn sugar_spellings_print_identical_stdout_and_one_row() {
         assert_eq!((rows, stored), (1, 1));
     }
 
-    // Sugar removal finds the stored direction from either side.
     link(
         &reg_a,
         &proj_a,
         &["TCK-0001", "link", "remove", "blocked-by", "TCK-0002"],
     )
-    .code(0)
-    .stdout(contains(r(
-        &proj_a,
-        "link removed: TCK-0002 blocks TCK-0001",
-    )));
+    .code(0);
     let conn = db(&proj_a);
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM blocks", (), |r| r.get(0))
@@ -197,56 +179,34 @@ fn sugar_spellings_print_identical_stdout_and_one_row() {
 
 // --- cycle warning -----------------------------------------------------------------
 
+/// Wiring only (the spec-exact warning line, the 4-cycle and DAG silence are
+/// pinned in `links_commands.rs`): the cycle warning rides stdout with exit 0
+/// (a warning, never needs-attention), and `--json` carries the `cycle` array
+/// in the envelope.
 #[test]
-fn cycle_warning_is_spec_exact_and_warned_once() {
+fn cycle_warning_exits_0_on_stdout_and_rides_the_json_envelope() {
     let (registry, project) = sandbox("TCK");
     create_one(&registry, &project, "One");
     create_one(&registry, &project, "Two");
 
-    // DAG edge: summary line only, no warning.
-    let out = link(
+    link(
         &registry,
         &project,
         &["TCK-0001", "link", "add", "blocks", "TCK-0002"],
     )
-    .code(0)
-    .get_output()
-    .stdout
-    .clone();
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        r(&project, "link added: TCK-0001 blocks TCK-0002\n")
-    );
-
-    // Closing edge: summary line + exactly one spec-exact warning line.
-    let out = link(
+    .code(0);
+    link(
         &registry,
         &project,
         &["TCK-0002", "link", "add", "blocks", "TCK-0001"],
     )
     .code(0)
-    .get_output()
-    .stdout
-    .clone();
-    let text = String::from_utf8(out).unwrap();
-    // The ring is rotated to its smallest (random) id.
-    let ring = rotated(&project, &["TCK-0001", "TCK-0002"]);
-    assert_eq!(
-        text,
-        r(
-            &project,
-            &format!(
-                "link added: TCK-0002 blocks TCK-0001\n\
-                 ⚠ blocks cycle detected: {}\n",
-                ring.join(" → ")
-            )
-        )
-    );
-    assert_eq!(text.matches('⚠').count(), 1);
+    .stdout(contains("⚠ blocks cycle detected: "))
+    .stderr(is_empty());
 
-    // Rebuild the cycle via the sugar direction and check the JSON cycle
-    // array: strip both edges, re-add edge one (no cycle), then the
-    // closing edge via blocked-by.
+    // Rebuild the cycle under `--json`: strip both edges, re-add edge one
+    // (no cycle), then the closing edge via blocked-by.
+    let ring = rotated(&project, &["TCK-0001", "TCK-0002"]);
     for (id, other) in [("TCK-0001", "TCK-0002"), ("TCK-0002", "TCK-0001")] {
         ticket(&registry)
             .current_dir(project.path())
@@ -288,58 +248,6 @@ fn cycle_warning_is_spec_exact_and_warned_once() {
             &project,
             &format!(r#""cycle":["{}"]"#, ring.join(r#"",""#)),
         )));
-}
-
-#[test]
-fn four_cycle_warns_links_terminates_and_dag_edges_stay_silent() {
-    let (registry, project) = sandbox("TCK");
-    for title in ["One", "Two", "Three", "Four"] {
-        create_one(&registry, &project, title);
-    }
-    // A three-edge chain is a DAG: every add prints the summary line ONLY.
-    for (a, b) in [
-        ("TCK-0001", "TCK-0002"),
-        ("TCK-0002", "TCK-0003"),
-        ("TCK-0003", "TCK-0004"),
-    ] {
-        let out = link(&registry, &project, &[a, "link", "add", "blocks", b])
-            .code(0)
-            .get_output()
-            .stdout
-            .clone();
-        let text = String::from_utf8(out).unwrap();
-        assert_eq!(
-            text,
-            r(&project, &format!("link added: {a} blocks {b}\n")),
-            "DAG edge prints the summary line only, no warning"
-        );
-    }
-
-    // Close the 4-cycle.
-    link(
-        &registry,
-        &project,
-        &["TCK-0004", "link", "add", "blocks", "TCK-0001"],
-    )
-    .code(0)
-    .stdout(contains(r(
-        &project,
-        "link added: TCK-0004 blocks TCK-0001",
-    )))
-    .stdout(contains(r(
-        &project,
-        &format!(
-            "⚠ blocks cycle detected: {}",
-            rotated(&project, &["TCK-0001", "TCK-0002", "TCK-0003", "TCK-0004"]).join(" → ")
-        ),
-    )));
-
-    // `links` terminates on every node of the cyclic graph.
-    for k in 1..=4 {
-        link(&registry, &project, &[&format!("TCK-{k:04}"), "links"])
-            .code(0)
-            .stdout(contains("· links"));
-    }
 }
 
 // --- links view ----------------------------------------------------------------------

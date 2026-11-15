@@ -6,10 +6,9 @@
 //! markdown mirror, a markdown-native CLI with a `--json` escape hatch, and
 //! a built-in agent↔human question loop.
 //!
-//! The TCK-0001 scaffold freezes the CLI surface (see `cli`): every command
-//! except `version` is a not-implemented stub naming the ticket that will
-//! implement it. Placeholder modules stay empty until their ticket lands;
-//! `store` and `model` gained their real contents with TCK-0002, `project`
+//! The TCK-0001 scaffold froze the CLI surface (see `cli`) with every
+//! command but `version` stubbed; each module gained its real contents as
+//! its ticket landed: `store` and `model` with TCK-0002, `project`
 //! (init, registry, resolution) became live with TCK-0003, `task` (ticket
 //! CRUD + lifecycle) with TCK-0004, `theme` (the theme registry) with
 //! TCK-0008, and `server` (the `serve` axum skeleton) with TCK-0019.

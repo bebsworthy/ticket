@@ -1,8 +1,8 @@
 //! TCK-0108 — time in status: `tickets.status_changed_at` is stamped by
-//! every status change and nothing else. Covers each path that can move a
-//! status (creation, `move`, `update`, a positioned board move, closed →
-//! closed, reopen), the same-status writes that must NOT restamp (title,
-//! description, a rank-only drag), the mirror both ways (the
+//! every status change and nothing else. Covers creation (the walk through
+//! every other write path — `move`, `update`, a positioned board move,
+//! closed → closed, reopen, and the same-status writes that must NOT
+//! restamp — is one table in `status_history.rs`), the mirror both ways (the
 //! `status_changed:` frontmatter line; import of another clone's move keeps
 //! the file's stamp, a hand edit of `status:` alone stamps import time, a
 //! stamp-only edit is ignored, a malformed stamp conflicts; adoption with
@@ -19,11 +19,9 @@ use ticket::model::{StatusEntry, TicketStatus};
 use ticket::project::commands::init_with;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
-use ticket::store::{ContentTarget, NewTicket, Store, TicketPatch};
+use ticket::store::{NewTicket, Store, TicketPatch};
 use ticket::sync::sync_with;
-use ticket::task::{
-    content_with, list_with, move_with, new_with, update_with, ContentOp, ListQuery,
-};
+use ticket::task::{list_with, move_with, new_with, ListQuery};
 
 /// A tempdir-backed project (registry + home), resolved fresh per call —
 /// the import.rs harness shape.
@@ -80,10 +78,6 @@ fn stamp(resolved: &ResolvedProject, id: &str) -> String {
         .expect("get")
         .expect("row")
         .status_changed_at
-}
-
-fn update(resolved: &mut ResolvedProject, id: &str, patch: &str) {
-    update_with(resolved, id, patch.as_bytes()).expect("update");
 }
 
 /// The single `<id>-*` directory under the task dir.
@@ -152,71 +146,6 @@ fn creation_stamps_the_status_with_the_creation_time() {
         done.closed_at.as_deref(),
         Some(done.status_changed_at.as_str())
     );
-}
-
-#[test]
-fn every_status_change_restamps_and_same_status_writes_keep_the_stamp() {
-    let sb = sandbox();
-    let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Mover");
-    let _neighbor = new_ticket(&mut resolved, "Neighbor"); // a column to reorder in
-    let created = stamp(&resolved, &id);
-
-    // Same-status writes: title, description, a rank-only drag, a no-op move.
-    update(&mut resolved, &id, r#"{"title":"Mover renamed"}"#);
-    content_with(
-        &mut resolved,
-        &id,
-        ContentTarget::Desc,
-        ContentOp::Set,
-        b"Body.\n".as_ref(),
-        false,
-    )
-    .expect("desc");
-    update(&mut resolved, &id, r#"{"position":"bottom"}"#);
-    move_with(&mut resolved, &id, TicketStatus::Todo).expect("no-op move");
-    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert_ne!(ticket.modified_at, created, "the writes landed");
-    assert_eq!(
-        ticket.status_changed_at, created,
-        "no status change, no restamp"
-    );
-
-    // `move`: stamped with the write's own modified_at.
-    move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
-    let doing = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert_ne!(doing.status_changed_at, created);
-    assert_eq!(doing.status_changed_at, doing.modified_at);
-
-    // `update` with a status (+ a position: the board's positioned drop).
-    update(&mut resolved, &id, r#"{"status":"todo","position":"top"}"#);
-    let back = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert_eq!(back.status, "todo");
-    assert_eq!(back.status_changed_at, back.modified_at);
-    assert!(back.status_changed_at > doing.status_changed_at);
-
-    // Close: the stamp and closed_at coincide (q-000031).
-    move_with(&mut resolved, &id, TicketStatus::Canceled).expect("cancel");
-    let canceled = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert_eq!(
-        canceled.closed_at.as_deref(),
-        Some(canceled.status_changed_at.as_str())
-    );
-
-    // closed → closed (canceled → done) is a status change: restamped.
-    move_with(&mut resolved, &id, TicketStatus::Done).expect("done");
-    let done = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert!(done.status_changed_at > canceled.status_changed_at);
-    assert_eq!(
-        done.closed_at.as_deref(),
-        Some(done.status_changed_at.as_str())
-    );
-
-    // Reopen: restamped, closed_at cleared.
-    move_with(&mut resolved, &id, TicketStatus::Backlog).expect("reopen");
-    let reopened = resolved.store.get_ticket(&id).unwrap().unwrap();
-    assert!(reopened.status_changed_at > done.status_changed_at);
-    assert_eq!(reopened.closed_at, None);
 }
 
 #[test]

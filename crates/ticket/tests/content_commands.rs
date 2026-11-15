@@ -582,6 +582,28 @@ fn write_output_is_the_summary_line_only_with_real_values() {
     assert_ne!(before.revision, after.revision);
     assert_eq!(after.spec_hash, doc_hash("# One\n\n# Two\n"));
     assert_eq!(after.revision, revision(&after));
+
+    // Re-setting a canonically-equal document (no trailing newline) is a
+    // no-op: no write, and the summary pairs show identical values.
+    let out = content(
+        &mut resolved,
+        ContentTarget::Spec,
+        ContentOp::Set,
+        bytes("# One\n\n# Two"),
+        false,
+    )
+    .unwrap();
+    let unchanged = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+    assert_eq!(unchanged, after, "no write, no modified_at bump");
+    assert_eq!(
+        out.markdown,
+        format!(
+            "spec: 3 → 3 lines · hash {h}→{h} · rev {r}→{r}",
+            h = &after.spec_hash[..4],
+            r = &after.revision[..8],
+        ),
+        "canonical-equality no-op summary"
+    );
 }
 
 // --- deleted / missing tickets ---------------------------------------------------

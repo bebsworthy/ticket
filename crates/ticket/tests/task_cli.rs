@@ -1,13 +1,13 @@
 //! TCK-0004 end-to-end tests through the real binary (real exit codes).
 //! Hermeticity: `$TICKET_REGISTRY` pointed at a tempdir (child-process env),
 //! commands run inside tempdir projects; the real home registry is never
-//! touched. Where dependents (comments/questions/links) are needed before
-//! their tickets land, they are seeded with raw SQL on the project database
-//! — the same convention tests/store.rs uses for constraint probes.
+//! touched. Per the ARCHITECTURE §6 tier rule these pin the wiring (argv,
+//! stdin, exit codes, streams, envelopes, the real non-TTY child); output
+//! bytes live in `task_commands.rs`.
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::{doc_hash, revision};
@@ -50,40 +50,6 @@ fn create_one(registry: &TempDir, project: &TempDir, title: &str) -> String {
         .next()
         .unwrap_or_else(|| panic!("task new printed no ID line: {text:?}"))
         .to_string()
-}
-
-/// Seed dependents for <id> (their CLIs land in TCK-0007/0013/0015; the
-/// purge cascade needs real rows).
-fn seed_dependents(project: &TempDir, id: &str, other: &str) {
-    let conn = db(project);
-    conn.execute(
-        "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, to_lc, \
-         src_text, text, status) VALUES ('c-000001', ?1, '2026-08-24T00:00:00Z', 'desc', 'r', \
-         'L1-C1', 'L2-C1', 'quoted', 'comment body', 'open')",
-        params![id],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO questions (id, ticket, date, status, question) VALUES ('q-000001', ?1, \
-         '2026-08-24T00:00:00Z', 'open', 'A or B?')",
-        params![id],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO suggestions (question, idx, text, approved) VALUES ('q-000001', 0, 'A', 0)",
-        (),
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO blocks (blocker, blocked) VALUES (?1, ?2)",
-        params![other, id],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO related (a, b) VALUES (?1, ?2)",
-        params![id, other],
-    )
-    .unwrap();
 }
 
 fn table_count(project: &TempDir, table: &str) -> i64 {
@@ -424,7 +390,6 @@ fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
         .assert()
         .code(2)
         .stdout(is_empty())
-        .stderr(contains("needs an interactive terminal"))
         .stderr(contains("desc set"));
     // JSON envelope on the error path still carries the invalid code.
     ticket(&registry)
@@ -438,85 +403,45 @@ fn edit_outside_a_tty_exits_2_with_a_desc_set_hint() {
 
 // --- delete / restore / purge ---------------------------------------------------------
 
+/// Wiring only (tombstone summary, banner, exact-state restore and the
+/// double-delete/restore errors are pinned in `task_commands.rs`): the
+/// soft-delete verbs answer on stdout with exit 0, an Invalid refusal exits 1
+/// on stderr.
 #[test]
-fn delete_restore_roundtrip_returns_the_exact_prior_output() {
+fn delete_restore_exit_codes_and_streams() {
     let (registry, project) = sandbox("TCK");
     let id = create_one(&registry, &project, "Keep me");
     ticket(&registry)
         .current_dir(project.path())
-        .args(["task", &id, "move", "doing"])
-        .assert()
-        .code(0);
-
-    let show = |extra: &[&str]| {
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id])
-            .args(extra)
-            .assert()
-            .code(0)
-            .get_output()
-            .stdout
-            .clone()
-    };
-    let before = show(&[]);
-
-    // Soft delete: tombstone summary.
-    ticket(&registry)
-        .current_dir(project.path())
         .args(["task", &id, "delete"])
         .assert()
         .code(0)
-        .stdout(contains(format!("deleted {id} · Keep me")))
-        .stdout(contains("deleted: "))
-        .stdout(contains("changed: deleted: (none) -> "));
-
-    // Deleted tickets show with a DELETED banner.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id])
-        .assert()
-        .code(0)
-        .stdout(contains("[DELETED]"));
-
-    // Double delete errors.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "delete"])
-        .assert()
-        .code(1)
-        .stderr(contains("already deleted"));
-
-    // Restore → show output byte-identical to before the delete.
+        .stdout(contains(format!("deleted {id}")))
+        .stderr(is_empty());
     ticket(&registry)
         .current_dir(project.path())
         .args(["task", &id, "restore"])
         .assert()
         .code(0)
-        .stdout(contains("changed: deleted: "))
         .stdout(contains(" -> (none)"));
-    let after = show(&[]);
-    assert_eq!(
-        String::from_utf8(before).unwrap(),
-        String::from_utf8(after).unwrap(),
-        "restore must return the exact prior state"
-    );
-
-    // Restore of a live ticket errors (idempotent-error semantics).
     ticket(&registry)
         .current_dir(project.path())
         .args(["task", &id, "restore"])
         .assert()
         .code(1)
+        .stdout(is_empty())
         .stderr(contains("not deleted"));
 }
 
+/// Wiring only (confirmation matching, the summary line and the cascade
+/// counts are pinned in `task_commands.rs` / `task_store.rs`): a real non-TTY
+/// child never prompts, `--yes-purge` is the scripted path, and clap rejects
+/// `--yes-purge` without `--purge` as a usage error.
 #[test]
-fn purge_requires_tty_confirmation_or_yes_purge_and_cascades() {
+fn purge_non_tty_refuses_yes_purge_purges_and_flag_requires_purge() {
     let (registry, project) = sandbox("TCK");
     let id = create_one(&registry, &project, "Doomed");
     let other = create_one(&registry, &project, "Survivor");
-    seed_dependents(&project, &id, &other);
 
     // Non-TTY without --yes-purge: never prompts; exit 1 with the hint.
     ticket(&registry)
@@ -528,32 +453,13 @@ fn purge_requires_tty_confirmation_or_yes_purge_and_cascades() {
         .stderr(contains("--yes-purge"));
     assert_eq!(table_count(&project, "tickets"), 2, "nothing purged yet");
 
-    // --yes-purge skips the confirmation for scripts and cascades.
     ticket(&registry)
         .current_dir(project.path())
         .args(["task", &id, "delete", "--purge", "--yes-purge"])
         .assert()
         .code(0)
-        .stdout(contains(format!("purged {id}")))
-        .stdout(contains(
-            "removed 1 comments, 1 questions, 1 suggestions, 2 links",
-        ));
+        .stdout(contains(format!("purged {id}")));
     assert_eq!(table_count(&project, "tickets"), 1);
-    assert_eq!(table_count(&project, "comments"), 0);
-    assert_eq!(table_count(&project, "questions"), 0);
-    assert_eq!(table_count(&project, "suggestions"), 0);
-    assert_eq!(table_count(&project, "blocks"), 0);
-    assert_eq!(table_count(&project, "related"), 0);
-    // The purged ticket is gone; its id is never reissued.
-    let next = create_one(&registry, &project, "After purge");
-    assert!(next != id && next != other);
-    // Purging again: not found.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "delete", "--purge", "--yes-purge"])
-        .assert()
-        .code(1)
-        .stderr(contains("not found"));
     // --yes-purge without --purge is a clap usage error (exit 2).
     ticket(&registry)
         .current_dir(project.path())

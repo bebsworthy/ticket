@@ -162,8 +162,11 @@ fn full_flags_non_tty_complete_with_zero_prompts() {
 
 // --- --json report ----------------------------------------------------------------------
 
+/// Wiring only (the report's fields, actions, paths and the double-install
+/// idempotence are pinned in `skill.rs`): `--json` puts one `ok` envelope on
+/// stdout, nothing on stderr.
 #[test]
-fn json_install_report_carries_paths_actions_and_choices() {
+fn json_install_report_rides_the_envelope_on_stdout() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     let assert_cmd = ticket(&home)
@@ -183,72 +186,7 @@ fn json_install_report_carries_paths_actions_and_choices() {
     let stdout = String::from_utf8_lossy(&assert_cmd.get_output().stdout).to_string();
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("envelope");
     assert_eq!(value["ok"], true);
-    let data = &value["data"];
-    assert_eq!(data["agent"], "all");
-    assert_eq!(data["instructions"], "both");
-    assert_eq!(data["choices"]["detected"], "zcode");
-    let skills = data["skill_files"].as_array().unwrap();
-    assert_eq!(skills.len(), 3, "--agent all writes every row");
-    assert!(skills.iter().all(|f| f["action"] == "created"));
-    let files = data["instruction_files"].as_array().unwrap();
-    assert_eq!(files.len(), 2);
-    assert!(files.iter().all(|f| f["action"] == "appended"));
-}
-
-#[test]
-fn double_install_is_idempotent_at_the_binary_level() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    ticket(&home)
-        .current_dir(project.path())
-        .args([
-            "--json",
-            "skill",
-            "install",
-            "--agent",
-            "all",
-            "--instructions",
-            "both",
-        ])
-        .assert()
-        .code(0);
-    let paths = [
-        home.path().join(".agents/skills/ticket/SKILL.md"),
-        project.path().join(".claude/skills/ticket/SKILL.md"),
-        project.path().join(".cursor/skills/ticket/SKILL.md"),
-        project.path().join("AGENTS.md"),
-        project.path().join("CLAUDE.md"),
-    ];
-    let before: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
-
-    let assert_cmd = ticket(&home)
-        .current_dir(project.path())
-        .args([
-            "--json",
-            "skill",
-            "install",
-            "--agent",
-            "all",
-            "--instructions",
-            "both",
-        ])
-        .assert()
-        .code(0);
-    let stdout = String::from_utf8_lossy(&assert_cmd.get_output().stdout).to_string();
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    for file in value["data"]["skill_files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(value["data"]["instruction_files"].as_array().unwrap())
-    {
-        assert_eq!(file["action"], "unchanged", "second run changes nothing");
-    }
-    let after: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
-    assert_eq!(
-        before, after,
-        "byte-identical files after the second install"
-    );
+    assert_eq!(value["data"]["agent"], "all");
 }
 
 // --- init hint --------------------------------------------------------------------------

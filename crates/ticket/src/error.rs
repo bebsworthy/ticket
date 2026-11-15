@@ -45,7 +45,7 @@ pub struct TicketError {
     /// Machine-readable kind; see [`ErrorKind`].
     pub kind: ErrorKind,
     /// Human-readable one-liner (already self-describing, e.g.
-    /// `not-implemented: this command lands in TCK-0004`).
+    /// `ticket TCK-k3v9 not found — check the id, …`).
     pub message: String,
     /// Structured context for the JSON envelope; `Value::Null` when none.
     pub details: Value,
@@ -80,17 +80,6 @@ impl TicketError {
     pub fn needs_attention(mut self) -> Self {
         self.exit_code_override = Some(2);
         self
-    }
-
-    /// The not-implemented stub error (spec: message
-    /// `not-implemented: this command lands in <ticket-id>`), carrying the
-    /// ticket id in `details` so agents can look up what is missing.
-    pub fn not_implemented(ticket: &str) -> Self {
-        Self::new(
-            ErrorKind::NotImplemented,
-            format!("not-implemented: this command lands in {ticket}"),
-        )
-        .with_details(json!({ "ticket": ticket }))
     }
 
     /// The shared "built without the embeddings feature" error

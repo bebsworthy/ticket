@@ -1,7 +1,7 @@
 //! TCK-0006 end-to-end tests through the real binary (real exit codes):
-//! byte-exact set→get round-trips for tricky markdown, bare `desc` = get,
-//! append separation, the empty-input / non-UTF-8 guards, `--allow-empty`,
-//! soft-delete semantics, JSON envelopes, the exact summary line, and the
+//! stdin bytes reaching the store and `get` writing them raw, bare `desc` =
+//! get, the empty-input / non-UTF-8 guards' exit codes and streams,
+//! `--allow-empty` parsing, soft-delete semantics, JSON envelopes, the exact summary line, and the
 //! truthfulness of `edit`'s non-TTY hint now that `desc set` exists.
 //! Hermeticity: `$TICKET_REGISTRY` at a tempdir, tempdir projects (the
 //! `task_cli.rs` convention).
@@ -100,15 +100,17 @@ fn stdout_of(cmd: &mut Command) -> String {
     String::from_utf8(out).expect("utf8 stdout")
 }
 
-// --- byte-exact round-trips --------------------------------------------------------
+// --- stdin / stdout wiring -----------------------------------------------------------
 
+/// Wiring only (the tricky-markdown matrix, hashes and the canonical no-op
+/// are pinned in `content_commands.rs` / `content_store.rs`): CRLF bytes and
+/// an 80 KB line survive the stdin pipe, a write prints exactly one stdout
+/// line, and `get` writes the stored bytes raw (no extra newline).
 #[test]
-fn spec_set_get_round_trips_tricky_markdown_byte_exactly() {
+fn stdin_bytes_reach_the_store_and_get_writes_them_raw() {
     let (registry, project) = sandbox("RT");
     let id = create_one(&registry, &project, "Round trip");
 
-    // Code fences containing backticks-in-prose, CRLF, no trailing newline,
-    // unicode, and a very long line — the spec's tricky matrix.
     let raw = "Intro with `ticks`:\r\n\r\n```rust\r\nfn main() {\r\n    \
                println!(\"\\`\");\r\n}\r\n```\r\n";
     let expected = "Intro with `ticks`:\n\n```rust\nfn main() {\n    \
@@ -119,10 +121,7 @@ fn spec_set_get_round_trips_tricky_markdown_byte_exactly() {
             .args(["task", &id, "spec", "set"])
             .write_stdin(raw),
     );
-    // The write printed exactly one line: the summary.
     assert_eq!(out.lines().count(), 1, "summary only: {out:?}");
-    assert!(out.starts_with(&format!("spec: 0 → {} lines · hash ", 7)));
-
     let got = stdout_of(
         ticket(&registry)
             .current_dir(project.path())
@@ -133,26 +132,6 @@ fn spec_set_get_round_trips_tricky_markdown_byte_exactly() {
         "stored bytes verbatim after canonicalization"
     );
 
-    // No-trailing-newline form re-sets to the same canonical doc: the store
-    // no-ops on canonical equality, so the summary shows identical values
-    // (prefix pairs equal — truncation widths still visible).
-    let before_noop = ticket_row(&project, &id);
-    let out = stdout_of(
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id, "spec", "set"])
-            .write_stdin(expected.strip_suffix('\n').unwrap()),
-    );
-    let expected_noop = format!(
-        "spec: 7 → 7 lines · hash {h}→{h} · rev {r}→{r}\n",
-        h = &before_noop.spec_hash[..4],
-        r = &before_noop.revision[..8],
-    );
-    assert_eq!(out, expected_noop, "canonical-equality no-op summary");
-    let after_noop = ticket_row(&project, &id);
-    assert_eq!(after_noop, before_noop, "no write, no modified_at bump");
-
-    // Unicode + very long line through the binary.
     let unicode_and_long = format!("Ünïcödé — 汉字 🎫\n{}\n", "y".repeat(80_000));
     ticket(&registry)
         .current_dir(project.path())
@@ -166,12 +145,6 @@ fn spec_set_get_round_trips_tricky_markdown_byte_exactly() {
             .args(["task", &id, "desc"]),
     );
     assert_eq!(got, unicode_and_long);
-
-    // DB hash == independent doc hash of the stored canonical bytes.
-    let row = ticket_row(&project, &id);
-    assert_eq!(row.desc_hash, doc_hash(&row.description));
-    assert_eq!(row.spec_hash, doc_hash(&row.spec));
-    assert_eq!(row.revision, revision(&row));
 }
 
 #[test]
@@ -234,59 +207,13 @@ fn the_summary_line_is_spec_exact_with_truncated_prefixes() {
     assert!(out.starts_with("desc: 0 → 1 lines · hash "), "{out:?}");
 }
 
-// --- append --------------------------------------------------------------------------
-
-#[test]
-fn append_separates_with_one_blank_line_and_keeps_fences() {
-    let (registry, project) = sandbox("AP");
-    let id = create_one(&registry, &project, "Append");
-
-    // Append onto an empty document = set.
-    let out = stdout_of(
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id, "spec", "append"])
-            .write_stdin("## Plan\n\n```rust\nfn a() {}\n```\n"),
-    );
-    assert!(out.starts_with("spec: 0 → 5 lines"), "{out:?}");
-
-    // Append a second fenced block: blank line between, fences intact.
-    let out = stdout_of(
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id, "spec", "append"])
-            .write_stdin("## Later\n\n```text\nplain\n```\n"),
-    );
-    assert!(out.starts_with("spec: 5 → 11 lines"), "{out:?}");
-    let got = stdout_of(
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id, "spec", "get"]),
-    );
-    assert_eq!(
-        got,
-        "## Plan\n\n```rust\nfn a() {}\n```\n\n## Later\n\n```text\nplain\n```\n"
-    );
-
-    // Appending again never glues lines together.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "spec", "append"])
-        .write_stdin("tail\n")
-        .assert()
-        .code(0);
-    let got = stdout_of(
-        ticket(&registry)
-            .current_dir(project.path())
-            .args(["task", &id, "spec", "get"]),
-    );
-    assert!(got.ends_with("```\n\ntail\n"), "{got:?}");
-}
-
 // --- guards --------------------------------------------------------------------------
 
+/// Wiring only (the hint text, the clearing write and the append no-op are
+/// pinned in `content_commands.rs`): empty stdin exits 1 on stderr for every
+/// write verb, and `--allow-empty` turns the same pipe into exit 0.
 #[test]
-fn empty_stdin_errors_with_allow_empty_hint_and_the_flag_clears() {
+fn empty_stdin_exits_1_and_allow_empty_exits_0() {
     let (registry, project) = sandbox("EM");
     let id = create_one(&registry, &project, "Empty guard");
 
@@ -307,36 +234,17 @@ fn empty_stdin_errors_with_allow_empty_hint_and_the_flag_clears() {
             .assert()
             .code(1)
             .stdout(is_empty())
-            .stderr(contains("empty input on stdin"))
             .stderr(contains("--allow-empty"));
-    }
-
-    // Seed content, then clear via --allow-empty.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "spec", "set"])
-        .write_stdin("two\nlines\n")
-        .assert()
-        .code(0);
-    let out = stdout_of(
         ticket(&registry)
             .current_dir(project.path())
-            .args(["task", &id, "spec", "set", "--allow-empty"])
-            .write_stdin(""),
-    );
-    assert!(out.starts_with("spec: 2 → 0 lines"), "{out:?}");
-    let row = ticket_row(&project, &id);
-    assert_eq!(row.spec, "");
-    assert_eq!(row.spec_hash, doc_hash(""));
-
-    // Append with --allow-empty and empty input: no-op, still exit 0.
-    ticket(&registry)
-        .current_dir(project.path())
-        .args(["task", &id, "spec", "append", "--allow-empty"])
-        .write_stdin("")
-        .assert()
-        .code(0)
-        .stdout(contains("spec: 0 → 0 lines"));
+            .args(["task"])
+            .args(&full)
+            .arg("--allow-empty")
+            .write_stdin("")
+            .assert()
+            .code(0)
+            .stderr(is_empty());
+    }
 }
 
 #[test]
@@ -352,8 +260,6 @@ fn non_utf8_stdin_errors_naming_encoding_and_offset() {
         .stdout(is_empty())
         .stderr(contains("not valid UTF-8"))
         .stderr(contains("offset 8"));
-    // Nothing written.
-    assert_eq!(ticket_row(&project, &id).description, "");
 }
 
 // --- soft delete ----------------------------------------------------------------------

@@ -2,9 +2,8 @@
 //! the add/rename/delete flows with derivation + full error matrix
 //! (derivation-empty, slug validation, collisions with suggestions, color),
 //! the `theme list` table + JSON envelope determinism, the mandated rename
-//! help sentence (Q-012), the delete guard with live/tombstoned referrers
-//! and the purge/re-add recovery, rename invariance at the binary level
-//! (full-column SQL snapshot + byte-identical `task show`), and the
+//! help sentence (Q-012), the delete guard's exit code and stream (its
+//! tombstone/purge/re-add rules live in `theme_commands.rs`), and the
 //! registry validation on ticket writes (exact unknown-theme errors for
 //! `task new --theme` and `update {"theme": …}`). Hermeticity: tempdir
 //! registry + projects via `$TICKET_REGISTRY` child-process env (the
@@ -13,7 +12,6 @@
 use assert_cmd::Command;
 use predicates::boolean::PredicateBooleanExt;
 use predicates::str::{contains, is_empty};
-use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 fn ticket(registry: &TempDir) -> Command {
@@ -60,37 +58,6 @@ fn new_id(registry: &TempDir, project: &TempDir, args: &[&str]) -> String {
         .next()
         .unwrap()
         .to_string()
-}
-
-/// Full 15-column snapshot of every ticket row, as one comparable string.
-fn ticket_rows(project: &TempDir) -> Vec<String> {
-    let conn = Connection::open(project.path().join(".ticket").join("ticket.db")).unwrap();
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
-             desc_hash, spec_hash, revision, description, spec, deleted_at FROM tickets \
-             ORDER BY id",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((1..=15)
-                .map(|i| match row.get_ref(i - 1).unwrap() {
-                    rusqlite::types::ValueRef::Null => "NULL".to_string(),
-                    rusqlite::types::ValueRef::Text(text) => {
-                        format!("'{text:?}'")
-                    }
-                    rusqlite::types::ValueRef::Integer(value) => value.to_string(),
-                    rusqlite::types::ValueRef::Real(value) => value.to_string(),
-                    rusqlite::types::ValueRef::Blob(bytes) => format!("{bytes:?}"),
-                })
-                .collect::<Vec<_>>()
-                .join(","))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    rows
 }
 
 // --- list ----------------------------------------------------------------------
@@ -409,108 +376,26 @@ fn theme_rename_flow_help_sentence_and_errors() {
     .stderr(contains("theme name cannot be empty"));
 }
 
-#[test]
-fn rename_of_referenced_theme_leaves_the_ticket_row_untouched() {
-    let (registry, project) = sandbox();
-    let id = new_id(
-        &registry,
-        &project,
-        &["task", "new", "Uses cli", "--theme", "cli"],
-    );
-    let rows_before = ticket_rows(&project);
-    let show_before = run(&registry, &project, &["task", &id])
-        .code(0)
-        .get_output()
-        .stdout
-        .clone();
-
-    run(
-        &registry,
-        &project,
-        &["theme", "rename", "cli", "--name", "Command line"],
-    )
-    .code(0)
-    .stdout("theme updated: cli (Command line)\nchanged: name: CLI -> Command line\n");
-
-    // Byte-identical row snapshot (all 15 columns) and identical `task show`.
-    assert_eq!(ticket_rows(&project), rows_before);
-    let show_after = run(&registry, &project, &["task", &id])
-        .code(0)
-        .get_output()
-        .stdout
-        .clone();
-    assert_eq!(show_after, show_before);
-    assert!(String::from_utf8_lossy(&show_after).contains("theme: cli ·"));
-}
-
 // --- delete ---------------------------------------------------------------------
 
+/// Wiring only (the bullets, the tombstone/purge rules and the re-add
+/// recovery are pinned in `theme_commands.rs`): the delete guard is a
+/// Conflict that exits 1 with the error on stderr and nothing on stdout.
 #[test]
-fn theme_delete_guard_bullets_recovery_and_errors() {
+fn theme_delete_guard_exits_1_on_stderr() {
     let (registry, project) = sandbox();
     let one = new_id(
         &registry,
         &project,
         &["task", "new", "One", "--theme", "search"],
     );
-    let two = new_id(
-        &registry,
-        &project,
-        &["task", "new", "Two", "--theme", "search"],
-    );
-
-    // Live referrers block; ids + titles as markdown bullets.
     run(&registry, &project, &["theme", "delete", "search"])
         .code(1)
         .stdout(is_empty())
         .stderr(contains(
-            "error: theme \"search\" is referenced by 2 ticket(s) — reassign or delete them first:",
+            "error: theme \"search\" is referenced by 1 ticket(s)",
         ))
-        .stderr(contains(format!("- {one} · One")))
-        .stderr(contains(format!("- {two} · Two")));
-
-    // A tombstoned referrer still blocks (data comes back on restore).
-    run(&registry, &project, &["task", &one, "delete"]).code(0);
-    run(&registry, &project, &["theme", "delete", "search"])
-        .code(1)
-        .stderr(contains("referenced by 2 ticket(s)"))
         .stderr(contains(format!("- {one} · One")));
-
-    // Purge both referrers → delete succeeds.
-    run(
-        &registry,
-        &project,
-        &["task", &one, "delete", "--purge", "--yes-purge"],
-    )
-    .code(0);
-    run(
-        &registry,
-        &project,
-        &["task", &two, "delete", "--purge", "--yes-purge"],
-    )
-    .code(0);
-    run(&registry, &project, &["theme", "delete", "search"])
-        .code(0)
-        .stdout("theme deleted: search\n");
-    run(&registry, &project, &["theme", "delete", "search"])
-        .code(1)
-        .stderr(contains("error: theme \"search\" not found"));
-
-    // Documented recovery: re-add with the same slug.
-    run(
-        &registry,
-        &project,
-        &["theme", "add", "Search again", "--slug", "search"],
-    )
-    .code(0)
-    .stdout("theme added: search (Search again)\n");
-    // And ticket writes against the re-added slug work again.
-    run(
-        &registry,
-        &project,
-        &["task", "new", "Searcher", "--theme", "search"],
-    )
-    .code(0);
 }
 
 #[test]

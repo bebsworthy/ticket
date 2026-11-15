@@ -224,8 +224,11 @@ fn add_on_multibyte_documents_anchors_by_char() {
         .contains("char 9 is out of range on line 1 — that line has 7 chars (valid chars: 1..=8)"));
 }
 
+/// Wiring only (the rendered block and the hint text are pinned in
+/// `comments_commands.rs`): the `--src-text` mismatch hint rides stderr,
+/// never stdout, and stays exit-neutral (0, not 2).
 #[test]
-fn add_src_text_mismatch_warns_on_stderr_and_extracts() {
+fn add_src_text_mismatch_hint_rides_stderr_and_exits_0() {
     let (registry, project) = sandbox("TCK");
     seed_ticket(&registry, &project, DESC, "");
 
@@ -249,16 +252,9 @@ fn add_src_text_mismatch_warns_on_stderr_and_extracts() {
         "mismatch path",
     )
     .code(0);
-    assert!(
-        stdout_of(&out).contains("> \"alpha\"  ("),
-        "extracted value renders: {}",
-        stdout_of(&out)
-    );
-    assert!(
-        stderr_of(&out).contains("hint: --src-text does not match the extracted anchor text"),
-        "{}",
-        stderr_of(&out)
-    );
+    let hint = "--src-text does not match the extracted anchor text";
+    assert!(stderr_of(&out).contains(hint), "{}", stderr_of(&out));
+    assert!(!stdout_of(&out).contains(hint), "{}", stdout_of(&out));
 }
 
 #[test]
@@ -671,51 +667,11 @@ fn comment_ops_keep_the_revision_line_and_mirror_bytes_identical() {
 
 // --- guards ------------------------------------------------------------------------
 
+/// Wiring only (every op's refusal, the list exception, and the
+/// NotFound matrix are pinned in `comments_commands.rs`): a refused comment
+/// op exits 1 with the error on stderr and nothing on stdout.
 #[test]
-fn soft_deleted_ticket_refuses_and_lists_via_the_binary() {
-    let (registry, project) = sandbox("TCK");
-    seed_ticket(&registry, &project, DESC, "");
-    run(
-        &registry,
-        &project,
-        &[
-            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
-            "L1-C6",
-        ],
-        "kept",
-    )
-    .code(0);
-    run(&registry, &project, &["task", "TCK-0001", "delete"], "").code(0);
-    for args in [
-        vec![
-            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
-            "L1-C6",
-        ],
-        vec!["task", "TCK-0001", "comment", "close", "c-000001"],
-        vec![
-            "task", "TCK-0001", "comment", "edit", "c-000001", "--text", "x",
-        ],
-        vec!["task", "TCK-0001", "comment", "remove", "c-000001"],
-    ] {
-        let out = run(&registry, &project, &args, "body").code(1);
-        assert!(
-            stderr_of(&out).contains("is deleted") && stderr_of(&out).contains("restore"),
-            "{args:?}: {}",
-            stderr_of(&out)
-        );
-    }
-    let list = run(
-        &registry,
-        &project,
-        &["task", "TCK-0001", "comment", "list"],
-        "",
-    )
-    .code(0);
-    assert!(stdout_of(&list).contains("c-000001"));
-}
-
-#[test]
-fn unknown_cid_and_unknown_ticket_via_the_binary() {
+fn guard_errors_exit_1_on_stderr_via_the_binary() {
     let (registry, project) = sandbox("TCK");
     seed_ticket(&registry, &project, DESC, "");
     let out = run(
@@ -730,37 +686,23 @@ fn unknown_cid_and_unknown_ticket_via_the_binary() {
         "{}",
         stderr_of(&out)
     );
+    assert!(stdout_of(&out).is_empty(), "{}", stdout_of(&out));
+    run(&registry, &project, &["task", "TCK-0001", "delete"], "").code(0);
     let out = run(
         &registry,
         &project,
         &[
-            "task", "TCK-0042", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
-            "L1-C1",
+            "task", "TCK-0001", "comment", "add", "--target", "desc", "--from", "L1-C1", "--to",
+            "L1-C6",
         ],
-        "x",
+        "body",
     )
     .code(1);
-    assert!(stderr_of(&out).contains("ticket TCK-0042 not found"));
-    // Bad target / bad status: deterministic Invalid errors.
-    let out = run(
-        &registry,
-        &project,
-        &[
-            "task", "TCK-0001", "comment", "add", "--target", "title", "--from", "L1-C1", "--to",
-            "L1-C2",
-        ],
-        "x",
-    )
-    .code(1);
-    assert!(stderr_of(&out).contains("must be one of desc|spec"));
-    let out = run(
-        &registry,
-        &project,
-        &["task", "TCK-0001", "comment", "list", "--status", "bogus"],
-        "",
-    )
-    .code(1);
-    assert!(stderr_of(&out).contains("must be one of open|closed|all"));
+    assert!(
+        stderr_of(&out).contains("is deleted") && stderr_of(&out).contains("restore"),
+        "{}",
+        stderr_of(&out)
+    );
 }
 
 #[test]

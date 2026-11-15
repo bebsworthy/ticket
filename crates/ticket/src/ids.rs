@@ -225,6 +225,18 @@ mod tests {
         assert_eq!(suffix_len(23171), 7);
     }
 
+    /// The pre-TCK-0128 legacy shape: zero-padded to 4 digits, wider above.
+    #[test]
+    fn legacy_id_format_pads_below_10000_and_grows_above() {
+        use crate::store::format_ticket_id;
+        assert_eq!(format_ticket_id("TCK", 1), "TCK-0001");
+        assert_eq!(format_ticket_id("TCK", 42), "TCK-0042");
+        assert_eq!(format_ticket_id("TCK", 9999), "TCK-9999");
+        assert_eq!(format_ticket_id("TCK", 10000), "TCK-10000");
+        assert_eq!(format_ticket_id("TCK", 123456), "TCK-123456");
+        assert!(is_legacy_id("TCK", &format_ticket_id("TCK", 10000)));
+    }
+
     #[test]
     fn encode_widths() {
         assert_eq!(encode(&[0u8; 8]).len(), 12);
@@ -234,7 +246,15 @@ mod tests {
     }
 
     #[test]
-    fn shapes() {
+    fn canonical_case_and_shapes() {
+        assert_eq!(canonical("tck-K3V9"), "TCK-k3v9");
+        assert_eq!(canonical("TCK-k3v9"), "TCK-k3v9");
+        assert_eq!(canonical("tck-0042"), "TCK-0042");
+        assert_eq!(canonical("ab-cd-M2X7"), "AB-CD-m2x7");
+        assert_eq!(canonical(" a-b-K3v9 "), "A-B-k3v9");
+        assert_eq!(canonical("nodash"), "nodash");
+        // No Crockford folding: i/l/o/u never occur in an issued id.
+        assert_eq!(canonical("TCK-k3vI"), "TCK-k3vi");
         assert!(is_hash_id("TCK", "TCK-k3v9"));
         assert!(!is_hash_id("TCK", "TCK-0042"));
         assert!(!is_hash_id("TCK", "TCK-K3V9"));
@@ -243,29 +263,52 @@ mod tests {
         assert!(is_legacy_id("TCK", "TCK-0042"));
         assert!(is_legacy_id("TCK", "TCK-10000"));
         assert!(!is_legacy_id("TCK", "TCK-42"));
+        assert!(looks_like_id("TCK-k3v9") && looks_like_id("TCK-0042"));
+        assert!(looks_like_id("AB-CD-k3v9x"));
         assert!(looks_like_id("A-B-k3v9"));
         assert!(!looks_like_id("a-k3v9"));
+        assert!(
+            !looks_like_id("TCK-42") && !looks_like_id("TCK-K3V9") && !looks_like_id("tck-k3v9")
+        );
     }
 
     #[test]
-    fn canonical_case() {
-        assert_eq!(canonical("tck-K3V9"), "TCK-k3v9");
-        assert_eq!(canonical("tck-0042"), "TCK-0042");
-        assert_eq!(canonical(" a-b-K3v9 "), "A-B-k3v9");
-        assert_eq!(canonical("nodash"), "nodash");
-    }
-
-    #[test]
-    fn dir_ids() {
-        assert_eq!(dir_id("TCK-k3v9-Slug", "TCK"), Some("TCK-k3v9"));
-        assert_eq!(dir_id("TCK-0042-2fa", "TCK"), Some("TCK-0042"));
-        assert_eq!(dir_id("TCK-k3v9-2024-2", "TCK"), Some("TCK-k3v9"));
-        assert_eq!(dir_id("TCK-k3v9", "TCK"), None);
-        assert_eq!(dir_id("A-B-k3v9-x", "A-B"), Some("A-B-k3v9"));
-        assert_eq!(dir_id_any("A-B-k3v9-x"), Some("A-B-k3v9"));
-        assert_eq!(dir_id_any("TCK-k3v9-2fa"), Some("TCK-k3v9"));
-        assert_eq!(dir_id_any("TCK-0042-Slug"), Some("TCK-0042"));
-        assert_eq!(dir_id_any("README.md"), None);
-        assert_eq!(dir_id_any("tck-k3v9-x"), None);
+    fn dir_name_parse_matrix() {
+        // Shortcode known.
+        for (name, code, want) in [
+            ("TCK-k3v9-Slug", "TCK", Some("TCK-k3v9")),
+            ("TCK-0042-Slug", "TCK", Some("TCK-0042")),
+            ("TCK-12345-Big", "TCK", Some("TCK-12345")),
+            ("TCK-k3v9-2fa", "TCK", Some("TCK-k3v9")),
+            ("TCK-0042-2fa", "TCK", Some("TCK-0042")),
+            ("TCK-0042-2024", "TCK", Some("TCK-0042")),
+            ("TCK-k3v9-2024-2", "TCK", Some("TCK-k3v9")),
+            ("TCK-k3v9-Slug-2", "TCK", Some("TCK-k3v9")),
+            ("AB-CD-k3v9-X", "AB-CD", Some("AB-CD-k3v9")),
+            ("AB-CD-0001-X", "AB-CD", Some("AB-CD-0001")),
+            ("A-B-k3v9-x", "A-B", Some("A-B-k3v9")),
+            ("TCK-k3v9", "TCK", None),
+            ("TCK-K3V9-Slug", "TCK", None),
+            ("TCK-42-Slug", "TCK", None),
+            ("KITE-k3v9-Slug", "TCK", None),
+            ("_board.md", "TCK", None),
+        ] {
+            assert_eq!(dir_id(name, code), want, "{name} / {code}");
+        }
+        // Shortcode-agnostic (the audit's extra scan).
+        for (name, want) in [
+            ("TCK-k3v9-Slug", Some("TCK-k3v9")),
+            ("TCK-0042-Slug", Some("TCK-0042")),
+            ("AB-CD-k3v9-X", Some("AB-CD-k3v9")),
+            ("A-B-k3v9-x", Some("A-B-k3v9")),
+            ("AB-CD-0034-X", Some("AB-CD-0034")),
+            ("TCK-k3v9-2fa", Some("TCK-k3v9")),
+            ("TCK-0012-3-X", Some("TCK-0012")),
+            ("tck-k3v9-x", None),
+            ("README.md", None),
+            ("TCK-k3v9", None),
+        ] {
+            assert_eq!(dir_id_any(name), want, "{name}");
+        }
     }
 }

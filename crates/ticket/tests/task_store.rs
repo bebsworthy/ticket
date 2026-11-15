@@ -17,9 +17,9 @@ use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
 use ticket::hashes::{doc_hash, revision};
-use ticket::ids::{is_hash_id, suffix_len};
+use ticket::ids::is_hash_id;
 use ticket::model::{Ticket, TicketStatus};
-use ticket::store::{format_ticket_id, DeletedFilter, NewTicket, Store, TicketFilter, TicketPatch};
+use ticket::store::{DeletedFilter, NewTicket, Store, TicketFilter, TicketPatch};
 
 fn new_ticket(title: &str) -> NewTicket {
     NewTicket {
@@ -72,33 +72,27 @@ fn ids_are_hash_ids_with_a_local_sequence_and_rows_start_clean() {
     assert_eq!(create(&reopened, "Third").num, 3);
 }
 
-/// TCK-0128 allocation: a seeded store draws the same ids every time, a
-/// draw never yields an all-digit suffix (that shape is reserved for
-/// legacy ids), and the suffix length follows the birthday rule.
+/// TCK-0128 allocation: a draw never yields an all-digit suffix (that shape
+/// is reserved for legacy ids), and the stored row count drives the
+/// birthday-rule widening. Seeded determinism lives in `tests/ids.rs`; the
+/// pure `suffix_len` thresholds in the `src/ids.rs` unit tests.
 #[test]
-fn seeded_allocation_is_deterministic_and_never_all_digit() {
-    let draw = |seed: u64, n: usize| -> Vec<String> {
-        let tmp = tempdir().unwrap();
-        let store = Store::open(tmp.path()).unwrap().with_id_seed(seed);
-        (0..n)
-            .map(|i| create(&store, &format!("t{i}")).id)
-            .collect()
-    };
-    let a = draw(42, 30);
-    assert_eq!(a, draw(42, 30), "same seed, same ids");
-    assert_ne!(a, draw(43, 30), "another seed, other ids");
-    let mut unique = a.clone();
+fn allocation_never_issues_all_digit_ids_and_widens_with_the_row_count() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap().with_id_seed(42);
+    let ids: Vec<String> = (0..30)
+        .map(|i| create(&store, &format!("t{i}")).id)
+        .collect();
+    let mut unique = ids.clone();
     unique.sort();
     unique.dedup();
-    assert_eq!(unique.len(), a.len(), "no duplicates");
-    for id in &a {
+    assert_eq!(unique.len(), ids.len(), "no duplicates");
+    for id in &ids {
         assert!(is_hash_id("TCK", id), "{id}");
         let suffix = id.rsplit_once('-').unwrap().1;
         assert!(!suffix.bytes().all(|b| b.is_ascii_digit()), "{id}");
     }
     // The birthday rule widens the suffix as the project grows.
-    assert_eq!(suffix_len(1), 4);
-    assert_eq!(suffix_len(725), 5);
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap().with_id_seed(9);
     store
@@ -151,15 +145,6 @@ fn resolve_ticket_id_folds_case_and_follows_aliases() {
     // Unknown: the canonical spelling comes back.
     assert_eq!(store.resolve_ticket_id(" tck-ZZZZ ").unwrap(), "TCK-zzzz");
     assert_eq!(store.resolve_ticket_id("TCK-0099").unwrap(), "TCK-0099");
-}
-
-#[test]
-fn id_format_pads_below_10000_and_grows_above() {
-    assert_eq!(format_ticket_id("TCK", 1), "TCK-0001");
-    assert_eq!(format_ticket_id("TCK", 42), "TCK-0042");
-    assert_eq!(format_ticket_id("TCK", 9999), "TCK-9999");
-    assert_eq!(format_ticket_id("TCK", 10000), "TCK-10000");
-    assert_eq!(format_ticket_id("TCK", 123456), "TCK-123456");
 }
 
 #[test]

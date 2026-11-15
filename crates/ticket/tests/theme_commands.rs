@@ -301,4 +301,55 @@ fn delete_guard_error_lists_referrers_as_bullets() {
         let bullet = format!("- {id} · {title}");
         assert!(err.message.contains(&bullet), "{}", err.message);
     }
+    let one = one.data["id"].as_str().unwrap().to_string();
+    let two = two.data["id"].as_str().unwrap().to_string();
+    let mut no_prompt = || -> std::io::Result<String> { panic!("no confirmation prompt") };
+
+    // A tombstoned referrer still blocks (its data comes back on restore).
+    ticket::task::delete_with(&mut resolved, &one, false, false, false, &mut no_prompt).unwrap();
+    let err = delete_with(&resolved, "search").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert!(
+        err.message.contains("referenced by 2 ticket(s)")
+            && err.message.contains(&format!("- {one} · One")),
+        "{}",
+        err.message
+    );
+
+    // Purging both referrers unblocks the delete; a second delete is
+    // NotFound.
+    for id in [&one, &two] {
+        ticket::task::delete_with(&mut resolved, id, true, true, false, &mut no_prompt).unwrap();
+    }
+    let out = delete_with(&resolved, "search").unwrap();
+    assert_eq!(out.markdown, "theme deleted: search");
+    let err = delete_with(&resolved, "search").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(
+        err.message.contains("theme \"search\" not found"),
+        "{}",
+        err.message
+    );
+
+    // Documented recovery: re-add with the same slug, and ticket writes
+    // against it work again.
+    let out = add_with(
+        &resolved,
+        NewTheme {
+            name: "Search again".to_string(),
+            slug: Some("search".to_string()),
+            description: None,
+            color: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.markdown, "theme added: search (Search again)");
+    new_with(
+        &mut resolved,
+        "Searcher",
+        TicketStatus::Todo,
+        Some("search"),
+        None,
+    )
+    .unwrap();
 }

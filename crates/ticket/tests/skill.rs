@@ -406,17 +406,15 @@ fn double_install_writes_nothing_the_second_time() {
         &mut never_prompt(),
     )
     .unwrap();
-    let skill = home.path().join(".agents/skills/ticket/SKILL.md");
-    let agents_md = project.path().join("AGENTS.md");
-    let claude_md = project.path().join("CLAUDE.md");
-    let snapshot = |(a, b, c): (&Path, &Path, &Path)| {
-        (
-            fs::read(a).unwrap(),
-            fs::read(b).unwrap(),
-            fs::read(c).unwrap(),
-        )
-    };
-    let before = snapshot((&skill, &agents_md, &claude_md));
+    let paths = [
+        home.path().join(".agents/skills/ticket/SKILL.md"),
+        project.path().join(".claude/skills/ticket/SKILL.md"),
+        project.path().join(".cursor/skills/ticket/SKILL.md"),
+        project.path().join("AGENTS.md"),
+        project.path().join("CLAUDE.md"),
+    ];
+    let snapshot = || -> Vec<Vec<u8>> { paths.iter().map(|p| fs::read(p).unwrap()).collect() };
+    let before = snapshot();
 
     let out = install_with(
         project.path(),
@@ -426,11 +424,19 @@ fn double_install_writes_nothing_the_second_time() {
         &mut never_prompt(),
     )
     .unwrap();
-    let after = snapshot((&skill, &agents_md, &claude_md));
+    let after = snapshot();
     assert_eq!(before, after, "byte-identical second run");
     assert!(out.markdown.contains("(unchanged)"));
     assert!(!out.markdown.contains("(created)"));
     assert!(!out.markdown.contains("(appended)"));
+    for file in out.data["skill_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(out.data["instruction_files"].as_array().unwrap())
+    {
+        assert_eq!(file["action"], "unchanged", "second run changes nothing");
+    }
 }
 
 #[test]

@@ -183,52 +183,196 @@ fn creation_records_the_initial_status() {
     );
 }
 
+/// One write of the status walk.
+enum Write {
+    /// `update_with` on the walker.
+    Update(&'static str),
+    /// `update_with` on the neighbour (a rank-only drag in its column).
+    UpdateNeighbour(&'static str),
+    /// `desc set` on the walker.
+    Desc,
+    /// `move_with` on the walker.
+    Move(TicketStatus),
+}
+
+/// The walk's single source of truth for every status-moving and
+/// status-neutral write path (TCK-0108 + TCK-0118 + q-000031): each step
+/// names the status it leaves the ticket in, whether `status_changed_at`
+/// restamps, whether `status_history` grows, and whether `closed_at` is set
+/// (to the stamp) or cleared — and every step asserts all of them.
 #[test]
-fn every_status_change_appends_and_other_writes_record_nothing() {
+fn the_status_walk_restamps_appends_and_tracks_closed_at_together() {
     let sb = sandbox();
     let mut resolved = sb.resolved();
     let id = new_ticket(&mut resolved, "Walker");
-    let other = new_ticket(&mut resolved, "Neighbour");
+    let neighbour = new_ticket(&mut resolved, "Neighbour"); // a column to reorder in
 
-    move_with(&mut resolved, &id, TicketStatus::Doing).expect("move");
-    update(&mut resolved, &id, r#"{"status":"done"}"#);
-    // closed → closed is a status change too.
-    move_with(&mut resolved, &id, TicketStatus::Canceled).expect("move");
-    // Reopen.
-    move_with(&mut resolved, &id, TicketStatus::Todo).expect("reopen");
-    // A positioned board move into another column.
-    update(
-        &mut resolved,
-        &id,
-        r#"{"status":"backlog","position":"top"}"#,
+    // (write, status after, restamped?, history appended?, closed?)
+    let steps: &[(Write, &str, bool, bool, bool)] = &[
+        // Status-neutral writes: nothing moves.
+        (
+            Write::Update(r#"{"title":"Walker renamed"}"#),
+            "todo",
+            false,
+            false,
+            false,
+        ),
+        (Write::Desc, "todo", false, false, false),
+        (
+            Write::Update(r#"{"position":"bottom"}"#),
+            "todo",
+            false,
+            false,
+            false,
+        ),
+        (
+            Write::UpdateNeighbour(r#"{"position":"top"}"#),
+            "todo",
+            false,
+            false,
+            false,
+        ),
+        (Write::Move(TicketStatus::Todo), "todo", false, false, false),
+        // `move`.
+        (Write::Move(TicketStatus::Doing), "doing", true, true, false),
+        // `update` with a status + a position: the board's positioned drop.
+        (
+            Write::Update(r#"{"status":"todo","position":"top"}"#),
+            "todo",
+            true,
+            true,
+            false,
+        ),
+        // A plain `update` close: closed_at coincides with the stamp.
+        (
+            Write::Update(r#"{"status":"done"}"#),
+            "done",
+            true,
+            true,
+            true,
+        ),
+        // closed → closed is a status change too.
+        (
+            Write::Move(TicketStatus::Canceled),
+            "canceled",
+            true,
+            true,
+            true,
+        ),
+        // Reopen: closed_at cleared.
+        (
+            Write::Move(TicketStatus::Backlog),
+            "backlog",
+            true,
+            true,
+            false,
+        ),
+        // A `move` close, then a reopen through the board's positioned drop.
+        (Write::Move(TicketStatus::Done), "done", true, true, true),
+        (
+            Write::Update(r#"{"status":"backlog","position":"top"}"#),
+            "backlog",
+            true,
+            true,
+            false,
+        ),
+        // A same-status move after all that still records nothing.
+        (
+            Write::Move(TicketStatus::Backlog),
+            "backlog",
+            false,
+            false,
+            false,
+        ),
+    ];
+
+    let mut before = resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert_eq!(before.status_changed_at, before.created_at);
+    assert_eq!(statuses(&resolved, &id), ["todo"]);
+    for (index, (write, status, restamped, appended, closed)) in steps.iter().enumerate() {
+        match write {
+            Write::Update(patch) => update(&mut resolved, &id, patch),
+            Write::UpdateNeighbour(patch) => update(&mut resolved, &neighbour, patch),
+            Write::Desc => {
+                content_with(
+                    &mut resolved,
+                    &id,
+                    ticket::store::ContentTarget::Desc,
+                    ContentOp::Set,
+                    &b"Body.\n"[..],
+                    false,
+                )
+                .expect("desc");
+            }
+            Write::Move(to) => {
+                move_with(&mut resolved, &id, *to).expect("move");
+            }
+        }
+        let after = resolved.store.get_ticket(&id).unwrap().unwrap();
+        let step = format!("step {index} ({status})");
+        assert_eq!(after.status, *status, "{step}: status");
+
+        // Column 1: the stamp.
+        if *restamped {
+            assert!(
+                after.status_changed_at > before.status_changed_at,
+                "{step}: restamped"
+            );
+            assert_eq!(
+                after.status_changed_at, after.modified_at,
+                "{step}: stamped with the write's own modified_at"
+            );
+        } else {
+            assert_eq!(
+                after.status_changed_at, before.status_changed_at,
+                "{step}: no status change, no restamp"
+            );
+        }
+
+        // Column 2: the history.
+        if *appended {
+            assert_eq!(
+                after.status_history.len(),
+                before.status_history.len() + 1,
+                "{step}: one entry appended"
+            );
+            assert_eq!(
+                &after.status_history[..before.status_history.len()],
+                &before.status_history[..],
+                "{step}: the earlier entries stay"
+            );
+        } else {
+            assert_eq!(
+                after.status_history, before.status_history,
+                "{step}: history untouched"
+            );
+        }
+        // The invariant: the last entry IS (status, status_changed_at).
+        let last = after.status_history.last().unwrap();
+        assert_eq!(last.status, after.status, "{step}: last entry status");
+        assert_eq!(last.at, after.status_changed_at, "{step}: last entry stamp");
+
+        // Column 3: closed_at.
+        if *closed {
+            assert_eq!(
+                after.closed_at.as_deref(),
+                Some(after.status_changed_at.as_str()),
+                "{step}: closed_at coincides with the stamp"
+            );
+        } else {
+            assert_eq!(after.closed_at, None, "{step}: open, closed_at cleared");
+        }
+        before = after;
+    }
+
+    assert_ne!(before.modified_at, before.created_at, "the writes landed");
+    assert_eq!(
+        statuses(&resolved, &id),
+        ["todo", "doing", "todo", "done", "canceled", "backlog", "done", "backlog"]
     );
-    let expected = ["todo", "doing", "done", "canceled", "todo", "backlog"];
-    assert_eq!(statuses(&resolved, &id), expected);
-
-    // Nothing else records: a same-status move, a title edit, a document
-    // write, a rank-only drag (in the neighbour's column).
-    move_with(&mut resolved, &id, TicketStatus::Backlog).expect("same-status move");
-    update(&mut resolved, &id, r#"{"title":"Walker renamed"}"#);
-    content_with(
-        &mut resolved,
-        &id,
-        ticket::store::ContentTarget::Desc,
-        ContentOp::Set,
-        &b"Body.\n"[..],
-        false,
-    )
-    .expect("desc");
-    update(&mut resolved, &other, r#"{"position":"top"}"#);
-    assert_eq!(statuses(&resolved, &id), expected);
-    assert_eq!(statuses(&resolved, &other), ["todo"]);
-
-    // The invariant: the last entry IS (status, status_changed_at), and the
-    // stamps never go backwards.
-    let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
-    let last = ticket.status_history.last().unwrap();
-    assert_eq!(last.status, ticket.status);
-    assert_eq!(last.at, ticket.status_changed_at);
-    let stamps: Vec<&str> = ticket
+    assert_eq!(statuses(&resolved, &neighbour), ["todo"]);
+    // The stamps never go backwards.
+    let stamps: Vec<&str> = before
         .status_history
         .iter()
         .map(|e| e.at.as_str())

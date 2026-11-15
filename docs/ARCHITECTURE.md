@@ -292,6 +292,19 @@ API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),
 `checkout.rs` / `shared_state_sync.rs` / `merge_driver.rs` (real git, two
 clones), `mirror_lock.rs`, `render_golden.rs`, `cli_tree.rs`.
 
+**Tier rule** — one scenario, one tier; a twin at another tier asserts only
+what its own tier can show:
+
+- store tests (`*_store.rs`) own SQL and invariants;
+- `*_commands.rs` (the in-process `*_with` cores) own output bytes and
+  behavior;
+- `*_cli.rs` (the spawned binary) own wiring only: argv parsing, stdin, exit
+  code, which stream, the `--json` envelope, and TTY/env behavior only a
+  process shows.
+
+Markdown byte asserts belong on the `_commands` side. Pure functions (id
+shapes, suffix lengths) are unit tests beside their module.
+
 ## 7. Where the truth lives
 
 | Question | Source |

@@ -50,20 +50,6 @@ fn error_without_details_serializes_null() {
 }
 
 #[test]
-fn not_implemented_stub_shape() {
-    let err = TicketError::not_implemented("TCK-0004");
-    assert_eq!(
-        err.to_string(),
-        "not-implemented: this command lands in TCK-0004"
-    );
-    assert_eq!(
-        error_json(&err),
-        r#"{"ok":false,"error":{"code":"not-implemented","message":"not-implemented: this command lands in TCK-0004","details":{"ticket":"TCK-0004"}}}"#
-    );
-    assert_eq!(err.exit_code(), 1);
-}
-
-#[test]
 fn io_errors_map_to_the_io_kind() {
     let err: TicketError = std::io::Error::new(std::io::ErrorKind::NotFound, "gone").into();
     assert_eq!(err.kind, ErrorKind::Io);

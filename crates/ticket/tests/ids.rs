@@ -1,15 +1,12 @@
-//! TCK-0128: the id rules (`ticket::ids`) and the allocation built on
-//! them — suffix length thresholds, the all-digit reservation, canonical
-//! case, the directory-name parse matrix, seeded determinism and the
-//! collision retry.
+//! TCK-0128: the store-backed allocation built on the id rules — the
+//! all-digit reservation, seeded determinism and the collision retry. The
+//! pure rules (suffix length, canonical case, shapes, the directory-name
+//! parse matrix) are unit tests in `src/ids.rs`.
 
 use std::collections::HashSet;
 
 use tempfile::tempdir;
-use ticket::ids::{
-    canonical, dir_id, dir_id_any, draw_suffix, is_hash_id, is_hash_suffix, is_legacy_id,
-    looks_like_id, splitmix64, suffix_len,
-};
+use ticket::ids::{draw_suffix, is_hash_id, is_hash_suffix, is_legacy_id, splitmix64};
 use ticket::model::TicketStatus;
 use ticket::store::{NewTicket, Store};
 
@@ -19,21 +16,6 @@ fn input(title: &str) -> NewTicket {
         status: TicketStatus::Todo,
         theme: None,
         release: None,
-    }
-}
-
-#[test]
-fn suffix_length_follows_the_birthday_bound() {
-    for (n, len) in [
-        (1, 4),
-        (724, 4),
-        (725, 5),
-        (4096, 5),
-        (4097, 6),
-        (23170, 6),
-        (23171, 7),
-    ] {
-        assert_eq!(suffix_len(n), len, "n = {n}");
     }
 }
 
@@ -127,53 +109,4 @@ fn a_colliding_draw_is_redrawn() {
     let next = store.create_ticket("TST", input("next")).unwrap().id;
     assert_ne!(next, first);
     assert!(is_hash_id("TST", &next));
-}
-
-#[test]
-fn canonical_case_and_shapes() {
-    assert_eq!(canonical("tck-K3V9"), "TCK-k3v9");
-    assert_eq!(canonical("TCK-k3v9"), "TCK-k3v9");
-    assert_eq!(canonical("tck-0042"), "TCK-0042");
-    assert_eq!(canonical("ab-cd-M2X7"), "AB-CD-m2x7");
-    // No Crockford folding: i/l/o/u never occur in an issued id.
-    assert_eq!(canonical("TCK-k3vI"), "TCK-k3vi");
-    assert!(!is_hash_id("TCK", "TCK-k3vi"));
-    assert!(looks_like_id("TCK-k3v9") && looks_like_id("TCK-0042"));
-    assert!(looks_like_id("AB-CD-k3v9x"));
-    assert!(!looks_like_id("TCK-42") && !looks_like_id("TCK-K3V9") && !looks_like_id("tck-k3v9"));
-}
-
-#[test]
-fn dir_name_parse_matrix() {
-    // Shortcode known.
-    for (name, code, want) in [
-        ("TCK-k3v9-Slug", "TCK", Some("TCK-k3v9")),
-        ("TCK-0042-Slug", "TCK", Some("TCK-0042")),
-        ("TCK-12345-Big", "TCK", Some("TCK-12345")),
-        ("TCK-k3v9-2fa", "TCK", Some("TCK-k3v9")),
-        ("TCK-0042-2024", "TCK", Some("TCK-0042")),
-        ("TCK-k3v9-Slug-2", "TCK", Some("TCK-k3v9")),
-        ("AB-CD-k3v9-X", "AB-CD", Some("AB-CD-k3v9")),
-        ("AB-CD-0001-X", "AB-CD", Some("AB-CD-0001")),
-        ("TCK-k3v9", "TCK", None),
-        ("TCK-K3V9-Slug", "TCK", None),
-        ("TCK-42-Slug", "TCK", None),
-        ("KITE-k3v9-Slug", "TCK", None),
-        ("_board.md", "TCK", None),
-    ] {
-        assert_eq!(dir_id(name, code), want, "{name} / {code}");
-    }
-    // Shortcode-agnostic (the audit's extra scan).
-    for (name, want) in [
-        ("TCK-k3v9-Slug", Some("TCK-k3v9")),
-        ("AB-CD-k3v9-X", Some("AB-CD-k3v9")),
-        ("AB-CD-0034-X", Some("AB-CD-0034")),
-        ("TCK-k3v9-2fa", Some("TCK-k3v9")),
-        ("TCK-0012-3-X", Some("TCK-0012")),
-        ("tck-k3v9-x", None),
-        ("README.md", None),
-        ("TCK-k3v9", None),
-    ] {
-        assert_eq!(dir_id_any(name), want, "{name}");
-    }
 }
