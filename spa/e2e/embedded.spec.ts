@@ -1,0 +1,52 @@
+// The SHIPPED asset path (TCK-dfx0): a `--release` binary serving the
+// rust-embed copy of the SPA — no `TICKET_SPA_DIR` (e2e/fixture.ts drops
+// it when `TICKET_E2E_EMBEDDED=1`). Skipped on the normal debug leg, whose
+// server reads the dist from disk. In CI (`spa-release` job) the dist has
+// been moved away before the run, so a disk read cannot mask a broken
+// embed: the absence is asserted first. Locally (`just e2e-release`) the
+// committed dist stays in place and only the HTTP assertions run.
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { REPO_ROOT, SPA_DIR } from "./fixture.ts";
+
+const DIST = join(REPO_ROOT, "crates", "ticket", "spa", "dist");
+
+test.describe("embedded SPA (release binary, no TICKET_SPA_DIR)", () => {
+  test.skip(process.env.TICKET_E2E_EMBEDDED !== "1", "release-embed leg only (TICKET_E2E_EMBEDDED=1)");
+
+  test("the server cannot be reading the dist from disk", () => {
+    expect(SPA_DIR, "the fixture must not hand the server a TICKET_SPA_DIR").toBeNull();
+    test.skip(!process.env.CI, "the dist is only moved away in CI");
+    expect(existsSync(DIST), `${DIST} must be absent for this leg`).toBe(false);
+  });
+
+  test("index, deep-link fallback and the hashed bundle come from the embed", async ({ request }) => {
+    const root = await request.get("/");
+    expect(root.status()).toBe(200);
+    expect(root.headers()["content-type"]).toBe("text/html");
+    expect(root.headers()["cache-control"]).toBe("public, max-age=300");
+    const html = await root.text();
+    expect(html).toContain('id="app"');
+
+    const deep = await request.get("/KITE/themes");
+    expect(deep.status()).toBe(200);
+    expect(deep.headers()["cache-control"]).toBe("no-cache");
+    expect(await deep.text()).toBe(html);
+
+    const entry = /src="\/(assets\/[^"]+\.js)"/.exec(html)?.[1];
+    expect(entry, `no hashed entry script in the embedded index:\n${html}`).toBeTruthy();
+    const js = await request.get(`/${entry}`);
+    expect(js.status(), entry).toBe(200);
+    expect(js.headers()["content-type"]).toBe("text/javascript");
+    expect(js.headers()["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect((await js.body()).length).toBeGreaterThan(50_000);
+
+    const css = /href="\/(assets\/[^"]+\.css)"/.exec(html)?.[1];
+    expect(css, "no hashed stylesheet in the embedded index").toBeTruthy();
+    const style = await request.get(`/${css}`);
+    expect(style.status(), css).toBe(200);
+    expect(style.headers()["content-type"]).toBe("text/css");
+  });
+});

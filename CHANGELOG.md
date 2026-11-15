@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-dfx0 — Release-build e2e leg serving the embedded SPA (internal
+  test overhaul).** A new `spa-release` CI job builds `--release` over a
+  fresh `npm run build`, moves the dist away, and runs the smoke, the
+  journey and `spa/e2e/embedded.spec.ts` (dist absent, no
+  `TICKET_SPA_DIR`, index / deep-link / hashed-asset headers from the
+  embed) against it; `just e2e-release` runs the same leg locally.
+
 - **TCK-wjqn — Playwright golden-path journey + resilience smokes
   (internal test overhaul) — and the restart-resume fix it found.**
   `spa/e2e/journey.spec.ts` walks one ticket through composer, peek, ⌘S

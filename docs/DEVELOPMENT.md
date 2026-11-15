@@ -61,6 +61,7 @@ just check                                   # cargo test · clippy · fmt · go
 cargo test --features embeddings             # the feature-on leg
 cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is required
 just e2e                                     # Playwright, against its own hermetic world
+just e2e-release                             # Playwright on a --release binary serving the EMBEDDED SPA
 scripts/e2e-loop.sh <ticket-binary> <workdir>   # agent loop, comments, claims, plan, search, purge, two-clone sync
 ```
 
@@ -68,7 +69,10 @@ scripts/e2e-loop.sh <ticket-binary> <workdir>   # agent loop, comments, claims, 
 warnings fail), `npm test` (vitest), the build and the bundle budget.
 `just e2e` rebuilds the SPA and the binary, then runs Playwright; its
 config seeds a temp world and serves it on port 7879 (`just e2e
-smoke.spec.ts` runs one spec).
+smoke.spec.ts` runs one spec). `just e2e-release` builds `--release` and
+runs smoke + journey + `embedded.spec.ts` with `TICKET_E2E_BIN` pointing at
+it and `TICKET_E2E_EMBEDDED=1` (no `TICKET_SPA_DIR`), the path users get;
+CI's `spa-release` job also moves the dist away so only the embed can serve.
 
 The HTTP and SSE suites are one binary, `cargo test --test api`, with a
 module per area — `cargo test --test api sse::` runs the SSE feed tests,

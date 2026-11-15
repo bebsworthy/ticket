@@ -3,9 +3,9 @@ id: TCK-dfx0
 
 title: Release-build e2e leg serving the embedded SPA
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:44:58Z
+status: done
+closed: 2026-11-15T22:17:55Z
+status_changed: 2026-11-15T22:17:55Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: [TCK-wjqn]
 
 parent: TCK-k2c1
 
-rank: 393216
+rank:
 ---
 
 # Description

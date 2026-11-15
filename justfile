@@ -79,6 +79,15 @@ e2e *args: spa
 	cargo build --bin ticket
 	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npx playwright test {{args}}
 
+# Release-embed e2e (TCK-dfx0): fresh SPA, a --release binary that EMBEDS
+# it, then smoke + journey + embedded.spec.ts with no TICKET_SPA_DIR. CI
+# (`spa-release`) also moves the dist away first; locally it stays put and
+# embedded.spec.ts skips only its absence assertion. Extra args replace
+# the spec list (e.g. `just e2e-release embedded.spec.ts`).
+e2e-release *args: spa
+	cargo build --release --bin ticket
+	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && TICKET_E2E_BIN="{{justfile_directory()}}/target/release/ticket" TICKET_E2E_EMBEDDED=1 npx playwright test --project=desktop {{ if args == "" { "smoke.spec.ts journey.spec.ts embedded.spec.ts" } else { args } }}
+
 # cargo-fuzz (TCK-mkp8): needs a nightly toolchain and `cargo install
 # cargo-fuzz` (docs/DEVELOPMENT.md "Fuzzing"). CI builds these on every
 # relevant PR and runs them weekly (.github/workflows/fuzz.yml).

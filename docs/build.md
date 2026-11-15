@@ -26,6 +26,8 @@ workflow (dev world, gates) is in [DEVELOPMENT.md](DEVELOPMENT.md).
 Embedding (rust-embed defaults):
 
 - **Release** builds embed the bytes; the binary is self-contained.
+  The release embed path is browser-tested by the `spa-release` CI job
+  (`just e2e-release` locally).
 - **Debug** builds read `crates/ticket/spa/dist/` from disk at runtime, so
   an SPA rebuild needs no Rust rebuild.
 - `TICKET_SPA_DIR=<dir> ticket serve` serves assets from `<dir>` on any

@@ -115,7 +115,9 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
-      - name: build the server binary (embeds the fresh build in release; debug reads disk)
+      # Debug reads the dist from disk; the release embed path is browser-
+      # tested by the spa-release job below (TCK-dfx0).
+      - name: build the server binary (debug — reads the dist from disk)
         run: cargo build --bin ticket
         working-directory: .
       # No seeding step (TCK-mrnc): playwright.config.ts builds and seeds
@@ -124,6 +126,41 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: e2e smoke (ticket serve + built dist)
         run: npm run test:e2e
+
+  # Release-embed e2e (TCK-dfx0): the shipped asset path — rust-embed bytes in a
+  # --release binary, no TICKET_SPA_DIR, dist moved away — driven in a browser.
+  # The spa job's dist-determinism gate already proves fresh build == committed.
+  spa-release:
+    name: spa e2e (release binary, embedded SPA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: spa/package-lock.json
+      - name: npm ci
+        run: npm ci
+        working-directory: spa
+      - name: build into the embed folder
+        run: npm run build
+        working-directory: spa
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release (embeds the fresh dist)
+        run: cargo build --release --bin ticket
+      - name: move the dist away (a disk read must fail)
+        run: mv crates/ticket/spa/dist "$RUNNER_TEMP/dist-moved"
+      - name: install chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: spa
+      - name: e2e (smoke + journey + embedded) on the release binary
+        working-directory: spa
+        env:
+          TICKET_E2E_BIN: ${{ github.workspace }}/target/release/ticket
+          TICKET_E2E_EMBEDDED: "1"
+        run: npx playwright test --project=desktop smoke.spec.ts journey.spec.ts embedded.spec.ts
 
   # Performance budgets (TCK-0031): the 10k-ticket fixture is GENERATED
   # into a tempdir by the test helper (never committed); the perf_* tests
