@@ -20,6 +20,8 @@ mod plan;
 pub mod rank;
 mod schema;
 mod seeds;
+#[doc(hidden)]
+pub mod testing;
 mod themes;
 mod tickets;
 
@@ -49,8 +51,8 @@ pub use embeddings::{
     decode_vec, encode_vec, EmbedStateRow, EmbeddingCounts, EmbeddingRow, NewEmbeddingChunk,
 };
 pub use fts::{
-    chunk_body, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION,
-    SOURCE_SPEC, SOURCE_TITLE,
+    chunk_body, FtsConsistency, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC,
+    SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
 };
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use mirror_lines::GeneratedLines;
@@ -158,46 +160,7 @@ impl Store {
     /// apply pending migrations. PRAGMAs set on every open: WAL journal
     /// mode, `foreign_keys=ON`, and a 5s busy timeout (SPEC §10).
     pub fn open(project_root: impl AsRef<Path>) -> Result<Store, TicketError> {
-        let root = project_root.as_ref();
-        let ticket_dir = root.join(TICKET_DIR_NAME);
-        std::fs::create_dir_all(&ticket_dir).map_err(|err| {
-            TicketError::new(
-                ErrorKind::Storage,
-                format!(
-                    "cannot create ticket directory {}: {err} — check that the parent path \
-                     exists and is writable",
-                    ticket_dir.display()
-                ),
-            )
-        })?;
-        let db_path = ticket_dir.join(TICKET_DB_FILE);
-        let mut conn = Connection::open(&db_path).map_err(|err| {
-            TicketError::new(
-                ErrorKind::Storage,
-                format!(
-                    "cannot open database {}: {err} — the file may be corrupt, unreadable, \
-                     or locked by another process",
-                    db_path.display()
-                ),
-            )
-        })?;
-
-        // The busy timeout must be armed before WAL is set: the mode switch
-        // itself may have to wait on competing connections.
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        enable_wal(&conn, &db_path)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-        let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", (), |row| row.get(0))?;
-        if fk_on != 1 {
-            return Err(TicketError::new(
-                ErrorKind::Storage,
-                format!(
-                    "failed to enable foreign key enforcement on {}",
-                    db_path.display()
-                ),
-            ));
-        }
-
+        let mut conn = connect(project_root.as_ref())?;
         schema::migrate(&mut conn)?;
         Ok(Store {
             conn,
@@ -414,6 +377,52 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(counters)
     }
+}
+
+/// Open (creating if needed) `<root>/.ticket/ticket.db` with the PRAGMAs
+/// every connection carries (SPEC §10): a 5s busy timeout, WAL journal mode
+/// and `foreign_keys=ON`. No migration — [`Store::open`] and
+/// [`testing::create_at_version`] each run their own.
+fn connect(root: &Path) -> Result<Connection, TicketError> {
+    let ticket_dir = root.join(TICKET_DIR_NAME);
+    std::fs::create_dir_all(&ticket_dir).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "cannot create ticket directory {}: {err} — check that the parent path \
+                 exists and is writable",
+                ticket_dir.display()
+            ),
+        )
+    })?;
+    let db_path = ticket_dir.join(TICKET_DB_FILE);
+    let conn = Connection::open(&db_path).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "cannot open database {}: {err} — the file may be corrupt, unreadable, \
+                 or locked by another process",
+                db_path.display()
+            ),
+        )
+    })?;
+
+    // The busy timeout must be armed before WAL is set: the mode switch
+    // itself may have to wait on competing connections.
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    enable_wal(&conn, &db_path)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", (), |row| row.get(0))?;
+    if fk_on != 1 {
+        return Err(TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "failed to enable foreign key enforcement on {}",
+                db_path.display()
+            ),
+        ));
+    }
+    Ok(conn)
 }
 
 /// Switch the database to WAL journal mode, retrying briefly on

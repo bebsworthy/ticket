@@ -19,7 +19,9 @@
 //!   quietly.
 
 mod common;
-use common::{commit_all, copy_tree, git, new_ticket, pull, Sandbox, TwoClones, World};
+use common::{
+    commit_all, copy_tree, git, new_ticket, pull, rebuild_at_version, Sandbox, TwoClones, World,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -685,6 +687,8 @@ fn a_cross_clone_id_collision_is_a_conflict() {
 
 /// A pre-v13 project: the ticket's comment and question rows carry legacy
 /// ids and no log exists; the v13 migration backfills on the next open.
+/// The rows and the mirror come from the current write paths; the database
+/// is then rebuilt as a genuine schema-12 one.
 fn upgraded_project() -> (Sandbox, String) {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
@@ -713,21 +717,8 @@ fn upgraded_project() -> (Sandbox, String) {
     // The pre-upgrade binary's questions.md (legacy ids), recorded clean.
     ticket::mirror::regenerate_ticket(&resolved, &id).unwrap();
     drop(resolved);
-    let raw = rusqlite::Connection::open(sb.root().join(".ticket/ticket.db")).unwrap();
-    raw.execute_batch(
-        "DROP TABLE discussion_events; DROP TABLE discussion_aliases; \
-         ALTER TABLE comments DROP COLUMN created_at; \
-         ALTER TABLE comments DROP COLUMN created_n; \
-         ALTER TABLE questions DROP COLUMN created_n; ALTER TABLE tickets DROP COLUMN assignee; \
-             ALTER TABLE comments DROP COLUMN actor; \
-             ALTER TABLE questions DROP COLUMN asked_by; \
-             ALTER TABLE questions DROP COLUMN answered_by; \
-             ALTER TABLE questions DROP COLUMN resolved_by; \
-             ALTER TABLE questions DROP COLUMN revised_by; \
-             PRAGMA user_version = 12;",
-    )
-    .unwrap();
-    drop(raw);
+    // A genuine v12 database holding those rows (TCK-zx2w).
+    rebuild_at_version(sb.root(), 12);
     (sb, id)
 }
 
@@ -735,7 +726,10 @@ fn upgraded_project() -> (Sandbox, String) {
 fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     let (sb, id) = upgraded_project();
     let mut resolved = sb.resolved(); // migrates
-    assert_eq!(resolved.store.schema_version().unwrap(), 18);
+    assert_eq!(
+        resolved.store.schema_version().unwrap(),
+        ticket::consts::STORAGE_SCHEMA_VERSION
+    );
     let comments = resolved
         .store
         .list_comments(&id, &CommentFilter::default())

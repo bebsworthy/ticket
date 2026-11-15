@@ -1,5 +1,6 @@
-//! FTS index tests (TCK-0016 spec "Tests"), store-level: schema-v2
-//! migration + backfill, the tokenizer acceptance set, chunking, the
+//! FTS index tests (TCK-0016 spec "Tests"), store-level: the backfill
+//! not re-running on reopen (the v2 migration itself is in the
+//! `store/schema.rs` matrix), the tokenizer acceptance set, chunking, the
 //! maintenance property (index rows ≡ renderable content after EVERY
 //! mutation op, dump-compared), deleted/restore/purge exclusion, rebuild ≡
 //! incremental equivalence, source filtering, the bm25 title boost, and the
@@ -10,6 +11,7 @@ use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 use ticket::comments::Anchor;
+use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::model::TicketStatus;
 use ticket::search::{normalize_query, SearchScope};
 use ticket::store::{
@@ -120,9 +122,12 @@ fn ids(store: &Store, query: &str) -> Vec<String> {
 // --- schema / migration ------------------------------------------------------
 
 #[test]
-fn fresh_database_is_schema_v9_with_an_empty_fts_table() {
+fn fresh_database_is_current_with_an_empty_fts_table() {
     let (_tmp, store) = open();
-    assert_eq!(store.schema_version().expect("version"), 18);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        STORAGE_SCHEMA_VERSION
+    );
     assert!(dump(&store).is_empty());
     assert!(store
         .search_fts("anything", &[])
@@ -130,96 +135,31 @@ fn fresh_database_is_schema_v9_with_an_empty_fts_table() {
         .is_empty());
 }
 
-/// The migration test: build real content through the live (v2) paths, then
-/// regress the database to v1 (drop the fts table, force `user_version`
-/// back — the test-only crafting the journal suggests), and reopen with the
-/// migration runner: step 2 must recreate the table AND backfill every
-/// non-deleted ticket through the same helpers. Deleted tickets stay out.
+/// The v2 backfill (the migration matrix in `store/schema.rs` covers it
+/// from a genuine v1) runs once: on an up-to-date database a reopen does
+/// not re-index, so a hand-wiped index stays empty until the repair hammer.
 #[test]
-fn migration_step_2_migrates_a_v1_database_and_backfills() {
+fn reopening_a_current_database_does_not_re_run_the_backfill() {
     let (tmp, store) = open();
     store
-        .create_ticket("TCK", new_ticket("Search across tickets PRJ-0042"))
+        .create_ticket("TCK", new_ticket("Search across zorglub tickets"))
         .expect("create");
-    store
-        .set_ticket_content(
-            &tid(1),
-            ContentTarget::Desc,
-            "The zorglub needs a smurf because reasons.\n",
-        )
-        .expect("desc");
-    store
-        .add_comment(
-            &tid(1),
-            ContentTarget::Desc,
-            Anchor::parse("L1-C1").expect("from"),
-            Anchor::parse("L1-C5").expect("to"),
-            None,
-            "zorglub comment text",
-        )
-        .expect("comment");
-    store
-        .add_questions(
-            &tid(1),
-            &[NewQuestion {
-                question: "Is the zorglub searchable?".to_string(),
-                suggestions: Vec::new(),
-            }],
-        )
-        .expect("question");
-    store
-        .create_ticket("TCK", new_ticket("Deleted zorglub ticket"))
-        .expect("create 2");
-    store.soft_delete_ticket(&tid(2)).expect("delete");
-    drop(store);
-
-    // Regress to v1: no fts table, user_version 1.
-    {
-        let conn = Connection::open(tmp.path().join(".ticket").join("ticket.db")).expect("raw");
-        conn.execute_batch(
-            "DROP TABLE fts; DROP INDEX idx_tickets_card_rank; ALTER TABLE tickets DROP \
-             COLUMN priority; ALTER TABLE tickets DROP COLUMN card_rank; \
-             ALTER TABLE questions DROP COLUMN revised_at; \
-             ALTER TABLE tickets DROP COLUMN status_changed_at; \
-             ALTER TABLE tickets DROP COLUMN status_history; ALTER TABLE tickets DROP COLUMN assignee; \
-             ALTER TABLE comments DROP COLUMN actor; \
-             ALTER TABLE questions DROP COLUMN asked_by; \
-             ALTER TABLE questions DROP COLUMN answered_by; \
-             ALTER TABLE questions DROP COLUMN resolved_by; \
-             ALTER TABLE questions DROP COLUMN revised_by; \
-             PRAGMA user_version=1;",
-        )
-        .expect("regress to v1");
-    }
-
-    // Reopen: migration step 2 recreates the table and backfills (and the
-    // v5/v6/v7/v8/v9/v10/v11 steps re-apply their additive DDL over the regressed row).
-    let store = Store::open(tmp.path()).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 18);
-    for query in ["zorglub", "\"PRJ-0042\"", "smurf"] {
-        assert_eq!(
-            ids(&store, query),
-            vec![tid(1)],
-            "backfill must make pre-migration {query:?} content searchable"
-        );
-    }
-    // The tombstone was not backfilled.
-    assert!(!ids(&store, "Deleted").contains(&tid(2)));
-
-    // Reopening does not re-run: clear the index by hand, reopen, and the
-    // rows stay gone (a re-running backfill would have restored them).
+    assert_eq!(ids(&store, "zorglub"), vec![tid(1)]);
     drop(store);
     {
         let conn = Connection::open(tmp.path().join(".ticket").join("ticket.db")).expect("raw");
         conn.execute("DELETE FROM fts", ()).expect("wipe fts");
     }
-    let store = Store::open(tmp.path()).expect("reopen 2");
-    assert_eq!(store.schema_version().expect("version"), 18);
+    let store = Store::open(tmp.path()).expect("reopen");
+    assert_eq!(
+        store.schema_version().expect("version"),
+        STORAGE_SCHEMA_VERSION
+    );
     assert!(
         dump(&store).is_empty(),
         "backfill must not re-run on reopen"
     );
-    // ...and the repair hammer recovers it (equivalence with the backfill).
+    // ...and the repair hammer recovers it.
     store.rebuild_fts().expect("rebuild");
     assert_eq!(ids(&store, "zorglub"), vec![tid(1)]);
 }

@@ -290,8 +290,10 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
 `Cli`, `Out` — the only way a suite spawns the binary), `api.rs` (server
-spawner, HTTP client, parity dumps), `ids.rs` (placeholder ids) and the
-golden `Fixture` (`mod.rs`).
+spawner, HTTP client, parity dumps), `ids.rs` (placeholder ids),
+`old_db.rs` (genuine old-schema databases) and the golden `Fixture`
+(`mod.rs`). The schema migration matrix is in-source
+(`store/schema.rs`, `cargo test --lib store::schema`).
 
 Notable integration suites in `crates/ticket/tests/`: `parity.rs` (CLI vs
 API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),

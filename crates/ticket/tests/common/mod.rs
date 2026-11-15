@@ -78,12 +78,17 @@ pub mod clones;
 /// TCK-9zgt: forward mirror mtimes past the checkout slack (no sleeps).
 pub mod mtime;
 
+/// TCK-zx2w: genuine old-schema databases (`rebuild_at_version`).
+pub mod old_db;
+
 #[allow(unused_imports)]
 pub use cli::{Out, BIN};
 #[allow(unused_imports)]
 pub use clones::TwoClones;
 #[allow(unused_imports)]
 pub use git::{commit_all, git, git_raw, pull, require_git, require_tool};
+#[allow(unused_imports)]
+pub use old_db::rebuild_at_version;
 #[allow(unused_imports)]
 pub use sandbox::{copy_tree, new_ticket, new_ticket_as, owned_dir, owned_dir_in, Sandbox};
 #[allow(unused_imports)]

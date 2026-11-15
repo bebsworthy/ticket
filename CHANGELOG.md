@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-zx2w — a schema-1 database with comments or questions upgrades
+  again (internal test overhaul).** The v2 FTS backfill read the
+  creation-order columns that only exist from v13, so upgrading a genuine
+  v1 database holding discussion rows failed; the new in-source prefix
+  migration matrix (`store/schema.rs`) caught it and the backfill now reads
+  only v1 columns. Every upgrade test starts from a genuine old database
+  (`store::testing::create_at_version`) instead of `DROP`s over a current
+  one, and a database from a newer build is tested to be refused before
+  any DDL. No schema, CLI or format change.
+
 - **TCK-mkp8 — the cargo-fuzz targets build and run in CI again
   (internal).** A one-character syntax error had kept `frontmatter_yaml`
   from compiling, unnoticed because nothing built `fuzz/`. The new

@@ -34,6 +34,12 @@ discover a new gotcha, add it here under its area.
 - All SQL lives in `src/store/`. Migrations are append-only; bump
   `STORAGE_SCHEMA_VERSION` (`consts.rs`). No destructive DDL — an obsolete
   column stays orphaned.
+- A new migration bumps the one literal pin in `store/schema.rs`'s tests;
+  the prefix matrix there migrates every earlier level to it and needs a
+  line in `step_promises` only when the step backfills data. Upgrade tests
+  never fake an old database with `DROP`s over a current one: they build a
+  genuine one with `store::testing::create_at_version`, or
+  `common::rebuild_at_version` to keep rows written by the current paths.
 - The CLI tree, help text and markdown output are frozen contracts. A
   change to a golden file must move `MD_FMT_VERSION` in the same diff
   (`scripts/check-goldens.sh`). The root `--help` is a golden
@@ -204,9 +210,6 @@ discover a new gotcha, add it here under its area.
   a rank from a stream's `after`.
 - States are computed on read (`plan::plan_view`); never store one.
 - Any code that re-keys ticket ids must re-key `plan_items.ticket_id` too.
-- Schema-regression fixtures (`PRAGMA user_version = N` over a newer
-  database) must drop what later versions added: the plan tables below v17,
-  the actor columns below v16 (`ADD COLUMN` is not idempotent).
 
 ## Server and SPA
 

@@ -15,6 +15,7 @@ use rusqlite::{params, Connection};
 use tempfile::tempdir;
 
 use ticket::consts::STORAGE_SCHEMA_VERSION;
+use ticket::error::ErrorKind;
 use ticket::model::{
     BlockLink, Comment, Counter, MirrorState, Question, RelatedLink, Suggestion, Theme, Ticket,
 };
@@ -105,10 +106,10 @@ fn open_is_idempotent_and_seeds_exactly_once() {
     let tmp = tempdir().unwrap();
     // Two simultaneously live connections (CLI + server shape, SPEC §10).
     let first = Store::open(tmp.path()).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 18);
+    assert_eq!(first.schema_version().unwrap(), STORAGE_SCHEMA_VERSION);
     {
         let second = Store::open(tmp.path()).unwrap();
-        assert_eq!(second.schema_version().unwrap(), 18);
+        assert_eq!(second.schema_version().unwrap(), STORAGE_SCHEMA_VERSION);
     }
     // Seeds ran once, not per open: exactly 4 counters at 0, 9 themes
     // (v1 seeds ticket/comment/question; the v6 step adds asset).
@@ -140,10 +141,8 @@ fn open_migrates_an_empty_database_file_and_bumps_user_version() {
     let store = Store::open(tmp.path()).unwrap();
     assert_eq!(
         store.schema_version().unwrap(),
-        18,
-        "version must bump 0 → 18 (v1 tables, v2 fts, v3 num index, v4 priority, v5 card_rank, \
-         v6 assets, v7 question revised_at, v8 status_changed_at, v9 parents, v10 mirror_parents, \
-         v11 status_history, v12 ticket_aliases, v13 discussion log, v14 mirror baselines, v15 mirror meta + history, v16 actors + assignee, v17 plan, v18 fts_rows)"
+        STORAGE_SCHEMA_VERSION,
+        "version must bump from 0 through the whole chain"
     );
     // Migration ran to completion (schema + seeds), not just the bump.
     assert_eq!(count(&store, "tickets") + count(&store, "themes"), 9);
@@ -159,38 +158,35 @@ fn migration_target_matches_the_storage_schema_version_constant() {
         STORAGE_SCHEMA_VERSION,
         "runner target drifted from consts::STORAGE_SCHEMA_VERSION"
     );
-    assert_eq!(STORAGE_SCHEMA_VERSION, 18);
 }
 
-/// TCK-0116: a pre-release v9 shipped `parents` without `mirror_parents`;
-/// such a database must gain the table on its next open (v10), and a v9
-/// that already has it must migrate as a no-op.
+/// A database written by a newer build (`user_version` past this build's
+/// chain) is refused on open, before any DDL runs (TCK-zx2w).
 #[test]
-fn v9_without_mirror_parents_gains_it_at_v10() {
-    for had_table in [false, true] {
-        let tmp = tempdir().unwrap();
-        drop(Store::open(tmp.path()).unwrap());
-        let db_path = tmp.path().join(".ticket").join("ticket.db");
-        {
-            let raw = Connection::open(&db_path).unwrap();
-            if !had_table {
-                raw.execute_batch("DROP TABLE mirror_parents;").unwrap();
-            }
-            raw.execute_batch(
-                "ALTER TABLE tickets DROP COLUMN status_history; ALTER TABLE tickets DROP COLUMN assignee; \
-             ALTER TABLE comments DROP COLUMN actor; \
-             ALTER TABLE questions DROP COLUMN asked_by; \
-             ALTER TABLE questions DROP COLUMN answered_by; \
-             ALTER TABLE questions DROP COLUMN resolved_by; \
-             ALTER TABLE questions DROP COLUMN revised_by; \
-             PRAGMA user_version = 9;",
-            )
+fn open_refuses_a_database_from_a_newer_build() {
+    let tmp = tempdir().unwrap();
+    let ticket_dir = tmp.path().join(".ticket");
+    fs::create_dir_all(&ticket_dir).unwrap();
+    let newer = STORAGE_SCHEMA_VERSION + 1;
+    {
+        let raw = Connection::open(ticket_dir.join("ticket.db")).unwrap();
+        raw.pragma_update(None, "user_version", i64::from(newer))
             .unwrap();
-        }
-        let store = Store::open(tmp.path()).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 18, "had_table={had_table}");
-        assert_eq!(count(&store, "mirror_parents"), 0, "had_table={had_table}");
     }
+    let Err(err) = Store::open(tmp.path()) else {
+        panic!("a newer database must be refused");
+    };
+    assert_eq!(err.kind, ErrorKind::Storage);
+    let expected = format!(
+        "database schema version ({newer}) does not match this build's storage schema \
+         version ({STORAGE_SCHEMA_VERSION})"
+    );
+    assert!(err.message.contains(&expected), "{}", err.message);
+    let raw = Connection::open(ticket_dir.join("ticket.db")).unwrap();
+    let tables: i64 = raw
+        .query_row("SELECT COUNT(*) FROM sqlite_master", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 0, "no DDL may run on a refused database");
 }
 
 #[test]
@@ -224,7 +220,7 @@ fn open_reports_an_actionable_error_when_the_directory_cannot_be_created() {
     let blocker = tmp.path().join("blocker");
     fs::write(&blocker, b"").unwrap();
     let err = Store::open(&blocker).unwrap_err();
-    assert_eq!(err.kind, ticket::error::ErrorKind::Storage);
+    assert_eq!(err.kind, ErrorKind::Storage);
     assert!(
         err.message.contains("cannot create ticket directory"),
         "message not actionable: {}",
@@ -461,7 +457,11 @@ fn concurrent_first_open_both_succeed() {
         }
         // Exactly one migration ran: version 1, seeds present exactly once.
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 18, "round {round}");
+        assert_eq!(
+            store.schema_version().unwrap(),
+            STORAGE_SCHEMA_VERSION,
+            "round {round}"
+        );
         assert_eq!(store.list_counters().unwrap().len(), 4, "round {round}");
     }
 }

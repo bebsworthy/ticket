@@ -13,6 +13,7 @@ use predicates::str::{contains, is_empty};
 use tempfile::TempDir;
 
 use common::World;
+use ticket::consts::STORAGE_SCHEMA_VERSION;
 
 fn ticket(world: &World) -> Command {
     world.cli(world.root()).cmd()
@@ -43,7 +44,7 @@ fn init_fresh_then_list_show_unregister_register_roundtrip() {
         .code(0)
         .stdout(contains("initialized project TCK"))
         .stdout(contains(".ticket/config.toml"))
-        .stdout(contains("schema 18"));
+        .stdout(contains(format!("schema {STORAGE_SCHEMA_VERSION}")));
     assert!(path.join(".ticket").join("config.toml").is_file());
     assert!(path.join(".ticket").join("ticket.db").is_file());
     assert!(path.join("docs").join("tasks").is_dir());

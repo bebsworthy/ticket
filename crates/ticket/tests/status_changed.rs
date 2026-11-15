@@ -12,7 +12,6 @@
 mod common;
 use common::{new_ticket, owned_dir, Sandbox};
 
-use rusqlite::Connection;
 use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::recompute_hashes;
@@ -249,68 +248,6 @@ fn adoption_preserves_the_stamp_or_defaults_like_the_backfill() {
 }
 
 // --- storage + JSON --------------------------------------------------------------
-
-#[test]
-fn the_v8_backfill_uses_closed_else_modified() {
-    let tmp = tempdir().unwrap();
-    let store = Store::open(tmp.path()).unwrap();
-    let new = |title: &str| NewTicket {
-        title: title.to_string(),
-        status: TicketStatus::Todo,
-        theme: None,
-        release: None,
-    };
-    let open = store.create_ticket("TCK", new("open")).unwrap();
-    let closed = store.create_ticket("TCK", new("closed")).unwrap();
-    store
-        .update_ticket(
-            &closed.id,
-            &TicketPatch {
-                status: Some(TicketStatus::Done),
-                ..TicketPatch::default()
-            },
-        )
-        .unwrap();
-    store
-        .update_ticket(
-            &open.id,
-            &TicketPatch {
-                title: Some("open, edited".into()),
-                ..TicketPatch::default()
-            },
-        )
-        .unwrap();
-    drop(store);
-    // Regress to v7: the column is gone, as on a pre-TCK-0108 database.
-    {
-        let conn = Connection::open(tmp.path().join(".ticket").join("ticket.db")).unwrap();
-        conn.execute_batch(
-            "UPDATE tickets SET modified_at = '2026-08-25T10:00:00Z', closed_at = \
-             CASE WHEN closed_at IS NULL THEN NULL ELSE '2026-08-24T09:00:00Z' END; \
-             ALTER TABLE tickets DROP COLUMN status_changed_at; \
-             ALTER TABLE tickets DROP COLUMN status_history; ALTER TABLE tickets DROP COLUMN assignee; \
-             ALTER TABLE comments DROP COLUMN actor; \
-             ALTER TABLE questions DROP COLUMN asked_by; \
-             ALTER TABLE questions DROP COLUMN answered_by; \
-             ALTER TABLE questions DROP COLUMN resolved_by; \
-             ALTER TABLE questions DROP COLUMN revised_by; \
-             PRAGMA user_version=7;",
-        )
-        .unwrap();
-    }
-    let store = Store::open(tmp.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 18);
-    let open = store.get_ticket(&open.id).unwrap().unwrap();
-    let closed = store.get_ticket(&closed.id).unwrap().unwrap();
-    assert_eq!(
-        open.status_changed_at, "2026-08-25T10:00:00Z",
-        "modified_at"
-    );
-    assert_eq!(
-        closed.status_changed_at, "2026-08-24T09:00:00Z",
-        "closed_at"
-    );
-}
 
 #[test]
 fn json_list_rows_carry_the_stamp() {

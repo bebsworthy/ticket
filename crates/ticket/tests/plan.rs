@@ -720,23 +720,16 @@ fn the_v16_to_v17_migration_keeps_existing_data() {
     let world = World::new();
     let t = world.tickets(2);
     world.run(None, &["task", &t[0], "move", "doing"], None, 0);
-    let db = world.root.join(".ticket/ticket.db");
-    {
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "DROP TABLE plan_items; DROP TABLE plan_stream_after; DROP TABLE plan_streams; \
-             PRAGMA user_version = 16;",
-        )
-        .unwrap();
-    }
+    // A genuine v16 database holding those rows (TCK-zx2w).
+    common::rebuild_at_version(&world.root, 16);
     // The next command migrates; existing tickets are intact.
     let shown = world.json(None, &["task", &t[0]], None, 0);
     assert_eq!(shown["data"]["ticket"]["status"], "doing");
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    let version: i64 = conn
+    let conn = rusqlite::Connection::open(world.root.join(".ticket/ticket.db")).unwrap();
+    let version: u32 = conn
         .query_row("PRAGMA user_version", (), |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, ticket::consts::STORAGE_SCHEMA_VERSION);
     drop(conn);
     world.run(
         None,

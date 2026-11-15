@@ -3,9 +3,9 @@ id: TCK-zx2w
 
 title: Schema migration matrix and newer-database refusal test
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:49:14Z
+status: done
+closed: 2026-11-15T18:26:58Z
+status_changed: 2026-11-15T18:26:58Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 1114112
+rank:
 ---
 
 # Description

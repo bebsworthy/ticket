@@ -122,11 +122,24 @@ pub fn chunk_body(doc: &str) -> Vec<String> {
 }
 
 /// The index rows for one ticket's current renderable content, in a fixed
-/// order (title, desc chunks, spec chunks, comments id-ascending, questions
-/// id-ascending) — deterministic output keeps rebuild ≡ incremental.
+/// order (title, desc chunks, spec chunks, comments, questions, assets in
+/// creation order) — deterministic output keeps rebuild ≡ incremental.
 fn rows_for_ticket(
     conn: &Connection,
     ticket: &IndexedDoc,
+) -> Result<Vec<(&'static str, String)>, TicketError> {
+    rows_at(conn, ticket, false)
+}
+
+/// [`rows_for_ticket`]; `v2` = the frozen v2 backfill, which runs on a
+/// schema-1 database: no creation-order columns yet (v13) and no `assets`
+/// table (v6), so it orders the discussion rows by id and has no asset rows
+/// to index. The rows are the same set either way (TCK-zx2w: the prefix
+/// matrix caught the v2 hook selecting v13 columns once they existed).
+fn rows_at(
+    conn: &Connection,
+    ticket: &IndexedDoc,
+    v2: bool,
 ) -> Result<Vec<(&'static str, String)>, TicketError> {
     let mut rows = vec![(SOURCE_TITLE, ticket.title.clone())];
     for body in chunk_body(&ticket.description) {
@@ -135,20 +148,24 @@ fn rows_for_ticket(
     for body in chunk_body(&ticket.spec) {
         rows.push((SOURCE_SPEC, body));
     }
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(if v2 {
+        "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL ORDER BY id"
+    } else {
         "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL \
-         ORDER BY created_at, created_n, id",
-    )?;
+         ORDER BY created_at, created_n, id"
+    })?;
     let comments = stmt
         .query_map(params![ticket.id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for body in comments {
         rows.push((SOURCE_COMMENT, body));
     }
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(if v2 {
+        "SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY date, id"
+    } else {
         "SELECT question, answer_text FROM questions WHERE ticket = ?1 \
-         ORDER BY date, created_n, id",
-    )?;
+         ORDER BY date, created_n, id"
+    })?;
     let question_bodies = stmt
         .query_map(params![ticket.id], |row| {
             let question: String = row.get(0)?;
@@ -161,6 +178,9 @@ fn rows_for_ticket(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for body in question_bodies {
         rows.push((SOURCE_QUESTION, body));
+    }
+    if v2 {
+        return Ok(rows);
     }
     // TCK-0086: one row per live asset — the filename plus its caption, so
     // `ticket search screenshot` lands on the ticket that carries one.
@@ -210,7 +230,7 @@ fn reindex_in_tx(conn: &Connection, id: &str, mapped: bool) -> Result<(), Ticket
     if ticket.deleted {
         return Ok(());
     }
-    for (source, body) in rows_for_ticket(conn, &ticket)? {
+    for (source, body) in rows_at(conn, &ticket, !mapped)? {
         conn.execute(
             "INSERT INTO fts (ticket_id, source, body) VALUES (?1, ?2, ?3)",
             params![id, source, body],
@@ -299,7 +319,111 @@ fn doc_in_tx(conn: &Connection, id: &str) -> Result<Option<IndexedDoc>, TicketEr
     }
 }
 
+/// How the live index differs from what the store's helpers would write
+/// (see [`Store::fts_consistency`]). Consistent = every field empty or zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FtsConsistency {
+    /// `fts` rows with no `fts_rows` owner.
+    pub unmapped: i64,
+    /// `fts_rows` entries with no `fts` row.
+    pub dangling: i64,
+    /// Expected rows the index lacks (multiset difference, sorted).
+    pub missing: Vec<FtsRow>,
+    /// Index rows nothing expects (multiset difference, sorted).
+    pub extra: Vec<FtsRow>,
+}
+
+impl FtsConsistency {
+    pub fn is_consistent(&self) -> bool {
+        self.unmapped == 0 && self.dangling == 0 && self.missing.is_empty() && self.extra.is_empty()
+    }
+}
+
+/// Compare the live index (schema 18+) with the rows a rebuild would write,
+/// computed in memory through the same [`doc_in_tx`] / [`rows_for_ticket`]
+/// path [`reindex_in_tx`] uses; writes nothing. The schema migration matrix
+/// (TCK-zx2w) calls it on a bare connection; everything else goes through
+/// [`Store::fts_consistency`].
+pub(super) fn consistency(conn: &Connection) -> Result<FtsConsistency, TicketError> {
+    let count =
+        |sql: &str| -> Result<i64, TicketError> { Ok(conn.query_row(sql, (), |row| row.get(0))?) };
+    let unmapped = count(
+        "SELECT COUNT(*) FROM fts f WHERE NOT EXISTS \
+         (SELECT 1 FROM fts_rows m WHERE m.fts_rowid = f.rowid AND m.ticket_id = f.ticket_id)",
+    )?;
+    let dangling = count(
+        "SELECT COUNT(*) FROM fts_rows m WHERE NOT EXISTS \
+         (SELECT 1 FROM fts f WHERE f.rowid = m.fts_rowid)",
+    )?;
+    let mut live = conn
+        .prepare("SELECT ticket_id, source, body FROM fts")?
+        .query_map((), map_fts_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let ids = conn
+        .prepare("SELECT id FROM tickets WHERE deleted_at IS NULL ORDER BY id")?
+        .query_map((), |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut expected = Vec::new();
+    for id in &ids {
+        if let Some(doc) = doc_in_tx(conn, id)? {
+            for (source, body) in rows_for_ticket(conn, &doc)? {
+                expected.push(FtsRow {
+                    ticket_id: doc.id.clone(),
+                    source: source.to_string(),
+                    body,
+                });
+            }
+        }
+    }
+    live.sort();
+    expected.sort();
+    let (missing, extra) = multiset_diff(&expected, &live);
+    Ok(FtsConsistency {
+        unmapped,
+        dangling,
+        missing,
+        extra,
+    })
+}
+
+/// `(left − right, right − left)` of two sorted multisets.
+fn multiset_diff(left: &[FtsRow], right: &[FtsRow]) -> (Vec<FtsRow>, Vec<FtsRow>) {
+    let (mut only_left, mut only_right) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() && j < right.len() {
+        match left[i].cmp(&right[j]) {
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => {
+                only_left.push(left[i].clone());
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                only_right.push(right[j].clone());
+                j += 1;
+            }
+        }
+    }
+    only_left.extend_from_slice(&left[i..]);
+    only_right.extend_from_slice(&right[j..]);
+    (only_left, only_right)
+}
+
 impl Store {
+    /// The FTS consistency check (see [`consistency`]) for tests: the live
+    /// index against an in-memory rebuild, plus the `fts_rows` owner map.
+    /// The caller runs it with no transaction open; its reads see one
+    /// snapshot (TCK-4c29 adds the suite helper on top).
+    #[doc(hidden)]
+    pub fn fts_consistency(&self) -> Result<FtsConsistency, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN DEFERRED", ())?;
+        let result = consistency(conn);
+        finish_tx(conn, result)
+    }
+
     /// Rebuild the whole index from scratch in ONE transaction (the
     /// `sync --reindex` repair hammer): every existing row is deleted, then
     /// every non-deleted ticket re-indexed through the shared helper — a

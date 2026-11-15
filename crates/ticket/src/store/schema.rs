@@ -118,7 +118,7 @@ pub(crate) struct Migration {
 
 /// The ordered migration chain. The last entry's `version` must equal
 /// [`STORAGE_SCHEMA_VERSION`] — enforced at runtime by [`migrate`] and
-/// pinned by the integration tests.
+/// pinned by this module's tests.
 pub(crate) fn migrations() -> &'static [Migration] {
     &[
         Migration {
@@ -475,6 +475,24 @@ fn backfill_v5(conn: &Connection) -> Result<(), TicketError> {
 /// bump commit together or not at all). Idempotent: an up-to-date database
 /// is left untouched. Fails cleanly if the database ends on a version this
 /// build does not expect (e.g. created by a newer release).
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
+    let current = apply_steps(conn, migrations())?;
+    if current != STORAGE_SCHEMA_VERSION {
+        return Err(TicketError::new(
+            ErrorKind::Storage,
+            format!(
+                "database schema version ({current}) does not match this build's storage \
+                 schema version ({STORAGE_SCHEMA_VERSION}); the database was created by a \
+                 different release of ticket — run the matching binary before touching it"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The migration loop behind [`migrate`], over any prefix of the chain (the
+/// test-support constructor and the prefix matrix stop early). Returns the
+/// `user_version` the database ends on; checking it is the caller's job.
 ///
 /// Each step's transaction is `BEGIN IMMEDIATE` and re-reads
 /// `user_version` **inside** it: two processes racing the first open of a
@@ -482,9 +500,9 @@ fn backfill_v5(conn: &Connection) -> Result<(), TicketError> {
 /// then sees the winner's committed `user_version`, skips the DDL, and both
 /// opens succeed (TCK-0002 verifier Run 2 finding 1, fixed here — the
 /// outside read alone let the loser error with "table … already exists").
-pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
+pub(crate) fn apply_steps(conn: &mut Connection, steps: &[Migration]) -> Result<u32, TicketError> {
     let mut current = user_version(conn)?;
-    for step in migrations() {
+    for step in steps {
         if step.version <= current {
             continue;
         }
@@ -506,17 +524,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
         tx.commit()?;
         current = step.version;
     }
-    if current != STORAGE_SCHEMA_VERSION {
-        return Err(TicketError::new(
-            ErrorKind::Storage,
-            format!(
-                "database schema version ({current}) does not match this build's storage \
-                 schema version ({STORAGE_SCHEMA_VERSION}); the database was created by a \
-                 different release of ticket — run the matching binary before touching it"
-            ),
-        ));
-    }
-    Ok(())
+    Ok(current)
 }
 
 /// Read `PRAGMA user_version` (0 on a fresh/empty database).
@@ -528,4 +536,516 @@ pub(crate) fn user_version(conn: &Connection) -> Result<u32, TicketError> {
             format!("PRAGMA user_version is out of range: {version}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The prefix migration matrix (TCK-zx2w): every genuine prefix state
+    //! `0..len`, seeded with rows valid at that level, migrates to a schema
+    //! identical to a fresh one, keeps its rows, honors each later step's
+    //! data promise, and ends with a consistent FTS index. A new migration
+    //! is covered by (a), (c) and the survival checks without touching this
+    //! module; only its own data promise needs a line in `step_promises`.
+
+    use rusqlite::{params, Connection};
+
+    use super::{apply_steps, migrate, migrations, user_version};
+    use crate::consts::STORAGE_SCHEMA_VERSION;
+    use crate::error::ErrorKind;
+    use crate::hashes::doc_hash;
+    use crate::store::fts;
+
+    const CREATED: &str = "2026-01-02T03:04:05Z";
+    const MODIFIED: &str = "2026-01-03T03:04:05Z";
+    const CLOSED: &str = "2026-01-04T03:04:05Z";
+    const DELETED: &str = "2026-01-05T03:04:05Z";
+
+    /// A connection set up the way `Store::open` sets one up (in memory:
+    /// no WAL, which does not change the schema or the data).
+    fn conn_at(n: usize) -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch("PRAGMA foreign_keys=ON;").expect("fks");
+        let reached = apply_steps(&mut conn, &migrations()[..n]).expect("prefix");
+        assert_eq!(reached as usize, n, "prefix {n}");
+        conn
+    }
+
+    fn schema_dump(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY 1, 2")
+            .expect("prepare")
+            .query_map((), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    }
+
+    fn table_exists(conn: &Connection, table: &str) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            params![table],
+            |row| row.get(0),
+        )
+        .expect("exists")
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), (), |row| {
+            row.get(0)
+        })
+        .expect("count")
+    }
+
+    fn titles(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare("SELECT id, title FROM tickets ORDER BY id")
+            .expect("prepare")
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    }
+
+    /// The tables whose row counts must survive every upgrade (`counters`
+    /// gains the v6 `asset` row; its promise is checked in (b)).
+    const SURVIVING: &[&str] = &[
+        "tickets",
+        "themes",
+        "comments",
+        "questions",
+        "suggestions",
+        "assets",
+        "parents",
+        "plan_streams",
+        "plan_items",
+    ];
+
+    fn surviving_counts(conn: &Connection) -> Vec<(&'static str, i64)> {
+        SURVIVING
+            .iter()
+            .filter(|table| table_exists(conn, table))
+            .map(|table| (*table, count(conn, table)))
+            .collect()
+    }
+
+    /// The seeded ticket ids: legacy sequential before hash ids (v12).
+    fn ids(n: usize) -> [&'static str; 3] {
+        if n < 12 {
+            ["TCK-0001", "TCK-0002", "TCK-0003"]
+        } else {
+            ["TCK-k3v9", "TCK-m7qd", "TCK-w2hx"]
+        }
+    }
+
+    /// Raw rows valid at schema `n`, each column set the way that level's
+    /// write path set it: an open, a closed and a soft-deleted ticket; a
+    /// legacy comment and a question with one suggestion below v13; an
+    /// asset from v6; a parent edge from v9; a plan stream from v17; and,
+    /// from v2, the index rows those writes maintained.
+    fn seed(conn: &Connection, n: usize) {
+        if n == 0 {
+            return; // no tables yet
+        }
+        let [open, closed, deleted] = ids(n);
+        // (id, num, title, status, closed_at, deleted_at, description, spec)
+        let tickets = [
+            (
+                open,
+                1,
+                "Open zorglub ticket",
+                "doing",
+                None,
+                None,
+                "Open body.\n\nSecond paragraph.\n",
+                "Open spec.\n",
+            ),
+            (
+                closed,
+                2,
+                "Closed smurf ticket",
+                "done",
+                Some(CLOSED),
+                None,
+                "Closed body.\n",
+                "",
+            ),
+            (
+                deleted,
+                3,
+                "Deleted tombstone ticket",
+                "todo",
+                None,
+                Some(DELETED),
+                "Deleted body.\n",
+                "Deleted spec.\n",
+            ),
+        ];
+        for (id, num, title, status, closed_at, deleted_at, description, spec) in tickets {
+            conn.execute(
+                "INSERT INTO tickets (id, num, title, status, theme, release, created_at, \
+                 modified_at, closed_at, desc_hash, spec_hash, revision, description, spec, \
+                 deleted_at) VALUES (?1, ?2, ?3, ?4, 'core', NULL, ?5, ?6, ?7, ?8, ?9, ?10, \
+                 ?11, ?12, ?13)",
+                params![
+                    id,
+                    num,
+                    title,
+                    status,
+                    CREATED,
+                    MODIFIED,
+                    closed_at,
+                    doc_hash(description),
+                    doc_hash(spec),
+                    doc_hash(&format!("{id} revision")),
+                    description,
+                    spec,
+                    deleted_at,
+                ],
+            )
+            .expect("ticket");
+            let open_lane = closed_at.is_none();
+            if n >= 5 && open_lane && deleted_at.is_none() {
+                conn.execute(
+                    "UPDATE tickets SET card_rank = ?1 WHERE id = ?2",
+                    params![format!("{:012}", num * 1000), id],
+                )
+                .expect("rank");
+            }
+            if n >= 8 {
+                conn.execute(
+                    "UPDATE tickets SET status_changed_at = ?1 WHERE id = ?2",
+                    params![closed_at.unwrap_or(MODIFIED), id],
+                )
+                .expect("status_changed_at");
+            }
+            if n >= 11 {
+                conn.execute(
+                    "UPDATE tickets SET status_history = ?1 WHERE id = ?2",
+                    params![format!("{status}@{}", closed_at.unwrap_or(MODIFIED)), id],
+                )
+                .expect("status_history");
+            }
+        }
+        if n >= 16 {
+            conn.execute(
+                "UPDATE tickets SET assignee = 'alice' WHERE id = ?1",
+                params![open],
+            )
+            .expect("assignee");
+        }
+        conn.execute("UPDATE counters SET value = 3 WHERE name = 'ticket'", ())
+            .expect("ticket counter");
+
+        if n < 13 {
+            conn.execute(
+                "INSERT INTO comments (id, ticket, date, target, target_revision, from_lc, \
+                 to_lc, src_text, text, status) VALUES ('c-000001', ?1, ?2, 'desc', ?3, \
+                 'L1-C1', 'L1-C4', 'Open', 'legacy gargle comment', 'open')",
+                params![
+                    open,
+                    MODIFIED,
+                    doc_hash("Open body.\n\nSecond paragraph.\n")
+                ],
+            )
+            .expect("comment");
+            conn.execute(
+                "INSERT INTO questions (id, ticket, date, status, question, answer_date, \
+                 answer_text) VALUES ('q-000001', ?1, ?2, 'answered', 'Legacy wibble question?', \
+                 ?2, 'Answered wobble')",
+                params![open, MODIFIED],
+            )
+            .expect("question");
+            conn.execute(
+                "INSERT INTO suggestions (question, idx, text, approved) \
+                 VALUES ('q-000001', 0, 'yes', 1)",
+                (),
+            )
+            .expect("suggestion");
+            conn.execute(
+                "UPDATE counters SET value = 1 WHERE name IN ('comment', 'question')",
+                (),
+            )
+            .expect("discussion counters");
+        }
+        if n >= 6 {
+            conn.execute(
+                "INSERT INTO assets (id, ticket, filename, mime, size, sha256, caption, \
+                 created_at) VALUES ('a-000001', ?1, 'diagram.png', 'image/png', 4, ?2, \
+                 'Flubber diagram', ?3)",
+                params![open, doc_hash("png!"), MODIFIED],
+            )
+            .expect("asset");
+            conn.execute("UPDATE counters SET value = 1 WHERE name = 'asset'", ())
+                .expect("asset counter");
+        }
+        if n >= 9 {
+            conn.execute(
+                "INSERT INTO parents (child, parent) VALUES (?1, ?2)",
+                params![closed, open],
+            )
+            .expect("parent");
+        }
+        if n >= 17 {
+            conn.execute_batch("INSERT INTO plan_streams (name, position) VALUES ('A', 0);")
+                .expect("stream");
+            conn.execute(
+                "INSERT INTO plan_items (stream, position, ticket_id) VALUES ('A', 0, ?1)",
+                params![open],
+            )
+            .expect("plan item");
+        }
+        if n >= 2 {
+            seed_fts(conn, n);
+        }
+    }
+
+    /// The index rows the write paths of level `n` kept for the seeded
+    /// live tickets (tombstones have none), plus the v18 owner map.
+    fn seed_fts(conn: &Connection, n: usize) {
+        let [open, closed, _] = ids(n);
+        let mut rows: Vec<(&str, &str, String)> = vec![
+            (open, fts::SOURCE_TITLE, "Open zorglub ticket".into()),
+            (closed, fts::SOURCE_TITLE, "Closed smurf ticket".into()),
+        ];
+        for body in fts::chunk_body("Open body.\n\nSecond paragraph.\n") {
+            rows.push((open, fts::SOURCE_DESC, body));
+        }
+        for body in fts::chunk_body("Open spec.\n") {
+            rows.push((open, fts::SOURCE_SPEC, body));
+        }
+        for body in fts::chunk_body("Closed body.\n") {
+            rows.push((closed, fts::SOURCE_DESC, body));
+        }
+        if n < 13 {
+            rows.push((open, fts::SOURCE_COMMENT, "legacy gargle comment".into()));
+            rows.push((
+                open,
+                fts::SOURCE_QUESTION,
+                "Legacy wibble question?\n\nAnswered wobble".into(),
+            ));
+        }
+        if n >= 6 {
+            rows.push((
+                open,
+                fts::SOURCE_ASSET,
+                "diagram.png\nFlubber diagram".into(),
+            ));
+        }
+        for (ticket, source, body) in rows {
+            conn.execute(
+                "INSERT INTO fts (ticket_id, source, body) VALUES (?1, ?2, ?3)",
+                params![ticket, source, body],
+            )
+            .expect("fts row");
+            if n >= 18 {
+                conn.execute(
+                    "INSERT INTO fts_rows (fts_rowid, ticket_id) VALUES (?1, ?2)",
+                    params![conn.last_insert_rowid(), ticket],
+                )
+                .expect("fts_rows");
+            }
+        }
+    }
+
+    fn matching(conn: &Connection, query: &str) -> Vec<String> {
+        conn.prepare("SELECT DISTINCT ticket_id FROM fts WHERE fts MATCH ?1 ORDER BY 1")
+            .expect("prepare")
+            .query_map(params![query], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    }
+
+    /// (b): the data promise of every step above `n`.
+    fn step_promises(conn: &Connection, n: usize) {
+        let [open, closed, deleted] = ids(n);
+        let seeded = n >= 1;
+        if n < 2 && seeded {
+            assert_eq!(matching(conn, "zorglub"), [open], "v2 backfill, n={n}");
+            assert_eq!(matching(conn, "smurf"), [closed], "v2 backfill, n={n}");
+            assert!(
+                matching(conn, "tombstone").is_empty(),
+                "v2 skips tombstones, n={n}"
+            );
+        }
+        if n < 5 && seeded {
+            let rank = |id: &str| -> Option<String> {
+                conn.query_row(
+                    "SELECT card_rank FROM tickets WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .expect("rank")
+            };
+            assert_eq!(rank(open).as_deref(), Some("000000131072"), "v5, n={n}");
+            assert_eq!(rank(closed), None, "v5 closed, n={n}");
+            assert_eq!(rank(deleted), None, "v5 tombstone, n={n}");
+        }
+        if n < 6 {
+            let asset: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM counters WHERE name = 'asset'",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("asset counter");
+            assert_eq!(asset, 1, "v6 asset counter, n={n}");
+        }
+        if n < 8 && seeded {
+            let off: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM tickets WHERE status_changed_at IS NOT \
+                     COALESCE(closed_at, modified_at)",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("status_changed_at");
+            assert_eq!(off, 0, "v8 status_changed_at, n={n}");
+        }
+        if n < 13 && seeded {
+            let comment: String = conn
+                .query_row("SELECT id FROM comments", (), |row| row.get(0))
+                .expect("comment");
+            let question: String = conn
+                .query_row("SELECT id FROM questions", (), |row| row.get(0))
+                .expect("question");
+            assert!(
+                crate::discussion::is_hash_id(&comment),
+                "v13 {comment}, n={n}"
+            );
+            assert!(
+                crate::discussion::is_hash_id(&question),
+                "v13 {question}, n={n}"
+            );
+            let alias = |old: &str| -> String {
+                conn.query_row(
+                    "SELECT new FROM discussion_aliases WHERE ticket = ?1 AND old = ?2",
+                    params![open, old],
+                    |row| row.get(0),
+                )
+                .expect("alias")
+            };
+            assert_eq!(alias("c-000001"), comment, "v13 alias, n={n}");
+            assert_eq!(alias("q-000001"), question, "v13 alias, n={n}");
+            let suggestion_owner: String = conn
+                .query_row("SELECT question FROM suggestions", (), |row| row.get(0))
+                .expect("suggestion");
+            assert_eq!(suggestion_owner, question, "v13 suggestions follow, n={n}");
+            let without_add: i64 = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM comments c WHERE NOT EXISTS (SELECT 1 FROM \
+                     discussion_events e WHERE e.entity = c.id AND e.op = 'comment.add')) + \
+                     (SELECT COUNT(*) FROM questions q WHERE NOT EXISTS (SELECT 1 FROM \
+                     discussion_events e WHERE e.entity = q.id AND e.op = 'question.add'))",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("add events");
+            assert_eq!(without_add, 0, "v13 add events, n={n}");
+        }
+        if n < 18 {
+            let unowned: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM fts WHERE rowid NOT IN (SELECT fts_rowid FROM \
+                     fts_rows WHERE fts_rows.ticket_id = fts.ticket_id)",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("owners");
+            assert_eq!(unowned, 0, "v18 fts_rows backfill, n={n}");
+        }
+    }
+
+    #[test]
+    fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
+        // The one literal pin: bump it in the same commit as each migration.
+        assert_eq!(STORAGE_SCHEMA_VERSION, 18);
+        let steps = migrations();
+        assert_eq!(
+            steps.last().map(|step| step.version),
+            Some(STORAGE_SCHEMA_VERSION)
+        );
+        for (index, step) in steps.iter().enumerate() {
+            assert_eq!(step.version as usize, index + 1, "prefix n = version n");
+        }
+    }
+
+    #[test]
+    fn every_prefix_migrates_to_the_fresh_schema_and_keeps_its_data() {
+        let mut fresh = conn_at(0);
+        migrate(&mut fresh).expect("fresh migrate");
+        let reference = schema_dump(&fresh);
+        for n in 0..migrations().len() {
+            let mut conn = conn_at(n);
+            seed(&conn, n);
+            let counts = surviving_counts(&conn);
+            let before = if n >= 1 { titles(&conn) } else { Vec::new() };
+
+            migrate(&mut conn).unwrap_or_else(|err| panic!("migrate from {n}: {err}"));
+            assert_eq!(
+                user_version(&conn).expect("version"),
+                STORAGE_SCHEMA_VERSION,
+                "n={n}"
+            );
+            // (a) the schema equals a fresh database's.
+            assert_eq!(
+                schema_dump(&conn),
+                reference,
+                "schema after migrating from {n}"
+            );
+            // Survival: every row that existed is still there.
+            for (table, rows) in counts {
+                assert_eq!(
+                    count(&conn, table),
+                    rows,
+                    "{table} rows after migrating from {n}"
+                );
+            }
+            assert_eq!(titles(&conn), before, "titles after migrating from {n}");
+            // (b) each later step's data promise.
+            step_promises(&conn, n);
+            // (c) the index equals what a rebuild would write.
+            let fts = fts::consistency(&conn).expect("consistency");
+            assert!(fts.is_consistent(), "FTS after migrating from {n}: {fts:?}");
+        }
+    }
+
+    /// A pre-release v9 already shipped `mirror_parents` (TCK-0116): the v10
+    /// step must be a no-op on it, not a failure.
+    #[test]
+    fn a_v9_that_already_has_mirror_parents_migrates_as_a_no_op() {
+        let mut conn = conn_at(9);
+        conn.execute_batch(
+            "CREATE TABLE mirror_parents (\n  ticket TEXT PRIMARY KEY,\n  parent TEXT NOT NULL\n);",
+        )
+        .expect("pre-release table");
+        conn.execute(
+            "INSERT INTO mirror_parents (ticket, parent) VALUES ('TCK-0001', '')",
+            (),
+        )
+        .expect("baseline row");
+        migrate(&mut conn).expect("migrate");
+        assert_eq!(
+            user_version(&conn).expect("version"),
+            STORAGE_SCHEMA_VERSION
+        );
+        assert_eq!(count(&conn, "mirror_parents"), 1, "existing rows kept");
+    }
+
+    #[test]
+    fn a_newer_database_is_refused_before_any_ddl() {
+        let newer = STORAGE_SCHEMA_VERSION + 1;
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.pragma_update(None, "user_version", i64::from(newer))
+            .expect("user_version");
+        let err = migrate(&mut conn).expect_err("newer database must be refused");
+        assert_eq!(err.kind, ErrorKind::Storage);
+        let expected = format!(
+            "database schema version ({newer}) does not match this build's storage schema \
+             version ({STORAGE_SCHEMA_VERSION})"
+        );
+        assert!(err.message.contains(&expected), "{}", err.message);
+        assert!(schema_dump(&conn).is_empty(), "no DDL may run");
+        assert_eq!(user_version(&conn).expect("version"), newer);
+    }
 }
