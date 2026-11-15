@@ -36,6 +36,17 @@ async function firstTask(request: unknown): Promise<TaskRow> {
   throw new Error("no tasks in /api/tasks (open) or /api/tasks?status=done — cannot smoke");
 }
 
+async function taskTitled(request: unknown, title: string): Promise<TaskRow> {
+  const response = await (request as { get: (url: string) => Promise<APIResponse> }).get(
+    "/api/projects/KITE/tasks", // the epic is seeded `doing` (open)
+  );
+  expect(response.ok()).toBeTruthy();
+  const body = (await response.json()) as { data: { rows: TaskRow[] } };
+  const row = body.data.rows.find((r) => r.title === title);
+  if (!row) throw new Error(`seeded ticket "${title}" not found — dev-world seed changed?`);
+  return row;
+}
+
 test.describe("SPA smoke (ticket serve + built dist)", () => {
   test("root redirects to the primary and the switcher lists the registry", async ({ page }) => {
     await page.goto("/");
@@ -78,7 +89,10 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
   });
 
   test("detail deep-link renders meta and sanitized markdown", async ({ page, request }) => {
-    const row = await firstTask(request);
+    // Seeded ids are random hashes and same-second rows tie-break by id,
+    // so "the first ticket" varies per seed — pin the seeded epic, which
+    // is the one ticket guaranteed a markdown description.
+    const row = await taskTitled(request, "Self-serve onboarding flow");
     const code = row.id.split("-")[0] ?? "KITE";
     await page.goto(`/${code}/t/${encodeURIComponent(row.id)}`);
     await expect(page.getByTestId("detail-title")).toHaveText(row.title);
@@ -88,7 +102,10 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
   });
 
   test("a seeded sync 409 renders the byte-pinned commands verbatim", async ({ page, request }) => {
-    const row = await firstTask(request);
+    // Seeded ids are random hashes and same-second rows tie-break by id,
+    // so "the first ticket" varies per seed — pin the seeded epic, which
+    // is the one ticket guaranteed a markdown description.
+    const row = await taskTitled(request, "Self-serve onboarding flow");
     const code = row.id.split("-")[0] ?? "KITE";
     const keepFile = `ticket sync --keep-file /tmp/e2e/docs/tasks/${row.id}-Stub/spec.md`;
     const keepDb = `ticket sync --keep-db  ${row.id}:spec.md`; // two spaces — byte-pinned

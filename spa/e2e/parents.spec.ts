@@ -27,6 +27,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
+// unique; see TCK-thyp
 const port = Number(process.env.TICKET_E2E_PARENTS_PORT ?? 7897);
 const base = `http://127.0.0.1:${port}`;
 

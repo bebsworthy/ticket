@@ -107,8 +107,8 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
 // The `+ related` affordance (TCK-0084) MUTATES — so it can never run
 // against the read-only dogfood server the rest of this file reads (the
 // first draft did exactly that and linked two real dogfood tickets; the
-// fixture below is the same spawned-server shape as mobile.spec). Port
-// 7894: unique among the fixture ports (7886-7893, 7895).
+// fixture below is the same spawned-server shape as mobile.spec).
+// unique; see TCK-thyp
 const linkPort = Number(process.env.TICKET_E2E_SIMILAR_LINK_PORT ?? 7894);
 const linkBase = `http://127.0.0.1:${linkPort}`;
 const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e

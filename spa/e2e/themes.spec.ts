@@ -22,7 +22,8 @@ const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
-const port = Number(process.env.TICKET_E2E_THEMES_PORT ?? 7889);
+// unique; see TCK-thyp
+const port = Number(process.env.TICKET_E2E_THEMES_PORT ?? 7890);
 const base = `http://127.0.0.1:${port}`;
 
 // TCK-0128: placeholder ids (`./ids.ts`) — `XXX-000N` = the Nth ticket created.

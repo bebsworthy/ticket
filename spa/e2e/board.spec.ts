@@ -37,6 +37,7 @@ const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
+// unique; see TCK-thyp
 const port = Number(process.env.TICKET_E2E_FIXTURE_PORT ?? 7887);
 const base = `http://127.0.0.1:${port}`;
 
@@ -136,7 +137,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     const perCard: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (/^\/api\/tasks\/[^/]+/.test(path)) perCard.push(path);
+      if (/^\/api\/projects\/[^/]+\/tasks\/[^/?]+/.test(path)) perCard.push(path);
     });
     await page.goto(`${base}/BRD`);
     const blockedCard = page.locator(r('[data-id="BRD-0001"]'));

@@ -24,6 +24,7 @@ const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
 // 7896: unique among the fixture ports (7887-7895 are the other specs').
+// unique; see TCK-thyp
 const port = Number(process.env.TICKET_E2E_SHELL_PORT ?? 7896);
 const base = `http://127.0.0.1:${port}`;
 

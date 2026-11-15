@@ -18,6 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url)); // spa/e2e
 const repoRoot = resolve(here, "..", "..");
 const dist = join(repoRoot, "crates", "ticket", "spa", "dist");
 const bin = join(repoRoot, "target", "debug", "ticket");
+// unique; see TCK-thyp
 const port = Number(process.env.TICKET_E2E_ASSET_PORT ?? 7895);
 const base = `http://127.0.0.1:${port}`;
 

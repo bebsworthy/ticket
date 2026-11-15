@@ -31,6 +31,7 @@ const bin = join(repoRoot, "target", "debug", "ticket");
 // assets.spec.ts also defaulted to 7895, which raced this server's bind
 // when the desktop and mobile legs ran in parallel) so a parallel
 // desktop-suite run can never race this server's bind.
+// unique; see TCK-thyp
 const port = Number(process.env.TICKET_E2E_MOBILE_PORT ?? 7885);
 const base = `http://127.0.0.1:${port}`;
 
