@@ -74,6 +74,39 @@ smoke.spec.ts` runs one spec).
 embeddings` green; the perf leg when touching hot paths; `just e2e` when
 touching the SPA; `scripts/e2e-loop.sh` when touching sync or the mirror.
 
+## Fuzzing
+
+Four cargo-fuzz targets live in `fuzz/` (`parse_ticket_md`,
+`frontmatter_yaml`, `fold_status_history`, `merge_ticket_md`). The crate is
+nightly-only and excluded from the workspace; `fuzz/Cargo.lock` is
+committed. CI (`.github/workflows/fuzz.yml`, pinned nightly) builds them on
+every PR or push that touches `fuzz/`, `crates/ticket/src/` or `Cargo.lock`,
+and runs each for 60 s every Monday (and on manual dispatch).
+
+Setup, once: `rustup toolchain install nightly` and `cargo install
+cargo-fuzz`.
+
+```sh
+just fuzz-build                 # build every target
+just fuzz parse_ticket_md 60    # run one target for 60 s
+```
+
+`just fuzz` reads `fuzz/corpus/<target>/` (gitignored, libFuzzer's
+writable corpus) and `fuzz/seeds/<target>/` (committed, small, taken from
+the dev world's fake KITE mirror plus hand-made edge cases; `merge_ticket_md`
+seeds are base/ours/theirs joined by `0xFF`). libFuzzer writes only to the
+first directory, so the seeds stay untouched.
+
+**A crash becomes a regression file:** libFuzzer saves the input under
+`fuzz/artifacts/<target>/crash-…` (CI uploads it as a run artifact).
+Minimize it with `cd fuzz && cargo +nightly fuzz tmin <target>
+artifacts/<target>/crash-…`, then commit the minimized file under
+`fuzz/regressions/<target>/` along with the fix. `cargo test --test
+fuzz_parsers` (`fuzz_regressions_replay`) replays every regression and seed
+file through a stable mirror of its target's property, so the crash stays
+fixed without nightly. When you change a target's body, change its arm in
+`fuzz_target_property` (`crates/ticket/tests/fuzz_parsers.rs`) too.
+
 ## Contracts you can break by accident
 
 - **CLI tree, help text, markdown output** are frozen (SPEC §6, golden files
@@ -93,6 +126,7 @@ touching the SPA; `scripts/e2e-loop.sh` when touching sync or the mirror.
 | `just build` | SPA build, then `cargo build --all-targets` |
 | `just install` | `build`, then `cargo install --path crates/ticket --locked --force --features embeddings` |
 | `just test` / `clippy` / `fmt` / `check-goldens` | the individual gates |
+| `just fuzz-build` / `just fuzz <target> [secs]` | cargo-fuzz build / run (nightly; see Fuzzing) |
 
 `scripts/seed-history-from-git.py` is a one-off tool: it writes a
 `history.log` for tickets that have none, rebuilt from the git history of

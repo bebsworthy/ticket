@@ -285,7 +285,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | Browser e2e | `just e2e` |
 | Perf budgets | `cargo test --release perf_ -- --ignored --test-threads=1` |
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
-| Fuzz targets (`ticket.md`, `spec.md`, frontmatter, merge, history fold) | `fuzz/` (cargo-fuzz; a deterministic harness runs in `cargo test`) |
+| Fuzz targets (4: `ticket.md`, frontmatter, merge, history fold; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (a deterministic harness and the `fuzz/regressions` + `fuzz/seeds` replay run in `cargo test`) |
 
 Notable integration suites in `crates/ticket/tests/`: `parity.rs` (CLI vs
 API), `kill_points.rs` (SIGKILL in every crash window, healed by `sync`),

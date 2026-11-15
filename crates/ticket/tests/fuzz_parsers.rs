@@ -1,9 +1,10 @@
-//! TCK-0031 parser fuzzing — the STABLE-build harness (LOGGED decision:
-//! no nightly toolchain is installed on this machine and the ticket's
-//! rules forbid installing one, so the `cargo-fuzz` targets live ready in
-//! `fuzz/` and the 10⁶-iteration acceptance substance is met HERE, under
-//! plain `cargo test`, with a DETERMINISTIC PRNG so any failure is
-//! exactly reproducible from the logged seed).
+//! TCK-0031 parser fuzzing — the STABLE-build harness. Coverage-guided
+//! fuzzing lives in `fuzz/` (cargo-fuzz, nightly; built per PR and run
+//! weekly by `.github/workflows/fuzz.yml`, locally `just fuzz <target>`).
+//! This file complements it under plain `cargo test`: 10⁶ iterations with
+//! a DETERMINISTIC PRNG (any failure reproduces exactly from the logged
+//! seed), plus `fuzz_regressions_replay`, which feeds every committed
+//! `fuzz/regressions/` and `fuzz/seeds/` input to its target's property.
 //!
 //! Targets (the spec's list): `parse_ticket_md` (frontmatter YAML edges
 //! included — serde_yaml under `deny_unknown_fields`, strict `---`
@@ -409,4 +410,91 @@ fn fuzz_parsers_one_million_iterations_no_panic_positioned_errors() {
     for index in 0..ITERATIONS {
         fuzz_iteration(&mut rng, index);
     }
+}
+
+/// The cargo-fuzz target properties (`fuzz/fuzz_targets/*.rs`), mirrored
+/// on stable so committed inputs replay under plain `cargo test`. Keep
+/// each arm in step with its target's `fuzz_target!` body.
+fn fuzz_target_property(target: &str, data: &[u8]) {
+    match target {
+        "parse_ticket_md" => {
+            let _ = ticket::mirror::import::parse_ticket_md(data, "TCK-0001");
+        }
+        "frontmatter_yaml" => {
+            let wrapped = format!("---\n{}\n---\n", String::from_utf8_lossy(data));
+            let _ = ticket::mirror::import::parse_ticket_md(wrapped.as_bytes(), "TCK-0001");
+            let mangled = format!("---\n{}", String::from_utf8_lossy(data));
+            let _ = ticket::mirror::import::parse_ticket_md(mangled.as_bytes(), "TCK-0001");
+        }
+        "fold_status_history" => {
+            let text = String::from_utf8_lossy(data);
+            if let Ok(folded) = ticket::model::fold_status_history(&text, "todo") {
+                let rendered: String = folded.iter().map(|e| format!("{}\n", e.token())).collect();
+                assert_eq!(
+                    ticket::model::fold_status_history(&rendered, "todo").ok(),
+                    Some(folded)
+                );
+            }
+        }
+        "merge_ticket_md" => {
+            use ticket::mirror::merge::{merge_texts, MergeOutcome};
+            let mut parts = data.splitn(3, |byte| *byte == 0xFF);
+            let base = parts.next().unwrap_or_default();
+            let ours = parts.next().unwrap_or_default();
+            let theirs = parts.next().unwrap_or_default();
+            let mut body = |_: &str, o: &str, t: &str, _: usize| Ok((format!("{o}{t}"), true));
+            if let MergeOutcome::Merged { text, conflicts } =
+                merge_texts(base, ours, theirs, 7, &mut body)
+            {
+                if conflicts.is_empty() {
+                    assert!(ticket::mirror::import::parse_ticket_md_any(text.as_bytes()).is_ok());
+                }
+            }
+        }
+        other => panic!("fuzz/{{seeds,regressions}}/{other}: no such fuzz target"),
+    }
+}
+
+/// TCK-mkp8: every committed fuzz input — minimized crashes under
+/// `fuzz/regressions/<target>/` and the seed corpus under
+/// `fuzz/seeds/<target>/` — replays through its target's property on
+/// stable. A crash found by `cargo fuzz` stays fixed once its minimized
+/// input is committed. Dot-files (`.gitkeep`) are skipped; a directory
+/// that names no target fails, so a typo cannot silently drop inputs.
+#[test]
+fn fuzz_regressions_replay() {
+    let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz");
+    let mut replayed = 0usize;
+    for kind in ["regressions", "seeds"] {
+        let Ok(targets) = std::fs::read_dir(fuzz.join(kind)) else {
+            continue;
+        };
+        for target in targets {
+            let target = target.expect("read fuzz dir entry").path();
+            let name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 target dir name")
+                .to_string();
+            let mut inputs: Vec<_> = std::fs::read_dir(&target)
+                .expect("read fuzz target dir")
+                .map(|entry| entry.expect("read fuzz input entry").path())
+                .filter(|path| {
+                    path.is_file()
+                        && !path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with('.'))
+                })
+                .collect();
+            inputs.sort();
+            for input in inputs {
+                let data = std::fs::read(&input).expect("read fuzz input");
+                eprintln!("replay {}", input.display());
+                fuzz_target_property(&name, &data);
+                replayed += 1;
+            }
+        }
+    }
+    eprintln!("fuzz_regressions_replay: {replayed} inputs");
 }

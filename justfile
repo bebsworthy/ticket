@@ -78,3 +78,16 @@ dev-reset:
 e2e *args: spa
 	cargo build --bin ticket
 	cd spa && source "$HOME/.nvm/nvm.sh" && nvm use default --silent && npx playwright test {{args}}
+
+# cargo-fuzz (TCK-mkp8): needs a nightly toolchain and `cargo install
+# cargo-fuzz` (docs/DEVELOPMENT.md "Fuzzing"). CI builds these on every
+# relevant PR and runs them weekly (.github/workflows/fuzz.yml).
+# Build every fuzz target
+fuzz-build:
+	cd fuzz && cargo +nightly fuzz build
+
+# libFuzzer writes new inputs only to the FIRST corpus dir: the gitignored
+# corpus/, never the committed seeds/.
+# Run one fuzz target for `secs` seconds (writable corpus + committed seeds)
+fuzz target secs="60":
+	cd fuzz && mkdir -p corpus/{{target}} && cargo +nightly fuzz run {{target}} corpus/{{target}} seeds/{{target}} -- -max_total_time={{secs}}

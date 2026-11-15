@@ -3,9 +3,9 @@ id: TCK-mkp8
 
 title: Revive the cargo-fuzz targets and build them in CI
 
-status: todo
-closed:
-status_changed: 2026-11-15T11:47:19Z
+status: done
+closed: 2026-11-15T12:01:26Z
+status_changed: 2026-11-15T12:01:26Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-k2c1
 
-rank: 655360
+rank:
 ---
 
 # Description

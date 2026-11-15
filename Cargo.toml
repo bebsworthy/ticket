@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/ticket"]
-# TCK-0031: the cargo-fuzz targets (nightly-only; see fuzz/Cargo.toml)
-# are excluded so plain cargo never descends into them.
+# TCK-0031: the cargo-fuzz targets (nightly-only; see fuzz/Cargo.toml,
+# built and run by .github/workflows/fuzz.yml) are excluded so plain
+# cargo never descends into them.
 exclude = ["fuzz"]
 
 [workspace.package]

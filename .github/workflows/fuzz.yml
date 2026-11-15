@@ -1,0 +1,95 @@
+name: Fuzz
+
+# cargo-fuzz targets under fuzz/ (TCK-0031, revived by TCK-mkp8). Separate
+# from ci.yml because it needs a schedule trigger and a nightly toolchain:
+#   build — every PR / push to main that touches the fuzzed code: the
+#           targets must keep compiling (they rotted unnoticed once).
+#   run   — weekly (Mon 04:00 UTC) and on demand: 60 s per target over
+#           the committed seeds; a crash uploads fuzz/artifacts/<target>/.
+#           Minimize it (`cargo fuzz tmin`) and commit it under
+#           fuzz/regressions/<target>/ — `cargo test` then replays it.
+# The nightly is PINNED so upstream nightly breakage cannot redden this
+# workflow on its own; bump the date deliberately (and re-run `build`).
+on:
+  pull_request:
+    paths:
+      - "fuzz/**"
+      - "crates/ticket/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  push:
+    branches: [main]
+    paths:
+      - "fuzz/**"
+      - "crates/ticket/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FUZZ_TOOLCHAIN: nightly-2026-11-15
+
+jobs:
+  build:
+    name: cargo fuzz build
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+      # Caches fuzz/target and ~/.cargo/bin, so the install below is a
+      # no-op on a warm cache.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+      - name: install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: cargo fuzz build (all targets)
+        working-directory: fuzz
+        run: cargo fuzz build
+
+  run:
+    name: cargo fuzz run (${{ matrix.target }}, 60 s)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - parse_ticket_md
+          - frontmatter_yaml
+          - fold_status_history
+          - merge_ticket_md
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+      - name: install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      # libFuzzer writes new inputs only to the FIRST corpus dir: the
+      # gitignored corpus/, never the committed seeds/.
+      - name: cargo fuzz run
+        env:
+          T: ${{ matrix.target }}
+        run: |
+          mkdir -p "fuzz/corpus/$T"
+          cargo fuzz run "$T" "fuzz/corpus/$T" "fuzz/seeds/$T" -- -max_total_time=60
+      - name: upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

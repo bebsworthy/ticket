@@ -3,9 +3,9 @@ id: TCK-k2c1
 
 title: 'Test-suite overhaul (Nov 2026 review)'
 
-status: backlog
+status: doing
 closed:
-status_changed: 2026-11-15T11:35:23Z
+status_changed: 2026-11-15T11:50:37Z
 
 theme: quality
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 5767168
+rank: 196608
 ---
 
 # Description

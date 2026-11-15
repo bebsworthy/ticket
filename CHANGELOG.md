@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-mkp8 — the cargo-fuzz targets build and run in CI again
+  (internal).** A one-character syntax error had kept `frontmatter_yaml`
+  from compiling, unnoticed because nothing built `fuzz/`. The new
+  `fuzz.yml` workflow (pinned nightly) builds all targets on relevant PRs
+  and pushes and runs each for 60 s weekly; `just fuzz-build` / `just fuzz
+  <target> [secs]` do the same locally. The redundant `parse_spec_md`
+  target is gone (the stable harness covers it), `fuzz/Cargo.lock` and
+  seed corpora under `fuzz/seeds/` are committed, and minimized crashes
+  committed under `fuzz/regressions/` replay in `cargo test`. No product
+  change.
+
 - **TCK-47ms — removed `ticket migrate ids`.** Every project is on hash
   ids, so the one-shot converter (TCK-0128) and its in-flight
   `MIGRATING-IDS` marker are gone; `ticket migrate …` is now an unknown
