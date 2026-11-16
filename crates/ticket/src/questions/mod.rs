@@ -14,6 +14,9 @@
 //!   Local images in context/detail ([`images`]) are read before the lock
 //!   and land as assets in the questions' one transaction; a failed
 //!   transaction deletes the files it wrote (SPEC §10).
+//! - **`edit` reuses the add's front-ends** (TCK-sydn): one question in
+//!   either format, the same rule set and image upload; the store replaces
+//!   the whole body of an open or answered question (`question.edit`).
 //! - **`--suggestion N` is 1-based** (the flag's frozen help text; storage
 //!   keeps 0-based `idx` and converts at the store edge).
 //! - **Invariance (this ticket's spec, MUST hold): question ops never touch
@@ -66,6 +69,23 @@ pub fn cmd_question_add(id: &str, ctx: &CliContext) -> Result<Output, TicketErro
     })?;
     let mut resolved = resolve(ctx)?;
     add_with(&mut resolved, id, &raw, LocalFiles::Cwd(cwd))
+}
+
+/// `question edit <qid>` (TCK-sydn; one question in the `question add`
+/// formats from stdin; env wrapper). Local image paths resolve against the
+/// caller's working directory, like `question add`.
+pub fn cmd_question_edit(id: &str, qid: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let raw = read_stdin("the edited question")?;
+    let cwd = std::env::current_dir().map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot read the current directory (local image paths resolve against it): {err}"
+            ),
+        )
+    })?;
+    let mut resolved = resolve(ctx)?;
+    edit_with(&mut resolved, id, qid, &raw, LocalFiles::Cwd(cwd))
 }
 
 /// `question list [--status open|answered|resolved]` (env wrapper; `open`
@@ -145,7 +165,177 @@ pub fn add_with(
         lines,
         mut warnings,
     } = prepare(stdin)?;
-    let refs = images::scan(batch.iter().zip(&lines).enumerate().flat_map(
+    // Every read happens BEFORE the lock; any failure writes nothing.
+    let input = read_images(id, &batch, &lines, &files, &mut warnings)?;
+    // TCK-0136: the cross-process mirror lock, held for the whole batch.
+    let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
+    let pre = mirror::import_pass(resolved, id)?;
+    let landed = land_images(resolved, id, &mut batch, &input, &mut warnings)?;
+    let (assets, inserted) =
+        match resolved
+            .store
+            .add_questions_with_assets(id, &landed.asset_rows, &batch)
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                landed.undo();
+                return Err(err);
+            }
+        };
+    // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
+    // commit↦emit grace then covers the whole batch).
+    let reports = [
+        pre,
+        mirror::regenerate_questions(resolved, id)?,
+        mirror::regenerate_discussion(resolved, id)?,
+    ];
+    for asset in &assets {
+        events::emit(resolved, events::Change::asset("created", &asset.id, id));
+    }
+    for view in &inserted {
+        events::emit(
+            resolved,
+            events::Change::question("created", &view.question.id, &view.question.ticket),
+        );
+    }
+    let image_rows = image_rows(&input, &landed, &assets);
+    let open = count_open(resolved, id)?;
+    let added = inserted.len();
+    let mut markdown = render::question_inserted_table(&inserted);
+    if !image_rows.is_empty() {
+        markdown.push_str("\n\n");
+        markdown.push_str(&image_lines(&image_rows));
+    }
+    markdown.push_str(&format!(
+        "\n\n{} question{} added → {} has {open} open",
+        added,
+        if added == 1 { "" } else { "s" },
+        id,
+    ));
+    let mut data = json!({
+        "ticket": id,
+        "added": added,
+        "open": open,
+        "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
+    });
+    if !image_rows.is_empty() {
+        data["images"] = image_json(&image_rows);
+    }
+    let mut out = Output::new(markdown, data)
+        .with_warnings(drift_warnings(&reports))
+        .with_notes(crate::task::import_notes(&reports));
+    out.advisories = warnings;
+    Ok(out)
+}
+
+/// The `question edit <qid>` core (TCK-sydn): stdin in the `question add`
+/// formats (markdown with exactly one `#`, or one JSONL object), parsed and
+/// validated by the add's one rule set, local images read before the lock
+/// and landed like the add's. The whole body is replaced (an omitted key
+/// is none). `resolved` and an unchanged body refuse (exit 1, nothing
+/// written). Prints the updated question block, then one `image …` line
+/// per image read, plus the `note:` advisory when the edit cleared
+/// approvals.
+pub fn edit_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+    stdin: &str,
+    files: LocalFiles,
+) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let Prepared {
+        mut batch,
+        lines,
+        mut warnings,
+    } = prepare(stdin).map_err(|err| {
+        if err.message.starts_with("empty question batch") {
+            exactly_one_error(0)
+        } else {
+            err
+        }
+    })?;
+    if batch.len() != 1 {
+        return Err(exactly_one_error(batch.len()));
+    }
+    let input = read_images(id, &batch, &lines, &files, &mut warnings)?;
+    // TCK-0136: the cross-process mirror lock.
+    let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
+    let pre = mirror::import_pass(resolved, id)?;
+    let landed = land_images(resolved, id, &mut batch, &input, &mut warnings)?;
+    let edited =
+        match resolved
+            .store
+            .edit_question_with_assets(id, &landed.asset_rows, qid, &batch[0].body)
+        {
+            Ok(edited) => edited,
+            Err(err) => {
+                landed.undo();
+                return Err(err);
+            }
+        };
+    let reports = file_side(resolved, id, pre)?;
+    for asset in &edited.assets {
+        events::emit(resolved, events::Change::asset("created", &asset.id, id));
+    }
+    let view = edited.view;
+    events::emit(
+        resolved,
+        events::Change::question("edited", &view.question.id, &view.question.ticket),
+    );
+    if edited.approvals_cleared {
+        let qid = &view.question.id;
+        warnings.push(if view.question.answer_text.is_some() {
+            format!("note: {qid} approvals cleared — the options changed; the free answer is kept")
+        } else {
+            format!(
+                "note: {qid} approvals cleared — the options changed; the question is open again"
+            )
+        });
+    }
+    let image_rows = image_rows(&input, &landed, &edited.assets);
+    let mut out = mutation_output(view, &reports);
+    if !image_rows.is_empty() {
+        out.markdown.push_str("\n\n");
+        out.markdown.push_str(&image_lines(&image_rows));
+        out.data["images"] = image_json(&image_rows);
+    }
+    out.advisories = warnings;
+    Ok(out)
+}
+
+/// `question edit` takes one question.
+fn exactly_one_error(got: usize) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!("question edit takes exactly one question (got {got})"),
+    )
+}
+
+/// The local images of a parsed batch (TCK-vhsa), read and checked BEFORE
+/// the lock: every inline reference in a context or detail, and the files
+/// of the local ones — or, with [`LocalFiles::Disabled`] (the API), none,
+/// each local link left as written with a warning.
+struct ImageInput {
+    refs: Vec<images::ImageRef>,
+    local: Vec<images::LocalImage>,
+    /// Each reference's index into `local` (`None` when not read).
+    which: Vec<Option<usize>>,
+}
+
+fn read_images(
+    id: &str,
+    batch: &[NewQuestion],
+    lines: &[InputLines],
+    files: &LocalFiles,
+    warnings: &mut Vec<String>,
+) -> Result<ImageInput, TicketError> {
+    let refs = images::scan(batch.iter().zip(lines).enumerate().flat_map(
         |(question, (new, lines))| {
             let context = new.body.context.as_deref().map(|text| {
                 (
@@ -175,8 +365,7 @@ pub fn add_with(
             context.into_iter().chain(details)
         },
     ));
-    // Every read happens BEFORE the lock; any failure writes nothing.
-    let (local, which) = match &files {
+    let (local, which) = match files {
         LocalFiles::Cwd(cwd) => {
             let read = images::read_all(&refs, cwd)?;
             warnings.extend(read.warnings);
@@ -193,18 +382,45 @@ pub fn add_with(
             (Vec::new(), vec![None; refs.len()])
         }
     };
-    // TCK-0136: the cross-process mirror lock, held for the whole batch.
-    let _lock = mirror::lock::acquire(resolved)?;
-    // TCK-0137: the event records its actor (`by`).
-    resolved.stamp_actor()?;
-    let pre = mirror::import_pass(resolved, id)?;
+    Ok(ImageInput { refs, local, which })
+}
+
+/// The images placed under the lock: each one's [`images::Placement`], the
+/// asset rows of the new files, and what was written (for [`Landed::undo`]).
+struct Landed {
+    placements: Vec<images::Placement>,
+    asset_rows: Vec<NewAssetFile>,
+    written: Vec<std::path::PathBuf>,
+    created_dir: Option<std::path::PathBuf>,
+}
+
+impl Landed {
+    /// Undo the file side after a failed transaction (SPEC §10).
+    fn undo(&self) {
+        remove_written(&self.written, self.created_dir.as_deref());
+    }
+}
+
+/// Under the lock, after the import pass: name the images against the
+/// ticket's live assets, rewrite the links in `batch`, warn on an
+/// `assets/<name>` naming no asset, and write the new files (file-first —
+/// an orphan from a crash after this is the §4.6 window the reconcile
+/// adopts).
+fn land_images(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    batch: &mut [NewQuestion],
+    input: &ImageInput,
+    warnings: &mut Vec<String>,
+) -> Result<Landed, TicketError> {
     let live = resolved.store.list_assets(id, false)?;
-    let placements = images::plan(&local, &live);
-    let links: Vec<Option<String>> = which
+    let placements = images::plan(&input.local, &live);
+    let links: Vec<Option<String>> = input
+        .which
         .iter()
         .map(|image| image.map(|index| images::asset_link(placements[index].filename(&placements))))
         .collect();
-    images::rewrite(&mut batch, &refs, &links);
+    images::rewrite(batch, &input.refs, &links);
     // An `assets/<name>` reference that names no asset of the ticket.
     let known = |name: &str| {
         live.iter().any(|asset| asset.filename == name)
@@ -212,7 +428,7 @@ pub fn add_with(
                 .iter()
                 .any(|placement| placement.filename(&placements) == name)
     };
-    for reference in &refs {
+    for reference in &input.refs {
         if let Some(name) = reference.asset_name() {
             if !known(name) {
                 warnings.push(format!(
@@ -223,8 +439,6 @@ pub fn add_with(
             }
         }
     }
-    // The new files, file-first (an orphan from a crash after this is the
-    // §4.6 window the reconcile adopts).
     let new_files: Vec<(usize, String)> = placements
         .iter()
         .enumerate()
@@ -233,15 +447,18 @@ pub fn add_with(
             _ => None,
         })
         .collect();
-    let mut written: Vec<std::path::PathBuf> = Vec::new();
-    let mut created_dir: Option<std::path::PathBuf> = None;
-    let mut asset_rows: Vec<NewAssetFile> = Vec::new();
+    let mut landed = Landed {
+        placements: Vec::new(),
+        asset_rows: Vec::new(),
+        written: Vec::new(),
+        created_dir: None,
+    };
     if !new_files.is_empty() {
         mirror::ensure_unique_dir(resolved, id)?;
         let rel_dir = ticket_rel_dir(resolved, id)?;
         let assets_abs = resolved.root.join(&rel_dir).join(ASSET_DIR);
         if !assets_abs.exists() {
-            created_dir = Some(assets_abs.clone());
+            landed.created_dir = Some(assets_abs.clone());
         }
         std::fs::create_dir_all(&assets_abs).map_err(|err| {
             TicketError::new(
@@ -254,16 +471,16 @@ pub fn add_with(
         })?;
         let now = crate::clock::now_utc();
         for (index, filename) in &new_files {
-            let image = &local[*index];
+            let image = &input.local[*index];
             let name = format!("{ASSET_DIR}/{filename}");
             if let Err(err) =
                 mirror::write_mirror_file_unrecorded(resolved, &rel_dir, &name, &image.bytes)
             {
-                remove_written(&written, created_dir.as_deref());
+                landed.undo();
                 return Err(err);
             }
-            written.push(assets_abs.join(filename));
-            asset_rows.push(NewAssetFile {
+            landed.written.push(assets_abs.join(filename));
+            landed.asset_rows.push(NewAssetFile {
                 asset: NewAsset {
                     filename: filename.clone(),
                     mime: image.mime.to_string(),
@@ -276,98 +493,60 @@ pub fn add_with(
             });
         }
     }
-    let (assets, inserted) = match resolved
-        .store
-        .add_questions_with_assets(id, &asset_rows, &batch)
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            remove_written(&written, created_dir.as_deref());
-            return Err(err);
-        }
-    };
-    // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
-    // commit↦emit grace then covers the whole batch).
-    let reports = [
-        pre,
-        mirror::regenerate_questions(resolved, id)?,
-        mirror::regenerate_discussion(resolved, id)?,
-    ];
-    for asset in &assets {
-        events::emit(resolved, events::Change::asset("created", &asset.id, id));
-    }
-    for view in &inserted {
-        events::emit(
-            resolved,
-            events::Change::question("created", &view.question.id, &view.question.ticket),
-        );
-    }
-    // One output row per image read.
-    let new_ids: Vec<(String, String)> = assets
+    landed.placements = placements;
+    Ok(landed)
+}
+
+/// One output row per image read: `(source, filename, asset id, reused)`.
+fn image_rows(
+    input: &ImageInput,
+    landed: &Landed,
+    assets: &[crate::model::Asset],
+) -> Vec<(String, String, String, bool)> {
+    let placements = &landed.placements;
+    input
+        .local
         .iter()
-        .map(|asset| (asset.filename.clone(), asset.id.clone()))
-        .collect();
-    let image_rows: Vec<(String, String, String, bool)> = local
-        .iter()
-        .zip(&placements)
+        .zip(placements)
         .map(|(image, placement)| {
-            let filename = placement.filename(&placements).to_string();
+            let filename = placement.filename(placements).to_string();
             let (asset, reused) = match placement {
                 images::Placement::Reuse { asset, .. } => (asset.clone(), true),
                 _ => (
-                    new_ids
+                    assets
                         .iter()
-                        .find(|(name, _)| name == &filename)
-                        .map(|(_, asset)| asset.clone())
+                        .find(|asset| asset.filename == filename)
+                        .map(|asset| asset.id.clone())
                         .unwrap_or_default(),
                     false,
                 ),
             };
             (image.source.clone(), filename, asset, reused)
         })
-        .collect();
-    let open = count_open(resolved, id)?;
-    let added = inserted.len();
-    let mut markdown = render::question_inserted_table(&inserted);
-    if !image_rows.is_empty() {
-        markdown.push_str("\n\n");
-        let lines: Vec<String> = image_rows
-            .iter()
-            .map(|(source, filename, asset, reused)| {
-                format!(
-                    "image {source} → {} ({asset}{})",
-                    images::asset_link(filename),
-                    if *reused { ", already attached" } else { "" }
-                )
-            })
-            .collect();
-        markdown.push_str(&lines.join("\n"));
-    }
-    markdown.push_str(&format!(
-        "\n\n{} question{} added → {} has {open} open",
-        added,
-        if added == 1 { "" } else { "s" },
-        id,
-    ));
-    let mut data = json!({
-        "ticket": id,
-        "added": added,
-        "open": open,
-        "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
-    });
-    if !image_rows.is_empty() {
-        data["images"] = image_rows
-            .iter()
-            .map(|(source, filename, asset, reused)| {
-                json!({ "source": source, "filename": filename, "asset": asset, "reused": reused })
-            })
-            .collect();
-    }
-    let mut out = Output::new(markdown, data)
-        .with_warnings(drift_warnings(&reports))
-        .with_notes(crate::task::import_notes(&reports));
-    out.advisories = warnings;
-    Ok(out)
+        .collect()
+}
+
+/// The `image <dest> → assets/<file> (<asset>[, already attached])` lines.
+fn image_lines(rows: &[(String, String, String, bool)]) -> String {
+    rows.iter()
+        .map(|(source, filename, asset, reused)| {
+            format!(
+                "image {source} → {} ({asset}{})",
+                images::asset_link(filename),
+                if *reused { ", already attached" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `data.images` (`--json`).
+fn image_json(rows: &[(String, String, String, bool)]) -> Value {
+    rows.iter()
+        .map(|(source, filename, asset, reused)| {
+            json!({ "source": source, "filename": filename, "asset": asset, "reused": reused })
+        })
+        .collect()
 }
 
 /// The ticket's mirror directory (project-relative), recreating it when a
@@ -922,7 +1101,8 @@ pub(crate) fn batch_line_error(number: usize, message: &str) -> TicketError {
 /// The SPEC §4.3 JSON view of one question (the machine channel):
 /// `suggestions` as `{text, detail, recommended, approved}` objects,
 /// `answer` as `{date, text}` or `null`, `revised` the last reopen date or
-/// `null` (TCK-0106, additive). TCK-97av's keys (`context`, `default`,
+/// `null` (TCK-0106, additive), `edited` the last edit date or `null`
+/// (TCK-sydn, additive). TCK-97av's keys (`context`, `default`,
 /// `blocking`, `multiple`, the option `detail`/`recommended`) are always
 /// present — null/false on a question without them.
 pub fn question_json(view: &QuestionView) -> Value {
@@ -952,6 +1132,7 @@ pub fn question_json(view: &QuestionView) -> Value {
             _ => Value::Null,
         },
         "revised": view.question.revised_at,
+        "edited": view.question.edited_at,
     });
     // TCK-0131: a backfilled question names its legacy id (the SPA's
     // `focus=` deep links written before the migration resolve through it).
@@ -964,6 +1145,7 @@ pub fn question_json(view: &QuestionView) -> Value {
         ("answered_by", &view.question.answered_by),
         ("resolved_by", &view.question.resolved_by),
         ("revised_by", &view.question.revised_by),
+        ("edited_by", &view.question.edited_by),
     ] {
         if let Some(actor) = actor {
             value[key] = json!(actor);

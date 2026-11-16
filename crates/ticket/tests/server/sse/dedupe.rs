@@ -81,6 +81,20 @@ fn api_child_mutations_stay_single_events() {
     assert_eq!(frame.data_json()["kind"], "reopened");
     // No synthetic twin after an in-process reopen.
     assert_quiet(&mut client, &server, &sentinel);
+    // TCK-sydn: an edit is one `edited` frame, no twin.
+    api(
+        &server,
+        "PATCH",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001"),
+        json!({ "question": "api edited question?", "context": "Why." }),
+    );
+    let frame = client
+        .next_named("question", EXPECT)
+        .expect("direct question edited event");
+    let data = frame.data_json();
+    assert_eq!(data["kind"], "edited");
+    assert_eq!(data["id"], r("q-000001"));
+    assert_quiet(&mut client, &server, &sentinel);
 }
 
 /// TCK-0025's Run 2 finding (the first-flip swallow): an insert batch
@@ -153,6 +167,15 @@ fn first_question_flip_after_insert_batch_is_announced() {
         None,
     );
     expect_child_event(&mut client, "question", "resolved", &r("TCK-0001"));
+    // TCK-sydn: a CLI edit announces one `edited` (the watcher's edit
+    // mass).
+    cli(
+        &server,
+        &["task", &r("TCK-0001"), "question", "edit", "q-000002"],
+        Some(r#"{"question":"really, truly?","suggestions":[{"text":"yes"}]}"#),
+    );
+    expect_child_event(&mut client, "question", "edited", &r("TCK-0001"));
+    assert_quiet(&mut client, &server, &sentinel);
 }
 
 /// The comments twin of the first-flip probe: `comment add` ×2 from

@@ -673,6 +673,31 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
         row("task <ID> question approve", &["task", t, "question", "approve", "--suggestion", "1", "q-999"], "not-found", no_question.as_str()),
         row("task <ID> question resolve", &["task", t, "question", "resolve", "q-999"], "not-found", no_question.as_str()),
         row("task <ID> question reopen", &["task", t, "question", "reopen", "q-999"], "not-found", no_question.as_str()),
+        // TCK-sydn: `question edit` — parse first (exactly one question,
+        // the add's validation), then the question lookup.
+        row("task <ID> question edit", &["task", t, "question", "edit", "q-999"], "not-found", no_question.as_str())
+            .stdin("# Q\nwhy\n"),
+        row(
+            "task <ID> question edit",
+            &["task", t, "question", "edit", "q-999"],
+            "invalid",
+            "question edit takes exactly one question (got 0)",
+        )
+        .stdin(""),
+        row(
+            "task <ID> question edit",
+            &["task", t, "question", "edit", "q-999"],
+            "invalid",
+            "question edit takes exactly one question (got 2)",
+        )
+        .stdin("# A\n# B\n"),
+        row(
+            "task <ID> question edit",
+            &["task", t, "question", "edit", "q-999"],
+            "invalid",
+            "line 1: default needs suggestions",
+        )
+        .stdin(r#"{"question":"q","default":1}"#),
         // links (folded from links_cli.rs `link_error_matrix`)
         row(
             "task <ID> link add",

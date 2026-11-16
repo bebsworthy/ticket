@@ -4,9 +4,9 @@ was: TCK-0091
 
 title: 'Question editing — reword a question in place'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:10Z
+status: done
+closed: 2026-11-16T17:31:43Z
+status_changed: 2026-11-16T17:31:43Z
 
 theme:
 
@@ -20,7 +20,7 @@ related: [TCK-tra2]
 
 parent: TCK-1hys
 
-rank: 327680
+rank:
 ---
 
 # Description

@@ -337,7 +337,8 @@ impl Change {
         }
     }
 
-    /// A question event (`created|answered|approved|resolved|reopened`).
+    /// A question event (`created|answered|approved|resolved|reopened|
+    /// edited`).
     pub fn question(kind: &'static str, id: &str, ticket: &str) -> Self {
         Change {
             ty: ChangeType::Question,
@@ -1521,7 +1522,8 @@ impl CommentPrint {
 /// [`CommentPrint`] for questions: status counts, the approved-
 /// suggestion count, the answer-text mass, and (TCK-0106) the reopen
 /// mass — the sum of `revised_at` epoch seconds, which every reopen moves
-/// (each stamp is strictly later than the last).
+/// (each stamp is strictly later than the last) — and (TCK-sydn) the edit
+/// mass, the sum of `edited_at` epoch seconds, likewise.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct QuestionPrint {
     count: i64,
@@ -1531,6 +1533,7 @@ struct QuestionPrint {
     approved: i64,
     answer_len: i64,
     revised: i64,
+    edited: i64,
 }
 
 impl QuestionPrint {
@@ -1546,9 +1549,11 @@ impl QuestionPrint {
     /// an answer op the other kinds cannot explain. A reopen (TCK-0106,
     /// the reopen mass moved) announces `reopened`; its resolved →
     /// answered flips are the reopen's, not answer ops, so the net
-    /// resolved drop is credited back before the answer arithmetic.
-    /// Ranked approved, resolved, reopened, answered for a stable
-    /// announcement order.
+    /// resolved drop is credited back before the answer arithmetic. An
+    /// edit (TCK-sydn, the edit mass moved) announces `edited`; the
+    /// approvals and answered count it may clear only fall, which no
+    /// other kind reads as an op. Ranked approved, resolved, reopened,
+    /// answered, edited for a stable announcement order.
     fn delta_kinds(&self, old: &Self) -> Vec<&'static str> {
         let mut kinds = Vec::new();
         let approvals = self.approved.saturating_sub(old.approved);
@@ -1569,6 +1574,9 @@ impl QuestionPrint {
         }
         if answers > 0 || self.answer_len != old.answer_len {
             kinds.push("answered");
+        }
+        if self.edited != old.edited {
+            kinds.push("edited");
         }
         kinds
     }
@@ -1594,6 +1602,7 @@ impl QuestionPrint {
         self.approved += other.approved;
         self.answer_len += other.answer_len;
         self.revised += other.revised;
+        self.edited += other.edited;
     }
 }
 
@@ -2007,7 +2016,8 @@ fn scan_question_prints(
         "SELECT ticket, COUNT(*), COALESCE(MAX(rowid), 0), \
          COALESCE(SUM(status = 'answered'), 0), COALESCE(SUM(status = 'resolved'), 0), \
          COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0), \
-         COALESCE(SUM(CAST(strftime('%s', revised_at) AS INTEGER)), 0) \
+         COALESCE(SUM(CAST(strftime('%s', revised_at) AS INTEGER)), 0), \
+         COALESCE(SUM(CAST(strftime('%s', edited_at) AS INTEGER)), 0) \
          FROM questions WHERE rowid > ?1 AND rowid <= ?2 GROUP BY ticket",
     ) else {
         return prints;
@@ -2023,6 +2033,7 @@ fn scan_question_prints(
                 approved: 0,
                 answer_len: row.get(5)?,
                 revised: row.get(6)?,
+                edited: row.get(7)?,
             },
         ))
     }) else {
@@ -2567,6 +2578,32 @@ mod tests {
             reanswered.delta_kinds(&resolved),
             vec!["reopened", "answered"]
         );
+    }
+
+    /// TCK-sydn: an edit announces `edited` alone — even when it cleared
+    /// an approval and sent the question back to open (those counts only
+    /// fall, which no other kind reads as an op).
+    #[test]
+    fn question_edit_delta_is_one_edited_kind() {
+        let answered = QuestionPrint {
+            count: 1,
+            max_rowid: 1,
+            answered: 1,
+            approved: 1,
+            ..QuestionPrint::default()
+        };
+        let reworded = QuestionPrint {
+            edited: 1_700_000_000,
+            ..answered
+        };
+        assert_eq!(reworded.delta_kinds(&answered), vec!["edited"]);
+        let cleared = QuestionPrint {
+            answered: 0,
+            approved: 0,
+            edited: 1_700_000_000,
+            ..answered
+        };
+        assert_eq!(cleared.delta_kinds(&answered), vec!["edited"]);
     }
 
     #[test]

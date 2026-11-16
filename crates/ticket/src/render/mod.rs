@@ -41,7 +41,8 @@
 //!   block `## <qid> · <status>` (checkbox suggestions, `> **Answer**
 //!   (<date>): <text>` blockquote) — the same block `questions.md` renders
 //!   per open/answered question. A reopened question's heading gains
-//!   ` · revised <YYYY-MM-DD HH:MM>` (TCK-0106, additive).
+//!   ` · revised <YYYY-MM-DD HH:MM>` (TCK-0106, additive), an edited one
+//!   ` · edited <YYYY-MM-DD HH:MM>` (TCK-sydn, additive).
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Asset, Comment, Ticket, TicketStatus};
@@ -172,7 +173,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// line. An add without images renders the exact earlier bytes;
 /// MD_FMT_VERSION moves to `12` with the new golden
 /// (question-add-images.md).
-pub const MD_FMT_VERSION: u32 = 12;
+/// TCK-sydn **adds a command and a segment**: `question edit <qid>` joins
+/// the CLI tree (help-tree.txt: the `question` page and the `task` long
+/// help lists), and an edited question's block heading gains
+/// ` · edited <YYYY-MM-DD HH:MM>` after ` · revised …`. A never-edited
+/// question renders the exact earlier bytes; MD_FMT_VERSION moves to `13`
+/// with the new golden (question-edited.md).
+pub const MD_FMT_VERSION: u32 = 13;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -625,7 +632,9 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
 /// follows the question text after a blank line, an option line gains
 /// ` *(recommended)*` / ` *(default if unanswered)*` (both:
 /// ` *(recommended · default if unanswered)*`), and an option's detail
-/// continues its list item. The `questions.md` renderer emits this
+/// continues its list item. TCK-sydn (additive): an edited question's
+/// heading gains ` · edited <YYYY-MM-DD HH:MM>` after ` · revised …` and
+/// before ` · by …`. The `questions.md` renderer emits this
 /// block per open/answered question and collapses resolved ones to an id
 /// list.
 pub fn question_block(view: &QuestionView) -> String {
@@ -691,6 +700,11 @@ pub fn question_block(view: &QuestionView) -> String {
         .as_deref()
         .map(|date| format!(" · revised {}", header_datetime(date)))
         .unwrap_or_default();
+    let edited = question
+        .edited_at
+        .as_deref()
+        .map(|date| format!(" · edited {}", header_datetime(date)))
+        .unwrap_or_default();
     let blocking = if question.blocking {
         " · blocking"
     } else {
@@ -702,7 +716,7 @@ pub fn question_block(view: &QuestionView) -> String {
         ""
     };
     format!(
-        "## {} · {}{blocking}{multiple}{revised}{}\n\n{body}",
+        "## {} · {}{blocking}{multiple}{revised}{edited}{}\n\n{body}",
         question.id,
         question.status,
         by_segment(question.asked_by.as_deref())

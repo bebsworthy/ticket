@@ -458,6 +458,15 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ALTER TABLE suggestions ADD COLUMN detail TEXT;",
             post_fn: Some(fts::reindex_option_texts_v19),
         },
+        Migration {
+            // TCK-sydn: the fold of `question.edit` — when and by whom a
+            // question was last reworded. No backfill: no edit event exists
+            // before this level.
+            version: 20,
+            sql: "ALTER TABLE questions ADD COLUMN edited_at TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN edited_by TEXT;",
+            post_fn: None,
+        },
     ]
 }
 
@@ -981,7 +990,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 19);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 20);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

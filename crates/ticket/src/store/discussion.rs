@@ -48,6 +48,9 @@ pub struct ReplayReport {
     /// Stale resolves that became visible with this replay:
     /// `(question id, resolve eid)`.
     pub stale_resolves: Vec<(String, String)>,
+    /// TCK-sydn: edits that met an already-resolved question and became
+    /// visible with this replay: `(question id, edit eid)`.
+    pub stale_edits: Vec<(String, String)>,
 }
 
 impl Store {
@@ -114,15 +117,18 @@ impl Store {
                     params![newest, ticket_id],
                 )?;
             }
-            let stale_before: HashSet<&(String, String)> = before.stale_resolves.iter().collect();
+            let newly = |before: &[(String, String)], after: &[(String, String)]| {
+                let known: HashSet<&(String, String)> = before.iter().collect();
+                after
+                    .iter()
+                    .filter(|entry| !known.contains(entry))
+                    .cloned()
+                    .collect()
+            };
             Ok(ReplayReport {
                 inserted: fresh.len(),
-                stale_resolves: after
-                    .stale_resolves
-                    .iter()
-                    .filter(|entry| !stale_before.contains(entry))
-                    .cloned()
-                    .collect(),
+                stale_resolves: newly(&before.stale_resolves, &after.stale_resolves),
+                stale_edits: newly(&before.stale_edits, &after.stale_edits),
             })
         })();
         self.finish_tx(result)
@@ -507,6 +513,9 @@ struct QuestionCache {
     default: Option<i64>,
     blocking: bool,
     multiple: bool,
+    /// TCK-sydn: edited_at, edited_by.
+    edited_at: Option<String>,
+    edited_by: Option<String>,
 }
 
 impl QuestionCache {
@@ -530,6 +539,8 @@ impl QuestionCache {
             default: question.default,
             blocking: question.blocking,
             multiple: question.multiple,
+            edited_at: question.edited_at.clone(),
+            edited_by: question.edited_by.clone(),
         }
     }
 }
@@ -543,7 +554,7 @@ fn apply_question(
         .query_row(
             "SELECT date, created_n, status, question, answer_date, answer_text, revised_at, \
              asked_by, answered_by, resolved_by, revised_by, context, recommended_option, \
-             default_option, blocking, multiple \
+             default_option, blocking, multiple, edited_at, edited_by \
              FROM questions WHERE id = ?1 AND ticket = ?2",
             params![question.id, ticket.id],
             |row| {
@@ -561,6 +572,8 @@ fn apply_question(
                     default: row.get(13)?,
                     blocking: row.get::<_, i64>(14)? != 0,
                     multiple: row.get::<_, i64>(15)? != 0,
+                    edited_at: row.get(16)?,
+                    edited_by: row.get(17)?,
                 })
             },
         )
@@ -587,7 +600,9 @@ fn apply_question(
         want.recommended,
         want.default,
         i64::from(want.blocking),
-        i64::from(want.multiple)
+        i64::from(want.multiple),
+        want.edited_at,
+        want.edited_by
     ];
     let mut reindex = match existing {
         Some(row) => {
@@ -597,7 +612,8 @@ fn apply_question(
                      answer_date = ?7, answer_text = ?8, revised_at = ?9, asked_by = ?10, \
                      answered_by = ?11, resolved_by = ?12, revised_by = ?13, context = ?14, \
                      recommended_option = ?15, default_option = ?16, blocking = ?17, \
-                     multiple = ?18 WHERE id = ?1 AND ticket = ?2",
+                     multiple = ?18, edited_at = ?19, edited_by = ?20 \
+                     WHERE id = ?1 AND ticket = ?2",
                     values,
                 )?;
             }
@@ -609,16 +625,17 @@ fn apply_question(
             conn.execute(
                 "INSERT INTO questions (id, ticket, date, created_n, status, question, \
                  answer_date, answer_text, revised_at, asked_by, answered_by, resolved_by, \
-                 revised_by, context, recommended_option, default_option, blocking, multiple) \
+                 revised_by, context, recommended_option, default_option, blocking, multiple, \
+                 edited_at, edited_by) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                 ?17, ?18)",
+                 ?17, ?18, ?19, ?20)",
                 values,
             )?;
             true
         }
     };
-    // Upserted in place; a row beyond a shorter list is never deleted
-    // (nothing shortens a list yet — TCK-sydn's edit must).
+    // Upserted in place; a row beyond a shorter list (TCK-sydn: an edit
+    // dropped options) is deleted below.
     let mut stmt =
         conn.prepare("SELECT idx, text, detail, approved FROM suggestions WHERE question = ?1")?;
     type StoredSuggestion = (String, Option<String>, bool);
@@ -672,6 +689,15 @@ fn apply_question(
                 reindex = true;
             }
         }
+    }
+    let kept = question.suggestions.len() as i64;
+    if stored.keys().any(|idx| *idx >= kept) {
+        conn.execute(
+            "DELETE FROM suggestions WHERE question = ?1 AND idx >= ?2",
+            params![question.id, kept],
+        )?;
+        // The dropped option texts leave the question's index row.
+        reindex = true;
     }
     Ok(reindex)
 }

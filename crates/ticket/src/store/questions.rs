@@ -33,7 +33,8 @@
 //! mutations (restore first); `list` works on them. Questions have no
 //! soft-delete of their own (the schema has no `deleted_at` on questions).
 //! `resolve` is final for `answer`/`approve`; `reopen` (TCK-0106) is the one
-//! way back, stamping `revised_at` and clearing every approval.
+//! way back, stamping `revised_at` and clearing every approval. `edit`
+//! (TCK-sydn) rewords an open or answered question in place.
 
 use std::collections::HashMap;
 
@@ -43,7 +44,7 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Asset, Question, Suggestion};
 
-use crate::discussion::{Op, QuestionBody};
+use crate::discussion::{Op, OptionBody, QuestionBody};
 
 use super::assets::{add_asset_tx, require_asset, NewAsset};
 use super::comments::bump_modified_at;
@@ -89,6 +90,17 @@ pub struct NewAssetFile {
     pub asset: NewAsset,
     pub mirror_path: String,
     pub generated_at: String,
+}
+
+/// What [`Store::edit_question_with_assets`] did (TCK-sydn): the asset
+/// rows of the images the edit uploaded, the edited question, and whether
+/// the edit cleared approvals (the options or `multiple` changed under at
+/// least one approval — the CLI's advisory).
+#[derive(Debug, Clone)]
+pub struct EditedQuestion {
+    pub assets: Vec<Asset>,
+    pub view: QuestionView,
+    pub approvals_cleared: bool,
 }
 
 /// A question joined with its suggestions (SPEC §4.3's view shape) — what
@@ -203,6 +215,85 @@ impl Store {
         self.finish_tx(result)
     }
 
+    /// `question edit <qid>` (TCK-sydn): replace the whole body of an open
+    /// or answered question, plus the asset rows of the images the edit
+    /// uploads (the caller has ALREADY written their bytes — the add rule),
+    /// in ONE `BEGIN IMMEDIATE`. `resolved` → Invalid (reopen first); a
+    /// body equal to the current one → Invalid, nothing written. The
+    /// `question.edit` event's fold keeps the approvals when the options
+    /// (title and detail) and `multiple` are unchanged, else clears them
+    /// (status by the reopen rule). The edit date is strictly after every
+    /// date the question carries. Bumps the ticket's `modified_at` only;
+    /// the fold apply re-indexes when searchable text changed.
+    pub fn edit_question_with_assets(
+        &self,
+        ticket_id: &str,
+        assets: &[NewAssetFile],
+        qid: &str,
+        body: &QuestionBody,
+    ) -> Result<EditedQuestion, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let ticket = require_ticket(conn, ticket_id)?;
+            if ticket.deleted_at.is_some() {
+                return Err(deleted_mutation_error(ticket_id, &ticket));
+            }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
+            let before = require_question(conn, ticket_id, qid)?;
+            if before.question.status == "resolved" {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "question {qid} is resolved — reopen it first (`ticket task {ticket_id} \
+                         question reopen {qid}`)"
+                    ),
+                ));
+            }
+            if body_of(&before) == *body {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("question {qid} unchanged"),
+                ));
+            }
+            let mut created = Vec::with_capacity(assets.len());
+            for file in assets {
+                let id = add_asset_tx(conn, ticket_id, &file.asset, &file.generated_at)?;
+                self.mirror_record(
+                    &file.mirror_path,
+                    &file.asset.sha256,
+                    &file.generated_at,
+                    &ticket.revision,
+                )?;
+                created.push(id);
+            }
+            let floor = monotonic_after(latest_question_date(&before), &now_utc());
+            append_local_tx(
+                conn,
+                &ticket,
+                qid,
+                &floor,
+                self.actor().as_deref(),
+                Op::QuestionEdit { body: body.clone() },
+            )?;
+            bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            let view = require_question(conn, ticket_id, qid)?;
+            let approvals_cleared = before.suggestions.iter().any(|s| s.approved)
+                && !view.suggestions.iter().any(|s| s.approved);
+            let mut rows = Vec::with_capacity(created.len());
+            for id in &created {
+                rows.push(require_asset(conn, ticket_id, id)?);
+            }
+            Ok(EditedQuestion {
+                assets: rows,
+                view,
+                approvals_cleared,
+            })
+        })();
+        self.finish_tx(result)
+    }
+
     /// List a ticket's questions (creation order: `date, created_n, id`),
     /// optionally filtered by
     /// status, each joined with its suggestions.
@@ -217,7 +308,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
                 )?;
@@ -230,7 +321,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
                 )?;
@@ -274,7 +365,8 @@ impl Store {
                     t.status AS ticket_status, t.theme AS ticket_theme, \
                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
                     q.asked_by, q.answered_by, q.resolved_by, q.revised_by, \
-                    q.context, q.recommended_option, q.default_option, q.blocking, q.multiple \
+                    q.context, q.recommended_option, q.default_option, q.blocking, q.multiple, \
+                    q.edited_at, q.edited_by \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
@@ -544,17 +636,40 @@ impl Store {
     }
 }
 
-/// The latest date a question carries — its creation, answer, or last
-/// reopen — the anchor the next answer/reopen date must strictly follow.
+/// The latest date a question carries — its creation, answer, last
+/// reopen or (TCK-sydn) last edit — the anchor the next answer/reopen/edit
+/// date must strictly follow.
 fn latest_question_date(view: &QuestionView) -> &str {
     let question = &view.question;
     [
         question.answer_date.as_deref(),
         question.revised_at.as_deref(),
+        question.edited_at.as_deref(),
     ]
     .into_iter()
     .flatten()
     .fold(question.date.as_str(), |latest, date| latest.max(date))
+}
+
+/// The body a question asks today — what an edit is compared against.
+fn body_of(view: &QuestionView) -> QuestionBody {
+    let question = &view.question;
+    QuestionBody {
+        text: question.question.clone(),
+        context: question.context.clone(),
+        suggestions: view
+            .suggestions
+            .iter()
+            .map(|suggestion| OptionBody {
+                text: suggestion.text.clone(),
+                detail: suggestion.detail.clone(),
+            })
+            .collect(),
+        recommended: question.recommended_option,
+        default: question.default_option,
+        blocking: question.blocking,
+        multiple: question.multiple,
+    }
 }
 
 /// Fetch one question (with suggestions) scoped to its ticket, mapping
@@ -568,7 +683,7 @@ fn require_question(
         .query_row(
             "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
@@ -647,6 +762,8 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         default_option: row.get("default_option")?,
         blocking: row.get::<_, i64>("blocking")? != 0,
         multiple: row.get::<_, i64>("multiple")? != 0,
+        edited_at: row.get("edited_at")?,
+        edited_by: row.get("edited_by")?,
     })
 }
 

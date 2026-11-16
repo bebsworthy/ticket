@@ -633,6 +633,8 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         default_option: None,
         blocking: false,
         multiple: false,
+        edited_at: None,
+        edited_by: None,
     };
     let suggestion = Suggestion {
         question: "q-000045".into(),

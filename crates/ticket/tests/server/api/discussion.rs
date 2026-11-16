@@ -373,3 +373,77 @@ fn question_post_never_reads_a_local_image() {
     );
     assert!(!assets.to_string().contains("secret.png"), "{assets}");
 }
+
+/// TCK-sydn: `PATCH …/questions/{qid}` — one question object, the whole
+/// new body; the response is the question's JSON view. Errors map like
+/// the other question routes; a refusal writes nothing.
+#[test]
+fn question_edit_route_and_its_errors() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Edits");
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(r#"{"question":"Proceed?","suggestions":[{"text":"yes"},{"text":"no"}]}"#),
+    );
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve"),
+        Some(r#"{"suggestion":1}"#),
+    );
+    let path = r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001");
+    let edited = ok(
+        port,
+        "PATCH",
+        &path,
+        Some(
+            r#"{"question":"Proceed now?","context":"Why.","suggestions":[{"text":"yes, now"},{"text":"no"}]}"#,
+        ),
+    );
+    assert_eq!(edited["id"], json!(r("q-000001")));
+    assert_eq!(edited["question"], json!("Proceed now?"));
+    assert_eq!(edited["status"], json!("open"), "changed options");
+    assert!(edited["edited"].is_string(), "{edited}");
+    let warnings = edited["warnings"].to_string();
+    assert!(warnings.contains("approvals cleared"), "{warnings}");
+    let listed = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        None,
+    );
+    assert_eq!(listed["rows"][0]["edited"], edited["edited"]);
+
+    let before = common::api::dump_db_raw(&server.root);
+    for (body, code, needle) in [
+        (
+            r#"[{"question":"a"}]"#,
+            "invalid",
+            "one JSON question object",
+        ),
+        (
+            r#"{"question":"Proceed now?","context":"Why.","suggestions":[{"text":"yes, now"},{"text":"no"}]}"#,
+            "invalid",
+            "unchanged",
+        ),
+        (r#"{"question":"x","bogus":1}"#, "invalid", "unknown field"),
+        ("not json", "invalid", "not valid JSON"),
+    ] {
+        let (code_seen, reply) = status(port, "PATCH", &path, Some(body));
+        assert_eq!(code_seen, 422, "{body}: {reply}");
+        assert_eq!(error_code(&reply), code, "{reply}");
+        assert!(reply.to_string().contains(needle), "{needle}: {reply}");
+    }
+    let (code_seen, reply) = status(
+        port,
+        "PATCH",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions/q-zzzzzzz"),
+        Some(r#"{"question":"x"}"#),
+    );
+    assert_eq!(code_seen, 404, "{reply}");
+    assert_eq!(error_code(&reply), "not-found");
+    assert_eq!(common::api::dump_db_raw(&server.root), before);
+}

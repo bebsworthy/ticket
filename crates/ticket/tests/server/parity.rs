@@ -356,6 +356,22 @@ fn cli_and_api_produce_identical_worlds() {
         "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/reopen",
         None,
     );
+    // TCK-sydn: the PATCH twin of `question edit` (changed options — the
+    // reopened question has no approval left; the answer stays).
+    let edited = r#"{"question":"Ship parity, both twins?","context":"Why: the twins must agree.","suggestions":[{"text":"yes","detail":"Ship *now*, both.","recommended":true},{"text":"no"},{"text":"later"}],"default":3,"multiple":true}"#;
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "question", "edit", "q-000001"],
+        Some(edited),
+        0,
+    );
+    expect_ok(
+        port,
+        "PATCH",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001",
+        Some(edited),
+    );
 
     // link
     cli_expect(

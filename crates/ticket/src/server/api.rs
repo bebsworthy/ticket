@@ -134,6 +134,10 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::get(questions_list).post(question_add),
         )
         .route(
+            "/tasks/{id}/questions/{qid}",
+            axum::routing::patch(question_edit),
+        )
+        .route(
             "/tasks/{id}/questions/{qid}/approve",
             axum::routing::post(question_approve),
         )
@@ -1439,6 +1443,47 @@ fn question_jsonl(bytes: &[u8]) -> Result<String, TicketError> {
             ErrorKind::Invalid,
             "the question body must be a JSON object (one question) or an array of them — \
              each {question,suggestions?}",
+        )),
+    }
+}
+
+/// `PATCH /api/projects/{code}/tasks/{id}/questions/{qid}` (TCK-sydn) —
+/// one question object in the POST add shape, the whole new body; fed to
+/// `question edit`'s core as one JSONL line (`LocalFiles::Disabled`, like
+/// the add). Response: the CLI's JSON view of the edited question.
+async fn question_edit(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let jsonl = match question_edit_jsonl(&bytes) {
+        Ok(jsonl) => jsonl,
+        Err(err) => return error_response(err),
+    };
+    respond_with(project, move |resolved| {
+        questions::edit_with(resolved, &id, &qid, &jsonl, questions::LocalFiles::Disabled)
+    })
+    .await
+}
+
+/// The edit body: exactly one question object → its JSONL line.
+fn question_edit_jsonl(bytes: &[u8]) -> Result<String, TicketError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("the question body is not valid JSON: {err}"),
+        )
+    })?;
+    match value {
+        Value::Object(_) => Ok(value.to_string()),
+        _ => Err(TicketError::new(
+            ErrorKind::Invalid,
+            "the edit body must be one JSON question object {question,context?,suggestions?,…} \
+             — the whole new question",
         )),
     }
 }

@@ -426,6 +426,10 @@ pub struct Question {
     pub default_option: Option<i64>,
     pub blocking: bool,
     pub multiple: bool,
+    /// TCK-sydn (schema 20): when the question was last edited in place
+    /// (`question edit`) and by whom; `None` until the first edit.
+    pub edited_at: Option<String>,
+    pub edited_by: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1

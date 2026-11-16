@@ -16,7 +16,8 @@ use ticket::error::{ErrorKind, TicketError};
 use ticket::model::TicketStatus;
 use ticket::project::resolution::ResolvedProject;
 use ticket::questions::{
-    add_with, answer_with, approve_with, list_project_with, list_with, reopen_with, resolve_with,
+    add_with, answer_with, approve_with, edit_with, list_project_with, list_with, reopen_with,
+    resolve_with,
 };
 use ticket::task::{new_with, show_with};
 
@@ -910,4 +911,251 @@ fn a_failing_rich_batch_writes_nothing() {
     }
     assert_eq!(common::api::dump_db_raw(sb.root()), before);
     assert!(!dir.join("discussion.jsonl").exists());
+}
+
+// --- edit (TCK-sydn) ----------------------------------------------------------------
+
+fn edit(resolved: &mut ResolvedProject, qid: &str, stdin: &str) -> Result<Output, TicketError> {
+    edit_with(
+        resolved,
+        &r("TCK-0001"),
+        &r(qid),
+        stdin,
+        ticket::questions::LocalFiles::Disabled,
+    )
+}
+
+/// The `note:` advisories (the input-quality `warning:` lines aside).
+fn notes(out: &Output) -> Vec<String> {
+    out.advisories
+        .iter()
+        .filter(|line| line.starts_with("note:"))
+        .cloned()
+        .collect()
+}
+
+/// The rows of the `suggestions` table for one question (idx, text).
+fn suggestion_rows(sb: &Sandbox, qid: &str) -> Vec<(i64, String)> {
+    let conn = rusqlite::Connection::open(sb.root().join(".ticket/ticket.db")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT idx, text FROM suggestions WHERE question = ?1 ORDER BY idx")
+        .unwrap();
+    stmt.query_map([r(qid)], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+const EDITED: &str = "# You want A or B, given the latency budget?
+
+Reads dominate; the p99 budget is 2 s.
+
+## A (recommended)
+
+Cache in front.
+
+## B
+
+Keep the direct path.
+";
+
+#[test]
+fn edit_replaces_the_body_in_every_view() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    let dir = mirror_dir(&resolved, &r("TCK-0001"));
+    add(&mut resolved, MIX).unwrap();
+    let out = edit(&mut resolved, "q-000001", EDITED).unwrap();
+    assert!(
+        out.markdown.starts_with(&r("## q-000001 · open · edited ")),
+        "{}",
+        out.markdown
+    );
+    assert!(out
+        .markdown
+        .contains("Reads dominate; the p99 budget is 2 s.\n\n- [ ] A *(recommended)*"));
+    assert!(out.advisories.is_empty(), "{:?}", out.advisories);
+    let row = &out.data;
+    assert_eq!(
+        row["question"],
+        "You want A or B, given the latency budget?"
+    );
+    assert_eq!(row["context"], "Reads dominate; the p99 budget is 2 s.");
+    assert_eq!(row["suggestions"][0]["detail"], "Cache in front.");
+    assert_eq!(row["suggestions"][0]["recommended"], true);
+    assert!(row["edited"].is_string());
+    assert!(row.get("edited_by").is_none(), "no actor in-process");
+    // `question list --json` and the inbox carry the same view.
+    let listed = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
+    assert_eq!(&listed.data["rows"][0], row);
+    assert_eq!(listed.data["rows"][1]["edited"], Value::Null);
+    let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(md.contains(&r("## q-000001 · open · edited ")), "{md}");
+    assert!(
+        md.contains("You want A or B, given the latency budget?"),
+        "{md}"
+    );
+    assert!(
+        md.contains(&r("## q-000002 · open\n")),
+        "the other keeps its bytes"
+    );
+    // One v2 `question.edit` line, the add's body keys.
+    let lines = log_lines(&resolved);
+    assert_eq!(lines.len(), 3);
+    assert!(lines[2].starts_with("{\"v\":2,"), "{}", lines[2]);
+    assert!(
+        lines[2].contains("\"op\":\"question.edit\""),
+        "{}",
+        lines[2]
+    );
+    assert!(lines[2].contains(&r("\"id\":\"q-000001\"")));
+    assert!(!lines[2].contains("\"was\""));
+}
+
+#[test]
+fn edit_keeps_or_clears_approvals_and_says_so() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 2).unwrap();
+    // The question line and context only: the approval stands.
+    let out = edit(
+        &mut resolved,
+        "q-000001",
+        "{\"question\":\"A or B?\",\"context\":\"Why.\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"}]}",
+    )
+    .unwrap();
+    assert_eq!(out.data["status"], "answered");
+    assert_eq!(out.data["suggestions"][1]["approved"], true);
+    assert!(notes(&out).is_empty(), "{:?}", out.advisories);
+    // Changed options clear it — no free answer: open again.
+    let out = edit(
+        &mut resolved,
+        "q-000001",
+        "{\"question\":\"A or B?\",\"context\":\"Why.\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B, cached\"}]}",
+    )
+    .unwrap();
+    assert_eq!(out.data["status"], "open");
+    assert_eq!(out.data["suggestions"][1]["approved"], false);
+    assert_eq!(
+        notes(&out),
+        [r(
+            "note: q-000001 approvals cleared — the options changed; the question is open again"
+        )]
+    );
+    // With a free answer: answered, the text kept.
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 1).unwrap();
+    answer_with(
+        &mut resolved,
+        &r("TCK-0001"),
+        &r("q-000001"),
+        "A, but small.",
+    )
+    .unwrap();
+    let out = edit(
+        &mut resolved,
+        "q-000001",
+        "{\"question\":\"A or B?\",\"context\":\"Why.\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B, cached\"}],\"multiple\":true}",
+    )
+    .unwrap();
+    assert_eq!(out.data["status"], "answered");
+    assert_eq!(out.data["answer"]["text"], "A, but small.");
+    assert_eq!(
+        out.data["suggestions"][0]["approved"], false,
+        "a multiple flip clears"
+    );
+    assert_eq!(
+        notes(&out),
+        [r(
+            "note: q-000001 approvals cleared — the options changed; the free answer is kept"
+        )]
+    );
+}
+
+#[test]
+fn edit_refusals_write_nothing() {
+    let (sb, mut resolved) = with_ticket("Questions");
+    let dir = mirror_dir(&resolved, &r("TCK-0001"));
+    add(&mut resolved, MIX).unwrap();
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 1).unwrap();
+    resolve_question(&mut resolved, &r("q-000001"));
+    let before = common::api::dump_db_raw(sb.root());
+    let log = std::fs::read_to_string(dir.join("discussion.jsonl")).unwrap();
+    let cases: [(&str, &str, &str); 6] = [
+        (
+            "q-000001",
+            EDITED,
+            "question q-000001 is resolved — reopen it first",
+        ),
+        (
+            "q-000002",
+            "{\"question\":\"What is the target release?\"}",
+            "question q-000002 unchanged",
+        ),
+        (
+            "q-000002",
+            "",
+            "question edit takes exactly one question (got 0)",
+        ),
+        (
+            "q-000002",
+            "# A\n# B\n",
+            "question edit takes exactly one question (got 2)",
+        ),
+        (
+            "q-000002",
+            "{\"question\":\" \"}",
+            "line 1: question must be non-empty",
+        ),
+        (
+            "q-000002",
+            "{\"question\":\"x\",\"pros\":1}",
+            "line 1: unknown field",
+        ),
+    ];
+    for (qid, stdin, message) in cases {
+        let err = edit(&mut resolved, qid, stdin).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid, "{}", err.message);
+        assert!(
+            err.message.starts_with(&r(message)),
+            "{} vs {message}",
+            err.message
+        );
+    }
+    assert_eq!(common::api::dump_db_raw(sb.root()), before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("discussion.jsonl")).unwrap(),
+        log
+    );
+}
+
+#[test]
+fn edit_to_fewer_options_drops_their_rows_and_search_words() {
+    let (sb, mut resolved) = with_ticket("Questions");
+    add(
+        &mut resolved,
+        "# Which store?\nwhy\n## quokka\nq\n## wombat\nw\n## numbat\nn\n",
+    )
+    .unwrap();
+    assert_eq!(suggestion_rows(&sb, "q-000001").len(), 3);
+    edit(
+        &mut resolved,
+        "q-000001",
+        "# Which store?\nwhy, platypus\n## quokka\nq\n## wombat\nw\n",
+    )
+    .unwrap();
+    assert_eq!(
+        suggestion_rows(&sb, "q-000001"),
+        [(0, "quokka".to_string()), (1, "wombat".to_string())]
+    );
+    let hits = |word: &str| -> usize {
+        ticket::search::search_with(&resolved, word, ticket::search::SearchScope::Questions)
+            .unwrap()
+            .data
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(hits("platypus"), 1, "the new context word");
+    assert_eq!(hits("numbat"), 0, "the dropped option");
+    assert_eq!(hits("quokka"), 1);
+    sb.assert_fts_consistent();
 }

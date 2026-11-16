@@ -307,3 +307,75 @@ fn poison_question_inserts(project: &Path) {
     )
     .expect("trigger");
 }
+
+/// TCK-sydn: `question edit` reads the add's formats through the real
+/// binary — markdown with exactly one `#` — and uploads its local images
+/// like the add (cwd-relative); a refused edit deletes the files it wrote.
+#[test]
+fn question_edit_takes_markdown_and_uploads_its_images() {
+    let s = Setup::new();
+    let added = s.add("# Layout?\n\nwhy\n\n## A\nfirst\n## B\nsecond\n");
+    added.ok();
+    let qid = added.json()["data"]["rows"][0]["id"]
+        .as_str()
+        .expect("qid")
+        .to_string();
+    std::fs::write(s.work.join("s.png"), png(1)).expect("s.png");
+    let edit = |text: &str| {
+        s.world
+            .cli(&s.work)
+            .stdin(text)
+            .run(["task", &s.id, "question", "edit", &qid])
+    };
+    let out =
+        edit("# Layout, given the sketch?\n\nNow: ![s](./s.png)\n\n## A\nfirst\n## B\nsecond\n");
+    out.ok();
+    assert!(
+        out.stdout
+            .starts_with(&format!("## {qid} · open · edited ")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("Now: ![s](assets/s.png)"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("image ./s.png → assets/s.png (a-"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(s.asset_files(), ["s.png"]);
+    // The same body again (the image reused): unchanged, exit 1.
+    let again =
+        edit("# Layout, given the sketch?\n\nNow: ![s](./s.png)\n\n## A\nfirst\n## B\nsecond\n");
+    assert_eq!(again.code, 1, "{}", again.stdout);
+    assert!(again.stderr.contains("unchanged"), "{}", again.stderr);
+
+    // A resolved question refuses — after the new file was written, which
+    // the failed transaction then deletes.
+    for args in [
+        vec![
+            "task",
+            &s.id,
+            "question",
+            "approve",
+            &qid,
+            "--suggestion",
+            "1",
+        ],
+        vec!["task", &s.id, "question", "resolve", &qid],
+    ] {
+        s.world.cli(&s.work).run(args).ok();
+    }
+    std::fs::write(s.work.join("u.png"), png(2)).expect("u.png");
+    let refused = edit("# Layout?\n\n![u](./u.png)\n");
+    assert_eq!(refused.code, 1, "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("is resolved — reopen it first"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(s.asset_files(), ["s.png"]);
+}

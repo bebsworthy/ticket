@@ -371,6 +371,8 @@ fn reopened_question_block_is_pinned() {
             default_option: None,
             blocking: false,
             multiple: false,
+            edited_at: None,
+            edited_by: None,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
@@ -387,6 +389,62 @@ fn reopened_question_block_is_pinned() {
     let rendered = render::question_block(&view);
     assert!(rendered.starts_with("## q-m2x7k3a · answered · revised 2026-08-23 08:30\n"));
     check_or_bless("question-revised.md", &rendered);
+}
+
+/// An edited question's block (TCK-sydn, additive — MD_FMT_VERSION 13):
+/// the heading gains ` · edited <YYYY-MM-DD HH:MM>` after the status (and
+/// after ` · revised …` when both apply) and before ` · by <asked_by>`.
+/// Built from fixed strings (the store stamps `edited_at` from the clock);
+/// a never-edited question keeps its earlier bytes, which every other
+/// question golden pins.
+#[test]
+fn edited_question_block_is_pinned() {
+    use ticket::model::{Question, Suggestion};
+    let view = ticket::store::QuestionView {
+        question: Question {
+            id: "q-m2x7k3a".into(),
+            ticket: "TCK-m2x7".into(),
+            date: "2026-08-22T09:00:00Z".into(),
+            status: "answered".into(),
+            question: "Build the account check, or defer it?".into(),
+            answer_date: Some("2026-08-22T11:00:00Z".into()),
+            answer_text: Some("Build it with id_token.".into()),
+            revised_at: None,
+            was: None,
+            asked_by: Some("agent".into()),
+            answered_by: Some("Boyd".into()),
+            resolved_by: None,
+            revised_by: None,
+            context: Some("The check needs the provider's id_token.".into()),
+            recommended_option: Some(1),
+            default_option: None,
+            blocking: false,
+            multiple: false,
+            edited_at: Some("2026-08-23T08:30:00Z".into()),
+            edited_by: Some("agent".into()),
+        },
+        suggestions: ["Build it", "Defer it"]
+            .iter()
+            .enumerate()
+            .map(|(idx, text)| Suggestion {
+                question: "q-m2x7k3a".into(),
+                idx: idx as i64,
+                text: text.to_string(),
+                detail: None,
+                approved: false,
+            })
+            .collect(),
+    };
+    let rendered = render::question_block(&view);
+    assert!(rendered.starts_with("## q-m2x7k3a · answered · edited 2026-08-23 08:30 · by agent\n"));
+    check_or_bless("question-edited.md", &rendered);
+    // Reopened and edited: ` · revised …` first.
+    let mut both = view.clone();
+    both.question.revised_at = Some("2026-08-23T08:00:00Z".into());
+    assert!(render::question_block(&both).starts_with(
+        "## q-m2x7k3a · answered · revised 2026-08-23 08:00 · edited 2026-08-23 08:30 · by \
+         agent\n"
+    ));
 }
 
 // --- search (TCK-0016; additive goldens, MD_FMT_VERSION stays 1) ------------------
@@ -754,6 +812,8 @@ fn question_block_with_actors_is_pinned() {
             default_option: None,
             blocking: false,
             multiple: false,
+            edited_at: None,
+            edited_by: None,
         },
         suggestions: vec![Suggestion {
             question: "q-m2x7k3a".into(),
@@ -923,6 +983,8 @@ fn rich_view(
             default_option: None,
             blocking: false,
             multiple: false,
+            edited_at: None,
+            edited_by: None,
         },
         suggestions: options
             .iter()

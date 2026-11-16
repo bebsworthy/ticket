@@ -237,7 +237,7 @@ fn replay(
     if report.inserted == 0 {
         return Ok(Ok(None));
     }
-    let notes = report
+    let notes: Vec<String> = report
         .stale_resolves
         .iter()
         .map(|(qid, eid)| {
@@ -248,6 +248,13 @@ fn replay(
                 ticket.id
             )
         })
+        .chain(report.stale_edits.iter().map(|(qid, _)| {
+            format!(
+                "{} {qid}: an edit from another clone was ignored — the question was already \
+                 resolved",
+                ticket.id
+            )
+        }))
         .collect();
     let note = ImportNote {
         path: rel_path.to_string(),

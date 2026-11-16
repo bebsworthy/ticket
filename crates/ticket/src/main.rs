@@ -301,6 +301,9 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     QuestionCommand::Reopen { qid } => {
                         ticket::questions::cmd_question_reopen(&target.id, qid, ctx)
                     }
+                    QuestionCommand::Edit { qid } => {
+                        ticket::questions::cmd_question_edit(&target.id, qid, ctx)
+                    }
                 },
                 // Asset commands (TCK-0086, SPEC §5.3).
                 Some(TaskIdCommand::Asset { command }) => match command {

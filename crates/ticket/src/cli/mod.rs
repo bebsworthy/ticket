@@ -109,7 +109,7 @@ pub enum Commands {
     /// (SPEC §6): update · edit · move <status> · claim · unclaim ·
     /// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
-    /// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
+    /// question add|list|answer|approve|resolve|reopen|edit · link add|remove · links ·
     /// asset add|list|get|remove · brief
     #[command(alias = "t")]
     Task {
@@ -517,7 +517,7 @@ pub enum TaskCommand {
 /// update · edit · move <status> · claim · unclaim · delete [--purge] ·
 /// restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
-/// question add|list|answer|approve|resolve|reopen · link add|remove · links ·
+/// question add|list|answer|approve|resolve|reopen|edit · link add|remove · links ·
 /// asset add|list|get|remove · brief
 #[derive(Debug, Parser)]
 #[command(
@@ -843,6 +843,11 @@ pub enum QuestionCommand {
     },
     /// Reopen a resolved question to change its decision (clears approvals)
     Reopen {
+        /// Question ID
+        qid: String,
+    },
+    /// Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
+    Edit {
         /// Question ID
         qid: String,
     },

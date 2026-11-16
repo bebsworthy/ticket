@@ -98,7 +98,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen · link add|remove · links · asset add|list|get|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -141,7 +141,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen · link add|remove · links · asset add|list|get|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -486,6 +486,7 @@ Commands:
   approve  Approve suggestion N (marks the question answered)
   resolve  Mark a question resolved (agent confirms it acted on the answer)
   reopen   Reopen a resolved question to change its decision (clears approvals)
+  edit     Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -567,6 +568,19 @@ Options:
 Reopen a resolved question to change its decision (clears approvals)
 
 Usage: ticket task <ID> question reopen [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question edit --help =====
+Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
+
+Usage: ticket task <ID> question edit [OPTIONS] <QID>
 
 Arguments:
   <QID>  Question ID

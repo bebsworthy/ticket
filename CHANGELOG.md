@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-sydn — Question editing: reword a question in place.**
+  `ticket task <ID> question edit <qid>` takes one question on stdin in
+  the `question add` formats (markdown or JSONL, local images included)
+  and replaces the whole body of an open or answered question — same id,
+  one discussion. Changed options (or a `multiple` flip) clear the
+  human's approvals with a `note:` advisory; the free answer is kept.
+  Resolved questions, unchanged bodies and invalid input refuse with
+  nothing written. Edited questions show ` · edited <date>` and carry
+  `edited`/`edited_by` in JSON; the edit travels as a `question.edit`
+  event (an edit that meets a resolve on another clone is ignored with a
+  sync note). `PATCH /api/projects/{CODE}/tasks/{id}/questions/{qid}` and
+  the SSE `edited` kind; the suggestion rows now shrink with the option
+  list. SPEC 0.9.22, storage schema 20, markdown format 13.
 - **TCK-vhsa — Markdown question input.** `question add` takes markdown
   on stdin as a quoted heredoc — `#` question, context below it, `##`
   options with free-markdown detail, ` (recommended)`, front matter for

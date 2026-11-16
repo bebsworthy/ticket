@@ -94,7 +94,8 @@ Invariants:
   is deliberately not part of the revision.
 - **Comments and questions** — comments anchor to a span of the
   description or spec and re-anchor when the text moves (ADR 0001).
-  Questions run `open → answered → resolved` (`reopen` goes back). Both are
+  Questions run `open → answered → resolved` (`reopen` goes back; `edit`
+  rewords an unresolved one in place). Both are
   stored as an append-only event log per ticket (`discussion.rs`); the
   database rows are a cache of the log's fold. Ids are random (`c-…`,
   `q-…`).

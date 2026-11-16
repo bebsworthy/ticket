@@ -983,3 +983,117 @@ fn a_rich_question_travels_to_the_other_clone() {
     common::assert_fts_consistent(&c.a.store);
     common::assert_fts_consistent(&c.b.store);
 }
+
+// --- question edit (TCK-sydn) ------------------------------------------------------
+
+/// A whole-question edit body (JSONL, the add format).
+fn edit_body(question: &str, options: &[&str]) -> String {
+    let options: Vec<String> = options
+        .iter()
+        .map(|text| format!("{{\"text\":\"{text}\"}}"))
+        .collect();
+    format!(
+        "{{\"question\":\"{question}\",\"context\":\"Why.\",\"suggestions\":[{}]}}\n",
+        options.join(",")
+    )
+}
+
+#[test]
+fn an_edit_travels_and_clears_a_concurrent_approval_on_both_clones() {
+    let mut c = shared_clones("alpha\n", true);
+    let qid = question_id(&c.a, &c.id);
+    // B approves; A, not having seen it, rewords the options a moment
+    // later — the edit sorts after the approval on both clones.
+    ticket::questions::approve_with(&mut c.b, &c.id, &qid, 1).expect("approve");
+    commit_all(&c.b_path, "b: approve");
+    next_second();
+    ticket::questions::edit_with(
+        &mut c.a,
+        &c.id,
+        &qid,
+        &edit_body("Which way, given the hill?", &["left, uphill", "right"]),
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("edit");
+    commit_all(&c.a_path, "a: edit");
+
+    // B imports A's edit, then A imports B's approval: one result.
+    assert!(!pull(&c.b_path), "union merge, no git conflict");
+    let out = sync_with(&c.b, false, false, false).expect("b imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    commit_all(&c.b_path, "b: merge");
+    assert!(!pull(&c.a_path));
+    sync_with(&c.a, false, false, false).expect("a imports");
+    assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+    let on_b = question_views(&mut c.b, &c.id);
+    assert_eq!(on_b, question_views(&mut c.a, &c.id), "the same view");
+    let row = on_b.iter().find(|row| row["id"] == qid.as_str()).unwrap();
+    assert_eq!(row["question"], "Which way, given the hill?");
+    assert_eq!(row["status"], "open", "the approval met changed options");
+    assert_eq!(row["suggestions"][0]["approved"], false);
+    assert!(row["edited"].is_string());
+    let view = std::fs::read_to_string(c.b_path.join(&c.rel_dir).join("questions.md")).unwrap();
+    assert!(
+        view.contains(&format!("## {qid} · open · edited ")),
+        "{view}"
+    );
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
+}
+
+#[test]
+fn an_edit_that_meets_a_resolve_is_a_sync_note() {
+    let mut c = shared_clones("alpha\n", true);
+    let qid = question_id(&c.a, &c.id);
+    ticket::questions::answer_with(&mut c.a, &c.id, &qid, "left").expect("answer");
+    commit_all(&c.a_path, "a: answer");
+    assert!(!pull(&c.b_path));
+    sync_with(&c.b, false, false, false).expect("b imports");
+    // B resolves; A, not having seen it, rewords the question later.
+    next_second();
+    ticket::questions::resolve_with(&mut c.b, &c.id, &qid).expect("resolve");
+    commit_all(&c.b_path, "b: resolve");
+    next_second();
+    ticket::questions::edit_with(
+        &mut c.a,
+        &c.id,
+        &qid,
+        &edit_body("Which way, really?", &["left", "right"]),
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("edit");
+    commit_all(&c.a_path, "a: edit");
+
+    assert!(!pull(&c.b_path));
+    let out = sync_with(&c.b, false, false, false).expect("b imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let notes = out.data["notes"].as_array().expect("notes").clone();
+    let want = format!(
+        "{} {qid}: an edit from another clone was ignored — the question was already resolved",
+        c.id
+    );
+    assert!(
+        notes.iter().any(|n| n.as_str() == Some(want.as_str())),
+        "{notes:?}"
+    );
+    let view =
+        &c.b.store
+            .list_questions(&c.id, &QuestionFilter::default())
+            .unwrap()[0];
+    assert_eq!(view.question.status, "resolved");
+    assert_eq!(view.question.question, "Which way?", "the edit is a no-op");
+    assert_eq!(view.question.edited_at, None);
+    commit_all(&c.b_path, "b: merge");
+    assert!(!pull(&c.a_path));
+    let out = sync_with(&c.a, false, false, false).expect("a imports");
+    assert!(
+        out.data["notes"]
+            .as_array()
+            .is_some_and(|notes| notes.iter().any(|n| n.as_str() == Some(want.as_str()))),
+        "{}",
+        out.markdown
+    );
+    assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
+}

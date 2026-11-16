@@ -110,6 +110,10 @@ pub enum Op {
         basis: String,
     },
     QuestionReopen,
+    /// TCK-sydn: replace the whole body of an open or answered question.
+    QuestionEdit {
+        body: QuestionBody,
+    },
 }
 
 /// One option of a question (TCK-97av): the title (`text`, the frozen
@@ -121,7 +125,7 @@ pub struct OptionBody {
 }
 
 /// What a question asks (TCK-97av) — the `question.add` payload, shared by
-/// the later `question.edit` (whole-body replace). `recommended` and
+/// `question.edit` (TCK-sydn: whole-body replace). `recommended` and
 /// `default` are 1-based option indexes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuestionBody {
@@ -199,6 +203,7 @@ impl Op {
             Op::QuestionApprove { .. } => "question.approve",
             Op::QuestionResolve { .. } => "question.resolve",
             Op::QuestionReopen => "question.reopen",
+            Op::QuestionEdit { .. } => "question.edit",
         }
     }
 
@@ -243,44 +248,53 @@ impl Op {
                 // TCK-97av: `text, context?, suggestions, recommended?,
                 // default?, blocking?, multiple?, was?`; an option is a plain
                 // string unless it has detail.
-                push("text", json_string(&body.text));
-                if let Some(context) = &body.context {
-                    push("context", json_string(context));
-                }
-                let items: Vec<String> = body
-                    .suggestions
-                    .iter()
-                    .map(|option| match &option.detail {
-                        None => json_string(&option.text),
-                        Some(detail) => format!(
-                            "{{\"text\":{},\"detail\":{}}}",
-                            json_string(&option.text),
-                            json_string(detail)
-                        ),
-                    })
-                    .collect();
-                push("suggestions", format!("[{}]", items.join(",")));
-                if let Some(recommended) = body.recommended {
-                    push("recommended", recommended.to_string());
-                }
-                if let Some(default) = body.default {
-                    push("default", default.to_string());
-                }
-                if body.blocking {
-                    push("blocking", "true".to_string());
-                }
-                if body.multiple {
-                    push("multiple", "true".to_string());
-                }
+                push_body(&mut push, body);
                 if let Some(was) = was {
                     push("was", json_string(was));
                 }
             }
+            // TCK-sydn: the add's body keys, in the add's order, no `was`.
+            Op::QuestionEdit { body } => push_body(&mut push, body),
             Op::QuestionApprove { suggestion } => push("suggestion", suggestion.to_string()),
             Op::QuestionResolve { basis } => push("basis", json_string(basis)),
             Op::CommentClose | Op::CommentReopen | Op::CommentRemove | Op::QuestionReopen => {}
         }
         out
+    }
+}
+
+/// The question body's payload keys (`question.add` and `question.edit`):
+/// `text, context?, suggestions, recommended?, default?, blocking?,
+/// multiple?`.
+fn push_body(push: &mut impl FnMut(&str, String), body: &QuestionBody) {
+    push("text", json_string(&body.text));
+    if let Some(context) = &body.context {
+        push("context", json_string(context));
+    }
+    let items: Vec<String> = body
+        .suggestions
+        .iter()
+        .map(|option| match &option.detail {
+            None => json_string(&option.text),
+            Some(detail) => format!(
+                "{{\"text\":{},\"detail\":{}}}",
+                json_string(&option.text),
+                json_string(detail)
+            ),
+        })
+        .collect();
+    push("suggestions", format!("[{}]", items.join(",")));
+    if let Some(recommended) = body.recommended {
+        push("recommended", recommended.to_string());
+    }
+    if let Some(default) = body.default {
+        push("default", default.to_string());
+    }
+    if body.blocking {
+        push("blocking", "true".to_string());
+    }
+    if body.multiple {
+        push("multiple", "true".to_string());
     }
 }
 
@@ -656,6 +670,20 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
             }
         }
         "question.reopen" => Op::QuestionReopen,
+        "question.edit" => {
+            allowed.extend([
+                "text",
+                "context",
+                "suggestions",
+                "recommended",
+                "default",
+                "blocking",
+                "multiple",
+            ]);
+            Op::QuestionEdit {
+                body: parse_question_body(&map)?,
+            }
+        }
         other => {
             return Err(format!(
                 "unknown op {other:?} (written by a newer ticket? — upgrade ticket)"
@@ -695,7 +723,8 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
     Ok(event)
 }
 
-/// The TCK-97av question body of a `question.add` line. Each new key has
+/// The TCK-97av question body of a `question.add` (and TCK-sydn
+/// `question.edit`) line. Each new key has
 /// exactly one spelling (an absent key is the default, so `false`, `null`
 /// and an empty text are refused), and the ranges are
 /// [`QuestionBody::validate`]'s — a violation is a malformed line.
@@ -859,8 +888,12 @@ pub struct FoldQuestion {
     pub answered_by: Option<String>,
     pub resolved_by: Option<String>,
     pub revised_by: Option<String>,
-    /// The eid of the last decision event (add/answer/approve/reopen) — the
-    /// `basis` a resolve written now carries.
+    /// TCK-sydn: the latest effective `question.edit` (`at`, `by`).
+    pub edited_at: Option<String>,
+    pub edited_by: Option<String>,
+    /// The eid of the last decision event (add/answer/approve/reopen, and
+    /// an edit that cleared approvals) — the `basis` a resolve written now
+    /// carries.
     pub last_decision: String,
 }
 
@@ -874,6 +907,9 @@ pub struct FoldState {
     /// `(question id, resolve eid)` of every stale resolve (its basis was
     /// not the question's last decision at its position — a no-op).
     pub stale_resolves: Vec<(String, String)>,
+    /// TCK-sydn: `(question id, edit eid)` of every edit that met a
+    /// resolved question at its position — a no-op.
+    pub stale_edits: Vec<(String, String)>,
 }
 
 impl FoldState {
@@ -981,13 +1017,16 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     answered_by: None,
                     resolved_by: None,
                     revised_by: None,
+                    edited_at: None,
+                    edited_by: None,
                     last_decision: event.eid.clone(),
                 });
             }
             Op::QuestionAnswer { .. }
             | Op::QuestionApprove { .. }
             | Op::QuestionResolve { .. }
-            | Op::QuestionReopen => {
+            | Op::QuestionReopen
+            | Op::QuestionEdit { .. } => {
                 let Some((index, _)) = questions.get(&event.id) else {
                     continue;
                 };
@@ -1022,6 +1061,15 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         question.answered_by = event.by.clone();
                         question.status = "answered".to_string();
                         question.last_decision = event.eid.clone();
+                    }
+                    Op::QuestionEdit { body } => {
+                        if question.status == "resolved" {
+                            state
+                                .stale_edits
+                                .push((question.id.clone(), event.eid.clone()));
+                            continue;
+                        }
+                        apply_edit(question, body, event);
                     }
                     Op::QuestionResolve { basis } => {
                         if question.status != "answered" {
@@ -1059,6 +1107,59 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
         }
     }
     Ok(state)
+}
+
+/// The `question.edit` fold on an open or answered question (TCK-sydn):
+/// the body replaces the question's; approvals are positional, so a
+/// changed option list (title or detail) or a `multiple` flip clears
+/// every approval and recomputes the status by the reopen rule (answered
+/// while a free answer stands, else open) — the edit is then the last
+/// decision. The answer text is never touched.
+fn apply_edit(question: &mut FoldQuestion, body: &QuestionBody, event: &Event) {
+    let same_options = question.multiple == body.multiple
+        && question.suggestions.len() == body.suggestions.len()
+        && question
+            .suggestions
+            .iter()
+            .zip(&body.suggestions)
+            .all(|(old, new)| old.text == new.text && old.detail == new.detail);
+    let approved: Vec<bool> = if same_options {
+        question
+            .suggestions
+            .iter()
+            .map(|slot| slot.approved)
+            .collect()
+    } else {
+        vec![false; body.suggestions.len()]
+    };
+    let cleared = !same_options && question.suggestions.iter().any(|slot| slot.approved);
+    question.text = body.text.clone();
+    question.context = body.context.clone();
+    question.recommended = body.recommended;
+    question.default = body.default;
+    question.blocking = body.blocking;
+    question.multiple = body.multiple;
+    question.suggestions = body
+        .suggestions
+        .iter()
+        .zip(approved)
+        .map(|(option, approved)| FoldSuggestion {
+            text: option.text.clone(),
+            detail: option.detail.clone(),
+            approved,
+        })
+        .collect();
+    question.edited_at = Some(event.at.clone());
+    question.edited_by = event.by.clone();
+    if cleared {
+        question.status = if question.answer_text.is_some() {
+            "answered"
+        } else {
+            "open"
+        }
+        .to_string();
+        question.last_decision = event.eid.clone();
+    }
 }
 
 fn collision(id: &str, first: &str, second: &str) -> String {
@@ -1984,5 +2085,229 @@ mod tests {
         let parsed = parse_line(event.line().trim_end()).unwrap();
         assert_eq!(parsed.v, 1);
         assert_eq!(parsed, event);
+    }
+
+    // --- question.edit (TCK-sydn) ------------------------------------------------------
+
+    fn edit(body: QuestionBody, at: &str, n: i64) -> Event {
+        Event::new(
+            at,
+            n,
+            "q-qqqqqqq",
+            Some("agent".into()),
+            Op::QuestionEdit { body },
+        )
+    }
+
+    /// `add_question`'s body (`Which?` with options a, b).
+    fn which() -> QuestionBody {
+        QuestionBody::plain("Which?".into(), vec!["a".into(), "b".into()])
+    }
+
+    fn approvals(state: &FoldState) -> Vec<bool> {
+        state
+            .question("q-qqqqqqq")
+            .unwrap()
+            .suggestions
+            .iter()
+            .map(|s| s.approved)
+            .collect()
+    }
+
+    #[test]
+    fn question_edit_round_trips_as_a_v2_line_in_the_add_key_order() {
+        let event = edit(rich_body(), T1, 0);
+        let line = event.line();
+        assert!(line.starts_with("{\"v\":2,"), "{line}");
+        let tail = line.split_once("\"by\":\"agent\"").unwrap().1;
+        assert!(
+            tail.starts_with(",\"text\":") && !tail.contains("\"was\""),
+            "{tail}"
+        );
+        // The add's payload, key for key (minus `was`).
+        let add = Event::new(
+            T1,
+            0,
+            "q-qqqqqqq",
+            Some("agent".into()),
+            Op::QuestionAdd {
+                body: rich_body(),
+                was: None,
+            },
+        )
+        .line();
+        assert_eq!(tail, add.split_once("\"by\":\"agent\"").unwrap().1);
+        let parsed = parse_line(line.trim_end()).unwrap();
+        assert_eq!(parsed, event);
+        // The eid is stable: rebuilding the same event gives the same line.
+        assert_eq!(edit(rich_body(), T1, 0).eid, event.eid);
+        // `was` is not an edit key; the body's ranges are the add's.
+        let with_was = line.replacen("\"text\":", "\"was\":\"q-000001\",\"text\":", 1);
+        assert!(parse_line(with_was.trim_end())
+            .unwrap_err()
+            .contains("unknown key \"was\""));
+        let out_of_range = line.replacen("\"default\":2", "\"default\":9", 1);
+        assert!(parse_line(out_of_range.trim_end())
+            .unwrap_err()
+            .contains("out of range"));
+    }
+
+    #[test]
+    fn an_edit_replaces_the_body_and_stamps_edited() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let body = rich_body();
+        let state = fold(&[add, edit(body.clone(), T1, 0)]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.text, body.text);
+        assert_eq!(question.context, body.context);
+        assert_eq!(question.recommended, body.recommended);
+        assert_eq!(question.default, body.default);
+        assert_eq!(question.blocking, body.blocking);
+        assert_eq!(question.multiple, body.multiple);
+        let options: Vec<(String, Option<String>)> = question
+            .suggestions
+            .iter()
+            .map(|s| (s.text.clone(), s.detail.clone()))
+            .collect();
+        let want: Vec<(String, Option<String>)> = body
+            .suggestions
+            .iter()
+            .map(|o| (o.text.clone(), o.detail.clone()))
+            .collect();
+        assert_eq!(options, want);
+        assert_eq!(question.edited_at.as_deref(), Some(T1));
+        assert_eq!(question.edited_by.as_deref(), Some("agent"));
+        assert_eq!(question.status, "open");
+        assert_eq!(question.asked_by, None, "the asker stays the asker");
+    }
+
+    #[test]
+    fn unchanged_options_keep_approvals_and_status() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let approve = q(Op::QuestionApprove { suggestion: 2 }, T1, 0);
+        // Only the question line, context, recommended, default, blocking.
+        let body = QuestionBody {
+            text: "Which one, really?".into(),
+            context: Some("More context.".into()),
+            recommended: Some(1),
+            default: Some(2),
+            blocking: true,
+            ..which()
+        };
+        let state = fold(&[add, approve.clone(), edit(body, T2, 0)]).unwrap();
+        assert_eq!(approvals(&state), [false, true]);
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(question.last_decision, approve.eid, "no new decision");
+    }
+
+    #[test]
+    fn changed_options_or_a_multiple_flip_clear_approvals() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let renamed = QuestionBody::plain("Which?".into(), vec!["a2".into(), "b".into()]);
+        let detailed = QuestionBody {
+            suggestions: vec![
+                OptionBody {
+                    text: "a".into(),
+                    detail: Some("now with detail".into()),
+                },
+                OptionBody {
+                    text: "b".into(),
+                    detail: None,
+                },
+            ],
+            ..which()
+        };
+        let shorter = QuestionBody::plain("Which?".into(), vec!["a".into()]);
+        let multiple = QuestionBody {
+            multiple: true,
+            ..which()
+        };
+        for body in [renamed, detailed, shorter, multiple] {
+            let change = edit(body.clone(), T2, 0);
+            let state = fold(&[add.clone(), approve.clone(), change.clone()]).unwrap();
+            assert!(approvals(&state).iter().all(|a| !a), "{body:?}");
+            let question = state.question("q-qqqqqqq").unwrap();
+            assert_eq!(question.status, "open", "no free answer: open again");
+            assert_eq!(question.last_decision, change.eid);
+            assert_eq!(question.suggestions.len(), body.suggestions.len());
+        }
+        // With a free answer the question stays answered, its text kept.
+        let answer = q(
+            Op::QuestionAnswer {
+                text: "free".into(),
+            },
+            T1,
+            1,
+        );
+        let renamed = QuestionBody::plain("Which?".into(), vec!["x".into(), "y".into()]);
+        let state = fold(&[add, approve, answer, edit(renamed, T2, 0)]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(question.answer_text.as_deref(), Some("free"));
+        assert!(approvals(&state).iter().all(|a| !a));
+    }
+
+    #[test]
+    fn an_edit_after_resolve_is_stale_and_a_later_resolve_needs_the_edit() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let resolve = q(
+            Op::QuestionResolve {
+                basis: approve.eid.clone(),
+            },
+            T2,
+            0,
+        );
+        let late = edit(
+            QuestionBody::plain("Which?".into(), vec!["z".into()]),
+            T3,
+            0,
+        );
+        let state = fold(&[add.clone(), approve.clone(), resolve.clone(), late.clone()]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "resolved");
+        assert_eq!(question.text, "Which?");
+        assert_eq!(question.edited_at, None);
+        assert_eq!(
+            state.stale_edits,
+            [("q-qqqqqqq".to_string(), late.eid.clone())]
+        );
+        // The other order: the edit (clearing the approval) sorts before
+        // the resolve — the question is open again, so the resolve has
+        // nothing to resolve (the fold's open rule: a no-op).
+        let early = edit(
+            QuestionBody::plain("Which?".into(), vec!["z".into()]),
+            T1,
+            1,
+        );
+        let state = fold(&[add, approve, early, resolve]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "open");
+        assert_eq!(question.text, "Which?");
+        assert_eq!(question.suggestions.len(), 1);
+        assert!(state.stale_edits.is_empty());
+    }
+
+    #[test]
+    fn edit_and_approve_from_two_clones_fold_the_same_in_any_order() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let change = edit(
+            QuestionBody::plain("Which?".into(), vec!["x".into(), "y".into()]),
+            T1,
+            1,
+        );
+        let one = fold(&[add.clone(), approve.clone(), change.clone()]).unwrap();
+        let two = fold(&[change, approve, add]).unwrap();
+        assert_eq!(one, two);
+    }
+
+    #[test]
+    fn an_edit_on_an_unknown_question_waits() {
+        let state = fold(&[edit(which(), T1, 0)]).unwrap();
+        assert!(state.questions.is_empty());
+        assert!(state.stale_edits.is_empty());
     }
 }

@@ -539,10 +539,14 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$out" "$CX-"
     assert_in "$out" "$CY-"
     assert_in "$out" "conflicts: 0"
-    step "two clones: A comments while bob answers in B"
+    step "two clones: A comments and rewords the question while bob answers in B"
     cd "$CA" || die "cannot enter $CA"
     printf 'Comment from clone A.\n' \
         | t 0 TA task "$CX" comment add --target desc --from L1-C1 --to L1-C7 >/dev/null
+    # TCK-sydn: the edit travels as a question.edit event.
+    out=$(printf '{"question":"Ship it today?","context":"The window closes at five."}\n' \
+        | t 0 TA task "$CX" question edit "$CQ")
+    assert_in "$out" "· edited "
     G add -A
     G commit -q -m "a: comment"
     cd "$CB" || die "cannot enter $CB"
@@ -577,6 +581,8 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$ACOM" "Comment from clone A."
     assert_in "$AQ" "\"id\":\"$CQ\""
     assert_in "$AQ" "Yes, from B"
+    assert_in "$AQ" "Ship it today?"
+    assert_in "$AQ" '"edited":"'
     [ "$ACOM" = "$BCOM" ] || die "comment lists differ:
 A: $ACOM
 B: $BCOM"

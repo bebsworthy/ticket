@@ -32,10 +32,11 @@
 /// TCK-stcf (`fts_rows`, the FTS rowid → ticket map that makes a reindex a
 /// rowid delete instead of an index scan); `19` since TCK-97av (the rich
 /// question columns: `questions.context`, `recommended_option`,
-/// `default_option`, `blocking`, `multiple`, `suggestions.detail`);
+/// `default_option`, `blocking`, `multiple`, `suggestions.detail`); `20`
+/// since TCK-sydn (`questions.edited_at`, `edited_by` — the question edit);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 19;
+pub const STORAGE_SCHEMA_VERSION: u32 = 20;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

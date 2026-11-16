@@ -54,6 +54,7 @@ ticket task <ID> question answer
 ticket task <ID> question approve
 ticket task <ID> question resolve
 ticket task <ID> question reopen
+ticket task <ID> question edit
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
@@ -165,7 +166,11 @@ Exit codes:
    the old answer standing as the decision of record:
    `ticket task <ID> question reopen <qid>` (clears approvals), record the
    new decision with `question answer`/`approve`, act on it, then resolve
-   again.
+   again. To reword an open or answered question (more context, clearer
+   options), pipe the whole question again, in the `add` format, into
+   `ticket task <ID> question edit <qid>` — same id, the discussion stays
+   in one place; changed options clear the human's approvals. Answer a
+   clarify request with `question edit`.
 5. **Handle review comments.** Humans comment on spans of the description or
    spec (mostly from the web UI); `ticket task <ID>` shows the open count.
    Read them with `ticket task <ID> comment list --status open`, address
