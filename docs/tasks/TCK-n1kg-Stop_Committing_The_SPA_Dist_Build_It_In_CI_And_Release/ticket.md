@@ -3,9 +3,9 @@ id: TCK-n1kg
 
 title: 'Stop committing the SPA dist — build it in CI and release, placeholder for pure-cargo builds'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:09Z
+status: done
+closed: 2026-11-16T11:13:07Z
+status_changed: 2026-11-16T11:13:07Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-1hys
 
-rank: 65536
+rank:
 ---
 
 # Description

@@ -41,3 +41,6 @@ targets = [
 publish-jobs = []
 create-release = false
 pr-run-mode = "plan"
+# TCK-n1kg: build the SPA before every `build-local-artifacts` job (path
+# relative to .github/workflows/; steps list in .github/build-setup.yml).
+github-build-setup = "../build-setup.yml"

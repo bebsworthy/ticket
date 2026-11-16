@@ -7,8 +7,13 @@
 //!   `CARGO_MANIFEST_DIR`). Release builds embed the bytes into the binary;
 //!   **debug builds read the folder from disk at runtime** (rust-embed's
 //!   default; `debug-embed` would force embedding and is deliberately NOT
-//!   enabled — dev keeps the no-rebuild loop). The checked-in placeholder
-//!   `index.html` keeps every profile compiling without node.
+//!   enabled — dev keeps the no-rebuild loop). The folder is a gitignored
+//!   build artifact (`just spa`, ADR 0004): `allow_missing` keeps every
+//!   profile compiling without it, and a missing `index.html` falls back to
+//!   the compiled-in [`PLACEHOLDER_INDEX`] page (never written into dist —
+//!   vite's `emptyOutDir` would wipe it). Release builds track the folder
+//!   through `build.rs`'s `TICKET_SPA_STAMP`, so `just spa` + `cargo build
+//!   --release` re-embeds a fresh SPA without touching Rust sources.
 //! - [`Assets::Disk`] — `$TICKET_SPA_DIR` (read once at startup): serve
 //!   straight from a directory, dev mode during M3 (spec "Embedding").
 //!   Works on any profile, unlike the debug-dynamic trick.
@@ -29,7 +34,44 @@ use std::path::{Component, Path, PathBuf};
 /// asset accessors (`SpaDist::get`).
 #[derive(Clone, Debug, rust_embed::RustEmbed)]
 #[folder = "spa/dist/"]
+#[allow_missing = true]
 pub struct SpaDist;
+
+/// Release builds only: the dist content stamp `build.rs` computes. It is
+/// never read — referencing it makes rustc recompile this crate (and so
+/// re-expand the `RustEmbed` derive) whenever the dist changes.
+#[cfg(not(debug_assertions))]
+const _SPA_STAMP: &str = env!("TICKET_SPA_STAMP");
+
+/// Served at `/` (and every deep link) when the binary carries no SPA
+/// build. Self-contained (inline CSS, no assets); the `ticket-spa` meta is
+/// the machine-readable marker, and there is deliberately no `id="app"`.
+pub const PLACEHOLDER_INDEX: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ticket-spa" content="placeholder">
+<title>ticket — web UI not built</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222;background:#fff}
+code{background:#f2f2f2;padding:.1em .3em;border-radius:3px}
+@media (prefers-color-scheme:dark){body{color:#ddd;background:#161616}code{background:#2a2a2a}}
+</style>
+</head>
+<body>
+<h1>SPA not built</h1>
+<p>The web UI was not built into this binary. From a source checkout:
+<code>just spa</code>, then rebuild (<code>just install</code>).</p>
+<p>The JSON API under <code>/api</code> works.</p>
+</body>
+</html>
+"#;
+
+/// The embedded index, or the placeholder page when the build has none.
+fn index_or_placeholder(found: Option<Vec<u8>>) -> Vec<u8> {
+    found.unwrap_or_else(|| PLACEHOLDER_INDEX.as_bytes().to_vec())
+}
 
 /// One asset lookup result: bytes plus a Content-Type.
 pub struct Asset {
@@ -69,6 +111,9 @@ impl Assets {
             trimmed
         };
         let data = match self {
+            Assets::Embedded(_embedded) if rel == "index.html" => {
+                index_or_placeholder(SpaDist::get(rel).map(|file| file.data.into_owned()))
+            }
             Assets::Embedded(_embedded) => SpaDist::get(rel)?.data.into_owned(),
             Assets::Disk(dir) => {
                 let path = safe_rel_path(rel)?;
@@ -81,6 +126,16 @@ impl Assets {
                 .first_or_octet_stream()
                 .to_string(),
         })
+    }
+
+    /// `true` when this source serves the compiled-in placeholder at `/`
+    /// (embedded, and the build carries no `index.html`). `Disk` never is —
+    /// a missing file there stays a plain miss.
+    pub fn is_placeholder(&self) -> bool {
+        match self {
+            Assets::Embedded(_embedded) => SpaDist::get("index.html").is_none(),
+            Assets::Disk(_dir) => false,
+        }
     }
 }
 
@@ -221,19 +276,48 @@ mod tests {
     }
 
     #[test]
-    fn embedded_folder_ships_the_real_spa() {
-        // Debug builds read crates/ticket/spa/dist from disk at runtime
-        // (rust-embed default): this pins the CHECKED-IN build (the vite
-        // shell with its mount point + hashed entry — TCK-0023 replaced
-        // the old "SPA lands in TCK-0023" placeholder), so the marker the
-        // integration tests assert on cannot silently vanish.
-        let assets = Assets::Embedded(SpaDist);
-        let index = assets.get("").expect("embedded index.html");
-        let body = String::from_utf8_lossy(&index.data);
-        assert!(body.contains("id=\"app\""), "no mount point: {body}");
+    fn missing_index_falls_back_to_the_placeholder() {
+        let page = String::from_utf8(index_or_placeholder(None)).expect("utf8");
+        assert!(page.contains(r#"<meta name="ticket-spa" content="placeholder">"#));
         assert!(
-            !body.contains("SPA lands in TCK-0023"),
-            "the placeholder is back: {body}"
+            !page.contains("id=\"app\""),
+            "the placeholder has no mount point"
         );
+        assert!(page.contains("/api"), "the placeholder points at the API");
+        assert!(page.contains("just spa"));
+        let real = b"<div id=\"app\"></div>".to_vec();
+        assert_eq!(index_or_placeholder(Some(real.clone())), real);
+    }
+
+    #[test]
+    fn embedded_index_matches_the_dist_on_disk() {
+        // Debug builds read crates/ticket/spa/dist from disk at runtime
+        // (rust-embed default), so the embedded index follows the disk
+        // state: the real vite shell when `just spa` ran, the placeholder
+        // otherwise (a pure-cargo checkout — the CI `gate` job).
+        let dist_index = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("spa")
+            .join("dist")
+            .join("index.html");
+        let assets = Assets::Embedded(SpaDist);
+        let index = assets.get("").expect("embedded index always resolves");
+        let body = String::from_utf8_lossy(&index.data);
+        assert_eq!(index.mime, "text/html");
+        if dist_index.is_file() {
+            assert!(body.contains("id=\"app\""), "no mount point: {body}");
+            assert!(!assets.is_placeholder());
+        } else {
+            assert!(body.contains(r#"content="placeholder""#), "{body}");
+            assert!(assets.is_placeholder());
+        }
+        // Only the index falls back; any other miss stays a miss.
+        assert!(assets.get("assets/missing-0123456789ab.js").is_none());
+    }
+
+    #[test]
+    fn disk_assets_are_never_the_placeholder() {
+        let (_keep, assets) = disk_with(&[("app.js", "x")]);
+        assert!(!assets.is_placeholder());
+        assert!(assets.get("").is_none(), "a Disk miss stays a miss");
     }
 }

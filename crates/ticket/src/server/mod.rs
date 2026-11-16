@@ -280,12 +280,20 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         "registry: {}",
         registry_summary(&resolved.shortcode)
     ));
+    // TCK-n1kg: a binary built without the SPA serves a placeholder page —
+    // say so once, on stderr (stdout stays the envelope's).
+    let assets = Assets::from_env();
+    if assets.is_placeholder() {
+        warnln(
+            "web UI not built into this binary — serving a placeholder (run `just spa`, then rebuild)",
+        );
+    }
 
     let boot_cwd = std::env::current_dir().unwrap_or_else(|_| resolved.root.clone());
     let state = AppState::new(
         resolved,
         boot_cwd,
-        Assets::from_env(),
+        assets,
         api::stub_delay_from_env(),
         shutdown_rx,
     );

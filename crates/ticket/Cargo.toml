@@ -56,7 +56,7 @@ similar = "2"
 # count windows. Crate-declared MSRV 1.56 — below the workspace floor.
 strsim = "0.11"
 # `serve` HTTP stack (TCK-0019; exact lines probe-verified on the then-floor
-# toolchain by journal Run 1: axum 0.8.9 · tokio 1.53.1 · rust-embed 8.12.0 ·
+# toolchain by journal Run 1: axum 0.8.9 · tokio 1.53.1 · rust-embed 8.12.0 (8.14.0 in Cargo.lock now) ·
 # mime_guess 2.0.5). Default features off: `http1`+`tokio` are the minimum
 # for `axum::serve`, `json` for the /api envelope — SPEC §2.1 also names
 # tower-http, but the hand-rolled static handler does mime+cache with zero
@@ -77,9 +77,12 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net
 # so this line compiles nothing new.
 futures-util = { version = "0.3", default-features = false }
 # SPA asset embedding (folder resolves against this manifest dir:
-# crates/ticket/spa/dist). Release builds embed; DEBUG builds read the
-# folder from disk at runtime — which is why hermetic server tests inject
-# TICKET_SPA_DIR instead of trusting the source tree.
+# crates/ticket/spa/dist — a gitignored build artifact, `just spa`;
+# `allow_missing` + a compiled-in placeholder page keep pure-cargo builds
+# working without it, ADR 0004). Release builds embed (build.rs's stamp
+# re-embeds after a rebuild); DEBUG builds read the folder from disk at
+# runtime — which is why hermetic server tests inject TICKET_SPA_DIR
+# instead of trusting the source tree.
 rust-embed = "8"
 # Content-Type for served assets (static handler).
 mime_guess = "2"
@@ -97,6 +100,11 @@ fastembed = { version = "=5.7.0", optional = true, default-features = false, fea
 # HF CDN's content encoding). Already in the dependency graph via ort-sys
 # under the feature, so this line compiles nothing new beyond it.
 ureq = { version = "3.4", optional = true, default-features = false, features = ["rustls", "gzip"] }
+
+# build.rs (TCK-n1kg): the release dist stamp. Same version as the
+# runtime dependency — nothing new in the graph.
+[build-dependencies]
+sha2 = "0.11"
 
 [dev-dependencies]
 assert_cmd = "2"

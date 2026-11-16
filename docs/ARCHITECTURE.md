@@ -55,9 +55,12 @@ Invariants:
    ride the store helpers; a raw SQL write goes unindexed.
 5. **CLI and server are one engine.** HTTP handlers call the CLI's `*_with`
    cores on `spawn_blocking`; `tests/server/parity.rs` checks they agree.
-6. **The SPA ships as committed bytes** in `crates/ticket/spa/dist/`
-   (release embeds it, debug reads it from disk), so `cargo build` never
-   needs node.
+6. **The SPA is a build artifact** in the gitignored
+   `crates/ticket/spa/dist/` (ADR 0004; `just spa`). Release embeds it
+   (`build.rs`'s stamp keeps the embed fresh), debug reads it from disk.
+   `cargo build` never needs node: without the dist the binary serves a
+   compiled-in placeholder page; release and CI build the SPA first and
+   assert it with `TICKET_REQUIRE_SPA=1`.
 7. **No panics on CLI paths.** Errors flow through `TicketError`
    (`error.rs`: NotFound · Conflict · Invalid · Storage · Io ·
    NotImplemented).
@@ -137,7 +140,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations |
-| `server/` | `mod.rs` (serve, port, browser open) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files) |
+| `server/` | `mod.rs` (serve, port, browser open) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 

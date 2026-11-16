@@ -11,8 +11,11 @@ export PATH="$HOME/.cargo/bin:$PATH"               # cargo is not on the non-int
 source ~/.nvm/nvm.sh && nvm use default --silent   # node via nvm — SPA work only
 ```
 
-Rust: current stable (the `rust-version` in `Cargo.toml`). Node: only for
-`spa/` work; `cargo build` uses the committed SPA build.
+Rust: current stable (the `rust-version` in `Cargo.toml`). Node 24: for
+the web UI. `crates/ticket/spa/dist/` is a gitignored build artifact, so a
+fresh clone needs `just spa` before `just dev` shows the UI (`just dev`
+runs it once, via `spa-ensure`, when the dist is missing). Without it,
+`cargo build` still works and `ticket serve` shows a placeholder page.
 
 ## The repo root is live data
 
@@ -58,7 +61,7 @@ cd <tmp>                     # never inside the repo
   from disk, so refresh the browser; no Rust rebuild needed.
 - `npm run dev` in `spa/` runs Vite with hot reload and proxies `/api` to
   `127.0.0.1:7878` — run `just dev` alongside it.
-- Commit the rebuilt dist with the source change.
+- The dist is gitignored: nothing to commit after a rebuild.
 
 ## Gates
 
@@ -147,7 +150,8 @@ engine fuzz::`). The private parsers carry in-crate `fuzz_props` modules
 - **Schema:** append-only migrations in `store/schema.rs`; bump
   `STORAGE_SCHEMA_VERSION`.
 - **SPEC changes** ride with a CHANGELOG line in the same commit.
-- **Committed dist** must match a fresh `just spa`.
+- **SPA build** is byte-deterministic (CI builds twice and diffs); release
+  builds set `TICKET_REQUIRE_SPA=1` so the placeholder is never embedded.
 
 ## Other recipes
 

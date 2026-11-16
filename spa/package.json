@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "The ticket SPA (TCK-0023): Svelte 5 + Vite, embedded into the ticket binary via crates/ticket/spa/dist.",
+  "description": "The ticket SPA (TCK-0023): Svelte 5 + Vite, built into the gitignored crates/ticket/spa/dist and embedded into the ticket binary (`just spa`).",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

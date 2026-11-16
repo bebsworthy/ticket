@@ -5,8 +5,9 @@
 
 default: check
 
-# All gates + golden governance + SPA gates, in order
-check: test clippy fmt check-goldens check-spa
+# All gates + golden governance + SPA gates. SPA first: it builds the
+# gitignored dist, so the Rust suite sees a real build (TCK-n1kg).
+check: check-spa test clippy fmt check-goldens
 
 # Unit + integration tests
 test:
@@ -26,8 +27,8 @@ check-goldens:
 
 # SPA gates (TCK-0023 / GATE-2: SPA checks join the §10 gates): install,
 # typecheck (tsc + svelte-check, warnings fail), unit suite, real build into the rust-embed folder
-# (crates/ticket/spa/dist — committed, so `cargo build` stays node-free),
-# then the bundle budget (initial JS <= 300 KB gzip). node comes from nvm
+# (crates/ticket/spa/dist — a gitignored build artifact; pure-cargo builds
+# serve a placeholder without it), then the bundle budget (initial JS <= 300 KB gzip). node comes from nvm
 # (CONVENTIONS: not on the default PATH); installs stay inside spa/.
 check-spa:
 	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npm ci && npm run check && npm test && npm run build && npm run check:bundle
@@ -39,14 +40,20 @@ check-spa:
 spa:
 	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npm ci && npm run build
 
+# `just spa` only when the dist was never built (a fresh clone) — keeps
+# `just dev` restarts fast.
+spa-ensure:
+	@test -f crates/ticket/spa/dist/index.html || just spa
+
 # Build everything the binary ships: fresh SPA first, then both Rust
 # profiles stay honest against it.
 build: spa
 	cargo build --all-targets
 
 # Install/UPDATE ~/.cargo/bin/ticket from this tree. Order matters:
-# `build` already refreshed dist, and the release profile embeds it — an
-# install without a prior spa build would ship STALE UI bytes. --force
+# `build` already refreshed dist, and the release profile embeds it;
+# TICKET_REQUIRE_SPA=1 makes build.rs refuse a missing or placeholder
+# dist instead of installing a UI-less binary. --force
 # guarantees the in-place replacement even at an unchanged version; if
 # cargo ever feels skippish, delete the old one first: `cargo uninstall ticket`.
 # The install opts INTO the embeddings feature (ADR 0002: `ticket similar`
@@ -54,14 +61,14 @@ build: spa
 # first use). Default builds and the CI feature-off leg stay feature-less
 # — this flag changes only the personal install, not the shipped contract.
 install: build
-	cargo install --path crates/ticket --locked --force --features embeddings
+	TICKET_REQUIRE_SPA=1 cargo install --path crates/ticket --locked --force --features embeddings
 	ticket --version
 
 # Hermetic dev world (TCK-mrnc): throwaway HOME + registry under
 # target/dev-world with a seeded KITE project, served on :7878. The real
 # ~/.config/ticket and the dogfood project are never touched. Shell into
 # the same world with `eval "$(just dev-env)"`; wipe it with `just dev-reset`.
-dev port="7878":
+dev port="7878": spa-ensure
 	cargo build --bin ticket
 	scripts/dev-world.sh serve target/dev-world {{port}}
 
@@ -82,10 +89,11 @@ e2e *args: spa
 # Release-embed e2e (TCK-dfx0): fresh SPA, a --release binary that EMBEDS
 # it, then smoke + journey + embedded.spec.ts with no TICKET_SPA_DIR. CI
 # (`spa-release`) also moves the dist away first; locally it stays put and
-# embedded.spec.ts skips only its absence assertion. Extra args replace
+# embedded.spec.ts skips only its absence assertion. TICKET_REQUIRE_SPA=1:
+# the build refuses to embed the placeholder. Extra args replace
 # the spec list (e.g. `just e2e-release embedded.spec.ts`).
 e2e-release *args: spa
-	cargo build --release --bin ticket
+	TICKET_REQUIRE_SPA=1 cargo build --release --bin ticket
 	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && TICKET_E2E_BIN="{{justfile_directory()}}/target/release/ticket" TICKET_E2E_EMBEDDED=1 npx playwright test --project=desktop {{ if args == "" { "smoke.spec.ts journey.spec.ts embedded.spec.ts" } else { args } }}
 
 # cargo-fuzz (TCK-mkp8): needs a nightly toolchain and `cargo install

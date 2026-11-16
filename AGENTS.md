@@ -42,9 +42,10 @@ module map, key flows, frozen contracts, test layout. Behavioral spec:
 - SQLite migrations are **append-only**; bump `STORAGE_SCHEMA_VERSION`
   (`crates/ticket/src/consts.rs`). All SQL lives in `crates/ticket/src/store/`
   — raw SQL writes silently bypass the FTS index.
-- `crates/ticket/spa/dist/` is **committed and byte-deterministic**: rebuild
-  with `just spa`, never hand-edit. Release embeds it, debug reads disk;
-  initial-JS budget ≤ 300 KB gzip.
+- `crates/ticket/spa/dist/` is a **gitignored build artifact** (`just spa`);
+  pure-cargo builds serve a placeholder; release/CI build it first
+  (`TICKET_REQUIRE_SPA=1`); byte-deterministic; initial-JS budget ≤ 300 KB
+  gzip. Release embeds it, debug reads disk.
 - No `unwrap`/`expect` on CLI paths; errors flow through `TicketError`.
   Toolchain floor is current stable (`rust-version` in Cargo.toml);
   dependency pins must respect it — no back-compat promise below it.

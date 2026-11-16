@@ -33,12 +33,16 @@ pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 /// The SPA tree the server is pointed at (`$TICKET_SPA_DIR`).
 #[derive(Clone)]
 pub enum Spa {
+    /// No `$TICKET_SPA_DIR` at all: the binary's own embedded SPA (debug:
+    /// the dist on disk, or the placeholder when it was never built).
+    Embedded,
     /// A one-file `<html>spa</html>` index (the API suites' default).
     Stub,
-    /// The repo's committed `crates/ticket/spa/dist` (the artifact under
-    /// test in `spa_serve.rs`); panics with a fix hint when unbuilt.
+    /// The repo's built `crates/ticket/spa/dist` (the artifact under test
+    /// in `tests/server/spa.rs`); panics with a fix hint when unbuilt.
     Dist,
-    /// These `(relative path, contents)` files, written into the world.
+    /// These `(relative path, contents)` files, written into the world
+    /// (subdirectories created as needed).
     Files(Vec<(String, String)>),
 }
 
@@ -119,10 +123,10 @@ impl ServeProcess {
     /// Start `ticket serve` in `project` (inside `world`) serving `spa`.
     pub fn start(world: &World, project: &Path, spa: &Path, opts: &ServeOpts) -> ServeProcess {
         let mut command = world.ticket();
-        command
-            .env("TICKET_SPA_DIR", spa)
-            .current_dir(project)
-            .args(["serve", "--port", "0"]);
+        if !matches!(opts.spa, Spa::Embedded) {
+            command.env("TICKET_SPA_DIR", spa);
+        }
+        command.current_dir(project).args(["serve", "--port", "0"]);
         if !opts.open {
             command.arg("--no-open");
         }
@@ -203,6 +207,8 @@ impl Server {
         let world = World::new();
         let root = world.dir("project");
         let spa_dir = match &opts.spa {
+            // Unused (no `$TICKET_SPA_DIR` is set), but `restart` keeps one.
+            Spa::Embedded => world.dir("spa"),
             Spa::Stub => {
                 let dir = world.dir("spa");
                 std::fs::write(dir.join("index.html"), "<html>spa</html>").expect("spa index");
@@ -214,8 +220,8 @@ impl Server {
                     .join("dist");
                 assert!(
                     dist.join("index.html").is_file(),
-                    "no SPA build output in {} — run `npm run build` in spa/ (CI: the spa job \
-                     builds before cargo test)",
+                    "no SPA build output in {} — run `just spa` (CI: the spa job builds \
+                     before cargo test)",
                     dist.display()
                 );
                 dist
@@ -223,7 +229,11 @@ impl Server {
             Spa::Files(files) => {
                 let dir = world.dir("spa");
                 for (name, contents) in files {
-                    std::fs::write(dir.join(name), contents).expect("spa file");
+                    let path = dir.join(name);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).expect("spa subdir");
+                    }
+                    std::fs::write(path, contents).expect("spa file");
                 }
                 dir
             }

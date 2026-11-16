@@ -1,0 +1,22 @@
+# cargo-dist `github-build-setup` steps (TCK-n1kg): injected into every
+# `build-local-artifacts` job of a generated release workflow, after the
+# Rust toolchain setup and before `dist build`. They build the SPA into
+# the gitignored rust-embed folder and set TICKET_REQUIRE_SPA=1, so a
+# release can never embed the placeholder page. Referenced from
+# [workspace.metadata.dist] in Cargo.toml as "../build-setup.yml"
+# (cargo-dist resolves it against .github/workflows/). Must NOT live in
+# workflows/ — GitHub would try to run it as a workflow.
+- name: Install node
+  uses: actions/setup-node@v4
+  with:
+    node-version: 24
+    cache: npm
+    cache-dependency-path: spa/package-lock.json
+- name: Install SPA dependencies
+  run: npm ci
+  working-directory: spa
+- name: Build the SPA into the embed folder
+  run: npm run build
+  working-directory: spa
+- name: Require a real SPA in the release build
+  run: echo TICKET_REQUIRE_SPA=1 >> "$GITHUB_ENV"

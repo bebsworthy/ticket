@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.17 (changelog at the end of this file)
+- **Version:** 0.9.18 (changelog at the end of this file)
 - **Date:** 2026-11-16
 - **Status:** Describes the shipped behavior (storage schema 18, markdown format 10). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -60,7 +60,7 @@ Ticket's answer: one binary, one embedded database per project, a git-friendly m
 ### 2.1 Technology choices
 
 - **Language:** Rust. **CLI:** clap. **Database:** rusqlite with bundled SQLite, FTS5 enabled. **Config/registry:** serde + toml. **Hashing:** sha2. **Server:** axum + tower-http, SPA assets embedded via rust-embed. **Embeddings (optional `embeddings` feature):** fastembed with a pinned all-MiniLM-L6-v2 model (ADR 0002), downloaded on first use, never a hard dependency.
-- **Frontend:** Svelte 5 + TypeScript + Vite; built ahead of time into the committed `crates/ticket/spa/dist/`, embedded into release binaries.
+- **Frontend:** Svelte 5 + TypeScript + Vite; built ahead of time into the gitignored `crates/ticket/spa/dist/` (release and CI build it first), embedded into release binaries.
 
 ---
 
@@ -671,6 +671,8 @@ open questions: 2 (q-7k2m9xq, q-h3m8kfz) · open comments: 1
 
 `ticket serve`: Rust (axum) serving the embedded SPA and a JSON API over the same SQLite DB. Binds `127.0.0.1` only (default port 7878, `--port` to change); no auth. Live updates via SSE with auto-refresh fallback.
 
+A binary built without the SPA (a pure-cargo build of a checkout that never ran `just spa`) serves a compiled-in placeholder page at `/` and its deep links, marked `<meta name="ticket-spa" content="placeholder">`, saying the web UI was not built and how to build it; the JSON API is unaffected, and `serve` prints one `warning: web UI not built into this binary …` line on stderr after its startup lines (TCK-n1kg).
+
 **Routes and project selection** (TCK-nmah, q-h5xb1tc). The project is part of every project-scoped URL; nothing else selects it. Two routes are global: `GET /api/projects` (the registry listing; it opens no project) and `GET /api/health` (`{versions: {app, md_fmt}, served}` — `served` is the shortcode `ticket serve` booted in, informational only). Every other route lives under `/api/projects/{CODE}/…`: `GET /api/projects/{CODE}` (the project's identity and counts: `project, root, task_dir, tickets, themes, schema`), `tasks` and everything under `tasks/{id}/…`, `history`, `questions`, `themes`, `plan`, `search`, `sync` and `events` (SSE). `{CODE}` matches case-insensitively and is canonicalized to upper case; an unregistered code is `404 not-found` naming it. Ids must belong to the path's project: `/api/projects/TCK/tasks/BRL-xxxx` is a 404 (`ticket BRL-xxxx not found in project TCK`) — no cross-project inference, no redirect. There is **no default project** and no project header: an old unprefixed path (`/api/tasks`, `/api/events`, …) is a routing 404 whose message says `project routes live under /api/projects/{CODE}/`, never an answer from the boot project, and an `X-Ticket-Project` header is ignored. Browser-loaded URLs (asset `<img src>`, download and new-tab links, markdown asset embeds and links) therefore name their project like every `fetch`. The JSON API is not a compatibility surface: its one client is the embedded SPA, which ships in the same binary.
 
 - **App shell** (TCK-0100) — one header on every project page: the project switcher, the view tabs (Board · Themes · Questions · History · Plan (TCK-0138) — one tab style, links with `aria-current` on the active view; Board stays active on a ticket detail), a visible `Search ⌘K` control that opens the command palette, the `?` shortcut sheet, a System / Light / Dark theme choice (persisted; System follows `prefers-color-scheme` live; the palette's `Toggle dark mode` flips the applied scheme into an explicit mode and `Appearance: …` commands pick one), and `+ New` as the single primary button. The Questions tab's badge is the open count alone. At phone width (≤ 48rem) the header is one row — switcher · `+ New` · a menu button whose panel holds the tabs, search, help, and theme choice (navigation, Escape, or an outside press closes it).
@@ -830,6 +832,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.18 (2026-11-16, TCK-n1kg):** §2.1: the SPA build output `crates/ticket/spa/dist/` is a gitignored build artifact (was committed); release and CI build it first. §7: a binary built without it serves a placeholder page at `/` and its deep links (`<meta name="ticket-spa" content="placeholder">`), the API is unaffected, and `serve` warns once on stderr. No CLI, help, markdown-render, schema or golden change: no `MD_FMT_VERSION` move.
 
 - **0.9.17 (2026-11-16, TCK-5cra):** §10: new "Failing commands write nothing" bullet — a failing command (exit 1, or a refusal that wrote nothing) leaves database, mirror and registry untouched, the first command of a project included: theme ops and `sync --keep-*` refuse before the theme export and every sync phase; the pre-flight's `mirror_meta` bookkeeping lands only with a committing write. Exempt: storage open (directory, database, migrations, seeds), the lock's holder lines, and pending imports the verdict depends on (q-wtwk15p's default). §5.2.1: a **successful** mutation's pre-flight sets `bootstrap.adopted` lazily. No CLI, help, error-text, schema or markdown-render change: no golden or `MD_FMT_VERSION` move.
 

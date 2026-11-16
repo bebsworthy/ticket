@@ -4,7 +4,7 @@
 
 # SPA (M3)
 spa/node_modules/
-spa/dist/
+/crates/ticket/spa/dist/
 node_modules/
 
 # OS / editor noise

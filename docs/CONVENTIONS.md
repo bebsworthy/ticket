@@ -16,8 +16,9 @@ discover a new gotcha, add it here under its area.
 - A change to `docs/SPEC.md` rides in the same commit as a `CHANGELOG.md`
   line (and a SPEC changelog entry).
 - `Cargo.lock` is committed: pinning clap is what freezes `--help` bytes.
-- `crates/ticket/spa/dist/` is committed and byte-deterministic. Rebuild it
-  with `just spa`; never hand-edit it.
+- `crates/ticket/spa/dist/` is a gitignored build artifact (`just spa`);
+  pure-cargo builds serve a placeholder; release/CI build it first
+  (`TICKET_REQUIRE_SPA=1`); byte-deterministic. Never hand-edit it.
 
 ## Rust
 
@@ -257,6 +258,9 @@ discover a new gotcha, add it here under its area.
 - No `waitForTimeout` in e2e: await a positive condition, or prove "nothing
   happened" with `trackWrites` + `settle`; `page.clock` for debounces. A
   wait that cannot be converted carries `// wait-ok: <reason>`.
+- A release build compiled before `just spa` embeds the placeholder;
+  `build.rs`'s `TICKET_SPA_STAMP` fixes rebuilds (a changed dist recompiles
+  the crate), `TICKET_REQUIRE_SPA=1` catches it.
 
 ## Environment
 

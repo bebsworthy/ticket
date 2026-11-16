@@ -3,10 +3,10 @@
 // - Dev: `/api` proxies to `ticket serve` on 127.0.0.1:7878 (TCK-0019's
 //   dev loop — vite hot-reload against the real API).
 // - Build: output goes STRAIGHT into the rust-embed folder
-//   `crates/ticket/spa/dist` (committed — `cargo build` stays node-free;
-//   the placeholder lived there until this ticket replaced it with real
-//   output). `emptyOutDir` clears the old tree first; the folder always
-//   exists afterwards, so rust-embed keeps compiling.
+//   `crates/ticket/spa/dist` — a gitignored build artifact (TCK-n1kg,
+//   ADR 0004). `emptyOutDir` clears the old tree first, so nothing else is
+//   ever written there: a binary built without it serves a placeholder
+//   page compiled into the Rust side (server/assets.rs).
 // - Asset names: rollup's DEFAULT base64 hashes (`index-Cr6igu_x.js`) do
 //   NOT match the serve-side immutable-cache heuristic
 //   (crates/ticket/src/server/assets.rs `looks_like_hash`: >=8 ASCII

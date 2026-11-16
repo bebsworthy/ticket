@@ -4,7 +4,9 @@
 // server reads the dist from disk. In CI (`spa-release` job) the dist has
 // been moved away before the run, so a disk read cannot mask a broken
 // embed: the absence is asserted first. Locally (`just e2e-release`) the
-// committed dist stays in place and only the HTTP assertions run.
+// freshly built dist stays in place and only the HTTP assertions run. The
+// index must be the real build, never the compiled-in placeholder page a
+// binary built without the SPA serves (TCK-n1kg).
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +31,7 @@ test.describe("embedded SPA (release binary, no TICKET_SPA_DIR)", () => {
     expect(root.headers()["cache-control"]).toBe("public, max-age=300");
     const html = await root.text();
     expect(html).toContain('id="app"');
+    expect(html).not.toContain('name="ticket-spa" content="placeholder"');
 
     const deep = await request.get("/KITE/themes");
     expect(deep.status()).toBe(200);

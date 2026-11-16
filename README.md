@@ -23,8 +23,10 @@ Docs: [SPEC.md](docs/SPEC.md) (behavioral contract) ·
 
 ## Install (from source)
 
-Requires current stable Rust (the `rust-version` in `Cargo.toml`). Node is
-not needed: the web UI ships pre-built in the repository.
+Requires current stable Rust (the `rust-version` in `Cargo.toml`), plus
+Node 24 for the web UI: `just install` builds the UI first and embeds it.
+A plain `cargo install` (no node) gives the full CLI, and `ticket serve`
+shows a placeholder page instead of the UI (the JSON API works).
 
 ```sh
 cargo install --path crates/ticket --locked

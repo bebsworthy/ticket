@@ -9,6 +9,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # No node here (TCK-n1kg): crates/ticket/spa/dist is a gitignored build
+  # artifact, so this job compiles the placeholder path — the real-dist
+  # tests skip and the placeholder serve test runs.
   gate:
     name: gates (test / clippy / fmt)
     runs-on: ubuntu-latest
@@ -77,8 +80,9 @@ jobs:
   # real build into the rust-embed folder, the bundle budget, and the
   # Playwright smoke against a freshly built `ticket serve` (the specs are
   # read-only over the repo's own project; the 409 is route-mocked with
-  # the Rust-pinned shape). The rust `gate` job needs no node: it consumes
-  # the committed dist (tests/server/spa.rs).
+  # the Rust-pinned shape). The rust `gate` job needs no node: without a
+  # dist it serves the compiled-in placeholder; this job runs the real-dist
+  # tests (tests/server/spa.rs, TICKET_REQUIRE_SPA=1).
   spa:
     name: spa (test / build / budget / e2e)
     runs-on: ubuntu-latest
@@ -102,16 +106,15 @@ jobs:
         run: npm run build
       - name: bundle budget (initial JS <= 300 KB gzip)
         run: npm run check:bundle
-      # The committed dist is what release builds embed, and the build is
-      # byte-deterministic: a fresh build must reproduce it exactly. A
-      # failure means the SPA source changed without `just spa`, or the
-      # dist was hand-edited.
-      - name: committed dist matches the fresh build
+      # The build is byte-deterministic (TCK-hg07 relies on it): a second
+      # build of the same sources must reproduce the first exactly.
+      - name: two consecutive builds are byte-identical
         working-directory: .
         run: |
-          if [ -n "$(git status --porcelain -- crates/ticket/spa/dist)" ]; then
-            git status --short -- crates/ticket/spa/dist
-            echo "::error::crates/ticket/spa/dist is stale — run 'just spa' and commit the result"
+          cp -R crates/ticket/spa/dist "$RUNNER_TEMP/dist-first"
+          (cd spa && npm run build)
+          if ! diff -r "$RUNNER_TEMP/dist-first" crates/ticket/spa/dist; then
+            echo "::error::the SPA build is not reproducible — two builds of the same sources differ"
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
@@ -120,6 +123,11 @@ jobs:
       - name: build the server binary (debug — reads the dist from disk)
         run: cargo build --bin ticket
         working-directory: .
+      - name: real-dist serve tests (the gate job skips them)
+        run: cargo test --test server spa::
+        working-directory: .
+        env:
+          TICKET_REQUIRE_SPA: "1"
       # No seeding step (TCK-mrnc): playwright.config.ts builds and seeds
       # its own hermetic world (scripts/dev-world.sh) for the shared server.
       - name: install chromium
@@ -129,7 +137,7 @@ jobs:
 
   # Release-embed e2e (TCK-dfx0): the shipped asset path — rust-embed bytes in a
   # --release binary, no TICKET_SPA_DIR, dist moved away — driven in a browser.
-  # The spa job's dist-determinism gate already proves fresh build == committed.
+  # TICKET_REQUIRE_SPA=1: build.rs refuses to embed a missing/placeholder dist.
   spa-release:
     name: spa e2e (release binary, embedded SPA)
     runs-on: ubuntu-latest
@@ -150,6 +158,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo build --release (embeds the fresh dist)
         run: cargo build --release --bin ticket
+        env:
+          TICKET_REQUIRE_SPA: "1"
       - name: move the dist away (a disk read must fail)
         run: mv crates/ticket/spa/dist "$RUNNER_TEMP/dist-moved"
       - name: install chromium
@@ -184,7 +194,9 @@ jobs:
   # the packaging config stays committed and exercised — `cargo dist
   # plan` computes the release manifest without building or publishing
   # anything, so a rotting config fails here instead of surprising a
-  # future release day. There is deliberately NO publish job.
+  # future release day. There is deliberately NO publish job. The release
+  # pipeline builds the SPA first through `github-build-setup`
+  # (.github/build-setup.yml, TCK-n1kg).
   dist-dry-run:
     name: cargo dist plan (dry run, no publishing)
     runs-on: ubuntu-latest

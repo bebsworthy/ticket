@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-n1kg — The SPA build is no longer committed (build, web UI).**
+  `crates/ticket/spa/dist/` is now a gitignored build artifact: `just spa`
+  builds it, `just check`/`just install`/`just e2e*` and CI build it first,
+  and a release build with `TICKET_REQUIRE_SPA=1` refuses to embed anything
+  but a real build. A pure-cargo build without it still compiles and serves
+  a small "web UI not built" placeholder page (the API works; `serve` warns
+  on stderr). **Existing clones lose the dist files on pull: run `just spa`
+  (or `just dev`, which does it once) to get the UI back.** SPEC 0.9.18,
+  ADR 0004.
+
 - **TCK-se8t — `ticket serve` no longer misses a `git pull` that lands
   mid-tick (server).** The SSE watcher recorded a fresh probe after its
   pre-flight instead of the one the pre-flight acted on, so a HEAD move
