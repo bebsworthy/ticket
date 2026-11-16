@@ -5,11 +5,23 @@ use super::*;
 
 /// A fabricated repository at the served project's root (`.git/HEAD` on
 /// `ref`, the ref at `sha`) — the watcher reads HEAD from files only.
+/// TCK-se8t: as git does — the ref first, then HEAD (a checkout never
+/// shows HEAD on a branch whose ref is not written yet), each written
+/// whole through a `.lock` sibling and renamed into place, so a tick
+/// never reads a truncated ref.
 fn fabricate_head(root: &Path, branch: &str, sha: &str) {
     let git = root.join(".git");
     std::fs::create_dir_all(git.join("refs/heads")).unwrap();
-    std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
-    std::fs::write(git.join("refs/heads").join(branch), format!("{sha}\n")).unwrap();
+    write_like_git(&git.join("refs/heads").join(branch), &format!("{sha}\n"));
+    write_like_git(&git.join("HEAD"), &format!("ref: refs/heads/{branch}\n"));
+}
+
+/// `path`'s new content via `<path>.lock` and a rename (atomic).
+fn write_like_git(path: &Path, content: &str) {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    std::fs::write(&lock, content).unwrap();
+    std::fs::rename(&lock, path).unwrap();
 }
 
 const SHA_A: &str = "1111111111111111111111111111111111111111";

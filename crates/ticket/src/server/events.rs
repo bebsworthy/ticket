@@ -578,6 +578,14 @@ pub(crate) struct EventHub {
     boot_seq: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    // TCK-se8t: a test hook run once between a watcher tick's pre-flight
+    // and its `last` update — where a change lands "mid-tick".
+    static AFTER_WATCH_TICK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The watcher's view of the mirror on disk (TCK-0134): a pull or a
 /// checkout changes files without touching the database, so
 /// `data_version` alone never sees it. Each tick compares the repository
@@ -590,7 +598,7 @@ pub(crate) struct EventHub {
 pub(crate) struct MirrorWatch {
     project: Arc<Mutex<ResolvedProject>>,
     /// The last probe (fingerprint, task-dir mtime) acted upon.
-    last: Mutex<(Option<String>, Option<String>)>,
+    last: Mutex<crate::mirror::checkout::Probe>,
 }
 
 impl MirrorWatch {
@@ -599,7 +607,7 @@ impl MirrorWatch {
     /// mutation's pre-flight handles them).
     pub(crate) fn new(
         project: Arc<Mutex<ResolvedProject>>,
-        start: (Option<String>, Option<String>),
+        start: crate::mirror::checkout::Probe,
     ) -> Self {
         MirrorWatch {
             project,
@@ -973,9 +981,9 @@ impl EventHub {
         }
         let outcome = crate::mirror::lock::with_wait_limit(Duration::ZERO, || {
             crate::mirror::checkout::watch_tick(&resolved)
-                .and_then(|report| Ok((report, crate::mirror::checkout::active_pause(&resolved)?)))
+                .and_then(|tick| Ok((tick, crate::mirror::checkout::active_pause(&resolved)?)))
         });
-        let (report, pause) = match outcome {
+        let ((report, acted), pause) = match outcome {
             Ok(outcome) => outcome,
             Err(err) => {
                 // A busy mirror lock (or a failed pass): retry next tick.
@@ -983,11 +991,19 @@ impl EventHub {
                 return false;
             }
         };
+        #[cfg(test)]
+        if let Some(hook) = AFTER_WATCH_TICK.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+        // TCK-se8t: record the probe the pre-flight ACTED on, never a
+        // fresh one — a ref move or a directory landing during the tick
+        // then differs from `last`, and the next tick runs the
+        // (idempotent) pre-flight again. With none (an unadopted backlog)
+        // the probe read before the tick serves: equally conservative.
         *watch
             .last
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            crate::mirror::checkout::probe(&resolved);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = acted.unwrap_or(now);
         drop(resolved);
         if pause.is_some() || !report.conflicts.is_empty() {
             let (drifted, new_dirs) = pause
@@ -2605,6 +2621,103 @@ mod tests {
             actor: crate::actor::ActorSource::Fixed(None),
         };
         emit(&resolved, Change::theme("created", "x"));
+    }
+
+    /// TCK-se8t: a pull landing while a watcher tick runs (the ref moves
+    /// and the pulled `ticket.md` appears after the pre-flight read the
+    /// probe) is acted on by the next tick — the watcher records the probe
+    /// its pre-flight acted on, not a fresh one taken after it.
+    #[test]
+    fn a_head_move_landing_mid_tick_is_acted_on_next_tick() {
+        const SHA_A: &str = "1111111111111111111111111111111111111111";
+        const SHA_B: &str = "2222222222222222222222222222222222222222";
+        fn fabricate_head(root: &Path, sha: &str) {
+            let heads = root.join(".git/refs/heads");
+            std::fs::create_dir_all(&heads).expect("refs dir");
+            std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            std::fs::write(heads.join("main"), format!("{sha}\n")).expect("ref");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let resolved = ResolvedProject {
+            shortcode: "TCK".into(),
+            root: root.clone(),
+            task_dir: root.join("docs/tasks"),
+            store: Store::open(&root).expect("store"),
+            via_worktree: None,
+            actor: crate::actor::ActorSource::Fixed(None),
+        };
+        let ticket = resolved
+            .store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "Already here".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        crate::mirror::regenerate_ticket(&resolved, &ticket.id).expect("mirror");
+        fabricate_head(&root, SHA_A);
+        // First sight: the fingerprint and the task-dir mtime are recorded.
+        crate::mirror::checkout::watch_tick(&resolved).expect("first sight");
+        let start = crate::mirror::checkout::probe(&resolved);
+        let source = std::fs::read_dir(&resolved.task_dir)
+            .expect("task dir")
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{}-", ticket.id))
+            })
+            .expect("ticket dir")
+            .path();
+        let pulled = "TCK-p0zq";
+        let target = resolved.task_dir.join(format!("{pulled}-Pulled_In"));
+        let md = std::fs::read_to_string(source.join("ticket.md"))
+            .expect("ticket.md")
+            .replace(ticket.id.as_str(), pulled)
+            .replace("title: Already here", "title: Pulled in");
+        let history = source.join("history.log");
+        let mut hub = EventHub::new(&root).expect("hub");
+        hub.mirror = Some(MirrorWatch::new(Arc::new(Mutex::new(resolved)), start));
+
+        // "The pull", part one: the new directory (the task-dir mtime moves).
+        std::fs::create_dir_all(&target).expect("pulled dir");
+        // Part two lands mid-tick: HEAD advances, the ticket's files appear.
+        let (hook_root, hook_target) = (root.clone(), target.clone());
+        AFTER_WATCH_TICK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                fabricate_head(&hook_root, SHA_B);
+                std::fs::write(hook_target.join("ticket.md"), md).expect("write ticket.md");
+                std::fs::copy(&history, hook_target.join("history.log")).expect("history.log");
+            }));
+        });
+        let created = |hub: &EventHub| {
+            hub.ring_after(0).iter().any(|event| {
+                event.change.ty == ChangeType::Task
+                    && event.change.kind == "created"
+                    && event.change.id == pulled
+            })
+        };
+        hub.poll_external_changes();
+        assert!(
+            AFTER_WATCH_TICK.with(|slot| slot.borrow().is_none()),
+            "the first tick ran the pre-flight"
+        );
+        assert!(!created(&hub), "nothing to adopt before the pull landed");
+        hub.poll_external_changes();
+        assert!(
+            created(&hub),
+            "the next tick adopts the pulled ticket: {:?}",
+            hub.ring_after(0)
+                .iter()
+                .map(|event| event.change.payload())
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Seq allocation persists across hub lifetimes (restart-safe ids)

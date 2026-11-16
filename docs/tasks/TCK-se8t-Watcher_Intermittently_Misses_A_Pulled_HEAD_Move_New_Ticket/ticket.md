@@ -3,9 +3,9 @@ id: TCK-se8t
 
 title: Watcher intermittently misses a pulled HEAD move + new ticket dir under load
 
-status: todo
-closed:
-status_changed: 2026-11-15T23:21:06Z
+status: done
+closed: 2026-11-16T00:18:25Z
+status_changed: 2026-11-16T00:18:25Z
 
 theme: mirror-sync
 
@@ -19,7 +19,7 @@ related: [TCK-96sw]
 
 parent:
 
-rank: 131072
+rank:
 ---
 
 # Description
@@ -85,3 +85,14 @@ None: no wire, CLI, golden or SPEC change. The SPEC §7 watcher wording ("probes
 
 - If the harness never reproduces the failure even before the fix, ship the fix anyway on the strength of the deterministic test, and keep H2/H3 notes on the ticket.
 - TCK-5cra changes how `preflight_gated` writes its `mirror_meta` bookkeeping (deferred until a successful write). Whichever lands second rebases. The watcher path must still commit its bookkeeping right away.
+
+
+## Findings (2026-11-16)
+
+Harness: debug `server` test binary run directly, `sse::git::` filter, 4 parallel workers × 100 runs, `yes > /dev/null` × ncpu (12) plus a looping 256 MB `dd conv=fsync` IO hog.
+
+- **Before the fix:** 399/400 (1 failure), and 397/400 (3 failures) on a second run with diagnostics. Every failure was `a_pulled_head_move_and_new_directory_announce_a_task_event` with `seen = []`.
+- **H1 confirmed.** A temporary per-tick log compared the probe the pre-flight acted on with the watcher's re-probe. 26 of the 800 server roots had a tick where the pre-flight acted on `main@1111…` while the re-probe stored `main@2222…`. In each case that was the root's last pre-flight. When `ticket.md` already existed at that tick, the HEAD-unmoved branch adopted it anyway and the test passed, but HEAD's move was never checked. When it did not exist yet, the test failed.
+- **H2 seen.** One root (the paused-switch test) read `refs/heads/feature@unborn`. That is the non-atomic `fabricate_head`, which writes HEAD before the ref. The fix: write the ref first, then HEAD, each through `.lock` + rename.
+- **H3: harmless here.** A parse conflict on a half-written `ticket.md` is not persisted (`adopt_dir` returns a `Conflict` record and writes no `mirror_state`), so the next pass that lists dirs retries it. In this test the HEAD move always lands after `ticket.md` is complete. The general "no HEAD move, `ticket.md` finished later" gap stays out of scope, as the spec says.
+- **After the fix:** 400/400 under the same load.

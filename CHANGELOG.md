@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-se8t — `ticket serve` no longer misses a `git pull` that lands
+  mid-tick (server).** The SSE watcher recorded a fresh probe after its
+  pre-flight instead of the one the pre-flight acted on, so a HEAD move
+  landing during a tick was marked seen and never checked: the board stayed
+  stale (a pulled ticket never appeared) until an unrelated change. It now
+  records what it acted on and re-checks on the next tick.
+
 - **TCK-5cra — Failing commands write nothing (CLI, API).** A refused
   `theme add`/`rename`/`delete` no longer exports the seeded theme registry
   to `_themes/` first, a `sync --keep-file`/`--keep-db` naming no conflict

@@ -195,7 +195,10 @@ fn dir_mtime_ns(resolved: &ResolvedProject) -> Option<String> {
 
 /// The cheap probe the SSE watcher compares tick to tick: the repository
 /// fingerprint and the task dir mtime.
-pub(crate) fn probe(resolved: &ResolvedProject) -> (Option<String>, Option<String>) {
+pub(crate) type Probe = (Option<String>, Option<String>);
+
+/// Read the [`Probe`] now.
+pub(crate) fn probe(resolved: &ResolvedProject) -> Probe {
     (fingerprint(&resolved.root), dir_mtime_ns(resolved))
 }
 
@@ -280,15 +283,24 @@ fn unadopted_refusal(resolved: &ResolvedProject, count: usize) -> TicketError {
 /// cheap check. Imports it runs commit on their own (and carry the queue
 /// so far with them).
 pub(crate) fn preflight(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
-    preflight_gated(resolved, true)
+    preflight_gated(resolved, true).map(|(report, _)| report)
 }
 
 /// [`preflight`] with the gate's outcome chosen: `refuse` = the mutation
 /// error; otherwise (the SSE watcher) an unadopted project is left alone.
-fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenReport, TicketError> {
+///
+/// TCK-se8t: also returns the [`Probe`] the pass acted on — the
+/// fingerprint and task-dir mtime it read before looking — or `None` when
+/// it never read one (a deliberate command, an unadopted backlog). A
+/// change landing after those reads differs from it, so a watcher that
+/// records it (not a fresh probe) runs the pass again next tick.
+fn preflight_gated(
+    resolved: &ResolvedProject,
+    refuse: bool,
+) -> Result<(RegenReport, Option<Probe>), TicketError> {
     let mut report = RegenReport::default();
     if is_deliberate() {
-        return Ok(report);
+        return Ok((report, None));
     }
     let meta = resolved.store.mirror_meta_all()?;
     if !meta.contains_key(META_BOOTSTRAP) {
@@ -296,7 +308,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
             BootstrapState::Unadopted(count) if refuse => {
                 return Err(unadopted_refusal(resolved, count));
             }
-            BootstrapState::Unadopted(_) => return Ok(report),
+            BootstrapState::Unadopted(_) => return Ok((report, None)),
             BootstrapState::Bootstrapped => {
                 let stamp = now_utc();
                 resolved
@@ -391,7 +403,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                             new_dirs.len(),
                             super::relative_task_dir(resolved)?
                         ));
-                        return Ok(report);
+                        return Ok((report, Some((fp_now, mtime_now))));
                     }
                     adopt(resolved, &new_dirs, &mut report)?;
                 }
@@ -404,7 +416,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
     if let Some(pause) = pause {
         report.warnings.push(pause.warning());
     }
-    Ok(report)
+    Ok((report, Some((fp_now, mtime_now))))
 }
 
 /// The mutating `ticket sync`'s end (TCK-0134): the deliberate import ran,
@@ -445,15 +457,19 @@ pub(crate) fn record_reconciled(resolved: &ResolvedProject) -> Result<Option<Pau
 /// bounds the wait — a busy lock is an `Err` the next tick retries) and
 /// run the pre-flight. An unadopted backlog (TCK-gchx) is not the
 /// watcher's to refuse: the tick does nothing and the next mutation says so.
-pub(crate) fn watch_tick(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
+/// Returns the pre-flight's report and the [`Probe`] it acted on (see
+/// [`preflight_gated`]).
+pub(crate) fn watch_tick(
+    resolved: &ResolvedProject,
+) -> Result<(RegenReport, Option<Probe>), TicketError> {
     let _lock = super::lock::acquire(resolved)?;
     // TCK-5cra: the tick is its own scope on the server's shared handle —
     // it starts from an empty queue and, as no command follows its
     // pre-flight, writes what it queued (or drops it on an error).
     resolved.store.mirror_meta_discard_pending();
-    let result = preflight_gated(resolved, false).and_then(|report| {
+    let result = preflight_gated(resolved, false).and_then(|outcome| {
         resolved.store.mirror_meta_flush()?;
-        Ok(report)
+        Ok(outcome)
     });
     resolved.store.mirror_meta_discard_pending();
     result
