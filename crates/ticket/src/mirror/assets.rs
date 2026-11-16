@@ -13,6 +13,8 @@
 //! - **missing** (live row, no file) → a CONFLICT, never a fabrication:
 //!   `--repair` cannot invent bytes, and git history is the recovery path;
 //!   the record's reason carries the two concrete ways out;
+//! - **tombstoned row whose filename a live row holds** → skipped: the
+//!   file is the live asset's (TCK-payc — pairing is by name, live first);
 //! - **tombstoned row with a file still on disk** → the removal's crash
 //!   window when the bytes still match the recorded hash (finish the
 //!   removal — the regenerate direction), a genuine existential CONFLICT
@@ -84,8 +86,20 @@ pub fn reconcile_one(
     };
     let assets_rel = format!("{rel_dir}/{ASSET_DIR}");
 
+    // TCK-payc: files pair to assets by name, live first. A removed asset
+    // claims its filename only when no live asset holds it — otherwise the
+    // path (and its recorded hash) is the live file's, and finishing the
+    // removal would delete live bytes.
+    let live_names: HashSet<&str> = rows
+        .iter()
+        .filter(|row| row.deleted_at.is_none())
+        .map(|row| row.filename.as_str())
+        .collect();
     let mut claimed: HashSet<String> = HashSet::new();
     for row in rows {
+        if row.deleted_at.is_some() && live_names.contains(row.filename.as_str()) {
+            continue;
+        }
         let rel_path = format!("{assets_rel}/{}", row.filename);
         let abs = resolved.root.join(&rel_path);
         let bytes = std::fs::read(&abs);

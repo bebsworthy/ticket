@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-payc — Asset sync no longer deletes a live file when a removed asset shares its name.**
+  Adding a file, removing it and adding a file with the same name again
+  used to make the next `ticket sync` delete the new file (the removed
+  asset's cleanup claimed its path) and then report it missing. Files now
+  pair to assets by name, live first: a removed asset owns its filename
+  only when no live asset holds it, and `--keep-file` / `--keep-db` act on
+  the live asset too. A failing `--keep-db` on a live asset's conflict now
+  writes nothing. SPEC 0.9.26.
 - **TCK-7v8m — Questions UI v2: context-first inbox and a full-page question view.**
   Each question has its own page, `/:code/q/<qid>`, that reads like a
   short design doc: the ticket and asker, the question, its context

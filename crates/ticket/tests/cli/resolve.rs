@@ -283,6 +283,59 @@ fn keep_file_on_deleted_file_points_at_keep_db() {
 
 // --- --keep-db -------------------------------------------------------------------------
 
+/// TCK-payc: with a live and a removed asset on one filename, `--keep-db`
+/// acts on the LIVE one — whose missing-file conflict it cannot honor — so
+/// it refuses (exit 1) and writes nothing. It used to find the tombstone
+/// first (id order) and report the conflict resolved.
+#[test]
+fn keep_db_on_a_name_shared_with_a_removed_asset_acts_on_the_live_one() {
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Shared asset name");
+    let run = |args: &[&str], code: i32| {
+        ticket(&world)
+            .current_dir(project.path())
+            .args(args)
+            .assert()
+            .code(code)
+    };
+    std::fs::write(project.path().join("x.txt"), b"first bytes").unwrap();
+    run(&["task", &id, "asset", "add", "x.txt"], 0);
+    run(&["task", &id, "asset", "remove", "a-000001"], 0);
+    std::fs::write(project.path().join("x.txt"), b"second bytes").unwrap();
+    run(&["task", &id, "asset", "add", "x.txt"], 0);
+    let dir = owned_dir_in(&task_dir(&project), &id);
+    let live_file = dir.join("assets/x.txt");
+    let rel = live_file
+        .strip_prefix(project.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // The live asset's file goes missing: its conflict is the only one.
+    std::fs::remove_file(&live_file).unwrap();
+    run(&["sync"], 2).stdout(contains("row a-000002 records it"));
+    let state_rows = |project: &TempDir| -> i64 {
+        db(project)
+            .query_row(
+                "SELECT COUNT(*) FROM mirror_state WHERE path = ?1",
+                [&rel],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let before = state_rows(&project);
+    run(&["sync", "--keep-db", &rel], 1).stderr(contains("asset a-000002 of"));
+    assert_eq!(
+        state_rows(&project),
+        before,
+        "a failing keep-db writes nothing"
+    );
+    assert!(lost_and_found(&project).is_empty());
+    // Restoring the bytes converges: the live row is intact.
+    std::fs::write(&live_file, b"second bytes").unwrap();
+    run(&["sync"], 0);
+    run(&["sync"], 0);
+}
+
 /// `<ID>:<basename>` `--keep-db`: the hand edit is archived to lost+found
 /// BEFORE the canonical render lands, exit 0, follow-up audit clean.
 #[test]

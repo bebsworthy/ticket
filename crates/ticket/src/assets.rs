@@ -39,6 +39,25 @@ use crate::store::NewAsset;
 /// and of the in-document reference form (`assets/<file>`).
 pub const ASSET_DIR: &str = "assets";
 
+/// The asset row a filename belongs to, live first (TCK-payc): a removed
+/// asset owns its filename only when no live asset holds it. Among
+/// tombstones, the most recently deleted wins (ties: the later id). The
+/// resolution lookups (`--keep-file`, `--keep-db`, the picker) pair a
+/// conflicted path to its row through here.
+pub fn live_first_by_name<'a>(
+    rows: &'a [crate::model::Asset],
+    filename: &str,
+) -> Option<&'a crate::model::Asset> {
+    let named = || rows.iter().filter(|row| row.filename == filename);
+    named().find(|row| row.deleted_at.is_none()).or_else(|| {
+        named().max_by(|a, b| {
+            a.deleted_at
+                .cmp(&b.deleted_at)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+    })
+}
+
 // --- add -------------------------------------------------------------------------
 
 /// `task <ID> asset add <PATH>|‑ [--name] [--caption]` (env wrapper).

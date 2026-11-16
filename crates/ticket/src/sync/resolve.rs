@@ -304,11 +304,8 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
                 format!("ticket {id} is deleted — restore it before resolving its asset conflicts"),
             ));
         }
-        let row = resolved
-            .store
-            .list_assets(&id, true)?
-            .into_iter()
-            .find(|asset| asset.filename == filename);
+        let rows = resolved.store.list_assets(&id, true)?;
+        let row = crate::assets::live_first_by_name(&rows, &filename);
         let fields = match row {
             // Existential conflict resolved: the tombstone lifts and the
             // replacement bytes import.
@@ -464,6 +461,25 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
     // the replacement bytes are archived (never pruned, never silent) and
     // the file goes, finishing the removal the human just confirmed.
     if let Some((id, filename)) = asset_file_of(path) {
+        // TCK-payc: the path's row is the live one when any live asset
+        // holds the name. Checked before anything is archived or deleted
+        // (SPEC §10: a failing command writes nothing).
+        let rows = resolved.store.list_assets(&id, true)?;
+        if let Some(row) = crate::assets::live_first_by_name(&rows, &filename) {
+            if row.deleted_at.is_none() {
+                // A live row cannot be honored by keep-db (the bytes are
+                // gone and the engine never fabricates) — its file is
+                // restored or the asset removed instead.
+                return Err(TicketError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "asset {} of {id} is live — its missing-file conflict resolves by \
+                         restoring the file or running `ticket task {id} asset remove {}`",
+                        row.id, row.id
+                    ),
+                ));
+            }
+        }
         let archived = if resolved.root.join(path).is_file() {
             let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
                 TicketError::new(
@@ -477,25 +493,6 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
         };
         std::fs::remove_file(resolved.root.join(path)).ok();
         resolved.store.mirror_delete_path(path)?;
-        let asset = resolved
-            .store
-            .list_assets(&id, true)?
-            .into_iter()
-            .find(|asset| asset.filename == filename);
-        if let Some(row) = asset {
-            if row.deleted_at.is_none() {
-                // A live row cannot be honored by keep-db (the bytes are
-                // gone and the engine never fabricates) — this is a
-                // programming-slip backstop, not an expected path.
-                return Err(TicketError::new(
-                    ErrorKind::Conflict,
-                    format!(
-                        "asset {} of {id} is live — its missing-file conflict resolves by                          restoring the file or running `ticket task {id} asset remove {}`",
-                        row.id, row.id
-                    ),
-                ));
-            }
-        }
         return Ok(KeptDbNote {
             path: path.to_string(),
             archived_to: archived,
@@ -692,11 +689,8 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
     // TCK-0086: binary assets have no text diff — name the two sides'
     // hashes so the picker still shows what differs.
     if let Some((id, filename)) = asset_file_of(&record.path) {
-        let row = resolved
-            .store
-            .list_assets(&id, true)
-            .ok()
-            .and_then(|assets| assets.into_iter().find(|asset| asset.filename == filename));
+        let rows = resolved.store.list_assets(&id, true).unwrap_or_default();
+        let row = crate::assets::live_first_by_name(&rows, &filename);
         return match row {
             Some(row) => format!(
                 "(binary asset — no text diff; file sha {} vs row sha {})",

@@ -516,6 +516,151 @@ fn reconcile_finishes_removal_windows_and_conflicts_on_replaced_files() {
     common::assert_fts_consistent(&fx.resolved().store);
 }
 
+/// TCK-payc's repro set-up: add `x.txt`, remove it, re-add `x.txt` with new
+/// bytes. Returns (removed id, live id, absolute path, relative path).
+fn readd_over_removed_name(
+    fx: &Fixture,
+    resolved: &mut ticket::project::resolution::ResolvedProject,
+) -> (String, String, std::path::PathBuf, String) {
+    let id = fx.ids.real("TCK-0005");
+    add_with(
+        resolved,
+        &id,
+        Cursor::new(b"first bytes".to_vec()),
+        "x.txt",
+        None,
+    )
+    .expect("add");
+    let removed = first_asset_id(resolved, &id);
+    remove_with(resolved, &id, &removed).expect("remove");
+    add_with(
+        resolved,
+        &id,
+        Cursor::new(b"second bytes".to_vec()),
+        "x.txt",
+        None,
+    )
+    .expect("re-add");
+    let live = first_asset_id(resolved, &id);
+    assert_ne!(live, removed);
+    let path = asset_path(resolved, &id, "x.txt").expect("dir");
+    assert_eq!(std::fs::read(&path).expect("live file"), b"second bytes");
+    let rel = path
+        .strip_prefix(&resolved.root)
+        .expect("relative")
+        .to_string_lossy()
+        .into_owned();
+    (removed, live, path, rel)
+}
+
+/// The live file, its row and its `mirror_state` row all survive.
+fn assert_live_x_intact(
+    resolved: &ticket::project::resolution::ResolvedProject,
+    id: &str,
+    live: &str,
+    path: &Path,
+    rel: &str,
+) {
+    assert_eq!(
+        std::fs::read(path).expect("live file kept"),
+        b"second bytes"
+    );
+    let rows = resolved.store.list_assets(id, false).expect("live list");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].id, live);
+    assert_eq!(rows[0].sha256, ticket::hashes::file_hash(b"second bytes"));
+    let states = resolved.store.mirror_states().expect("states");
+    let state = states
+        .iter()
+        .find(|state| state.path == rel)
+        .expect("the live file's state row is kept");
+    assert_eq!(state.hash, ticket::hashes::file_hash(b"second bytes"));
+}
+
+#[test]
+fn reconcile_keeps_a_live_file_whose_name_a_removed_asset_shares() {
+    // TCK-payc: the removed asset used to claim the live file's path (id
+    // order) and delete it, because the path's recorded hash was the live
+    // file's.
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0005");
+    let (_, live, path, rel) = readd_over_removed_name(&fx, &mut resolved);
+    for _ in 0..2 {
+        let report = mirror::assets::reconcile_ticket(&resolved, &id).expect("reconcile");
+        assert!(report.is_clean(), "{:?}", report.conflicts);
+        assert!(report.imported.is_empty(), "{:?}", report.imported);
+        assert_live_x_intact(&resolved, &id, &live, &path, &rel);
+    }
+    common::assert_fts_consistent(&fx.resolved().store);
+}
+
+#[test]
+fn sync_keeps_a_live_file_whose_name_a_removed_asset_shares() {
+    // TCK-payc through the batched sync path; a second sync is clean too.
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    regenerate_all(&fx, &resolved);
+    let id = fx.ids.real("TCK-0005");
+    let (_, live, path, rel) = readd_over_removed_name(&fx, &mut resolved);
+    for _ in 0..2 {
+        let out = ticket::sync::sync_with(&resolved, false, false, false).expect("sync");
+        assert!(!out.needs_attention_code(), "{}", out.markdown);
+        assert_live_x_intact(&resolved, &id, &live, &path, &rel);
+    }
+    common::assert_fts_consistent(&fx.resolved().store);
+}
+
+#[test]
+fn keep_file_acts_on_the_live_asset_not_a_removed_namesake() {
+    // TCK-payc: `--keep-file` on a name both a live and a removed asset
+    // hold re-imports into the live row; it never lifts the tombstone
+    // (which would leave two live rows on one filename).
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0005");
+    let (removed, live, path, rel) = readd_over_removed_name(&fx, &mut resolved);
+    std::fs::write(&path, b"third bytes").expect("hand edit");
+    let note = ticket::sync::resolve::apply_keep_file(&resolved, &rel).expect("keep file");
+    assert_eq!(note.fields, vec!["bytes".to_string()]);
+    let rows = resolved.store.list_assets(&id, true).expect("all");
+    let live_row = rows.iter().find(|row| row.id == live).expect("live row");
+    assert!(live_row.deleted_at.is_none());
+    assert_eq!(live_row.sha256, ticket::hashes::file_hash(b"third bytes"));
+    let removed_row = rows
+        .iter()
+        .find(|row| row.id == removed)
+        .expect("tombstone");
+    assert!(removed_row.deleted_at.is_some(), "the tombstone stays");
+    common::assert_fts_consistent(&fx.resolved().store);
+}
+
+#[test]
+fn live_first_by_name_prefers_live_then_latest_tombstone() {
+    let row = |id: &str, filename: &str, deleted_at: Option<&str>| ticket::model::Asset {
+        id: id.to_string(),
+        ticket: "TCK-0001".to_string(),
+        filename: filename.to_string(),
+        mime: "text/plain".to_string(),
+        size: 1,
+        sha256: String::new(),
+        caption: None,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        deleted_at: deleted_at.map(str::to_string),
+    };
+    let rows = vec![
+        row("a-000001", "x.txt", Some("2026-01-03T00:00:00Z")),
+        row("a-000002", "x.txt", Some("2026-01-02T00:00:00Z")),
+        row("a-000003", "x.txt", None),
+        row("a-000004", "y.txt", Some("2026-01-01T00:00:00Z")),
+        row("a-000005", "y.txt", Some("2026-01-05T00:00:00Z")),
+    ];
+    let pick = |name| ticket::assets::live_first_by_name(&rows, name).map(|row| row.id.as_str());
+    assert_eq!(pick("x.txt"), Some("a-000003"));
+    assert_eq!(pick("y.txt"), Some("a-000005"));
+    assert_eq!(pick("z.txt"), None);
+}
+
 // --- rename / purge / show / FTS -------------------------------------------------------
 
 #[test]

@@ -3,9 +3,9 @@ id: TCK-payc
 
 title: Asset sync deletes a live file when a removed asset shares its name
 
-status: backlog
-closed:
-status_changed: 2026-11-16T19:01:54Z
+status: done
+closed: 2026-11-16T20:56:02Z
+status_changed: 2026-11-16T20:56:02Z
 
 theme: mirror-sync
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 6160384
+rank:
 ---
 
 # Description
