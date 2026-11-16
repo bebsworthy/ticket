@@ -144,7 +144,8 @@ export interface RenderDocumentOptions {
 
 export function renderDocument(rawMarkdown: string, dom: Document, options?: RenderDocumentOptions): RenderResult {
   const { doc, tree } = parseCanonical(rawMarkdown);
-  const { leaves: leafDescs, warnings } = extractLeaves(doc, tree);
+  const { leaves: leafDescs } = extractLeaves(doc, tree);
+  const warnings: string[] = [];
   const document = dom;
   const root = document.createElement("div");
   root.className = "md-render";

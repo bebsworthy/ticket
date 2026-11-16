@@ -99,8 +99,8 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await toggle.click();
     await expect(page.locator("pre.md-diagram-source")).toBeHidden();
-    // (Image alt texts warn as before; no diagram warning.)
-    await expect(page.getByTestId("md-warnings").filter({ hasText: "mermaid" })).toHaveCount(0);
+    // Image alt texts are not warnings (TCK-d8az); no diagram warning either.
+    await expect(page.getByTestId("md-warnings")).toHaveCount(0);
   });
 
   test("dark mode re-themes the diagram without a reload", async ({ page }) => {

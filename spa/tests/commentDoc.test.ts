@@ -150,6 +150,35 @@ describe("selection fidelity: every leaf maps selections to spans that extract t
   });
 });
 
+describe("image alt text is unanchorable (TCK-d8az)", () => {
+  const doc = "see ![a crab](crab.png) here";
+  const build = () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const result = renderDocument(doc, document);
+    host.appendChild(result.root);
+    return { ctx: new RenderContext(result.doc, result.leaves), img: host.querySelector("img") as HTMLImageElement };
+  };
+
+  it("a selection on the image snaps to the neighbouring leaves, never into the alt text", () => {
+    const { ctx, img } = build();
+    expect(ctx.leaves.some((leaf) => leaf.node.data.includes("crab"))).toBe(false);
+    const range = document.createRange();
+    range.setStartBefore(img);
+    range.setEndAfter(img);
+    const got = ctx.selectionToAnchor(range);
+    // The alt text "a crab" spans L1-C7..L1-C13; both boundaries land on a
+    // leaf edge outside it (C5 past "see ", C24 before " here").
+    for (const cursor of [got.from, got.to]) expect(["L1-C5", "L1-C24"]).toContain(cursor);
+  });
+
+  it("a stored anchor inside the alt text produces no highlight pieces", () => {
+    const { ctx } = build();
+    // "crab" inside the alt: chars 9..13 of the line → L1-C10..L1-C14.
+    expect(ctx.anchorToPieces("L1-C10", "L1-C14").pieces).toEqual([]);
+  });
+});
+
 describe("selection mapping: multibyte and surrogate semantics", () => {
   const { ctx } = buildContext();
 

@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-d8az — Images with alt text no longer show a red warning.**
+  Markdown with `![alt](…)` rendered a "image alt text is not mappable"
+  warning on every surface (descriptions, specs, comments, questions, the
+  asset viewer). Alt text still cannot carry a comment anchor, but that is
+  expected, not a rendering problem; real warnings (mermaid errors, a
+  renderer that failed to load, unresolved assets) still show.
 - **TCK-97s7 — Asset viewer: preview any asset in the browser.** Every
   row of the assets panel opens a viewer over the ticket page: images fit
   the window (click for full size), SVG shows as an image, an HTML mockup

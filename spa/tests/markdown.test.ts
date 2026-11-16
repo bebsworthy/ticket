@@ -139,11 +139,11 @@ describe("renderDocument: sanitization by construction", () => {
     expect(hrefs.some((href) => href?.startsWith("javascript:"))).toBe(false);
   });
 
-  it("consumed every leaf and reported the image-alt limitation", () => {
+  it("consumed every leaf; image alt text is not a warning (TCK-d8az)", () => {
     expect(result.warnings).not.toContain(
       expect.stringMatching(/leaf consumption mismatch/),
     );
-    expect(result.warnings.some((w) => w.includes("image alt text is not mappable"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("alt text"))).toBe(false);
     // The markdown image still renders (DOM-built src/alt only).
     expect(result.root.querySelector("img")?.getAttribute("alt")).toBe(
       "alt text never maps",
@@ -280,15 +280,19 @@ describe("renderDocument asset rewrites (TCK-0088)", () => {
 });
 
 describe("MarkdownView component", () => {
-  it("mounts the rendered tree and surfaces warnings", () => {
+  it("mounts the rendered tree", () => {
     const { target, destroy } = mountInto(MarkdownView, { source: FIXTURE });
     const rendered = target.querySelector(".md-render");
     expect(rendered).not.toBeNull();
     expect(rendered?.querySelector("script")).toBeNull();
     expect(rendered?.querySelectorAll("table")).toHaveLength(1);
-    expect(target.querySelector('[data-testid="md-warnings"]')?.textContent).toContain(
-      "image alt text is not mappable",
-    );
+    destroy();
+  });
+
+  it("an image with alt text renders with no md-warnings (TCK-d8az)", () => {
+    const { target, destroy } = mountInto(MarkdownView, { source: "see ![the gradient](img/g.png) here" });
+    expect(target.querySelector(".md-render img")?.getAttribute("alt")).toBe("the gradient");
+    expect(target.querySelector('[data-testid="md-warnings"]')).toBeNull();
     destroy();
   });
 

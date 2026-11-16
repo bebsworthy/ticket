@@ -87,10 +87,14 @@ function inlineCodeInterior(doc: string, node: MdnsNode): { srcStart: number; sr
   return { srcStart: start, srcEnd: end };
 }
 
-// Walk the mdast in document order collecting leaves.
-export function extractLeaves(doc: string, tree: MdnsNode): { leaves: LeafDesc[]; warnings: string[] } {
+// Walk the mdast in document order collecting leaves. An image contributes
+// no leaf: its alt text is an attribute, not a text node, so no comment can
+// anchor inside it. That is expected, not a rendering problem, so it is
+// counted in `unanchorable` rather than raised as a reader-facing warning
+// (TCK-d8az).
+export function extractLeaves(doc: string, tree: MdnsNode): { leaves: LeafDesc[]; unanchorable: number } {
   const leaves: LeafDesc[] = [];
-  const warnings: string[] = [];
+  let unanchorable = 0;
   const walk = (node: MdnsNode | null | undefined): void => {
     if (!node || typeof node !== "object") return;
     if (node.type === "text") {
@@ -120,11 +124,11 @@ export function extractLeaves(doc: string, tree: MdnsNode): { leaves: LeafDesc[]
       return;
     }
     if (node.type === "image") {
-      warnings.push(`image alt text is not mappable: ${JSON.stringify(node.alt ?? "")}`);
+      unanchorable += 1;
       return;
     }
     for (const child of node.children ?? []) walk(child);
   };
   for (const child of tree.children ?? []) walk(child);
-  return { leaves, warnings };
+  return { leaves, unanchorable };
 }

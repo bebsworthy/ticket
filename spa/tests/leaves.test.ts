@@ -15,7 +15,7 @@ function parse(doc: string): MdnsNode {
   return unified().use(remarkParse).use(remarkGfm).parse(doc) as unknown as MdnsNode;
 }
 
-function leavesOf(doc: string): { leaves: LeafDesc[]; warnings: string[] } {
+function leavesOf(doc: string): { leaves: LeafDesc[]; unanchorable: number } {
   return extractLeaves(doc, parse(doc));
 }
 
@@ -28,12 +28,12 @@ function spans(doc: string, leaves: LeafDesc[]): Array<[string, string, string]>
 describe("extractLeaves over a remark parse", () => {
   it("plain text: one verbatim leaf per paragraph, in document order", () => {
     const doc = "first para\n\nsecond para\n";
-    const { leaves, warnings } = leavesOf(doc);
+    const { leaves, unanchorable } = leavesOf(doc);
     expect(spans(doc, leaves)).toEqual([
       ["text", "first para", "first para"],
       ["text", "second para", "second para"],
     ]);
-    expect(warnings).toEqual([]);
+    expect(unanchorable).toBe(0);
   });
 
   it("nested emphasis: the walk descends, leaves exclude the markers", () => {
@@ -85,10 +85,10 @@ describe("extractLeaves over a remark parse", () => {
     expect(leaves.map((leaf) => leaf.kind)).toEqual(["text", "inlineCode", "text"]);
   });
 
-  it("images warn (alt text is not mappable) and contribute no leaf", () => {
+  it("images count as unanchorable and contribute no leaf (TCK-d8az)", () => {
     const doc = "see ![a crab](crab.png) here";
-    const { leaves, warnings } = leavesOf(doc);
-    expect(warnings).toEqual(['image alt text is not mappable: "a crab"']);
+    const { leaves, unanchorable } = leavesOf(doc);
+    expect(unanchorable).toBe(1);
     expect(spans(doc, leaves)).toEqual([
       ["text", "see ", "see "],
       ["text", " here", " here"],
@@ -99,7 +99,7 @@ describe("extractLeaves over a remark parse", () => {
 describe("extractLeaves over hand-built trees (the defensive branches)", () => {
   const at = (start: number, end: number) => ({ start: { offset: start }, end: { offset: end } });
 
-  it("text/html without offsets are skipped; an image without alt warns with an empty string", () => {
+  it("text/html without offsets are skipped; an image without alt still counts as unanchorable", () => {
     const tree: MdnsNode = {
       type: "root",
       children: [
@@ -107,7 +107,7 @@ describe("extractLeaves over hand-built trees (the defensive branches)", () => {
         { type: "image", alt: null },
       ],
     };
-    expect(extractLeaves("x", tree)).toEqual({ leaves: [], warnings: ['image alt text is not mappable: ""'] });
+    expect(extractLeaves("x", tree)).toEqual({ leaves: [], unanchorable: 1 });
   });
 
   it("code whose value does not follow the first newline falls back to the first occurrence", () => {
@@ -140,6 +140,6 @@ describe("extractLeaves over hand-built trees (the defensive branches)", () => {
   });
 
   it("a root without children is empty", () => {
-    expect(extractLeaves("", { type: "root" })).toEqual({ leaves: [], warnings: [] });
+    expect(extractLeaves("", { type: "root" })).toEqual({ leaves: [], unanchorable: 0 });
   });
 });
