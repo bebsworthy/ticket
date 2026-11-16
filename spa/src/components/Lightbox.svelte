@@ -1,17 +1,15 @@
 <script lang="ts">
   // Lightbox (TCK-hg07, extracted from AssetsPanel's TCK-0088 hand-rolled
   // one): a full-screen image preview. A click on the backdrop, Enter or
-  // Escape closes it. The assets panel passes a meta line and an
-  // "Open in new tab" href; markdown images (MarkdownView /
-  // CommentableDoc) pass just the image. `referrerPolicy="no-referrer"`
+  // Escape closes it. Markdown images and diagrams (MarkdownView /
+  // CommentableDoc) use it; assets open the asset viewer instead
+  // (TCK-97s7). `referrerPolicy="no-referrer"`
   // matches the markdown renderer's images (a remote image the viewer
   // chose to load is fetched with no Referer here too).
   let {
     src,
     alt = "",
     label,
-    meta,
-    openHref,
     testid = "lightbox",
     surface = false,
     onClose,
@@ -20,10 +18,6 @@
     alt?: string;
     /** The dialog's accessible name (defaults to the alt text). */
     label?: string;
-    /** Optional caption line under the image. */
-    meta?: string;
-    /** Optional "Open in new tab" target. */
-    openHref?: string;
     testid?: string;
     /** Paint the theme surface behind the image (a transparent diagram
      * would vanish into the dark backdrop). */
@@ -56,8 +50,6 @@
   }}
 >
   <img {src} {alt} class:surface referrerpolicy="no-referrer" />
-  {#if meta}<p class="lb-meta mono">{meta}</p>{/if}
-  {#if openHref}<a class="lb-open" href={openHref} target="_blank" rel="noopener">Open in new tab</a>{/if}
 </div>
 
 <style>
@@ -78,16 +70,5 @@
   .lightbox img.surface {
     background: var(--tk-surface);
     padding: var(--tk-space-3);
-  }
-  .mono {
-    font-family: var(--tk-font-mono);
-  }
-  .lb-meta {
-    color: #eee;
-    margin-top: 0.5rem;
-  }
-  .lb-open {
-    color: #9cf;
-    margin-top: 0.25rem;
   }
 </style>

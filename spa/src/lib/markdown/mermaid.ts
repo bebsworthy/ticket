@@ -16,6 +16,9 @@
 //   or the error, so the many re-runs of a host's render effect (every
 //   comment change, every theme switch) cost nothing after the first.
 // - The pass inserts no text nodes: a host's leaf map stays valid.
+// - TCK-97s7: one diagram's render (queue + cache + lazy import) is the
+//   exported `renderDiagram`; the asset viewer's `.mmd` preview calls it
+//   directly and shows the SVG through the same `diagramDataUrl` <img>.
 
 import type { MermaidConfig } from "mermaid";
 
@@ -35,7 +38,7 @@ export interface HydrateOptions {
 export const LOAD_FAILED = "diagram renderer failed to load — reload the page";
 
 const CACHE_LIMIT = 64;
-type Rendered = { svg: string } | { error: string };
+export type Rendered = { svg: string } | { error: string };
 const cache = new Map<string, Rendered>();
 
 function cacheGet(key: string): Rendered | undefined {
@@ -168,6 +171,56 @@ async function renderOne(mermaid: Mermaid, source: string, scheme: DiagramScheme
   }
 }
 
+/** The `<img src>` for a rendered (already `sizedSvg`) diagram: a
+ * `data:` URL, so the SVG never becomes markup in our DOM. */
+export function diagramDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** What `renderDiagram` resolves with once `signal` aborted (callers that
+ * pass a signal ignore the result after aborting anyway). */
+export const RENDER_ABORTED = "render aborted";
+
+export interface RenderDiagramOptions {
+  scheme: DiagramScheme;
+  signal?: AbortSignal;
+}
+
+/** Is `source` already rendered for `scheme` (a cache hit costs nothing)? */
+function isCached(source: string, scheme: DiagramScheme): boolean {
+  return cache.has(`${scheme}\0${source}`);
+}
+
+/**
+ * Render one diagram (TCK-97s7, the per-fence body of `hydrateDiagrams`):
+ * the shared queue (one render at a time), the LRU cache and the lazy
+ * import. Resolves with the sized SVG or an error message — `LOAD_FAILED`
+ * when the renderer chunk does not load (never cached: a later call may
+ * succeed), `RENDER_ABORTED` once `signal` aborts. The asset viewer and
+ * `.mmd` embeds show the SVG through `diagramDataUrl`.
+ */
+export async function renderDiagram(source: string, options: RenderDiagramOptions): Promise<Rendered> {
+  const { scheme, signal } = options;
+  const key = `${scheme}\0${source}`;
+  const hit = cacheGet(key);
+  if (hit !== undefined) return hit;
+  let mermaid: Mermaid;
+  try {
+    mermaid = await loadMermaid();
+  } catch {
+    return { error: LOAD_FAILED };
+  }
+  if (signal?.aborted) return { error: RENDER_ABORTED };
+  const result = await enqueue(async () => {
+    const cached = cacheGet(key);
+    if (cached !== undefined || signal?.aborted) return cached;
+    const fresh = await renderOne(mermaid, source, scheme);
+    cachePut(key, fresh);
+    return fresh;
+  });
+  return result ?? { error: RENDER_ABORTED };
+}
+
 function placeDiagram(pre: HTMLElement, svg: string): void {
   const doc = pre.ownerDocument;
   const figure = doc.createElement("figure");
@@ -176,7 +229,7 @@ function placeDiagram(pre: HTMLElement, svg: string): void {
   const img = doc.createElement("img");
   img.alt = "diagram";
   img.decoding = "async";
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  img.src = diagramDataUrl(svg);
   // Text-free toggle: its visible label is CSS-drawn (no untracked text
   // in a tracked tree), the accessible name is the aria-label.
   const toggle = doc.createElement("button");
@@ -234,37 +287,20 @@ export async function hydrateDiagrams(root: ParentNode, options: HydrateOptions)
     .filter(({ pre }) => !pre.classList.contains("md-diagram-source"));
   if (fences.length === 0) return [];
 
-  let mermaid: Mermaid;
-  try {
-    mermaid = await loadMermaid();
-  } catch {
-    return signal?.aborted ? [] : [LOAD_FAILED];
-  }
-
   const warnings: string[] = [];
   let waited = false;
   for (const { code, pre } of fences) {
     if (signal?.aborted) break;
     const source = fenceSource(code);
-    const key = `${scheme}\0${source}`;
-    let result = cacheGet(key);
-    if (result === undefined) {
-      if (options.delayMs && !waited) {
-        waited = true;
-        await wait(options.delayMs, signal);
-      }
+    if (options.delayMs && !waited && !isCached(source, scheme)) {
+      waited = true;
+      await wait(options.delayMs, signal);
       if (signal?.aborted) break;
-      result = await enqueue(async () => {
-        const cached = cacheGet(key);
-        if (cached !== undefined || signal?.aborted) return cached;
-        const fresh = await renderOne(mermaid, source, scheme);
-        cachePut(key, fresh);
-        return fresh;
-      });
-      if (result === undefined) break; // aborted while queued
     }
+    const result = await renderDiagram(source, { scheme, signal });
     if (signal?.aborted) break;
     if ("svg" in result) placeDiagram(pre, result.svg);
+    else if (result.error === LOAD_FAILED) return [LOAD_FAILED];
     else warnings.push(`mermaid: ${result.error}`);
   }
   return warnings;

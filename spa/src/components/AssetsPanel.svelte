@@ -6,15 +6,16 @@
   // canonical relative reference, TCK-4wqq — `![caption](assets/<file>)`
   // for images, a link otherwise — which the markdown
   // renderer rewrites to the byte route), inline caption edit, and delete
-  // with confirm. The lightbox is the shared hand-rolled Lightbox
-  // (TCK-hg07 extracted it for markdown images too).
+  // with confirm. TCK-97s7: every row opens the host's asset viewer
+  // (`onOpen` — Detail's `openAsset`, the `?asset=` query); thumbnails
+  // stay raster-only, every other kind shows its tile text.
   //
   // Every mutation invalidates the owning ticket's query family, so the
   // SSE `asset` events (TCK-0087) and local writes converge on the same
   // refetch.
   //
   // TCK-c04z: `readonly` (a soft-deleted ticket) keeps thumbnails, the
-  // lightbox, download and Copy md; no upload, drop, caption edit or remove.
+  // viewer, download and Copy md; no upload, drop, caption edit or remove.
 
   import { invalidate } from "../state/queries.svelte.ts";
   import {
@@ -26,13 +27,14 @@
   import type { AssetRow } from "../api/types.ts";
   import { ApiError } from "../api/envelope.ts";
   import { assetReference } from "../lib/assetRefs.ts";
-  import Lightbox from "./Lightbox.svelte";
+  import { humanSize, KIND_META, kindShort } from "../lib/assetKind.ts";
 
   let {
     id,
     assets = [],
     onToast = (_text: string) => {},
     readonly = false,
+    onOpen = (_aid: string) => {},
   }: {
     /** The ticket id — mutations post against it. */
     id: string;
@@ -41,23 +43,17 @@
     onToast?: (text: string) => void;
     /** TCK-c04z: a deleted ticket — view and download only. */
     readonly?: boolean;
+    /** TCK-97s7: open the viewer on this asset (the host owns the dialog). */
+    onOpen?: (aid: string) => void;
   } = $props();
 
   let uploading = $state(false);
   let dropTarget = $state(false);
   let captionFor: string | null = $state(null);
   let captionDraft = $state("");
-  let lightbox: AssetRow | null = $state(null);
   let fileInput: HTMLInputElement | undefined = $state();
 
   const refreshed = () => invalidate(`/api/tasks/${id}`);
-
-  function humanSize(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    const kib = bytes / 1024;
-    if (kib < 1024) return `${kib.toFixed(1)} KiB`;
-    return `${(kib / 1024).toFixed(1)} MiB`;
-  }
 
   /** Raster images get a thumbnail (TCK-4wqq: the server's `kind`). */
   const isImage = (asset: AssetRow): boolean => asset.kind === "image";
@@ -123,14 +119,7 @@
       dropTarget = false;
     }
   });
-
-  function onLightboxKey(event: KeyboardEvent): void {
-    if (lightbox === null) return;
-    if (event.key === "Escape") lightbox = null;
-  }
 </script>
-
-<svelte:window onkeydown={onLightboxKey} />
 
 <section
   class="assets"
@@ -182,23 +171,26 @@
         <li data-testid={`asset-${asset.id}`}>
           {#if isImage(asset)}
             <button
+              type="button"
               class="thumb"
               title={`${asset.filename} · ${humanSize(asset.size)}`}
-              onclick={() => (lightbox = asset)}
+              data-testid={`asset-open-${asset.id}`}
+              onclick={() => onOpen(asset.id)}
             >
-              <img src={assetBytesUrl(id, asset.id)} alt={asset.caption ?? asset.filename} loading="lazy" />
+              <img src={assetBytesUrl(id, asset.id)} alt={asset.caption ?? asset.filename} loading="lazy" referrerpolicy="no-referrer" />
             </button>
           {:else}
-            <a
+            <button
+              type="button"
               class="file"
-              href={assetBytesUrl(id, asset.id)}
-              target="_blank"
-              rel="noopener"
-              title="download"
+              title={`${asset.filename} · ${KIND_META[asset.kind].label} · ${humanSize(asset.size)}`}
+              data-testid={`asset-open-${asset.id}`}
+              data-kind={asset.kind}
+              onclick={() => onOpen(asset.id)}
             >
-              <span class="glyph" aria-hidden="true">▸</span>
+              <span class="glyph mono" aria-hidden="true">{kindShort(asset)}</span>
               <span class="fname">{asset.filename}</span>
-            </a>
+            </button>
           {/if}
           <p class="meta mono" title={asset.sha256}>
             {asset.filename} · {humanSize(asset.size)} · {asset.sha256.slice(0, 8)}
@@ -268,18 +260,6 @@
   {/if}
 </section>
 
-{#if lightbox}
-  {@const shown = lightbox}
-  <Lightbox
-    src={assetBytesUrl(id, shown.id)}
-    alt={shown.caption ?? shown.filename}
-    label={`${shown.filename} preview`}
-    meta={`${shown.filename} · ${shown.mime} · ${humanSize(shown.size)}`}
-    openHref={assetBytesUrl(id, shown.id)}
-    testid="asset-lightbox"
-    onClose={() => (lightbox = null)}
-  />
-{/if}
 
 <style>
   .assets {
@@ -321,7 +301,7 @@
     border: 0;
     padding: 0;
     background: none;
-    cursor: zoom-in;
+    cursor: pointer;
   }
   .thumb img {
     width: 100%;
@@ -332,12 +312,31 @@
     background: var(--tk-bg, #222);
   }
   .file {
-    display: flex;
-    gap: 0.3rem;
-    align-items: baseline;
-    min-height: 72px;
     align-items: center;
+    background: color-mix(in srgb, var(--tk-text) 4%, transparent);
+    border: 1px solid var(--tk-border);
+    border-radius: 4px;
+    color: var(--tk-text);
+    cursor: pointer;
+    display: flex;
+    font: inherit;
+    gap: 0.4rem;
+    min-height: 72px;
+    padding: 0 var(--tk-space-2);
+    text-align: left;
+    width: 100%;
     word-break: break-all;
+  }
+  .file:hover {
+    border-color: var(--tk-accent);
+  }
+  .glyph {
+    background: color-mix(in srgb, var(--tk-accent) 14%, transparent);
+    border-radius: 3px;
+    color: var(--tk-accent);
+    flex: none;
+    font-weight: 600;
+    padding: 0 4px;
   }
   .meta,
   .caption {

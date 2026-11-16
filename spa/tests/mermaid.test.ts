@@ -11,7 +11,14 @@ import MarkdownView from "../src/components/MarkdownView.svelte";
 import CommentableDoc from "../src/components/CommentableDoc.svelte";
 import { renderDocument } from "../src/lib/markdown/render.ts";
 import { RenderContext } from "../src/lib/markdown/anchor.ts";
-import { hydrateDiagrams, resetDiagramCache, sizedSvg } from "../src/lib/markdown/mermaid.ts";
+import {
+  diagramDataUrl,
+  hydrateDiagrams,
+  RENDER_ABORTED,
+  renderDiagram,
+  resetDiagramCache,
+  sizedSvg,
+} from "../src/lib/markdown/mermaid.ts";
 import { setThemeMode } from "../src/lib/theme.svelte.ts";
 import { assetUrlMap, mentionsAssets } from "../src/lib/assetUrls.ts";
 import { mountInto } from "./helpers.ts";
@@ -122,6 +129,22 @@ describe("hydrateDiagrams", () => {
     await hydrateDiagrams(rendered("```mermaid\nbroken\n```"), { scheme: "light" });
     await hydrateDiagrams(rendered("```mermaid\nbroken\n```"), { scheme: "light" });
     expect(mock.render).toHaveBeenCalledTimes(3);
+  });
+
+  it("renderDiagram (TCK-97s7) shares the cache with hydrateDiagrams", async () => {
+    const first = await renderDiagram("graph TD\n  A-->B", { scheme: "light" });
+    expect("svg" in first && first.svg).toContain('width="120" height="40"');
+    expect(diagramDataUrl("<svg/>")).toBe("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E");
+    // The fence's source is the same string: a cache hit, no new render.
+    await hydrateDiagrams(rendered(FENCE), { scheme: "light" });
+    expect(mock.render).toHaveBeenCalledTimes(1);
+    expect(await renderDiagram("broken", { scheme: "dark" })).toEqual({ error: "Parse error on line 1:" });
+    const pass = new AbortController();
+    pass.abort();
+    expect(await renderDiagram("graph LR\n  X-->Y", { scheme: "light", signal: pass.signal })).toEqual({
+      error: RENDER_ABORTED,
+    });
+    expect(mock.render).toHaveBeenCalledTimes(2);
   });
 
   it("an aborted pass touches nothing", async () => {

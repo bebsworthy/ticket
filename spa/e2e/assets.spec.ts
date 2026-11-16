@@ -97,10 +97,10 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
       bytesPath,
     );
 
-    // The lightbox's "Open in new tab": a plain navigation answers 200 PNG.
+    // TCK-97s7: the viewer's "Open in new tab": a plain navigation answers 200 PNG.
     await page.getByTestId("asset-a-000001").locator("button.thumb").click();
-    const lightbox = page.getByTestId("asset-lightbox");
-    await expect(lightbox).toBeVisible();
+    const viewer = page.getByTestId("asset-viewer");
+    await expect(viewer).toBeVisible();
     const [popup, response] = await Promise.all([
       page.waitForEvent("popup"),
       page
@@ -109,7 +109,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
           "response",
           (reply) => reply.url().endsWith(bytesPath) && reply.request().isNavigationRequest(),
         ),
-      lightbox.getByRole("link", { name: "Open in new tab" }).click(),
+      viewer.getByRole("link", { name: "Open in new tab" }).click(),
     ]);
     expect(response.status()).toBe(200);
     expect(response.headers()["content-type"]).toBe("image/png");
@@ -160,7 +160,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
 
     await page.setInputFiles('[data-testid="asset-add-input"]', join(p.dir, "mock.html"));
     await expect(page.getByTestId("asset-a-000003")).toBeVisible();
-    // Not a raster image: no thumbnail, a download row.
+    // Not a raster image: no thumbnail, a kind-tile row.
     await expect(page.getByTestId("asset-a-000003").locator("img")).toHaveCount(0);
     await page.getByTestId("asset-copy-a-000003").click();
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());

@@ -1,6 +1,6 @@
 // AssetsPanel (TCK-0088) over jsdom at the component level: image assets
-// render thumbnails pointing at the byte route, non-image mimes render
-// download rows, copy-markdown writes the canonical relative reference,
+// render thumbnails pointing at the byte route, other kinds render
+// kind-tile rows, every row opens the host's viewer (TCK-97s7), copy-markdown writes the canonical relative reference,
 // caption editing PATCHes, and removal requires the two-step confirm.
 // The upload path (raw bytes, ?filename=) is covered by the fetch-shape
 // assertions in assetApi.test.ts; paste/drop ride the e2e suite.
@@ -34,11 +34,14 @@ function asset(overrides: Partial<AssetRow> = {}): AssetRow {
 let toasts: string[];
 let cleanup: (() => void) | undefined;
 
+let opened: string[];
+
 function mount(assets: AssetRow[]): HTMLElement {
   const mounted = mountInto(AssetsPanel, {
     id: ID,
     assets,
     onToast: (text: string) => toasts.push(text),
+    onOpen: (aid: string) => opened.push(aid),
   });
   cleanup = mounted.destroy;
   return mounted.target;
@@ -52,6 +55,7 @@ function fetchPong(
 
 beforeEach(() => {
   toasts = [];
+  opened = [];
   resetQueries();
   navigate(`/ASM/t/${ID}`); // the byte URLs name the route's project
 });
@@ -80,20 +84,27 @@ describe("AssetsPanel", () => {
     expect(host.textContent).toContain("abababab");
   });
 
-  it("renders non-inline mimes as download rows, not thumbnails", () => {
+  it("renders other kinds as tile rows, not thumbnails; every row opens the viewer (TCK-97s7)", () => {
     const host = mount([
+      asset(),
       asset({
+        id: "a-000002",
         mime: "application/octet-stream",
         kind: "other",
         filename: "dump.bin",
         reference: "[the bug](assets/dump.bin)",
       }),
+      asset({ id: "a-000003", mime: "text/markdown", kind: "markdown", filename: "notes.md", reference: "[n](assets/notes.md)" }),
     ]);
-    expect(host.querySelector("li img")).toBeNull();
-    const link = host.querySelector<HTMLAnchorElement>("li a.file");
-    expect(link?.getAttribute("href")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
-    expect(link?.getAttribute("rel")).toContain("noopener");
+    expect(host.querySelectorAll("li img")).toHaveLength(1);
+    expect(host.querySelector("li a.file")).toBeNull();
+    const rows = [...host.querySelectorAll<HTMLButtonElement>("li button.file")];
+    expect(rows.map((row) => row.querySelector(".glyph")?.textContent)).toEqual(["BIN", "MD"]);
     expect(host.textContent).toContain("dump.bin");
+    host.querySelector<HTMLButtonElement>('[data-testid="asset-open-a-000001"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="asset-open-a-000002"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="asset-open-a-000003"]')!.click();
+    expect(opened).toEqual(["a-000001", "a-000002", "a-000003"]);
   });
 
   it("copy-markdown writes the canonical relative reference", async () => {
@@ -185,7 +196,7 @@ describe("AssetsPanel", () => {
     expect(toasts[0]).toContain("restore from git history");
   });
 
-  it("readonly (TCK-c04z): thumbnails, lightbox and download stay; no upload, drop, caption or remove", () => {
+  it("readonly (TCK-c04z): thumbnails and the viewer stay; no upload, drop, caption or remove", () => {
     const calls: string[] = [];
     fetchPong((input, init) => {
       calls.push(`${init?.method ?? "GET"} ${String(input)}`);
@@ -205,6 +216,7 @@ describe("AssetsPanel", () => {
         }),
       ],
       onToast: (text: string) => toasts.push(text),
+      onOpen: (aid: string) => opened.push(aid),
       readonly: true,
     });
     cleanup = mounted.destroy;
@@ -214,10 +226,10 @@ describe("AssetsPanel", () => {
     }
     expect(host.textContent).not.toContain("Add caption");
     expect([...host.querySelectorAll("button")].map((b) => b.textContent?.trim())).not.toContain("Caption");
-    // The caption still reads; Copy md and the download row stay.
+    // The caption still reads; Copy md and the viewer row stay.
     expect(host.querySelector('[data-testid="asset-caption-a-000001"]')?.textContent).toContain("the bug");
     expect(host.querySelector('[data-testid="asset-copy-a-000001"]')).not.toBeNull();
-    expect(host.querySelector("a.file")?.getAttribute("href")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000002`);
+    expect(host.querySelector('[data-testid="asset-open-a-000002"]')).not.toBeNull();
     // Dropping a file uploads nothing.
     const panel = host.querySelector('[data-testid="assets-panel"]')!;
     const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
@@ -225,9 +237,8 @@ describe("AssetsPanel", () => {
     panel.dispatchEvent(drop);
     flushSync();
     expect(calls).toEqual([]);
-    // The lightbox still opens.
+    // The viewer still opens.
     host.querySelector<HTMLButtonElement>("button.thumb")!.click();
-    flushSync();
-    expect(document.querySelector('[data-testid="asset-lightbox"]')).not.toBeNull();
+    expect(opened).toEqual(["a-000001"]);
   });
 });

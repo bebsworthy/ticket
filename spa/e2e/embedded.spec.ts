@@ -8,7 +8,7 @@
 // index must be the real build, never the compiled-in placeholder page a
 // binary built without the SPA serves (TCK-n1kg).
 
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { REPO_ROOT, SPA_DIR, useProject } from "./fixture.ts";
@@ -82,5 +82,35 @@ test.describe("embedded SPA: lazy mermaid chunks", () => {
       expect(chunk.status, chunk.url).toBe(200);
       expect(chunk.cache, chunk.url).toBe("public, max-age=31536000, immutable");
     }
+  });
+});
+
+// TCK-97s7: the asset viewer dialog is a lazy chunk too — opening it must
+// fetch that chunk from the embed.
+test.describe("embedded SPA: the lazy asset viewer chunk", () => {
+  test.skip(process.env.TICKET_E2E_EMBEDDED !== "1", "release-embed leg only (TICKET_E2E_EMBEDDED=1)");
+  const p = useProject("EMV", () => {
+    cli(["task", "new", "Embedded viewer"]); // EMV-0001
+    writeFileSync(join(p.dir, "note.md"), "# Lazy viewer\n\nFrom the embed.\n");
+    cli(["task", r("EMV-0001"), "asset", "add", join(p.dir, "note.md")]);
+  });
+  const { cli, r } = p;
+
+  test("opening an asset loads the viewer chunk, immutable-cached", async ({ page }) => {
+    const chunks: Array<{ url: string; status: number; cache: string | undefined }> = [];
+    page.on("response", (response) => {
+      if (/\/assets\/.*\.js$/.test(response.url())) {
+        chunks.push({ url: response.url(), status: response.status(), cache: response.headers()["cache-control"] });
+      }
+    });
+    await page.goto(r(`${p.base}/EMV/t/EMV-0001`));
+    await expect(page.getByTestId("asset-grid")).toBeVisible();
+    expect(chunks.some((chunk) => /AssetViewerDialog-[0-9a-f]{12}\.js$/.test(chunk.url))).toBe(false);
+    await page.locator('[data-testid^="asset-open-"]').first().click();
+    await expect(page.getByTestId("asset-viewer").locator("h1")).toHaveText("Lazy viewer");
+    const lazy = chunks.find((chunk) => /AssetViewerDialog-[0-9a-f]{12}\.js$/.test(chunk.url));
+    expect(lazy, chunks.map((chunk) => chunk.url).join("\n")).toBeTruthy();
+    expect(lazy!.status).toBe(200);
+    expect(lazy!.cache).toBe("public, max-age=31536000, immutable");
   });
 });

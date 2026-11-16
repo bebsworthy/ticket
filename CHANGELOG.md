@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-97s7 — Asset viewer: preview any asset in the browser.** Every
+  row of the assets panel opens a viewer over the ticket page: images fit
+  the window (click for full size), SVG shows as an image, an HTML mockup
+  renders in a sandboxed frame (no scripts, forms or popups), markdown
+  and mermaid render (following light/dark live) with a Rendered / Source
+  switch, JSON is pretty-printed, text and logs show as code (the first
+  1 MiB of a big file), PDFs open in the browser's viewer, and anything
+  else offers Download. ←/→ step through the ticket's assets, Esc closes,
+  and `?asset=<id>` links straight to one.
 - **TCK-5kha — Agreed artifacts go on the ticket.** The skill gains an
   "Agreed artifacts" rule: when the human agrees a mockup, diagram,
   schema or sample output, attach it as an asset in the same turn (source

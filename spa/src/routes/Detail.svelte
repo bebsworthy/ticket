@@ -102,6 +102,7 @@
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
+  import { theme as colorTheme } from "../lib/theme.svelte.ts";
   import { assetUpload } from "../api/assets.ts";
   import { assetUrlMap } from "../lib/assetUrls.ts";
   import type { AssetRow } from "../api/types.ts";
@@ -599,7 +600,7 @@
 
   // Detail-local floating surfaces own their keys (Esc ladder, `e`).
   const FLOATING =
-    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"]';
+    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"], [data-testid="asset-viewer"]';
 
   /** TCK-0099: open the edit session on the active document and put the
    * caret in the source (the `e` key and the toolbar's Edit). */
@@ -628,7 +629,7 @@
     // TCK-srfk: `u` = undo the last decision (the toast's key).
     if (event.key === "u" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       if (embedded || undo.current === null || event.defaultPrevented || typingInto(event)) return;
-      if (palette.open || help.open) return;
+      if (palette.open || help.open || openAssetId !== null) return;
       event.preventDefault();
       void undo.run().then((qid) => {
         if (qid !== null) restoredDecision(qid);
@@ -925,6 +926,39 @@
   const decide = createPeek({ param: "decide", guard: false });
   const decidingId = $derived(embedded ? null : decide.id);
 
+  // --- the asset viewer (TCK-97s7) -------------------------------------------------------
+
+  // `?asset=<aid>`: opening pushes one entry (Back closes), ←/→ replace
+  // it, closing steps back over it and refocuses the opener. The value is
+  // matched against `AssetRow.id` as an opaque string; an unknown one is
+  // ignored. Embedded in a peek drawer (the board owns that URL) the open
+  // asset is local state. The dialog is a lazy chunk, loaded on first open.
+  const assetPeek = createPeek({ param: "asset", guard: false, restoreFocus: true });
+  let localAsset = $state<string | null>(null);
+  const openAssetId = $derived(embedded ? localAsset : assetPeek.id);
+  const liveAssets = $derived((show.data?.assets ?? []) as AssetRow[]);
+  const assetIndex = $derived(openAssetId === null ? -1 : liveAssets.findIndex((row) => row.id === openAssetId));
+  let AssetViewerDialog = $state<typeof import("../components/AssetViewerDialog.svelte").default | null>(null);
+
+  /** Open the viewer on `aid` (the panel's rows; TCK-xfx1's embeds). */
+  function openAsset(aid: string): void {
+    if (embedded) localAsset = aid;
+    else assetPeek.show(aid);
+  }
+
+  function closeAsset(): void {
+    if (embedded) localAsset = null;
+    else assetPeek.close();
+  }
+
+  $effect(() => {
+    if (openAssetId === null || AssetViewerDialog !== null) return;
+    void import("../components/AssetViewerDialog.svelte").then(
+      (module) => (AssetViewerDialog = module.default),
+      () => toast("the asset viewer failed to load — reload the page"),
+    );
+  });
+
   /** This ticket's To decide questions (open, not flagged), in the
    * inbox's order: blocking first, then oldest. */
   const toDecideRows = $derived(inboxOrder((qOpen.data?.rows ?? []).filter(toDecide)));
@@ -1199,7 +1233,9 @@
 <svelte:window
   onkeydown={onWindowKeydown}
   onpopstate={() => {
-    if (!embedded) decide.onPopState();
+    if (embedded) return;
+    decide.onPopState();
+    assetPeek.onPopState();
   }}
   onbeforeunload={onBeforeUnload}
   onpaste={pasteAttach}
@@ -1981,6 +2017,7 @@
           assets={(show.data.assets ?? []) as AssetRow[]}
           onToast={toast}
           readonly={isDeleted}
+          onOpen={openAsset}
         />
 
         <!-- TCK-0060: the similar-tickets panel — fetched on mount through
@@ -2082,6 +2119,20 @@
     <UndoToast onundone={restoredDecision} />
   {/if}
 </section>
+
+{#if AssetViewerDialog && assetIndex >= 0}
+  <AssetViewerDialog
+    {ticketId}
+    assets={liveAssets}
+    bind:index={() => assetIndex, (next: number) => {
+      const row = liveAssets[next];
+      if (row) openAsset(row.id);
+    }}
+    {assetUrls}
+    scheme={colorTheme.applied}
+    onClose={closeAsset}
+  />
+{/if}
 
 <style>
   /* TCK-0111: the peek drawer is narrow whatever the viewport — the

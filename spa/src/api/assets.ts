@@ -104,3 +104,9 @@ async function unwrapEnvelope<T>(response: Response): Promise<T> {
     null,
   );
 }
+
+/** `url` with `download=1` added (TCK-4wqq: the byte route then answers
+ * `Content-Disposition: attachment` for any kind). */
+export function assetDownloadUrl(url: string): string {
+  return `${url}${url.includes("?") ? "&" : "?"}download=1`;
+}

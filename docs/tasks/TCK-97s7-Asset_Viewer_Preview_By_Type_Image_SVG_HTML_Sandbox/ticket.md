@@ -3,9 +3,9 @@ id: TCK-97s7
 
 title: 'Asset viewer — preview by type (image, SVG, HTML sandbox, markdown, mermaid, PDF, text)'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-16T23:32:10Z
+status_changed: 2026-11-16T23:32:10Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 5963776
+rank:
 ---
 
 # Description
