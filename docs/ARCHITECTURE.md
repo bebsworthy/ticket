@@ -153,8 +153,10 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | `src/events/` | SSE subscription → cache invalidation |
 | `src/routes/` | `Root` (shell, router) · `Board` · `Detail` · `Questions` · `Themes` · `History` · `Plan` |
 | `src/lib/` | domain logic: board model and filters, editor, palette, comment doc model, relations, questions, router, themes |
+| `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts` — the only lazy chunk graph; see docs/build.md) |
 | `src/components/` | cards, composer, palette, commentable document, panels |
 | `src/design/tokens.css` | design tokens (light/dark) and shared classes (`.tk-btn-*`, headings, skeletons) |
+| `src/design/markdown-media.css` | markdown images, remote-image placeholders and diagrams, shared by every markdown host |
 | `e2e/` | Playwright specs (served from a hermetic seeded world) |
 
 ## 3. Key flows

@@ -3,9 +3,9 @@ id: TCK-hg07
 
 title: Mermaid and images in every markdown surface
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:09Z
+status: done
+closed: 2026-11-16T15:25:56Z
+status_changed: 2026-11-16T15:25:56Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-2fpe, TCK-5kha, TCK-se8x]
 
 parent: TCK-1hys
 
-rank: 196608
+rank:
 ---
 
 # Description

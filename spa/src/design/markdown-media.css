@@ -1,0 +1,55 @@
+/* Markdown media (TCK-hg07): images, remote-image placeholders and
+   mermaid diagrams, shared by every markdown host (MarkdownView and
+   CommentableDoc both render a `.md-render` root). Global, scoped by the
+   renderer's own classes — one copy instead of one per host. Visible
+   labels are CSS-drawn: the renderer's tracked DOM holds no untracked
+   text (render.ts header). */
+.md-render img.md-img {
+  max-width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+.md-render .md-remote-img {
+  background: var(--tk-surface);
+  border: 1px dashed var(--tk-border);
+  border-radius: var(--tk-radius);
+  color: var(--tk-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--tk-font-size-sm);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: var(--tk-space-2) var(--tk-space-3);
+}
+.md-render .md-remote-img::before {
+  content: "Load image from " attr(data-host);
+}
+.md-render .md-diagram {
+  margin: var(--tk-space-3) 0;
+  position: relative;
+}
+.md-render .md-diagram img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+.md-render .md-diagram-toggle {
+  background: none;
+  border: 1px solid var(--tk-border);
+  border-radius: var(--tk-radius);
+  color: var(--tk-text-muted);
+  cursor: pointer;
+  font-size: var(--tk-font-size-xs);
+  margin-top: var(--tk-space-1);
+  padding: 0 var(--tk-space-2);
+}
+.md-render .md-diagram-toggle::before {
+  content: "source";
+}
+.md-render .md-diagram-toggle[aria-expanded="true"]::before {
+  content: "hide source";
+}
+.md-render pre.md-diagram-source:not(.md-diagram-source-open) {
+  display: none;
+}

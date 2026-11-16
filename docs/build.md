@@ -20,7 +20,8 @@ project and is a **gitignored build artifact** (ADR 0004):
   `just check`, `just build`, `just install` and `just e2e*` always rebuild
   it first).
 - The initial-JS budget is **≤ 300 KB gzip**, enforced by
-  `spa/scripts/check-bundle-budget.mjs` (`npm run check:bundle`).
+  `spa/scripts/check-bundle-budget.mjs` (`npm run check:bundle`). See
+  "Lazy chunks and the bundle gate" below.
 - `tests/server/spa.rs` checks the serve semantics against a hermetic
   fixture SPA (always), the real dist through the binary (skipped when
   unbuilt; `TICKET_REQUIRE_SPA=1` makes a missing dist fail), and the
@@ -62,6 +63,28 @@ Embedding (rust-embed defaults):
   profile (path-traversal guarded). Hermetic tests use it instead of
   trusting the source tree.
 
+## Lazy chunks and the bundle gate
+
+The mermaid renderer (TCK-hg07) is code-split: `import("mermaid")` in
+`spa/src/lib/markdown/mermaid.ts` runs only when a rendered page holds a
+mermaid fence, and mermaid in turn imports each diagram type lazily. The
+dist therefore holds one entry chunk (`index-<hash>.js`, named in
+`index.html`) plus ~57 lazy chunks (~5 MB raw, ~1.5 MB gzip — elk, cytoscape,
+katex and friends are fetched only by the diagrams that need them).
+
+- **Names.** Rollup writes every entry, chunk and asset as
+  `[name]-[hash:12]` with `hashCharacters: "hex"` (`vite.config.ts`), so
+  the `import("./mermaid.core-<hash>.js")` strings inside chunks already
+  name the final files. Hex is what earns `Cache-Control: immutable`
+  (`server/assets.rs` `looks_like_hash`: ≥ 8 hex chars with a digit), for
+  the lazy chunks too. (The old post-write `hexAssetNames()` rename could
+  not rewrite those inner references.)
+- **The gate.** `check-bundle-budget.mjs` follows the entry's static
+  imports (`import … from`, `export … from`) transitively: that set is the
+  initial JS, budgeted at 300 KB gzip. Lazy chunks are listed separately;
+  the gate fails if a `mermaid` chunk lands in the initial set, or if all
+  JS together passes a 2 MB gzip ceiling (accidental growth).
+
 ## Byte-deterministic rebuilds
 
 `npm run build` on unchanged sources reproduces the dist byte for byte. CI
@@ -76,6 +99,12 @@ holding a cached `/` from before a redeploy can request a deleted
 `assets/index-<oldhash>.js` and get a 404 for up to five minutes; a hard
 refresh fixes it. Accepted for a local tool. If it ever matters: serve `/`
 with `no-cache`, or keep the previous asset generation for one cache window.
+
+The seam also hits lazy imports: an app loaded before an upgrade asks for
+the old `mermaid.core-<oldhash>.js` the first time it meets a diagram. The
+diagram pass catches the failed import, keeps the fence's source visible
+and warns `diagram renderer failed to load — reload the page`; a reload
+fixes it.
 
 ## CI
 

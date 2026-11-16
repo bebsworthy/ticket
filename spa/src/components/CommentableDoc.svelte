@@ -29,6 +29,10 @@
   import MarkdownView from "./MarkdownView.svelte";
   import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
+  import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
+  import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
+  import { theme } from "../lib/theme.svelte.ts";
+  import Lightbox from "./Lightbox.svelte";
   import { RenderContext } from "../lib/markdown/anchor.ts";
   import { absoluteStamp, ageAgo } from "../lib/questions.ts";
   import {
@@ -96,6 +100,7 @@
           showRemoved,
           showResolved,
         );
+    const scheme = theme.applied;
     const result = renderDocument(content, document, { assetUrls });
     const context = new RenderContext(result.doc, result.leaves);
     hostEl.replaceChildren(result.root);
@@ -103,7 +108,21 @@
     // Overlays split text nodes, so selection mapping MUST use the
     // post-overlay context applyOverlays returns (re-registered pieces).
     ctx = locked ? null : applyOverlays(context, document, rows);
+    // TCK-hg07: mermaid fences hydrate AFTER the overlays (the pass adds
+    // no text nodes, so the leaf map above stays valid). This effect
+    // re-runs on every comment change — the diagram cache makes that
+    // free. A dirty pane is the editor preview mid-typing: new renders
+    // wait 300 ms (each keystroke aborts the previous pass).
+    const pass = new AbortController();
+    void hydrateDiagrams(result.root, {
+      scheme,
+      signal: pass.signal,
+      delayMs: locked ? 300 : 0,
+    }).then((extra) => {
+      if (!pass.signal.aborted && extra.length > 0) warnings = [...result.warnings, ...extra];
+    });
     return () => {
+      pass.abort();
       hostEl.replaceChildren();
       ctx = null;
     };
@@ -278,7 +297,14 @@
     return true;
   }
 
+  let lightbox = $state<LightboxImage | null>(null);
+
   function onHostClick(event: MouseEvent): void {
+    const image = lightboxTarget(event.target);
+    if (image && !(event.target as Element).closest("[data-comment-id]")) {
+      lightbox = image;
+      return;
+    }
     const hit = (event.target as Element | null)?.closest("[data-comment-id]");
     if (!hit) return;
     const commentId = hit.getAttribute("data-comment-id");
@@ -430,6 +456,16 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="cdoc-host" data-testid="md-render" bind:this={host} onclick={onHostClick}></div>
+
+  {#if lightbox}
+    <Lightbox
+      src={lightbox.src}
+      alt={lightbox.alt}
+      surface={lightbox.diagram}
+      testid="md-lightbox"
+      onClose={() => (lightbox = null)}
+    />
+  {/if}
 
   {#if action && !composer && !thread}
     <!-- TCK-0099: the themed secondary button (it was an inverted
@@ -584,7 +620,7 @@
         </div>
       {:else}
         <div class="cdoc-thread-text" data-testid="thread-text">
-          <MarkdownView source={threadRow.text} />
+          <MarkdownView source={threadRow.text} {assetUrls} />
         </div>
         {#if !threadRow.deleted_at && !readonly}
           <div class="cdoc-row">

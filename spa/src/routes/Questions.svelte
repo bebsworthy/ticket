@@ -32,6 +32,9 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import MarkdownView from "../components/MarkdownView.svelte";
+  import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
+  import type { QueryEntry } from "../state/queries.svelte.ts";
+  import type { AssetRow } from "../api/types.ts";
   import StatusBadge from "../components/StatusBadge.svelte";
   import ThemeChip from "../components/ThemeChip.svelte";
   import type { QuestionInboxData, QuestionInboxRow, ThemeRow } from "../api/types.ts";
@@ -71,6 +74,36 @@
   let errors = $state<Record<string, string>>({});
 
   const rows = $derived(inbox.data?.rows ?? []);
+
+  // TCK-hg07: `assets/<name>` references resolve here too. The inbox has
+  // no per-row asset list, so a ticket's list is fetched only when one of
+  // its rows' markdown mentions `assets/` (a plain inbox makes no extra
+  // request). One query per ticket, shared by its rows.
+  let assetQueries = $state<Record<string, QueryEntry<{ assets: AssetRow[] }>>>({});
+  $effect(() => {
+    const wanted = new Set(
+      rows
+        .filter((row) =>
+          mentionsAssets(row.question, row.context, ...row.suggestions.flatMap((s) => [s.text, s.detail])),
+        )
+        .map((row) => row.ticket),
+    );
+    const next: Record<string, QueryEntry<{ assets: AssetRow[] }>> = {};
+    for (const ticket of wanted) next[ticket] = untrack(() => useTicketAssets(ticket, projectCode));
+    for (const query of Object.values(next)) query.mounted = true;
+    assetQueries = next;
+    return () => {
+      for (const query of Object.values(next)) query.mounted = false;
+    };
+  });
+  const assetMaps = $derived(
+    new Map(
+      Object.entries(assetQueries).map(([ticket, query]) => [
+        ticket,
+        assetUrlMap(ticket, projectCode, query.data?.assets),
+      ]),
+    ),
+  );
   const visible = $derived(rows.filter((row) => row.status === view));
 
   function isExpanded(row: QuestionInboxRow): boolean {
@@ -393,7 +426,7 @@
           {#if !isOpen}
             <p class="excerpt" data-testid="inbox-excerpt">{row.question}</p>
           {:else}
-            <div class="qtext" data-testid="inbox-question-text"><MarkdownView source={row.question} inline /></div>
+            <div class="qtext" data-testid="inbox-question-text"><MarkdownView source={row.question} inline assetUrls={assetMaps.get(row.ticket)} /></div>
             {#if row.suggestions.length > 0}
               <!-- TCK-0100: the TCK-0099 detail pattern — each approvable
                    row carries its own Approve; the text itself is inert.
@@ -412,7 +445,7 @@
                     <span class="mark" aria-hidden="true">
                       {#if suggestion.approved}✓{:else if row.status === "open" && index < 9}{index + 1}{:else}○{/if}
                     </span>
-                    <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline /></span>
+                    <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline assetUrls={assetMaps.get(row.ticket)} /></span>
                     {#if suggestion.approved}
                       <span class="tag">approved</span>
                     {:else if row.status === "open"}

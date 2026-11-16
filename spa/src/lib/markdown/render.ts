@@ -23,6 +23,11 @@
 //     logs a warning — images carry no mappable text (not even the alt),
 //     so there is no inert-text fallback that would keep the selection
 //     mapping whole.
+//   - TCK-hg07: images are `img.md-img` (lazy, async, no Referer);
+//     remote (absolute http/https) images render as a click-to-load
+//     `button.md-remote-img` and make no request until clicked. Mermaid
+//     fences stay tracked code blocks; markdown/mermaid.ts hydrates them
+//     in a post-render pass.
 
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -64,6 +69,63 @@ function safeDecode(text: string): string {
   } catch {
     return text;
   }
+}
+
+/** The host of an absolute http(s) or protocol-relative image URL —
+ * `null` for a relative (same-origin, asset-route) one. */
+export function remoteHost(url: string): string | null {
+  const trimmed = url.trim();
+  if (!/^(?:https?:)?\/\//i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed, "https://placeholder.invalid").host || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A markdown `<img>` (TCK-hg07): column-sized by the hosts' `.md-img`
+ * CSS, lazy, async-decoded, and never sending a Referer. A click opens
+ * the host's lightbox (delegated — see MarkdownView/CommentableDoc).
+ */
+export function markdownImage(document: Document, url: string, alt: string): HTMLImageElement {
+  const el = document.createElement("img");
+  el.className = "md-img";
+  el.alt = alt;
+  // Attributes, not IDL properties: they serialize the same everywhere.
+  el.setAttribute("loading", "lazy");
+  el.setAttribute("decoding", "async");
+  el.setAttribute("referrerpolicy", "no-referrer");
+  el.src = url;
+  return el;
+}
+
+// Remote image URLs the viewer clicked to load this session: a host
+// re-render (a comment change, a theme switch) keeps showing them instead
+// of falling back to the placeholder. In memory only — a reload asks again.
+const loadedRemote = new Set<string>();
+
+/**
+ * The click-to-load placeholder for a remote image: a button labelled by
+ * CSS `attr(data-host)` (no text node — images carry no tracked text),
+ * named for assistive tech by its aria-label. The click swaps in the
+ * real `<img>` (still no-referrer).
+ */
+function remotePlaceholder(document: Document, url: string, alt: string, host: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "md-remote-img";
+  button.dataset.host = host;
+  button.dataset.testid = "md-remote-img";
+  button.title = url;
+  button.setAttribute("aria-label", alt === "" ? `Load image from ${host}` : `Load image from ${host}: ${alt}`);
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    loadedRemote.add(url);
+    button.replaceWith(markdownImage(document, url, alt));
+  });
+  return button;
 }
 
 export interface RenderDocumentOptions {
@@ -194,10 +256,15 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
             }
           }
           if (safeUrl(url)) {
-            const el = document.createElement("img");
-            el.alt = node.alt ?? "";
-            el.src = url;
-            parent.appendChild(el);
+            const host = remoteHost(url);
+            if (host !== null && !loadedRemote.has(url)) {
+              // TCK-hg07 (q-k3mxsf6): a remote image makes NO request
+              // until the viewer clicks its placeholder (a pulled ticket
+              // must not leak the viewer's IP/time to a third party).
+              parent.appendChild(remotePlaceholder(document, url, node.alt ?? "", host));
+            } else {
+              parent.appendChild(markdownImage(document, url, node.alt ?? ""));
+            }
           } else {
             // Unsafe scheme on an image src: render nothing (an <img> with
             // a javascript:/data: URL is a script-execution channel, and

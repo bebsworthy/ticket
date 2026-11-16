@@ -49,7 +49,7 @@ const FIXTURE = [
   "",
   "[fine](https://example.com/a?b=c) and [evil](javascript:alert(1))",
   "",
-  "![alt text never maps](https://example.com/i.png)",
+  "![alt text never maps](img/i.png)",
   "",
   "![evil img](javascript:alert(1)) and ![data img](data:text/html,<script>)",
   "",
@@ -115,7 +115,7 @@ describe("renderDocument: sanitization by construction", () => {
     // text inside pre.raw-html, never an element.
     const imgs = result.root.querySelectorAll("img");
     expect(imgs).toHaveLength(1);
-    expect(imgs[0]?.getAttribute("src")).toBe("https://example.com/i.png");
+    expect(imgs[0]?.getAttribute("src")).toBe("img/i.png");
     const text = result.root.textContent ?? "";
     expect(text).toContain("alert('pwn')");
     expect(text).toContain("<img src=x onerror=alert(1)>");
@@ -155,7 +155,7 @@ describe("renderDocument: sanitization by construction", () => {
     // NOTHING (no element, no injected src); each drop is warned.
     const imgs = [...result.root.querySelectorAll("img")];
     expect(imgs).toHaveLength(1);
-    expect(imgs[0]?.getAttribute("src")).toBe("https://example.com/i.png");
+    expect(imgs[0]?.getAttribute("src")).toBe("img/i.png");
     const srcs = imgs.map((img) => img.getAttribute("src") ?? "");
     expect(srcs.some((src) => src.startsWith("javascript:"))).toBe(false);
     expect(srcs.some((src) => src.startsWith("data:"))).toBe(false);
@@ -271,12 +271,10 @@ describe("renderDocument asset rewrites (TCK-0088)", () => {
 
   it("non-asset image srcs keep the plain scheme-guard path", () => {
     const { target, destroy } = mountInto(MarkdownView, {
-      source: "![ext](https://example.com/x.png)",
+      source: "![ext](img/x.png)",
       assetUrls: new Map(),
     });
-    expect(target.querySelector(".md-render img")?.getAttribute("src")).toBe(
-      "https://example.com/x.png",
-    );
+    expect(target.querySelector(".md-render img")?.getAttribute("src")).toBe("img/x.png");
     destroy();
   });
 });

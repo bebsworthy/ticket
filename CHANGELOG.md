@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-hg07 — Mermaid diagrams and images in every markdown surface
+  (SPA).** ```` ```mermaid ```` fences render as diagrams in descriptions,
+  specs, the editor preview, comments and questions (the full mermaid
+  package as lazy chunks, loaded only on a page with a fence; the source
+  stays one click away and keeps its comment anchors; invalid diagrams show
+  their source plus a warning; diagrams follow light/dark live). Images fit
+  the column, open a lightbox, never send a Referer, and `assets/<name>`
+  references resolve on every surface including the Questions inbox.
+  Remote images are click-to-load: nothing is fetched until the viewer
+  clicks the placeholder. The bundle gate now budgets only the initial JS
+  (entry + static imports) and fails if mermaid becomes eager; chunk names
+  are hex at generation (rollup `hashCharacters: "hex"`), so lazy imports
+  resolve. Release binaries grow by about 5 MB. SPEC 0.9.20.
 - **TCK-97av — Rich questions: context, option detail, recommended,
   default, blocking, multiple choice (CLI, API, storage).** A question can
   now say why it is asked (`context`, markdown), what each option means

@@ -5,8 +5,8 @@
   // while the editor has focus); per-asset copy-markdown (the canonical
   // relative reference — `![caption](assets/<file>)` — which the markdown
   // renderer rewrites to the byte route), inline caption edit, and delete
-  // with confirm. The lightbox is hand-rolled (no new dependency — the
-  // bundle budget is a CI gate).
+  // with confirm. The lightbox is the shared hand-rolled Lightbox
+  // (TCK-hg07 extracted it for markdown images too).
   //
   // Every mutation invalidates the owning ticket's query family, so the
   // SSE `asset` events (TCK-0087) and local writes converge on the same
@@ -24,6 +24,7 @@
   } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
   import { ApiError } from "../api/envelope.ts";
+  import Lightbox from "./Lightbox.svelte";
 
   let {
     id,
@@ -278,24 +279,16 @@
 </section>
 
 {#if lightbox}
-  <div
-    class="lightbox"
-    role="dialog"
-    aria-modal="true"
-    aria-label={`${lightbox.filename} preview`}
-    tabindex="-1"
-    data-testid="asset-lightbox"
-    onclick={(event) => {
-      if (event.currentTarget === event.target) lightbox = null;
-    }}
-    onkeydown={(event) => {
-      if (event.key === "Enter" || event.key === "Escape") lightbox = null;
-    }}
-  >
-    <img src={assetBytesUrl(id, lightbox.id)} alt={lightbox.caption ?? lightbox.filename} />
-    <p class="lb-meta mono">{lightbox.filename} · {lightbox.mime} · {humanSize(lightbox.size)}</p>
-    <a class="lb-open" href={assetBytesUrl(id, lightbox.id)} target="_blank" rel="noopener">Open in new tab</a>
-  </div>
+  {@const shown = lightbox}
+  <Lightbox
+    src={assetBytesUrl(id, shown.id)}
+    alt={shown.caption ?? shown.filename}
+    label={`${shown.filename} preview`}
+    meta={`${shown.filename} · ${shown.mime} · ${humanSize(shown.size)}`}
+    openHref={assetBytesUrl(id, shown.id)}
+    testid="asset-lightbox"
+    onClose={() => (lightbox = null)}
+  />
 {/if}
 
 <style>
@@ -383,27 +376,5 @@
     /* TCK-0101: was the undefined --tk-mono (always the fallback). */
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-xs);
-  }
-  .lightbox {
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 78%);
-    display: grid;
-    place-items: center;
-    z-index: 60;
-    cursor: zoom-out;
-  }
-  .lightbox img {
-    max-width: 92vw;
-    max-height: 82vh;
-    display: block;
-  }
-  .lb-meta {
-    color: #eee;
-    margin-top: 0.5rem;
-  }
-  .lb-open {
-    color: #9cf;
-    margin-top: 0.25rem;
   }
 </style>

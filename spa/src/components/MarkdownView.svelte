@@ -11,7 +11,17 @@
   // unwrapped into a span so `code`/**bold** sit in the line instead of
   // a block. Multi-block sources keep their blocks (still by-construction
   // DOM: the paragraph's own nodes MOVE, nothing is re-parsed).
+  //
+  // TCK-hg07: after mounting, a post-render pass hydrates mermaid fences
+  // (lib/markdown/mermaid.ts — lazy, only when a fence exists) and joins
+  // its warnings; the effect reads `theme.applied`, so a theme switch
+  // re-themes diagrams (from the cache, or one new render). A click on a
+  // markdown image or diagram opens the shared Lightbox.
   import { renderDocument } from "../lib/markdown/render.ts";
+  import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
+  import { theme } from "../lib/theme.svelte.ts";
+  import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
+  import Lightbox from "./Lightbox.svelte";
 
   let {
     source = "",
@@ -27,10 +37,12 @@
 
   let host: HTMLElement | undefined = $state();
   let warnings: string[] = $state([]);
+  let lightbox = $state<LightboxImage | null>(null);
 
   $effect(() => {
     const target = host;
     if (!target) return;
+    const scheme = theme.applied;
     const result = renderDocument(source, document, { assetUrls });
     let rendered: HTMLElement = result.root;
     const lone = result.root.children.length === 1 ? result.root.firstElementChild : null;
@@ -42,8 +54,20 @@
     }
     target.replaceChildren(rendered);
     warnings = result.warnings;
-    return () => target.replaceChildren();
+    const pass = new AbortController();
+    void hydrateDiagrams(rendered, { scheme, signal: pass.signal }).then((extra) => {
+      if (!pass.signal.aborted && extra.length > 0) warnings = [...result.warnings, ...extra];
+    });
+    return () => {
+      pass.abort();
+      target.replaceChildren();
+    };
   });
+
+  function onClick(event: MouseEvent): void {
+    const image = lightboxTarget(event.target);
+    if (image) lightbox = image;
+  }
 </script>
 
 {#if inline}
@@ -53,7 +77,9 @@
         {warnings.length} rendering warning(s): {warnings.join("; ")}
       </span>
     {/if}
-    <span bind:this={host}></span>
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span bind:this={host} onclick={onClick}></span>
   </span>
 {:else}
   <div class="md-view" data-testid="md-render">
@@ -62,8 +88,20 @@
         {warnings.length} rendering warning(s): {warnings.join("; ")}
       </p>
     {/if}
-    <div bind:this={host}></div>
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div bind:this={host} onclick={onClick}></div>
   </div>
+{/if}
+
+{#if lightbox}
+  <Lightbox
+    src={lightbox.src}
+    alt={lightbox.alt}
+    surface={lightbox.diagram}
+    testid="md-lightbox"
+    onClose={() => (lightbox = null)}
+  />
 {/if}
 
 <style>

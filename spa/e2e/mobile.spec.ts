@@ -15,6 +15,9 @@
 // completes a status change by tap, and on the stacked detail the
 // metadata leads while the edit-mode Save bar stays in the viewport.
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 import { nextFrames, useProject } from "./fixture.ts";
 
@@ -229,5 +232,90 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     });
     expect(styles.snap).toContain("x");
     expect(styles.fade).toContain("gradient");
+  });
+});
+
+// TCK-hg07: a wide diagram, a wide image and a long remote placeholder
+// all fit the phone column — no horizontal page scroll.
+test.describe("mobile markdown media (spawned server, hermetic temp project)", () => {
+  /** A solid `width`×`height` grayscale PNG (no image library needed). */
+  function widePng(width: number, height: number): Buffer {
+    const crcTable = Array.from({ length: 256 }, (_, n) => {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      return c >>> 0;
+    });
+    const crc = (bytes: Buffer): number => {
+      let c = 0xffffffff;
+      for (const byte of bytes) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(data.length);
+      const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+      const tail = Buffer.alloc(4);
+      tail.writeUInt32BE(crc(body));
+      return Buffer.concat([head, body, tail]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 0; // grayscale
+    const raw = Buffer.alloc((width + 1) * height, 0x80);
+    for (let row = 0; row < height; row += 1) raw[row * (width + 1)] = 0; // filter: none
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk("IDAT", deflateSync(raw)),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  }
+
+  const p = useProject("MMD", () => {
+    writeFileSync(join(p.dir, "wide.png"), widePng(1600, 40));
+    cli(["task", "new", "Wide media"]); // MMD-0001
+    cli(["task", r("MMD-0001"), "asset", "add", join(p.dir, "wide.png")]);
+    cli(["task", r("MMD-0001"), "desc", "set"], {
+      input: [
+        "# Wide media",
+        "",
+        "```mermaid",
+        "graph LR",
+        "  First-->Second-->Third-->Fourth-->Fifth-->Sixth-->Seventh-->Eighth",
+        "```",
+        "",
+        "![wide](assets/wide.png)",
+        "",
+        "![far](https://a-very-long-remote-host-name.images.example.com/wide.png)",
+        "",
+      ].join("\n"),
+    });
+  });
+  const { cli, r } = p;
+
+  test("diagram, image and remote placeholder fit: no horizontal scroll", async ({ page }) => {
+    await page.goto(r(`${p.base}/MMD/t/MMD-0001`));
+    const diagram = page.locator('[data-testid="md-diagram"] img');
+    await expect(diagram).toBeVisible();
+    await expect.poll(() => diagram.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    const image = page.locator('img.md-img[alt="wide"]');
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(1600);
+    await expect(page.getByTestId("md-remote-img")).toBeVisible();
+    await nextFrames(page);
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+    const widths = await page.evaluate(() =>
+      [...document.querySelectorAll('.md-render img, .md-render .md-remote-img')].map((el) => ({
+        right: el.getBoundingClientRect().right,
+        viewport: document.documentElement.clientWidth,
+      })),
+    );
+    for (const box of widths) expect(box.right).toBeLessThanOrEqual(box.viewport + 0.5);
   });
 });

@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { REPO_ROOT, SPA_DIR } from "./fixture.ts";
+import { REPO_ROOT, SPA_DIR, useProject } from "./fixture.ts";
 
 const DIST = join(REPO_ROOT, "crates", "ticket", "spa", "dist");
 
@@ -51,5 +51,36 @@ test.describe("embedded SPA (release binary, no TICKET_SPA_DIR)", () => {
     const style = await request.get(`/${css}`);
     expect(style.status(), css).toBe(200);
     expect(style.headers()["content-type"]).toBe("text/css");
+  });
+});
+
+// TCK-hg07: the mermaid renderer is a LAZY chunk graph — its dynamic
+// imports must resolve against the embed too (hex names fixed at
+// generation, every chunk served immutable).
+test.describe("embedded SPA: lazy mermaid chunks", () => {
+  test.skip(process.env.TICKET_E2E_EMBEDDED !== "1", "release-embed leg only (TICKET_E2E_EMBEDDED=1)");
+  const p = useProject("EMD", () => {
+    cli(["task", "new", "Embedded diagram"]); // EMD-0001
+    cli(["task", r("EMD-0001"), "desc", "set"], { input: "# Diagram\n\n```mermaid\ngraph TD\n  Embed-->Lazy\n```\n" });
+  });
+  const { cli, r } = p;
+
+  test("a diagram renders from lazily imported, immutable-cached chunks", async ({ page }) => {
+    const chunks: Array<{ url: string; status: number; cache: string | undefined }> = [];
+    page.on("response", (response) => {
+      if (/\/assets\/.*\.js$/.test(response.url())) {
+        chunks.push({ url: response.url(), status: response.status(), cache: response.headers()["cache-control"] });
+      }
+    });
+    await page.goto(r(`${p.base}/EMD/t/EMD-0001`));
+    const img = page.locator('[data-testid="md-diagram"] img');
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(page.getByTestId("md-warnings")).toHaveCount(0);
+    expect(chunks.some((chunk) => /mermaid\.core-[0-9a-f]{12}\.js$/.test(chunk.url))).toBe(true);
+    for (const chunk of chunks) {
+      expect(chunk.status, chunk.url).toBe(200);
+      expect(chunk.cache, chunk.url).toBe("public, max-age=31536000, immutable");
+    }
   });
 });

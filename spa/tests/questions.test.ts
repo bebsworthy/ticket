@@ -12,7 +12,7 @@ import Detail from "../src/routes/Detail.svelte";
 import Questions from "../src/routes/Questions.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import type { QuestionView, Ticket } from "../src/api/types.ts";
+import type { AssetRow, QuestionView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 import {
   absoluteStamp,
@@ -258,6 +258,22 @@ const SUGGESTIONS = [
 let world: Record<"open" | "answered" | "resolved", QuestionView[]>;
 const posts: Array<{ path: string; body: string }> = [];
 let approveShouldFailWith: string | null = null;
+// TCK-hg07: the ticket's assets (the show payload carries them).
+let detailAssets: AssetRow[] = [];
+
+function assetRow(id: string, filename: string, ticket = ID): AssetRow {
+  return {
+    id,
+    ticket,
+    filename,
+    mime: "image/png",
+    size: 10,
+    sha256: "0".repeat(64),
+    caption: null,
+    created_at: "2026-08-24T12:00:00Z",
+    deleted_at: null,
+  };
+}
 
 function resetWorld(): void {
   world = {
@@ -301,6 +317,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         open_question_ids: world.open.map((row) => row.id),
         open_comment_ids: [],
         comments: [],
+        assets: detailAssets,
         deleted: false,
       }),
     );
@@ -413,6 +430,7 @@ beforeEach(() => {
   resetWorld();
   posts.length = 0;
   approveShouldFailWith = null;
+  detailAssets = [];
   confirmState.count = 0;
   confirmState.next = true;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
@@ -602,6 +620,25 @@ describe("the Detail Questions tab", () => {
     const row = target.querySelector('[data-testid="question-suggestion"][data-qid="q-000001"][data-idx="0"]')!;
     expect(row.querySelector("code")?.textContent).toBe("open");
     expect(row.textContent).not.toContain("`");
+  });
+
+  it("asset images resolve in the question text and suggestions (TCK-hg07)", async () => {
+    detailAssets = [assetRow("a-000001", "pic.png"), assetRow("a-000002", "alt.png")];
+    world.open[0]!.question = "Which layout? ![now](assets/pic.png)";
+    world.open[0]!.suggestions = [
+      { text: "This one ![alt](assets/alt.png)", approved: false },
+      { text: "No", approved: false },
+    ];
+    const target = mountDetail("?tab=questions");
+    const text = (): HTMLImageElement | null =>
+      target.querySelector('[data-qid="q-000001"] [data-testid="question-text"] img');
+    await waitFor(() => {
+      if (!text()) throw new Error("not rendered");
+    });
+    expect(text()?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000001");
+    expect(text()?.className).toBe("md-img");
+    const row = target.querySelector('[data-testid="question-suggestion"][data-qid="q-000001"][data-idx="0"]')!;
+    expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002");
   });
 
   it("answer composer is prefilled and overwrites only behind the confirm", async () => {
@@ -805,6 +842,44 @@ describe("the inbox route", () => {
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
     expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+  });
+
+  it("asset images resolve per ticket; the asset list is fetched only for rows that mention assets/ (TCK-hg07)", async () => {
+    const rows = [
+      {
+        ...view({ id: "q-000001", status: "open", question: "Pick ![shot](assets/shot.png)" }),
+        ticket: "TCK-0001",
+        ticket_title: "Alpha",
+        ticket_deleted: false,
+      },
+      {
+        ...view({ id: "q-000002", status: "open", question: "plain words" }),
+        ticket: "TCK-0002",
+        ticket_title: "Beta",
+        ticket_deleted: false,
+      },
+    ];
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = apiUrl(input).pathname;
+        requested.push(path);
+        if (path.endsWith("/tasks/TCK-0001/assets")) {
+          return ok({ assets: [assetRow("a-000007", "shot.png", "TCK-0001")] });
+        }
+        return ok({ rows, total: 2, shown: 2 });
+      }),
+    );
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    const img = (): HTMLImageElement | null =>
+      harness.target.querySelector('[data-qid="q-000001"] [data-testid="inbox-question-text"] img');
+    await waitFor(() => {
+      if (!img()) throw new Error("asset image not resolved");
+    });
+    expect(img()?.getAttribute("src")).toBe("/api/projects/TCK/tasks/TCK-0001/assets/a-000007");
+    expect(requested.filter((path) => path.endsWith("/assets"))).toEqual(["/api/tasks/TCK-0001/assets"]);
   });
 
   it("the row body toggles expansion; the link never does (TCK-0054)", async () => {

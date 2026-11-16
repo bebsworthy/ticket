@@ -231,7 +231,10 @@ export interface QuestionView {
   date: string;
   status: "open" | "answered" | "resolved";
   question: string;
-  suggestions: Array<{ text: string; approved: boolean }>;
+  /** TCK-97av: the question's context (markdown) — rendered by TCK-7v8m;
+   * typed here so asset lookups (TCK-hg07) see it. */
+  context?: string | null;
+  suggestions: Array<{ text: string; approved: boolean; detail?: string | null }>;
   answer: { date: string; text: string } | null;
   /** TCK-0106: the last reopen date — the decision changed after it was
    * resolved; null (or absent on an older server) when never reopened. */

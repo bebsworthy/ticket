@@ -5,6 +5,7 @@
 // history fallback (TCK-0019), so nothing here bootstraps a URL.
 import { mount } from "svelte";
 import "./design/tokens.css";
+import "./design/markdown-media.css";
 import App from "./App.svelte";
 
 const target = document.getElementById("app");

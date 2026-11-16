@@ -89,7 +89,8 @@
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
-  import { assetBytesUrl, assetUpload } from "../api/assets.ts";
+  import { assetUpload } from "../api/assets.ts";
+  import { assetUrlMap } from "../lib/assetUrls.ts";
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
@@ -153,16 +154,11 @@
   // TCK-0088: filename → byte-route URL for the description/spec
   // renderer's canonical `assets/<name>` image and link references (they
   // render on GitHub as mirror-relative links; here they rewrite to the API
-  // route). One builder, `assetBytesUrl`, so the URL names the project
+  // route). One builder, `assetUrlMap` (via `assetBytesUrl`), so the URL names the project
   // (TCK-nmah: an <img src> sends no header).
-  const assetUrls = $derived(
-    new Map<string, string>(
-      ((show.data?.assets ?? []) as AssetRow[]).map((asset) => [
-        asset.filename,
-        assetBytesUrl(ticketId, asset.id, projectCode),
-      ]),
-    ),
-  );
+  // TCK-hg07: the same map reaches every markdown surface here — the
+  // editor preview, comment bodies and the Q&A text/suggestions.
+  const assetUrls = $derived(assetUrlMap(ticketId, projectCode, show.data?.assets));
 
   // Paste-to-attach: a screenshot on the clipboard uploads to THIS ticket
   // when the detail view is mounted and the pane is not dirty. Named
@@ -1461,6 +1457,7 @@
                     showResolved={showResolved}
                     locked={activePane.dirty}
                     readonly={isDeleted}
+                    assetUrls={assetUrls}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1523,7 +1520,7 @@
                       onclick={() => void jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">
-                      <MarkdownView source={row.text} />
+                      <MarkdownView source={row.text} {assetUrls} />
                     </div>
                   </li>
                 {/each}
@@ -1576,7 +1573,7 @@
                 <!-- TCK-0099: question text and suggestions render inline
                      markdown (`code`, **bold**, links) through the tracked
                      renderer — by-construction DOM, no raw-HTML injection. -->
-                <div class="qtext" data-testid="question-text"><MarkdownView source={view.question} inline /></div>
+                <div class="qtext" data-testid="question-text"><MarkdownView source={view.question} inline {assetUrls} /></div>
 
                 {#if view.suggestions.length > 0}
                   <!-- TCK-0099: one click per row — the row's own Approve
@@ -1591,7 +1588,7 @@
                         data-idx={index}
                       >
                         <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
-                        <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline /></span>
+                        <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline {assetUrls} /></span>
                         {#if suggestion.approved}
                           <span class="tag" data-testid="suggestion-approved">approved</span>
                         {:else if isApprovable(view, index) && !isDeleted}

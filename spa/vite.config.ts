@@ -11,55 +11,20 @@
 //   NOT match the serve-side immutable-cache heuristic
 //   (crates/ticket/src/server/assets.rs `looks_like_hash`: >=8 ASCII
 //   HEXDIGITS containing a digit) — those files would silently lose the
-//   `immutable` header. `hashCharacters: 'base16'` would fix it but trips
-//   a vite 7.3 css-post bug (`getHash is not a function`), so
-//   `hexAssetNames()` renames every emitted asset to a sha256-content
-//   HEX hash in `generateBundle` instead (single entry chunk + one css:
-//   the only cross-references live in index.html, which vite renders
-//   after this hook from the final file names).
+//   `immutable` header. TCK-hg07: rollup's own `hashCharacters: "hex"`
+//   names every entry, lazy chunk and asset with a 12-char hex content
+//   hash AT GENERATION, so the `import("./mermaid.core-<hash>.js")`
+//   references inside chunks name the final files (the old post-write
+//   rename, `hexAssetNames()`, broke them; the vite 7.3 css-post
+//   `getHash is not a function` bug it worked around is gone in 7.3.8).
 // - The bundle budget (initial JS <= 300 KB gzip) is checked by
 //   `scripts/check-bundle-budget.mjs` (`npm run check:bundle`), wired
 //   into the justfile and CI.
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import type { Plugin } from "vite";
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
 
-/**
- * After the write, rename every `assets/<stem>-<hash>.<ext>` to a
- * 12-hex-char sha256 of its CONTENT and rewrite index.html to match.
- * Idempotent: an already-hex name hashes to itself. (Done on disk rather
- * than in `generateBundle` because vite captures the CSS <link> href
- * before plugin rename hooks — only a post-write pass covers both the
- * JS src and the CSS href deterministically.)
- */
-function hexAssetNames(): Plugin {
-  return {
-    name: 'ticket-hex-asset-names',
-    closeBundle() {
-      const dist = resolve(process.cwd(), '../crates/ticket/spa/dist');
-      const assetsDir = join(dist, 'assets');
-      const htmlPath = join(dist, 'index.html');
-      let html = readFileSync(htmlPath, 'utf8');
-      for (const file of readdirSync(assetsDir)) {
-        const match = /^(.+)-[A-Za-z0-9_$-]+(\.[a-z]+)$/.exec(file);
-        if (!match) continue;
-        const [, stem, ext] = match;
-        const bytes = readFileSync(join(assetsDir, file));
-        const hex = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-        const next = `${stem}-${hex}${ext}`;
-        if (next !== file) renameSync(join(assetsDir, file), join(assetsDir, next));
-        html = html.split(file).join(next);
-      }
-      writeFileSync(htmlPath, html);
-    },
-  };
-}
-
 export default defineConfig({
-  plugins: [svelte(), hexAssetNames()],
+  plugins: [svelte()],
   // vitest must resolve svelte's CLIENT build (`mount` is server-error
   // otherwise) — the official testing recipe: add the browser condition
   // only under VITEST so `vite build`/`vite dev` are untouched.
@@ -73,6 +38,17 @@ export default defineConfig({
     outDir: '../crates/ticket/spa/dist',
     emptyOutDir: true,
     target: 'es2022',
+    // The full mermaid package ships as lazy chunks (TCK-hg07, ~5 MB
+    // raw); only the initial JS is budgeted (check-bundle-budget.mjs).
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        hashCharacters: 'hex',
+        entryFileNames: 'assets/[name]-[hash:12].js',
+        chunkFileNames: 'assets/[name]-[hash:12].js',
+        assetFileNames: 'assets/[name]-[hash:12][extname]',
+      },
+    },
   },
   test: {
     environment: 'jsdom',
