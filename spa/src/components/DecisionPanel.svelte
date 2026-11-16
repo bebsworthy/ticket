@@ -450,7 +450,8 @@
           type="button"
           class="tk-btn tk-btn-secondary tk-btn-sm"
           data-testid="q-open-ticket"
-          onclick={() => openTicket()}>Open ticket{#if keys}<kbd aria-hidden="true">o</kbd>{/if}</button
+          onclick={() => openTicket()}
+          >{layout === "phone" ? "Ticket" : "Open ticket"}{#if keys && layout !== "phone"}<kbd aria-hidden="true">o</kbd>{/if}</button
         >
       {/if}
       {#if onclose}

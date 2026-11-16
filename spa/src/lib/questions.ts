@@ -90,9 +90,10 @@ export function outcomeOf(view: QuestionView): QuestionOutcomeData {
   return { approved, answer, kind };
 }
 
-/** The nav badge's open count ("Q N") from the inbox's open-status rows. */
-export function openQuestionCount(rows: QuestionInboxRow[]): number {
-  return rows.filter((row) => row.status === "open").length;
+/** TCK-t8a2: the nav badge's count — the inbox's To decide tab (open
+ * questions not flagged for clarification). */
+export function toDecideCount(rows: QuestionInboxRow[]): number {
+  return rows.filter((row) => row.status === "open" && (row.clarify ?? null) === null).length;
 }
 
 /** The inbox row's question excerpt: first line, whitespace-flattened,
@@ -194,6 +195,13 @@ export function compactAge(dateIso: string, now = Date.now()): string {
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** TCK-t8a2: an ISO-8601 UTC wire stamp as the viewer's LOCAL calendar
+ * day (`2026-11-13`); unparseable input passes through. */
+export function localDate(dateIso: string): string {
+  const then = Date.parse(dateIso);
+  return Number.isNaN(then) ? dateIso : localDay(new Date(then));
+}
 
 /** TCK-0107: the viewer's LOCAL calendar day as `YYYY-MM-DD` — never the
  * UTC day sliced off the wire string (which is the wrong date for half

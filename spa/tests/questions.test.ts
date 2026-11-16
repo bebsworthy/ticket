@@ -3,17 +3,19 @@
 // deep-link params) plus the Detail Questions tab flows over jsdom —
 // approve/refetch, the guard error surfaced verbatim, multi-approve,
 // answer overwrite confirm, the guarded force-resolve, answered collapse,
-// resolved chips, and the focus-pulse deep link. The browser half (THE
-// LOOP with a real CLI) lives in e2e/questions.spec.ts.
+// resolved chips, and the focus-pulse deep link; then the inbox route
+// (TCK-t8a2: the triage list beside one decision panel). The browser half
+// (THE LOOP with a real CLI) lives in e2e/questions.spec.ts.
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Detail from "../src/routes/Detail.svelte";
 import Questions from "../src/routes/Questions.svelte";
+import QuestionsBadge from "../src/components/QuestionsBadge.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
-import { resetQueries } from "../src/state/queries.svelte.ts";
+import { invalidate, resetQueries } from "../src/state/queries.svelte.ts";
 import { undo } from "../src/lib/undo.svelte.ts";
-import type { AssetRow, QuestionView, Ticket } from "../src/api/types.ts";
+import type { AssetRow, QuestionInboxRow, QuestionView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 import {
   absoluteStamp,
@@ -24,7 +26,8 @@ import {
   detailFocusLink,
   groupQuestions,
   inboxExcerpt,
-  openQuestionCount,
+  localDate,
+  toDecideCount,
   outcomeOf,
   parseQuestionsParams,
   resolveFocusQid,
@@ -110,14 +113,20 @@ describe("groupQuestions", () => {
 });
 
 describe("badge + inbox row math", () => {
-  it("openQuestionCount counts only open rows", () => {
+  it("toDecideCount counts the open rows not flagged for clarification (TCK-t8a2)", () => {
     const rows = [
       { ...view({ id: "q-1", status: "open" }), ticket: "TCK-0001", ticket_title: "a", ticket_deleted: false },
       { ...view({ id: "q-2", status: "answered" }), ticket: "TCK-0001", ticket_title: "a", ticket_deleted: false },
       { ...view({ id: "q-3", status: "open" }), ticket: "TCK-0002", ticket_title: "b", ticket_deleted: false },
+      {
+        ...view({ id: "q-4", status: "open", clarify: { note: null, date: "2026-08-24T19:00:00Z" } }),
+        ticket: "TCK-0002",
+        ticket_title: "b",
+        ticket_deleted: false,
+      },
     ];
-    expect(openQuestionCount(rows)).toBe(2);
-    expect(openQuestionCount([])).toBe(0);
+    expect(toDecideCount(rows)).toBe(2);
+    expect(toDecideCount([])).toBe(0);
   });
 
   it("excerpt flattens the first line and cuts with an ellipsis", () => {
@@ -793,472 +802,378 @@ describe("the Detail Questions tab", () => {
 
 // --- the inbox route over jsdom -----------------------------------------------------
 
+
+// TCK-t8a2: the triage list beside one decision panel — grouping and row
+// meta, j/k, the struck row and the 600 ms advance, undo, the tabs with a
+// clarify row, the closed-ticket chip, Close question, the empty states,
+// and the URL state.
 describe("the inbox route", () => {
-  it("aggregates the mocked API: order, join fields, ages, statuses", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        ok({
-          rows: [
-            {
-              ...view({ id: "q-000002", status: "answered", question: "second one" }),
-              ticket: "TCK-0002",
-              ticket_title: "Beta",
-              ticket_deleted: false,
-            },
-            {
-              ...view({ id: "q-000001", status: "open", question: "first one" }),
-              ticket: "TCK-0001",
-              ticket_title: "Alpha",
-              ticket_deleted: false,
-              ticket_status: "doing",
-              ticket_theme: "web-ui",
-            },
-          ],
-          total: 2,
-          shown: 2,
-        }),
-      ),
-    );
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    // TCK-0035 Q1: views are segmented — OPEN first, then answered.
-    await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1) {
-        throw new Error("open rows not rendered");
+  type Row = QuestionInboxRow;
+  let inboxRows: Row[];
+  const sent: Array<{ method: string; path: string; body: string }> = [];
+
+  function row(id: string, ticket: string, partial: Partial<Row> = {}): Row {
+    return {
+      ...view({ id, question: `Question ${id}?`, context: "Some context." }),
+      suggestions: [
+        { text: "first", approved: false },
+        { text: "second", approved: false, recommended: true },
+      ],
+      ticket,
+      ticket_title: { "TCK-0001": "Alpha", "TCK-0002": "Beta", "TCK-0003": "Gamma" }[ticket] ?? ticket,
+      ticket_deleted: false,
+      ticket_status: "todo",
+      ...partial,
+    };
+  }
+
+  function seed(): Row[] {
+    return [
+      row("q-a", "TCK-0001"),
+      row("q-b", "TCK-0002", { blocking: true }),
+      row("q-c", "TCK-0001", {
+        question: "Plain?",
+        context: null,
+        suggestions: [
+          { text: "yes", approved: false },
+          { text: "no", approved: false },
+        ],
+      }),
+      row("q-d", "TCK-0002", { clarify: { note: "Which beta?", date: "2026-08-24T19:00:00Z" } }),
+      row("q-e", "TCK-0003", {
+        status: "answered",
+        ticket_status: "done",
+        answer: { date: "2026-08-24T14:10:00Z", text: "Only the owner's phone." },
+        decided: "2026-08-24T14:10:00Z",
+      }),
+      row("q-f", "TCK-0001", {
+        status: "answered",
+        suggestions: [
+          { text: "first", approved: true },
+          { text: "second", approved: false },
+        ],
+        decided: "2026-08-24T15:00:00Z",
+      }),
+    ];
+  }
+
+  function inboxFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const url = apiUrl(input);
+    const path = url.pathname;
+    const method = init?.method ?? "GET";
+    if (path === "/api/questions" && method === "GET") {
+      const rows = inboxRows.map((one) => structuredClone(one));
+      return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
+    }
+    sent.push({ method, path, body: String(init?.body ?? "") });
+    const hit = /\/questions\/(q-[a-z]+)\/(approve|resolve)(?:\/\d+)?$/.exec(path);
+    const target = hit ? inboxRows.find((one) => one.id === hit[1]) : undefined;
+    if (hit && target) {
+      if (hit[2] === "resolve") {
+        inboxRows = inboxRows.filter((one) => one !== target);
+        return Promise.resolve(ok({ ...target, status: "resolved" }));
       }
-    });
-    const openRow = harness.target.querySelector('[data-testid="inbox-row"]')!;
-    expect(openRow.getAttribute("data-qid")).toBe("q-000001"); // oldest first within a view
-    expect(openRow.getAttribute("data-status")).toBe("open");
-    // TCK-7v8m: every card starts collapsed — the question links to its
-    // full page; no decision body until expanded.
-    const qlink = openRow.querySelector('[data-testid="inbox-question-link"]') as HTMLAnchorElement;
-    expect(qlink.textContent?.trim()).toBe("first one");
-    expect(qlink.getAttribute("href")).toBe("/TCK/q/q-000001");
-    expect(openRow.querySelector('[data-testid="decision-panel"]')).toBeNull();
-    // …and the row carries its ticket's status + theme.
-    expect(openRow.querySelector('[data-testid="inbox-ticket-status"]')?.textContent?.trim()).toBe("doing");
-    expect(openRow.querySelector('[data-testid="inbox-ticket-theme"] [data-testid="theme-chip"]')?.getAttribute("data-slug")).toBe("web-ui");
-    // The first open question holds the keyboard focus from the start.
-    expect(openRow.getAttribute("data-focused")).toBe("true");
-    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
-    await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1)
-        throw new Error("answered rows not rendered");
-    });
-    const rows = harness.target.querySelectorAll('[data-testid="inbox-row"]');
-    expect(rows[0]?.getAttribute("data-qid")).toBe("q-000002");
-    expect(rows[0]?.textContent).toContain("Beta");
-    expect(rows[0]?.getAttribute("data-status")).toBe("answered");
-    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
-    expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+      if (method === "POST") {
+        const n = (JSON.parse(String(init?.body)) as { suggestion: number }).suggestion;
+        target.suggestions = target.suggestions.map((s, index) => ({ ...s, approved: index === n - 1 }));
+        target.status = "answered";
+      } else {
+        target.suggestions = target.suggestions.map((s) => ({ ...s, approved: false }));
+        target.status = "open";
+      }
+      return Promise.resolve(ok(structuredClone(target)));
+    }
+    return Promise.resolve(ok({ unexpected: path, method }));
+  }
+
+  beforeEach(() => {
+    inboxRows = seed();
+    sent.length = 0;
+    navigate("/TCK/q");
+    vi.stubGlobal("fetch", vi.fn(inboxFetch));
+    Element.prototype.scrollIntoView = () => {};
   });
 
-  it("TCK-y72z: a collapsed answered card shows its outcome and counts its age from decided, not the ask", async () => {
-    const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
-    const asked = "2026-10-23T09:00:00Z";
-    const rows = [
-      {
-        ...view({
-          id: "q-000001",
-          status: "answered",
-          date: asked,
-          question: "Whose phone?",
-          suggestions: [
-            { text: "Any phone", approved: false },
-            { text: "Owner only", approved: false },
-          ],
-          answer: { date: hoursAgo(5), text: "Only the owner's own phone for now." },
-          decided: hoursAgo(5),
-          answered_by: "Boyd",
-        }),
-        ticket: "TCK-0001",
-        ticket_title: "Alpha",
-        ticket_deleted: false,
-      },
-      {
-        ...view({
-          id: "q-000002",
-          status: "answered",
-          date: asked,
-          question: "Which store?",
-          suggestions: [
-            { text: "SQLite", approved: false },
-            { text: "**Postgres**", approved: true },
-          ],
-          decided: hoursAgo(2),
-        }),
-        ticket: "TCK-0002",
-        ticket_title: "Beta",
-        ticket_deleted: false,
-      },
-    ];
-    vi.stubGlobal("fetch", vi.fn(async () => ok({ rows, total: 2, shown: 2 })));
+  afterEach(() => {
+    undo.dismiss();
+    vi.useRealTimers();
+  });
+
+  const $ = (selector: string): HTMLElement | null => document.querySelector<HTMLElement>(selector);
+  const rowIds = (): string[] =>
+    [...document.querySelectorAll('[data-testid="inbox-row"]')].map((el) => el.getAttribute("data-qid") ?? "");
+  const current = (): string | null =>
+    $('[data-testid="inbox-row"][aria-current="true"]')?.getAttribute("data-qid") ?? null;
+  const panelQid = (): string | null => $('[data-testid="inbox-panel"] [data-testid="decision-panel"]')?.getAttribute("data-qid") ?? null;
+  const rowEl = (qid: string): HTMLElement => $(`[data-testid="inbox-row"][data-qid="${qid}"]`)!;
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    flushSync();
+    return event;
+  };
+  const click = (el: HTMLElement | null): void => {
+    el!.click();
+    flushSync();
+  };
+
+  async function mountInbox(): Promise<HTMLElement> {
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
-    await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-view-answered"]')) throw new Error("not loaded");
-    });
-    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
-    await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) throw new Error("no rows");
-    });
-    const free = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000001"]') as HTMLElement;
-    const picked = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000002"]') as HTMLElement;
-    // Collapsed: no decision body, but the outcome shows.
-    expect(free.querySelector('[data-testid="decision-panel"]')).toBeNull();
-    const freeOutcome = free.querySelector('[data-testid="q-outcome"]') as HTMLElement;
-    expect(freeOutcome.getAttribute("data-kind")).toBe("free");
-    expect(freeOutcome.querySelector('[data-testid="q-outcome-answer"]')?.textContent).toBe(
-      "“Only the owner's own phone for now.”",
+    await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
+    return harness.target;
+  }
+
+  /** Advance fake time and let the fetch microtasks land. */
+  async function elapse(ms: number): Promise<void> {
+    await vi.advanceTimersByTimeAsync(ms);
+    flushSync();
+  }
+
+  it("groups by ticket in triage order: the blocking question's ticket leads; rows carry their meta", async () => {
+    await mountInbox();
+    const groups = [...document.querySelectorAll('[data-testid="inbox-group"]')];
+    expect(groups.map((el) => el.getAttribute("data-ticket"))).toEqual(["TCK-0002", "TCK-0001"]);
+    const link = groups[0]!.querySelector('[data-testid="inbox-group-link"]')!;
+    expect(link.getAttribute("aria-label")).toBe("Open ticket TCK-0002: Beta");
+    expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002");
+    expect(rowIds()).toEqual(["q-b", "q-a", "q-c"]);
+    // The meta: the age, ● blocking only when blocking, the recommendation.
+    expect(rowEl("q-b").querySelector('[data-testid="inbox-blocking"]')?.textContent).toBe("● blocking");
+    expect(rowEl("q-a").querySelector('[data-testid="inbox-blocking"]')).toBeNull();
+    expect(rowEl("q-a").querySelector('[data-testid="inbox-rec"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe("→ second");
+    expect(rowEl("q-c").querySelector('[data-testid="inbox-rec"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "no recommendation · no context",
     );
-    expect(freeOutcome.textContent).toContain("free-text answer");
-    expect(freeOutcome.querySelector('[data-testid="q-outcome-meta"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "answered 5h ago · by Boyd",
+    expect(rowEl("q-a").querySelector('[data-testid="inbox-age"]')?.textContent).toBe(ageOf("2026-08-24T18:00:00Z"));
+    // A button per row; the first is selected and its panel shows, N of M in list order.
+    expect(rowEl("q-b").tagName).toBe("BUTTON");
+    expect(current()).toBe("q-b");
+    expect(panelQid()).toBe("q-b");
+    expect($('[data-testid="q-nav-pos"]')?.textContent).toBe("1 of 3");
+    // The tabs: To decide 3 (not the clarify-flagged q-d), Waiting on agent 3.
+    expect($('[data-testid="inbox-tab-decide"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe("To decide 3");
+    expect($('[data-testid="inbox-tab-waiting"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe("Waiting on agent 3");
+    expect(location.search).toBe(""); // the default carries no params
+  });
+
+  it("j/k move the panel (clamped) and nothing expands; a click selects; o opens the ticket", async () => {
+    await mountInbox();
+    press("j");
+    expect(current()).toBe("q-a");
+    expect(panelQid()).toBe("q-a");
+    expect($('[data-testid="q-nav-pos"]')?.textContent).toBe("2 of 3");
+    expect(location.search).toBe("?q=q-a");
+    press("j");
+    press("j"); // clamped
+    expect(current()).toBe("q-c");
+    press("k");
+    expect(current()).toBe("q-a");
+    expect(document.querySelectorAll('[data-testid="decision-panel"]')).toHaveLength(1);
+    click(rowEl("q-b"));
+    expect(panelQid()).toBe("q-b");
+    expect(location.search).toBe("");
+    press("o");
+    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-b");
+  });
+
+  it("a decision strikes the row in place, offers undo, and advances after 600 ms", async () => {
+    vi.useFakeTimers();
+    await mountInbox();
+    click($('[data-testid="inbox-panel"] [data-card="1"]'));
+    click($('[data-testid="q-decide"]'));
+    await elapse(50);
+    expect(sent.map((one) => `${one.method} ${one.path}`)).toEqual(["POST /api/tasks/TCK-0002/questions/q-b/approve"]);
+    expect(rowEl("q-b").getAttribute("data-done")).toBe("true");
+    expect(rowEl("q-b").classList.contains("done")).toBe(true);
+    expect(rowIds()).toEqual(["q-b", "q-a", "q-c"]); // stays in place
+    expect($('[data-testid="undo-toast"]')?.textContent).toContain("Decided “first” on TCK-0002");
+    expect(current()).toBe("q-b"); // not yet
+    await elapse(600);
+    expect(current()).toBe("q-a");
+    expect(panelQid()).toBe("q-a");
+    // A struck row still opens: its decided state.
+    click(rowEl("q-b"));
+    expect($('[data-testid="q-status-decided"]')?.textContent).toContain("first");
+  });
+
+  it("a pointer move inside the 600 ms cancels the advance", async () => {
+    vi.useFakeTimers();
+    await mountInbox();
+    click($('[data-testid="inbox-panel"] [data-card="2"]'));
+    click($('[data-testid="q-decide"]'));
+    await elapse(50);
+    click(rowEl("q-c"));
+    await elapse(800);
+    expect(current()).toBe("q-c");
+  });
+
+  it("u undoes the decision through the inverse plan and returns to the question", async () => {
+    vi.useFakeTimers();
+    await mountInbox();
+    click($('[data-testid="inbox-panel"] [data-card="1"]'));
+    click($('[data-testid="q-decide"]'));
+    await elapse(700);
+    expect(current()).toBe("q-a");
+    expect(press("u").defaultPrevented).toBe(true);
+    await elapse(50);
+    expect(sent.at(-1)).toMatchObject({ method: "DELETE", path: "/api/tasks/TCK-0002/questions/q-b/approve" });
+    expect(current()).toBe("q-b");
+    expect(rowEl("q-b").getAttribute("data-done")).toBeNull();
+    expect($('[data-testid="undo-toast"]')).toBeNull();
+  });
+
+  it("the last decision shows Nothing to decide, with the waiting count and its button", async () => {
+    vi.useFakeTimers();
+    inboxRows = inboxRows.filter((one) => one.id !== "q-a" && one.id !== "q-c");
+    await mountInbox();
+    click($('[data-testid="inbox-panel"] [data-card="1"]'));
+    click($('[data-testid="q-decide"]'));
+    await elapse(50);
+    expect($('[data-testid="nothing-to-decide"]')).toBeNull(); // the struck row shows first
+    await elapse(600);
+    const empty = $('[data-testid="nothing-to-decide"]')!;
+    expect(empty.textContent).toContain("Nothing to decide in TCK");
+    expect($('[data-testid="nothing-waiting"]')?.textContent).toBe("4 questions are waiting on the agent.");
+    expect(empty.textContent).toContain("New questions appear here as agents ask them.");
+    expect($('[data-testid="inbox-empty"]')).toBeNull(); // the loop sentence is for a project with none
+    click($('[data-testid="nothing-show-waiting"]'));
+    expect($('[data-testid="inbox-tab-waiting"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(location.search).toBe("?tab=waiting");
+  });
+
+  it("Waiting on agent: the answered and the flagged, with the outcome, its date and the waiting time", async () => {
+    await mountInbox();
+    click($('[data-testid="inbox-tab-waiting"]'));
+    expect(rowIds()).toEqual(["q-d", "q-e", "q-f"]);
+    expect(current()).toBe("q-d");
+    const clarify = $('[data-testid="inbox-item"][data-qid="q-d"]')!;
+    expect(clarify.querySelector('[data-testid="inbox-clarify-meta"]')?.textContent).toContain("asked for more context");
+    expect(clarify.querySelector('[data-testid="inbox-clarify-note"]')?.textContent).toBe("Which beta?");
+    expect(clarify.querySelector('[data-testid="inbox-close-open"]')).toBeNull(); // resolve refuses an open question
+    expect($('[data-testid="q-status-clarify"]')).not.toBeNull(); // the panel: Withdraw
+    const free = $('[data-testid="inbox-item"][data-qid="q-e"]')!;
+    expect(free.querySelector('[data-testid="q-outcome-answer"]')?.textContent).toBe("“Only the owner's phone.”");
+    expect(free.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe(localDate("2026-08-24T14:10:00Z"));
+    expect(free.querySelector('[data-testid="q-outcome-waiting"]')?.textContent).toBe(`· waiting ${ageOf("2026-08-24T14:10:00Z")}`);
+    const pick = $('[data-testid="inbox-item"][data-qid="q-f"]')!;
+    expect(pick.querySelector('[data-testid="q-outcome-option"]')?.textContent?.replace(/\s+/g, " ")).toContain("Option 1 · first");
+    expect(location.search).toBe("?tab=waiting"); // the first row: no q
+  });
+
+  it("the closed-ticket chip counts and filters; Close question confirms first, then resolves", async () => {
+    await mountInbox();
+    expect($('[data-testid="inbox-closed-chip"]')).toBeNull(); // To decide has none
+    click($('[data-testid="inbox-tab-waiting"]'));
+    const chip = $('[data-testid="inbox-closed-chip"]')!;
+    expect(chip.textContent).toBe("1 on a closed ticket");
+    click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(rowIds()).toEqual(["q-e"]);
+    expect($('[data-testid="inbox-group-status"]')?.textContent).toContain("done");
+    expect(location.search).toBe("?tab=waiting&closed=1");
+    const item = $('[data-testid="inbox-item"][data-qid="q-e"]')!;
+    expect(item.querySelector('[data-testid="inbox-closed-warning"]')?.textContent).toBe(
+      "The ticket is done but the question was never resolved.",
     );
-    const pickedOutcome = picked.querySelector('[data-testid="q-outcome"]') as HTMLElement;
-    expect(pickedOutcome.getAttribute("data-kind")).toBe("options");
-    const option = pickedOutcome.querySelector('[data-testid="q-outcome-option"]') as HTMLElement;
-    expect(option.getAttribute("data-n")).toBe("2");
-    expect(option.textContent?.replace(/\s+/g, " ").trim()).toBe("✓ Option 2 · Postgres");
-    expect(option.querySelector("strong")?.textContent).toBe("Postgres"); // inline markdown
-    expect(pickedOutcome.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe("2h ago");
-    // The header age counts from the decision, never from the ask.
-    expect(free.querySelector('[data-testid="inbox-age"]')?.textContent).toBe("5h");
-    expect(picked.querySelector('[data-testid="inbox-age"]')?.textContent).toBe("2h");
-    expect(picked.querySelector('[data-testid="inbox-age"]')?.getAttribute("title")).toBe(
-      absoluteStamp(rows[1]!.decided!),
+    click(item.querySelector('[data-testid="inbox-close-open"]'));
+    const confirmBox = $('[data-testid="inbox-close-confirm"]')!;
+    expect(confirmBox.textContent?.replace(/\s+/g, " ")).toContain(
+      "Close q-e without the agent resolving it? Your answer stays on the ticket, but no agent will be asked to act on it.",
     );
-    expect(harness.target.textContent).not.toContain(ageOf(asked));
+    click($('[data-testid="inbox-close-cancel"]'));
+    expect($('[data-testid="inbox-close-confirm"]')).toBeNull();
+    expect(sent).toEqual([]);
+    click(item.querySelector('[data-testid="inbox-close-open"]'));
+    click($('[data-testid="inbox-close-confirm-yes"]'));
+    await waitFor(() => expect(sent.map((one) => `${one.method} ${one.path}`)).toEqual(["POST /api/tasks/TCK-0003/questions/q-e/resolve"]));
+    await waitFor(() => expect(rowIds()).not.toContain("q-e"));
+  });
+
+  it("?q= restores the selection and its tab; a legacy id resolves through was", async () => {
+    inboxRows[2]!.was = "q-000045";
+    navigate("/TCK/q?q=q-000045");
+    await mountInbox();
+    expect(current()).toBe("q-c");
+    expect(location.search).toBe("?q=q-c");
+    teardown();
+    resetQueries();
+    navigate("/TCK/q?q=q-f");
+    await mountInbox();
+    expect($('[data-testid="inbox-tab-waiting"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(current()).toBe("q-f");
+    teardown();
+    resetQueries();
+    navigate("/TCK/q?tab=waiting&closed=1");
+    await mountInbox();
+    expect(rowIds()).toEqual(["q-e"]);
+  });
+
+  it("an empty project shows Nothing to decide and the loop-teaching sentence verbatim", async () => {
+    inboxRows = [];
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => expect($('[data-testid="inbox-empty"]')).not.toBeNull());
+    expect($('[data-testid="nothing-to-decide"]')?.textContent).toContain("Nothing to decide in TCK");
+    expect($('[data-testid="nothing-show-waiting"]')).toBeNull();
+    // textContent whitespace follows the template's line wrapping —
+    // normalize before comparing against the spec's copy.
+    const text = ($('[data-testid="inbox-empty"]')?.textContent ?? "").replace(/\s+/g, " ").trim();
+    expect(text).toContain("No open questions. When your coding agent needs a decision, it runs");
+    expect(text).toContain("ticket task <ID> question add");
+    expect(text).toContain("questions land here, you approve a suggestion or write an answer, and the agent picks it up with");
+    expect(text).toContain("ticket task <ID> question list --status answered");
+    expect($('[data-testid="inbox-list"]')).toBeNull();
+  });
+
+  it("SSE refetches never move the selection: a new question joins the list in place", async () => {
+    await mountInbox();
+    press("j");
+    expect(current()).toBe("q-a");
+    inboxRows.push(row("q-g", "TCK-0003", { blocking: true }));
+    invalidate("/api/questions");
+    await waitFor(() => expect(rowIds()).toEqual(["q-b", "q-g", "q-a", "q-c"]));
+    expect(current()).toBe("q-a");
+  });
+
+  it("a soft-deleted ticket's group carries the deleted chip, and its panel is read-only", async () => {
+    inboxRows = [row("q-a", "TCK-0001", { ticket_deleted: true })];
+    await mountInbox();
+    const chips = document.querySelectorAll('[data-testid="inbox-deleted-chip"]');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]?.closest('[data-testid="inbox-group"]')?.getAttribute("data-ticket")).toBe("TCK-0001");
+    expect($('[data-testid="q-decide-row"]')).toBeNull();
+  });
+
+  it("the nav badge is the To decide count: open questions not flagged for clarification", async () => {
+    inboxRows = inboxRows.filter((one) => one.status === "open"); // the badge's status=open query
+    const harness = mountInto(QuestionsBadge, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => expect($('[data-testid="nav-questions-badge"]')?.textContent).toBe("3"));
+    expect($('[data-testid="nav-questions-badge"]')?.getAttribute("title")).toBe("3 questions to decide");
   });
 
   it("asset images resolve per ticket; the asset list is fetched only for rows that mention assets/ (TCK-hg07)", async () => {
-    const rows = [
-      {
-        ...view({ id: "q-000001", status: "open", question: "Pick ![shot](assets/shot.png)" }),
-        ticket: "TCK-0001",
-        ticket_title: "Alpha",
-        ticket_deleted: false,
-      },
-      {
-        ...view({ id: "q-000002", status: "open", question: "plain words" }),
-        ticket: "TCK-0002",
-        ticket_title: "Beta",
-        ticket_deleted: false,
-      },
+    inboxRows = [
+      row("q-a", "TCK-0001", { question: "Pick ![shot](assets/shot.png)", context: null }),
+      row("q-b", "TCK-0002", { question: "plain words" }),
     ];
     const requested: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = apiUrl(input).pathname;
         requested.push(path);
         if (path.endsWith("/tasks/TCK-0001/assets")) {
           return ok({ assets: [assetRow("a-000007", "shot.png", "TCK-0001")] });
         }
-        return ok({ rows, total: 2, shown: 2 });
+        return inboxFetch(input, init);
       }),
     );
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    const img = (): HTMLImageElement | null =>
-      harness.target.querySelector('[data-qid="q-000001"] [data-testid="inbox-question-link"] img');
-    await waitFor(() => {
-      if (!img()) throw new Error("asset image not resolved");
-    });
+    await mountInbox();
+    const img = (): HTMLImageElement | null => $('[data-testid="inbox-row"][data-qid="q-a"] [data-testid="inbox-row-question"] img') as HTMLImageElement | null;
+    await waitFor(() => expect(img()).not.toBeNull());
     expect(img()?.getAttribute("src")).toBe("/api/projects/TCK/tasks/TCK-0001/assets/a-000007");
     expect(requested.filter((path) => path.endsWith("/assets"))).toEqual(["/api/tasks/TCK-0001/assets"]);
-  });
-
-  it("the row body toggles expansion; the link never does (TCK-0054)", async () => {
-    const row = {
-      ...view({ id: "q-000001", status: "open", question: "toggle me" }),
-      ticket: "TCK-0001",
-      ticket_title: "Toggle host",
-      ticket_deleted: false,
-    };
-    vi.stubGlobal("fetch", vi.fn(async () => ok({ rows: [row], total: 1, shown: 1 })));
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
-    });
-    const rowEl = harness.target.querySelector('[data-testid="inbox-row"]') as HTMLElement;
-    const expanded = (): Element | null => rowEl.querySelector('[data-testid="decision-panel"]');
-    expect(expanded()).toBeNull(); // TCK-7v8m: every card starts collapsed
-
-    // The title span toggles…
-    (rowEl.querySelector(".title") as HTMLElement).click();
-    flushSync();
-    expect(expanded()).toBeTruthy();
-    (rowEl.querySelector(".title") as HTMLElement).click();
-    flushSync();
-    expect(expanded()).toBeNull();
-    // …and the arrow button still toggles EXACTLY once (the header's
-    // bubbled click skips a/button targets).
-    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
-    flushSync();
-    expect(expanded()).toBeTruthy();
-
-    // Fold via the body, expand again, then hit the deep link: navigation
-    // must not flip expansion.
-    (rowEl.querySelector(".title") as HTMLElement).click();
-    flushSync();
-    (rowEl.querySelector(".title") as HTMLElement).click();
-    flushSync();
-    expect(expanded()).toBeTruthy();
-    const link = rowEl.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
-    link.addEventListener("click", (event) => event.preventDefault()); // no jsdom navigation
-    link.click();
-    flushSync();
-    expect(expanded()).toBeTruthy();
-  });
-
-  /** TCK-0100: a two-question inbox whose POSTs flip the approved row to
-   * answered (the refetch drops it from the open view); `third` appends a
-   * third question (the mid-list focus handover). */
-  function interactiveInbox(third = false): { posts: Array<{ path: string; body: string }> } {
-    const localPosts: Array<{ path: string; body: string }> = [];
-    const make = (id: string, ticket: string, question: string) => ({
-      ...view({
-        id,
-        status: "open",
-        question,
-        suggestions: [
-          { text: "first `option`", approved: false },
-          { text: "second option", approved: false },
-        ],
-      }),
-      ticket,
-      ticket_title: `Host of ${id}`,
-      ticket_deleted: false,
-    });
-    const rows = [make("q-000009", "TCK-0009", "pick one"), make("q-000010", "TCK-0010", "and this")];
-    if (third) rows.push(make("q-000011", "TCK-0011", "and the last"));
-    const answered = new Set<string>();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = apiUrl(input);
-        if (init?.method === "POST") {
-          localPosts.push({ path: url.pathname, body: String(init.body) });
-          const qid = url.pathname.split("/")[5]!;
-          answered.add(qid);
-          const row = rows.find((entry) => entry.id === qid)!;
-          return ok({ ...row, status: "answered" });
-        }
-        if (url.pathname === "/api/themes") return ok([]);
-        const live = rows.filter((row) => !answered.has(row.id));
-        return ok({ rows: live, total: live.length, shown: live.length });
-      }),
-    );
-    return { posts: localPosts };
-  }
-
-  function press(key: string): void {
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    flushSync();
-  }
-
-  it("TCK-paa6: an expanded card chooses on click and decides with Decide; the focus hands over", async () => {
-    const { posts: localPosts } = interactiveInbox();
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-option"]').length !== 4) {
-        throw new Error("option titles not listed");
-      }
-    });
-    const rowEl = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')!;
-    // The collapsed card lists the option titles — inline markdown.
-    const title = rowEl.querySelector('[data-testid="inbox-option"][data-idx="0"]')!;
-    expect(title.querySelector("code")?.textContent).toBe("option");
-    expect(title.textContent).not.toContain("`");
-    // TCK-paa6: the qid is a named link to the question's page.
-    expect(rowEl.querySelector('[data-testid="inbox-qid-link"]')?.getAttribute("aria-label")).toBe("Open question q-000009");
-    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
-    flushSync();
-    // A click on a card only chooses it.
-    (rowEl.querySelector('[data-card="2"]') as HTMLElement).click();
-    flushSync();
-    expect(localPosts).toHaveLength(0);
-    rowEl.querySelector<HTMLButtonElement>('[data-testid="q-decide"]')!.click();
-    await waitFor(() => {
-      if (localPosts.length !== 1) throw new Error("no POST");
-    });
-    expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
-    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 2 }));
-    // The undo toast names it; the refetch moves the row out of the open
-    // view and the focus hands over to the next question.
-    await waitFor(() => {
-      expect(harness.target.querySelector('[data-testid="undo-message"]')?.textContent).toContain("on TCK-0009");
-    });
-    await waitFor(() => {
-      if (harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')) {
-        throw new Error("still open");
-      }
-    });
-    expect(
-      harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000010"]')?.getAttribute("data-focused"),
-    ).toBe("true");
-    undo.dismiss();
-  });
-
-  it("TCK-paa6: keyboard — j/k move; on the focused expanded card a digit chooses, Enter decides, Esc unwinds", async () => {
-    const { posts: localPosts } = interactiveInbox();
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    const row = (qid: string) => harness.target.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`)!;
-    await waitFor(() => {
-      if (row("q-000009")?.getAttribute("data-focused") !== "true") throw new Error("no initial focus");
-    });
-    press("j");
-    expect(row("q-000010").getAttribute("data-focused")).toBe("true");
-    expect(row("q-000009").getAttribute("data-focused")).toBeNull();
-    press("j"); // clamped at the last row
-    expect(row("q-000010").getAttribute("data-focused")).toBe("true");
-    press("k");
-    expect(row("q-000009").getAttribute("data-focused")).toBe("true");
-
-    // Collapsed: a digit does nothing (no panel). Expanded: it chooses.
-    press("2");
-    expect(row("q-000009").querySelector('[data-testid="q-option"]')).toBeNull();
-    (row("q-000009").querySelector("button.expand") as HTMLButtonElement).click();
-    flushSync();
-    press("2");
-    const card = (n: number): Element => row("q-000009").querySelector(`[data-card="${n}"]`)!;
-    expect(card(2).getAttribute("aria-checked")).toBe("true");
-    expect(localPosts).toHaveLength(0);
-    // a opens the note box; Esc closes it and keeps the focus.
-    press("a");
-    await waitFor(() => {
-      if (!row("q-000009").querySelector('[data-testid="q-box"]')) throw new Error("no box");
-    });
-    press("Escape");
-    expect(row("q-000009").querySelector('[data-testid="q-box"]')).toBeNull();
-    expect(row("q-000009").getAttribute("data-focused")).toBe("true");
-    press("7"); // out of range
-    expect(card(2).getAttribute("aria-checked")).toBe("true");
-    press("1");
-    press("Enter");
-    await waitFor(() => {
-      if (localPosts.length !== 1) throw new Error("no POST");
-    });
-    expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
-    expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
-    undo.dismiss();
-  });
-
-  it("deciding a mid-list question hands the focus to the row after it, not the top (TCK-0115)", async () => {
-    const { posts: localPosts } = interactiveInbox(true);
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    const row = (qid: string) => harness.target.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`);
-    await waitFor(() => {
-      if (row("q-000009")?.getAttribute("data-focused") !== "true") throw new Error("no initial focus");
-    });
-    press("j");
-    expect(row("q-000010")?.getAttribute("data-focused")).toBe("true");
-    (row("q-000010")!.querySelector("button.expand") as HTMLButtonElement).click();
-    flushSync();
-    press("1");
-    press("Enter");
-    await waitFor(() => {
-      if (localPosts.length !== 1) throw new Error("no POST");
-    });
-    await waitFor(() => {
-      if (row("q-000010")) throw new Error("still open");
-    });
-    expect(row("q-000011")?.getAttribute("data-focused")).toBe("true");
-    expect(row("q-000009")?.getAttribute("data-focused")).toBeNull();
-    undo.dismiss();
-  });
-
-  it("TCK-7v8m: Enter opens the focused question's page; o its ticket", async () => {
-    interactiveInbox();
-    navigate("/TCK/q");
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-row"][data-focused="true"]')) {
-        throw new Error("no initial focus");
-      }
-    });
-    press("Enter");
-    expect(location.pathname).toBe("/TCK/q/q-000009");
-    navigate("/TCK/q");
-    press("j");
-    press("o");
-    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0010?tab=questions&focus=q-000010");
-    navigate("/TCK/q");
-  });
-
-  it("empty project renders the loop-teaching empty state verbatim", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => ok({ rows: [], total: 0, shown: 0 })),
-    );
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    await waitFor(() => {
-      if (!harness.target.querySelector('[data-testid="inbox-empty"]')) throw new Error("no empty");
-    });
-    // textContent whitespace follows the template's line wrapping —
-    // normalize before comparing against the spec's copy.
-    const text = (harness.target.querySelector('[data-testid="inbox-empty"]')?.textContent ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    expect(text).toContain(
-      "No open questions. When your coding agent needs a decision, it runs",
-    );
-    expect(text).toContain("ticket task <ID> question add");
-    expect(text).toContain(
-      "questions land here, you approve a suggestion or write an answer, and the agent picks it up with",
-    );
-    expect(text).toContain("ticket task <ID> question list --status answered");
-    expect(harness.target.querySelector('[data-testid="inbox-list"]')).toBeNull();
-  });
-
-  it("marks soft-deleted tickets' rows with the deleted chip — live rows carry none", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        ok({
-          rows: [
-            {
-              ...view({ id: "q-000001", status: "open", question: "live one" }),
-              ticket: "TCK-0001",
-              ticket_title: "Live host",
-              ticket_deleted: false,
-            },
-            {
-              ...view({ id: "q-000002", status: "answered", question: "on a deleted host" }),
-              ticket: "TCK-0002",
-              ticket_title: "Gone host",
-              ticket_deleted: true,
-            },
-          ],
-          total: 2,
-          shown: 2,
-        }),
-      ),
-    );
-    const harness = mountInto(Questions, { code: "TCK" });
-    teardown = harness.destroy;
-    // The deleted host's question is ANSWERED — flip to that view.
-    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
-    await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 1) {
-        throw new Error("rows not rendered");
-      }
-    });
-    const chips = harness.target.querySelectorAll('[data-testid="inbox-deleted-chip"]');
-    expect(chips).toHaveLength(1);
-    expect(chips[0]?.textContent).toBe("deleted");
-    expect(chips[0]?.closest('[data-testid="inbox-row"]')?.getAttribute("data-qid")).toBe(
-      "q-000002",
-    );
   });
 });

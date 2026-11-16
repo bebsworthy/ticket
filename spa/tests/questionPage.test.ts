@@ -9,7 +9,17 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
-import { advanceTarget, inboxOrder, walk, walkPosition } from "../src/lib/questionWalk.ts";
+import {
+  advanceTarget,
+  inboxOrder,
+  onClosedTicket,
+  toDecide,
+  triageGroups,
+  triageOrder,
+  waitingOnAgent,
+  walk,
+  walkPosition,
+} from "../src/lib/questionWalk.ts";
 import { absoluteStamp, contextExcerpt, questionPageLink } from "../src/lib/questions.ts";
 import { invalidate, resetQueries } from "../src/state/queries.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
@@ -82,6 +92,45 @@ describe("questionWalk (q-khxrprx: blocking first, then oldest)", () => {
     expect(advanceTarget([], "q-x", [])).toBeNull();
     // A current outside the snapshot (resolved) starts from the top.
     expect(advanceTarget(snapshot, "q-zz", ["q-a", "q-f"])).toBe("q-a");
+  });
+});
+
+describe("the triage model (TCK-t8a2)", () => {
+  const flagged = { note: null, date: "2026-08-24T19:00:00Z" };
+
+  it("To decide is open and unflagged; Waiting on agent is answered or flagged; the closed chip is done/canceled", () => {
+    expect(toDecide(q("q-a"))).toBe(true);
+    expect(toDecide(q("q-a", { clarify: flagged }))).toBe(false);
+    expect(toDecide(q("q-a", { status: "answered" }))).toBe(false);
+    expect(waitingOnAgent(q("q-a", { status: "answered" }))).toBe(true);
+    expect(waitingOnAgent(q("q-a", { clarify: flagged }))).toBe(true);
+    expect(waitingOnAgent(q("q-a"))).toBe(false);
+    expect(waitingOnAgent(q("q-a", { status: "resolved" }))).toBe(false);
+    expect(onClosedTicket({ ticket_status: "done" })).toBe(true);
+    expect(onClosedTicket({ ticket_status: "canceled" })).toBe(true);
+    expect(onClosedTicket({ ticket_status: "doing" })).toBe(false);
+    expect(onClosedTicket({})).toBe(false);
+  });
+
+  it("groups by ticket in inbox order; a group holding a blocking question leads", () => {
+    const rows = [
+      q("q-1", { ticket: "T-A" }),
+      q("q-2", { ticket: "T-B" }),
+      q("q-3", { ticket: "T-A" }),
+      q("q-4", { ticket: "T-C", blocking: true }),
+      q("q-5", { ticket: "T-B", blocking: true }),
+      q("q-6", { ticket: "T-C" }),
+    ];
+    expect(triageGroups(rows).map((group) => [group.ticket, group.rows.map((row) => row.id)])).toEqual([
+      ["T-C", ["q-4", "q-6"]],
+      ["T-B", ["q-5", "q-2"]],
+      ["T-A", ["q-1", "q-3"]],
+    ]);
+    expect(triageOrder(rows).map((row) => row.id)).toEqual(["q-4", "q-6", "q-5", "q-2", "q-1", "q-3"]);
+    // The walk and N of M follow the triage order, not the flat inbox order.
+    expect(walk(rows).map((row) => row.id)).toEqual(["q-4", "q-6", "q-5", "q-2", "q-1", "q-3"]);
+    expect(walkPosition(rows, "q-6")).toEqual({ n: 2, m: 6, state: "walk", prev: "q-4", next: "q-5" });
+    expect(walkPosition(rows, "q-1")).toMatchObject({ n: 5, prev: "q-2", next: "q-3" });
   });
 });
 
@@ -198,7 +247,7 @@ describe("the question page (/:code/q/:qid)", () => {
   it("deep-links: the panel shows the ticket, blocking, asker and N of M in the inbox's order", async () => {
     await open("/TCK/q/q-two");
     await settled(() => expect(doc()).not.toBeNull());
-    expect(position()).toBe("1 of 3 open"); // blocking first
+    expect(position()).toBe("1 of 3"); // blocking first
     const line = document.querySelector('[data-testid="q-ticket-line"]')!;
     expect(line.textContent).toContain("TCK-0002");
     expect(line.textContent).toContain("Blocking host");
@@ -214,14 +263,14 @@ describe("the question page (/:code/q/:qid)", () => {
     const depth = history.length;
     press("j");
     expect(location.pathname).toBe("/TCK/q/q-one");
-    await settled(() => expect(position()).toBe("2 of 3 open"));
+    await settled(() => expect(position()).toBe("2 of 3"));
     press("ArrowRight");
-    await settled(() => expect(position()).toBe("3 of 3 open"));
+    await settled(() => expect(position()).toBe("3 of 3"));
     press("j"); // clamped
     expect(location.pathname).toBe("/TCK/q/q-three");
     expect(history.length).toBe(depth); // replace, never push
     navigate("/TCK/q/q-done");
-    await settled(() => expect(position()).toBe("answered · 3 open"));
+    await settled(() => expect(position()).toBe("answered · 3 to decide"));
   });
 
   it("TCK-y72z: an answered question's decided strip is dated from decided", async () => {
@@ -240,16 +289,21 @@ describe("the question page (/:code/q/:qid)", () => {
     expect(document.querySelector('[data-testid="q-decided-choice"]')?.textContent).toBe("second");
     // An open question has no strip.
     navigate("/TCK/q/q-one");
-    await settled(() => expect(position()).toBe("2 of 3 open"));
+    await settled(() => expect(position()).toBe("2 of 3"));
     expect(document.querySelector('[data-testid="q-status-decided"]')).toBeNull();
   });
 
-  it("Decide advances to the next waiting question at once; the last decision shows All caught up", async () => {
+  it("Decide advances to the next question to decide after the pause; the last decision shows Nothing to decide", async () => {
     await open("/TCK/q/q-one");
     await settled(() => expect(doc()).not.toBeNull());
     click('[data-card="2"]');
     click('[data-testid="q-decide"]');
+    // The decision lands and the toast shows before the move.
+    await settled(() => expect(document.querySelector('[data-testid="undo-toast"]')).not.toBeNull());
+    expect(location.pathname).toBe("/TCK/q/q-one");
     await settled(() => expect(location.pathname).toBe("/TCK/q/q-three"));
+    // The toast survives the per-qid remount.
+    expect(document.querySelector('[data-testid="undo-message"]')?.textContent).toBe("Decided “second” on TCK-0001");
     const post = api.calls.find((call) => call.method === "POST")!;
     expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-one/approve");
     expect(JSON.parse(String(post.body))).toEqual({ suggestion: 2 });
@@ -265,7 +319,13 @@ describe("the question page (/:code/q/:qid)", () => {
     click('[data-testid="q-box-send"]');
     await settled(() => expect(document.querySelector('[data-testid="qp-caught-up"]')).not.toBeNull());
     expect(location.pathname).toBe("/TCK/q/q-two");
-    expect(document.querySelector('[data-testid="qp-caught-up"]')?.textContent).toContain("more context");
+    const caught = document.querySelector('[data-testid="qp-caught-up"]')!;
+    expect(caught.textContent).toContain("Nothing to decide in TCK");
+    expect(caught.textContent).toContain("more context");
+    // q-done plus the three just decided wait on the agent.
+    await settled(() => expect(document.querySelector('[data-testid="nothing-waiting"]')?.textContent).toBe("4 questions are waiting on the agent."));
+    click('[data-testid="nothing-show-waiting"]');
+    expect(location.pathname + location.search).toBe("/TCK/q?tab=waiting");
   });
 
   it("a failed Decide never moves; the error shows under the decide row", async () => {
@@ -302,7 +362,7 @@ describe("the question page (/:code/q/:qid)", () => {
     await settled(() => expect(document.querySelector('[data-testid="qp-resolved"]')).not.toBeNull());
     expect(document.querySelector('[data-testid="q-decide-row"]')).toBeNull();
     expect(document.querySelector('[data-testid="q-status-decided"]')?.textContent).toContain("resolved");
-    expect(position()).toBe("resolved · 3 open");
+    expect(position()).toBe("resolved · 3 to decide");
     cleanup?.();
     resetQueries();
     await open("/TCK/q/q-nope");
@@ -313,14 +373,14 @@ describe("the question page (/:code/q/:qid)", () => {
 
   it("live updates never move the reader: a banner names an answer from elsewhere; new questions change M", async () => {
     await open("/TCK/q/q-one");
-    await settled(() => expect(position()).toBe("2 of 3 open"));
+    await settled(() => expect(position()).toBe("2 of 3"));
     rows.push(q("q-new"));
     rows[0]!.status = "answered";
     rows[0]!.answer = { date: "2026-08-24T19:00:00Z", text: "from the CLI" };
     invalidate("/api/questions");
     await settled(() => expect(document.querySelector('[data-testid="qp-banner"]')?.textContent).toContain("Answered in another session"));
     expect(location.pathname).toBe("/TCK/q/q-one");
-    expect(position()).toBe("answered · 3 open");
+    expect(position()).toBe("answered · 3 to decide");
     (document.querySelector('[data-testid="qp-banner-next"]') as HTMLButtonElement).click();
     expect(location.pathname).toBe("/TCK/q/q-three");
   });
@@ -338,6 +398,31 @@ describe("the question page (/:code/q/:qid)", () => {
     await settled(() => expect(document.querySelector('[data-testid="qp-banner"]')?.textContent).toContain("Edited by agent-7 just now"));
     expect(document.querySelector('[data-testid="q-question"]')?.textContent).toContain("reworded?");
     expect(document.querySelector('[data-testid="q-option"][aria-checked="true"]')).toBeNull();
+  });
+
+  it("TCK-t8a2: on a phone the top row is qid · N of M · Ticket, and prev/next ride the sticky bar", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: /48rem|coarse/.test(media),
+      media,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    const top = document.querySelector('[data-testid="q-top"]')!;
+    expect(top.querySelector('[data-testid="q-nav-prev"]')).toBeNull();
+    expect(position()).toBe("2 of 3");
+    expect(top.querySelector('[data-testid="q-open-ticket"]')?.textContent?.trim()).toBe("Ticket");
+    const bar = document.querySelector('[data-testid="q-stickybar"]')!;
+    expect(bar.querySelector('[data-testid="q-decide-bar"]')?.textContent?.trim()).toBe("Choose an option");
+    expect(document.querySelector('[data-testid="q-decide"]')).toBeNull();
+    (bar.querySelector('[data-testid="q-nav-next"]') as HTMLButtonElement).click();
+    flushSync();
+    expect(location.pathname).toBe("/TCK/q/q-three");
   });
 
   it("Esc closing the phone menu is consumed — the page stays", async () => {

@@ -1,21 +1,28 @@
 <script lang="ts">
   // The question page (/:code/q/:qid, TCK-7v8m) — one question in the
   // decision panel (TCK-paa6): ← Questions, then DecisionPanel with the
-  // walk's prev/next and "N of M open" in its top row, the ticket line,
-  // the option cards and Decide.
+  // walk's prev/next and "N of M" in its top row, the ticket line, the
+  // option cards and Decide. TCK-t8a2: it is the inbox's single-question
+  // host and its phone layout (mockup section 8).
   //
   // - It reads the SAME cache entry as the inbox, so prev/next needs no
   //   fetch; a qid not in that list costs one lazy resolved-inbox call
   //   (read-only, or "No question …"). A legacy `q-000045` redirects to
   //   its live id through `was`.
-  // - After a decision it offers undo (8 s, `u`) and advances at once to
-  //   the next question waiting on you (lib/questionWalk.ts), or shows All
-  //   caught up. The undo store is module level, so the toast survives the
-  //   per-qid remount; an undo walks back to the restored question.
+  // - The walk is the inbox's To decide list in triage order
+  //   (lib/questionWalk.ts), so N of M matches the list.
+  // - After a decision it offers undo (8 s, `u`) and, after ADVANCE_MS,
+  //   moves to the next question to decide, or shows the inbox's "Nothing
+  //   to decide". The undo store is module level, so the toast survives
+  //   the per-qid remount; an undo walks back to the restored question.
   // - Live updates refetch in place and never move the reader: a banner
   //   says what changed elsewhere (answered, handed back, edited).
-  // - Keys: the panel owns 1–9, Enter, a, c and a box's Esc; the page
-  //   keeps j/→ k/← (walk), o (the ticket), u (undo) and Esc (back).
+  // - Phone (pointer: coarse or ≤ 48rem): the panel's top row is `qid · N
+  //   of M · Ticket`, and prev/next sit only in the sticky bottom bar
+  //   around Decide.
+  // - Keys (lib/inboxKeys.ts `pageKey`): the panel owns 1–9, Enter, a, c
+  //   and a box's Esc; the page keeps j/→ k/← (walk), o (the ticket), u
+  //   (undo) and Esc (back).
   import { untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import {
@@ -32,13 +39,24 @@
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { detailFocusLink, questionPageLink } from "../lib/questions.ts";
-  import { advanceTarget, inboxOrder, inWalk, walk, walkPosition } from "../lib/questionWalk.ts";
+  import {
+    ADVANCE_MS,
+    advanceTarget,
+    inWalk,
+    toDecide,
+    triageOrder,
+    waitingOnAgent,
+    walk,
+    walkPosition,
+  } from "../lib/questionWalk.ts";
+  import { pageKey } from "../lib/inboxKeys.ts";
   import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
   import { undo } from "../lib/undo.svelte.ts";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import DecisionPanel from "../components/DecisionPanel.svelte";
+  import NothingToDecide from "../components/NothingToDecide.svelte";
   import UndoToast from "../components/UndoToast.svelte";
 
   let { code, qid }: { code: string; qid: string } = $props();
@@ -114,7 +132,9 @@
   // --- walking --------------------------------------------------------------------
 
   function go(qidTo: string | null): void {
-    if (qidTo !== null) router.replace(questionPageLink(projectCode, qidTo));
+    if (qidTo === null) return;
+    cancelAdvance();
+    router.replace(questionPageLink(projectCode, qidTo));
   }
 
   function back(event?: MouseEvent): void {
@@ -141,7 +161,7 @@
     resolved: "resolved",
   };
   const nav = $derived({
-    pos: position.n !== null ? `${position.n} of ${position.m} open` : `${stateLabel[position.state]} · ${position.m} open`,
+    pos: position.n !== null ? `${position.n} of ${position.m}` : `${stateLabel[position.state]} · ${position.m} to decide`,
     prev: position.prev !== null ? () => go(position.prev) : undefined,
     next: position.next !== null ? () => go(position.next) : undefined,
   });
@@ -235,7 +255,14 @@
     unclarify: () => write(() => questionUnclarify(ticketOf(), target)),
   };
 
-  const snapshot = (): string[] => inboxOrder(rows).map((candidate) => candidate.id);
+  let advanceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelAdvance(): void {
+    if (advanceTimer !== null) clearTimeout(advanceTimer);
+    advanceTimer = null;
+  }
+
+  $effect(() => cancelAdvance);
 
   function ondecided(record: DecisionRecord): void {
     undo.offer(record);
@@ -245,17 +272,28 @@
         : record.kind === "answer"
           ? "You sent your answer."
           : `You decided: ${record.label}.`;
-    // The current question is still listed (open + answered), so the
-    // order at decision time places it.
-    const next = advanceTarget(snapshot(), target, new Set(walk(rows).map((candidate) => candidate.id)));
-    if (next !== null) go(next);
-    else caughtUp = summary;
+    // The To decide order at decision time, with the current question in
+    // its place (a refetch may already have moved it out).
+    const snapshot = triageOrder(rows.filter((candidate) => toDecide(candidate) || candidate.id === target)).map(
+      (candidate) => candidate.id,
+    );
+    cancelAdvance();
+    advanceTimer = setTimeout(() => {
+      advanceTimer = null;
+      const live = walk(rows).map((candidate) => candidate.id);
+      const next = advanceTarget(snapshot, target, live);
+      if (next !== null) go(next);
+      else caughtUp = summary;
+    }, ADVANCE_MS);
   }
 
   function restored(qidBack: string): void {
+    cancelAdvance();
     if (qidBack === target) caughtUp = null;
     else go(qidBack);
   }
+
+  const waitingCount = $derived(rows.filter(waitingOnAgent).length);
 
   // --- keys -------------------------------------------------------------------------
 
@@ -268,33 +306,31 @@
     if (event.defaultPrevented || typingInto(event)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (help.open || palette.open) return; // a modal owns the keyboard
-    const live = row !== undefined && caughtUp === null;
-    switch (event.key) {
-      case "j":
-      case "ArrowRight":
-        if (!live || position.next === null) return;
-        go(position.next);
+    const action = pageKey(event.key, {
+      prev: position.prev,
+      next: position.next,
+      live: row !== undefined && caughtUp === null,
+      loaded: row !== undefined,
+      canUndo: undo.current !== null,
+    });
+    switch (action.kind) {
+      case "none":
+        return;
+      case "go":
+        go(action.id);
         break;
-      case "k":
-      case "ArrowLeft":
-        if (!live || position.prev === null) return;
-        go(position.prev);
-        break;
-      case "o":
-        if (!row) return;
+      case "open":
         openTicket();
         break;
-      case "u":
-        if (undo.current === null) return;
+      case "undo":
         void undo.run().then((qidBack) => {
           if (qidBack !== null) restored(qidBack);
         });
         break;
-      case "Escape":
+      case "back":
+        cancelAdvance();
         back();
         break;
-      default:
-        return;
     }
     event.preventDefault();
   }
@@ -311,10 +347,13 @@
     <p class="error" data-testid="qp-error">{(inbox.error as Error).message}</p>
   {:else if caughtUp !== null}
     <article class="doc caught" data-testid="qp-caught-up">
-      <h1 class="tk-page-title">All caught up</h1>
-      <p>{caughtUp}</p>
-      <p class="muted">No other question is waiting on you in {projectCode}.</p>
-      <a class="tk-btn tk-btn-secondary" href={inboxPath} onclick={back}>← Questions</a>
+      <NothingToDecide
+        code={projectCode}
+        waiting={waitingCount}
+        onshowwaiting={() => router.go(`${inboxPath}?tab=waiting`)}
+      >
+        <p class="summary" data-testid="qp-caught-summary">{caughtUp}</p>
+      </NothingToDecide>
     </article>
   {:else if missing}
     <article class="doc" data-testid="qp-notfound">
@@ -415,11 +454,8 @@
   .qdoc {
     min-width: 0;
   }
-  .caught p {
-    margin: var(--tk-space-2) 0;
-  }
-  .muted {
-    color: var(--tk-text-muted);
+  .summary {
+    margin: 0;
   }
   .error {
     color: var(--tk-danger);

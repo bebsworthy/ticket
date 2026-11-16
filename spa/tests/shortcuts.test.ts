@@ -147,25 +147,18 @@ async function board(): Promise<void> {
   await settled(() => expect(card("TCK-0003")).not.toBeNull());
 }
 
-const inboxRow = (qid: string): Element | null => document.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`);
-const focusedQuestion = (): string | null =>
-  document.querySelector('[data-testid="inbox-row"][data-focused="true"]')?.getAttribute("data-qid") ?? null;
+const selectedQuestion = (): string | null =>
+  document.querySelector('[data-testid="inbox-row"][aria-current="true"]')?.getAttribute("data-qid") ?? null;
 const chosen = (): string[] =>
   [...document.querySelectorAll('[data-testid="q-option"][aria-checked="true"]')].map((el) => el.getAttribute("data-card") ?? "");
 const box = (): string | null => document.querySelector('[data-testid="q-box"]')?.getAttribute("data-box") ?? null;
 
+/** The inbox with its first question selected: the one panel beside the
+ * list shows it and owns the decision keys (TCK-t8a2). */
 async function inbox(): Promise<void> {
   await openApp("/TCK/q");
-  await settled(() => expect(focusedQuestion()).toBe("q-000001")); // the inbox focuses its first row
-}
-
-/** The inbox with its focused (first) card expanded: its panel owns the
- * decision keys. */
-async function inboxExpanded(): Promise<void> {
-  await inbox();
-  (inboxRow("q-000001")!.querySelector("button.expand") as HTMLButtonElement).click();
-  flushSync();
-  await settled(() => expect(inboxRow("q-000001")!.querySelector('[data-card="2"]')).not.toBeNull());
+  await settled(() => expect(selectedQuestion()).toBe("q-000001"));
+  await settled(() => expect(document.querySelector('[data-testid="inbox-panel"] [data-card="2"]')).not.toBeNull());
 }
 
 async function questionPage(): Promise<void> {
@@ -283,31 +276,30 @@ const drivers: Record<string, () => Promise<void>> = {
   "questions-move": async () => {
     await inbox();
     press("j");
-    expect(focusedQuestion()).toBe("q-000002");
+    expect(selectedQuestion()).toBe("q-000002");
+    expect(document.querySelector('[data-testid="decision-panel"]')?.getAttribute("data-qid")).toBe("q-000002");
     press("k");
-    expect(focusedQuestion()).toBe("q-000001");
+    expect(selectedQuestion()).toBe("q-000001");
   },
   "questions-pick": async () => {
-    await inboxExpanded();
+    await inbox();
     press("2");
     expect(chosen()).toEqual(["2"]);
     expect(api.calls.filter((call) => call.method === "POST")).toEqual([]); // nothing sent
   },
   "questions-enter": async () => {
-    await inboxExpanded();
+    await inbox();
     press("1");
     expect(press("Enter").defaultPrevented).toBe(true);
     await settled(() => expect(api.calls.filter((call) => call.method === "POST")).toHaveLength(1));
     const post = api.calls.find((call) => call.method === "POST")!;
     expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
     expect(JSON.parse(String(post.body))).toEqual({ suggestion: 1 });
-    // With nothing chosen, Enter opens the focused question's page (TCK-7v8m).
-    press("j");
-    press("Enter");
-    expect(location.pathname).toBe("/TCK/q/q-000002");
+    // The panel then moves on to the next question to decide.
+    await settled(() => expect(selectedQuestion()).toBe("q-000002"));
   },
   "questions-answer": async () => {
-    await inboxExpanded();
+    await inbox();
     press("a");
     await settled(() => expect(box()).toBe("answer"));
     press("Escape");
@@ -316,18 +308,9 @@ const drivers: Record<string, () => Promise<void>> = {
     await settled(() => expect(box()).toBe("note"));
   },
   "questions-clarify": async () => {
-    await inboxExpanded();
+    await inbox();
     press("c");
     await settled(() => expect(box()).toBe("clarify"));
-  },
-  "questions-undo": async () => {
-    await inboxExpanded();
-    press("1");
-    press("Enter");
-    await settled(() => expect(document.querySelector('[data-testid="undo-toast"]')).not.toBeNull());
-    expect(press("u").defaultPrevented).toBe(true);
-    await settled(() => expect(api.calls.filter((call) => call.method === "DELETE")).toHaveLength(1));
-    expect(api.calls.find((call) => call.method === "DELETE")!.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
   },
   "questions-open": async () => {
     await inbox();
@@ -335,15 +318,15 @@ const drivers: Record<string, () => Promise<void>> = {
     press("o");
     expect(location.pathname).toBe("/TCK/t/TCK-0002");
   },
-  "questions-escape": async () => {
-    await inboxExpanded();
-    press("c");
-    await settled(() => expect(box()).toBe("clarify"));
-    press("Escape");
-    expect(box()).toBeNull();
-    expect(focusedQuestion()).toBe("q-000001");
-    press("Escape");
-    expect(focusedQuestion()).toBeNull();
+  "questions-undo": async () => {
+    await inbox();
+    press("1");
+    press("Enter");
+    await settled(() => expect(document.querySelector('[data-testid="undo-toast"]')).not.toBeNull());
+    expect(press("u").defaultPrevented).toBe(true);
+    await settled(() => expect(api.calls.filter((call) => call.method === "DELETE")).toHaveLength(1));
+    expect(api.calls.find((call) => call.method === "DELETE")!.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
+    await settled(() => expect(selectedQuestion()).toBe("q-000001"));
   },
 
   "question-walk": async () => {

@@ -19,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { isTaskNew } from "./ids.ts";
-import { settle, trackWrites, useProject } from "./fixture.ts";
+import { nextFrames, settle, trackWrites, useProject } from "./fixture.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -80,37 +80,39 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await scope.getByTestId("q-decide").click();
   }
 
-  test("inbox aggregates 3 tickets with mixed statuses; badge counts open", async ({ page }) => {
+  test("inbox aggregates 3 tickets with mixed statuses; badge counts To decide", async ({ page }) => {
     await page.goto(`${p.base}/QST/q`);
     const list = page.getByTestId("inbox-list");
     await expect(list).toBeVisible();
 
-    // TCK-0035 Q1: segmented views. OPEN queue first (oldest-first);
-    // answered sits one tab away; resolved stays hidden entirely.
+    // TCK-t8a2: To decide first, grouped by ticket; Waiting on agent one
+    // tab away; resolved stays hidden entirely.
     const rows = list.getByTestId("inbox-row");
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toHaveAttribute("data-qid", r("q-000001"));
     await expect(rows.nth(0)).toHaveAttribute("data-status", "open");
-    await expect(rows.nth(0)).toContainText(r("QST-0001"));
-    await expect(rows.nth(0)).toContainText("Mirror regeneration");
     await expect(rows.nth(1)).toHaveAttribute("data-qid", r("q-000004"));
-    await expect(rows.nth(1)).toContainText("Search tuning");
-    // TCK-7v8m: every card starts collapsed — the question (a link to its
-    // page) and the option titles; each row shows its ticket's status.
-    await expect(rows.nth(0).getByTestId("inbox-question-link")).toContainText(
-      "Should the mirror regenerate",
+    const groups = list.getByTestId("inbox-group");
+    await expect(groups).toHaveCount(2);
+    await expect(groups.nth(0)).toContainText(r("QST-0001"));
+    await expect(groups.nth(0)).toContainText("Mirror regeneration");
+    await expect(groups.nth(1)).toContainText("Search tuning");
+    await expect(groups.nth(0).getByTestId("inbox-group-link")).toHaveAttribute(
+      "aria-label",
+      r("Open ticket QST-0001: Mirror regeneration"),
     );
-    await expect(rows.nth(0).getByTestId("inbox-option")).toHaveCount(2);
-    await expect(rows.nth(0).getByTestId("q-option")).toHaveCount(0); // collapsed: no panel
-    await expect(rows.nth(0).getByTestId("inbox-qid-link")).toHaveAttribute("aria-label", `Open question ${r("q-000001")}`);
-    await expect(rows.nth(0).getByTestId("inbox-ticket-status")).toHaveText("doing");
-    await expect(rows.nth(1).getByTestId("inbox-ticket-status")).toHaveText("todo");
-    await expect(rows.nth(0)).toHaveAttribute("data-focused", "true");
-    await page.getByTestId("inbox-view-answered").click();
+    // No inline expansion: one panel beside the list, on the first row.
+    await expect(rows.nth(0)).toHaveAttribute("aria-current", "true");
+    await expect(rows.nth(0)).toContainText("Should the mirror regenerate");
+    await expect(page.getByTestId("decision-panel")).toHaveCount(1);
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", r("q-000001"));
+    await expect(page.getByTestId("inbox-tab-decide")).toHaveText(/To decide\s+2/);
+    await expect(page.getByTestId("inbox-tab-waiting")).toHaveText(/Waiting on agent\s+1/);
+    await page.getByTestId("inbox-tab-waiting").click();
     await expect(list.getByTestId("inbox-row")).toHaveCount(1);
     await expect(list.getByTestId("inbox-row")).toHaveAttribute("data-qid", r("q-000002"));
 
-    // The nav badge counts the OPEN rows only (q-000001 + q-000004) —
+    // The nav badge is the To decide count (q-000001 + q-000004) —
     // TCK-0100: just the number.
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("2");
   });
@@ -134,8 +136,11 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(row).toHaveAttribute("data-qid", r("q-000005"));
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("3", { timeout: 8000 });
 
-    // 3. The human follows the row into the ticket's Questions tab.
-    await row.getByTestId("inbox-row-link").click();
+    // 3. The human selects the row and follows the panel's Open ticket
+    //    into the ticket's Questions tab.
+    await row.click();
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", r("q-000005"));
+    await page.getByTestId("q-open-ticket").click();
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     const card = page.locator(r('[data-testid="question-card"][data-qid="q-000005"]'));
     await expect(card).toHaveAttribute("data-focused", "true"); // the deep-link pulse
@@ -168,7 +173,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       ids.push(await rows.nth(i).getAttribute("data-qid"));
     }
     expect(ids).toEqual([r("q-000001"), r("q-000004")]);
-    await page.getByTestId("inbox-view-answered").click();
+    await page.getByTestId("inbox-tab-waiting").click();
     const answeredRows = page.getByTestId("inbox-row");
     await expect(answeredRows).toHaveCount(1);
     await expect(answeredRows.first()).toHaveAttribute("data-qid", r("q-000002"));
@@ -384,8 +389,8 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(list).toBeVisible();
     const rows = list.getByTestId("inbox-row");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText(r("SCD-0001"));
-    await expect(rows.first()).toContainText("Second project host");
+    await expect(list.getByTestId("inbox-group")).toContainText(r("SCD-0001"));
+    await expect(list.getByTestId("inbox-group")).toContainText("Second project host");
     await expect(list).not.toContainText("QST-");
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("1");
 
@@ -410,51 +415,52 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.goto(`${p.base}/QST/q`);
     const row = page.locator(r('[data-testid="inbox-row"][data-qid="q-000006"]'));
     await expect(row).toBeVisible();
-    await expect(row).toContainText("Doomed host");
-    const chip = row.getByTestId("inbox-deleted-chip");
+    const group = page.locator(r('[data-testid="inbox-group"][data-ticket="QST-0004"]'));
+    await expect(group).toContainText("Doomed host");
+    const chip = group.getByTestId("inbox-deleted-chip");
     await expect(chip).toBeVisible();
     await expect(chip).toHaveText("deleted");
     // Exactly one chip in the whole inbox — every other host is live.
     await expect(page.getByTestId("inbox-deleted-chip")).toHaveCount(1);
   });
 
-  test("TCK-paa6: inbox card click only chooses; Decide commits that option", async ({ page }) => {
+  test("TCK-paa6: an inbox option click only chooses; Decide commits that option", async ({ page }) => {
     cli(["task", r("QST-0003"), "question", "add"], {
       input: '{"question":"Inbox mis-click safety with `code`?","suggestions":[{"text":"safe `a`"},{"text":"safe b"}]}',
     });
     await page.goto(`${p.base}/QST/q`);
     const row = page.locator('[data-testid="inbox-row"]').filter({ hasText: "Inbox mis-click safety" });
     await expect(row).toBeVisible();
-    // Collapsed on arrival (TCK-7v8m); markdown renders inline (no backticks).
-    await expect(row.getByTestId("inbox-question-link").locator("code")).toHaveText("code");
-    await expect(row.getByTestId("inbox-option").first().locator("code")).toHaveText("a");
-    await row.getByRole("button", { name: "toggle question" }).click();
-    await expect(row.getByTestId("q-option")).toHaveCount(2);
-    await expect(row.getByTestId("q-option").first().locator("code")).toHaveText("a");
+    // Markdown renders inline in the row (no backticks).
+    await expect(row.getByTestId("inbox-row-question").locator("code")).toHaveText("code");
+    await row.click();
+    const panel = page.getByTestId("inbox-panel");
+    await expect(panel.getByTestId("q-option")).toHaveCount(2);
+    await expect(panel.getByTestId("q-option").first().locator("code")).toHaveText("a");
 
     // A click on the option text alone must NOT commit.
     const writes = trackWrites(page);
-    await row.locator('[data-testid="q-option"][data-idx="1"]').getByTestId("q-option-title").click();
+    await panel.locator('[data-testid="q-option"][data-idx="1"]').getByTestId("q-option-title").click();
     await settle(page);
     expect(writes()).toEqual([]);
-    const stillOpen = cli(["task", r("QST-0003"), "question", "list", "--status", "open"]);
-    expect(stillOpen).toContain("Inbox mis-click safety");
+    expect(cli(["task", r("QST-0003"), "question", "list", "--status", "open"])).toContain("Inbox mis-click safety");
 
-    // Decide commits exactly the chosen option (the second).
-    await expect(row.locator('[data-testid="q-option"][data-idx="1"]')).toHaveAttribute("aria-checked", "true");
-    await row.getByTestId("q-decide").click();
-    await expect(row).toHaveCount(0, { timeout: 15_000 });
-    await page.getByTestId("inbox-view-answered").click();
-    const answeredRow = page
-      .locator('[data-testid="inbox-row"]')
-      .filter({ hasText: "Inbox mis-click safety" });
-    await expect(answeredRow).toHaveAttribute("data-status", "answered");
+    // Decide commits exactly the chosen option (the second); the row
+    // stays in place, struck through.
+    await expect(panel.locator('[data-testid="q-option"][data-idx="1"]')).toHaveAttribute("aria-checked", "true");
+    await panel.getByTestId("q-decide").click();
+    await expect(row).toHaveAttribute("data-done", "true", { timeout: 15_000 });
     const answered = cli(["task", r("QST-0003"), "question", "list", "--status", "answered"]);
     expect(answered).toContain("Inbox mis-click safety");
     expect(answered).toContain("2 (1 approved)");
+    await page.getByTestId("inbox-tab-waiting").click();
+    await expect(page.locator('[data-testid="inbox-row"]').filter({ hasText: "Inbox mis-click safety" })).toHaveAttribute(
+      "data-status",
+      "answered",
+    );
   });
 
-  test("TCK-paa6: inbox keyboard — j/k move; on an expanded card a digit chooses, Enter decides, u undoes; o opens", async ({ page }) => {
+  test("TCK-t8a2: inbox keyboard — j/k move the panel; a digit chooses, Enter decides, u undoes; o opens", async ({ page }) => {
     cli(["task", r("QST-0002"), "question", "add"], {
       input: [
         '{"question":"Keyboard first?","suggestions":[{"text":"kb one"},{"text":"kb two"}]}',
@@ -463,63 +469,51 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     });
     await page.goto(`${p.base}/QST/q`);
     const rows = page.getByTestId("inbox-row");
-    await expect(rows.first()).toHaveAttribute("data-focused", "true");
+    await expect(rows.first()).toHaveAttribute("aria-current", "true");
     const first = rows.filter({ hasText: "Keyboard first?" });
     const second = rows.filter({ hasText: "Keyboard second?" });
     await expect(first).toBeVisible();
-    // Walk down to "Keyboard first?" with j.
-    for (let i = 0; i < 10 && (await first.getAttribute("data-focused")) !== "true"; i++) {
+    for (let i = 0; i < 10 && (await first.getAttribute("aria-current")) !== "true"; i++) {
       await page.keyboard.press("j");
     }
-    await expect(first).toHaveAttribute("data-focused", "true");
+    await expect(first).toHaveAttribute("aria-current", "true");
+    const firstQid = await first.getAttribute("data-qid");
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", firstQid!);
+    expect(new URL(page.url()).searchParams.get("q")).toBe(firstQid);
 
-    // Expand it; a digit only CHOOSES: visible, nothing sent.
-    await first.getByRole("button", { name: "toggle question" }).click();
-    await first.getByRole("button", { name: "toggle question" }).blur();
+    // A digit only CHOOSES: visible, nothing sent.
     const writes = trackWrites(page);
     await page.keyboard.press("2");
-    await expect(first.locator('[data-testid="q-option"][data-idx="1"]')).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator('[data-testid="inbox-panel"] [data-testid="q-option"][data-idx="1"]')).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     await settle(page);
     expect(writes()).toEqual([]);
-    expect(cli(["task", r("QST-0002"), "question", "list", "--status", "open"])).toContain("Keyboard first?");
 
-    // Enter decides; u undoes it within the 8 s; Enter on the restored
-    // card decides again and the focus hands over to the next question.
+    // Enter decides: struck, then the panel moves on to the next row.
     await page.keyboard.press("Enter");
-    await expect(first).toHaveCount(0, { timeout: 15_000 });
+    await expect(first).toHaveAttribute("data-done", "true", { timeout: 15_000 });
     expect(cli(["task", r("QST-0002"), "question", "list", "--status", "answered"])).toContain("Keyboard first?");
     await expect(page.getByTestId("undo-toast")).toContainText("Decided “kb two”");
+    await expect(second).toHaveAttribute("aria-current", "true");
+    // u undoes it and returns to it.
     await page.keyboard.press("u");
-    await expect(first).toBeVisible({ timeout: 15_000 });
-    expect(cli(["task", r("QST-0002"), "question", "list", "--status", "open"])).toContain("Keyboard first?");
-    for (let i = 0; i < 10 && (await first.getAttribute("data-focused")) !== "true"; i++) {
-      await page.keyboard.press("k");
-    }
-    if ((await first.getByTestId("q-option").count()) === 0) {
-      await first.getByRole("button", { name: "toggle question" }).click();
-      await first.getByRole("button", { name: "toggle question" }).blur();
-    }
-    await page.keyboard.press("2");
-    await page.keyboard.press("Enter");
-    await expect(first).toHaveCount(0, { timeout: 15_000 });
-    await expect(second).toHaveAttribute("data-focused", "true");
+    await expect(first).toHaveAttribute("aria-current", "true", { timeout: 15_000 });
+    await expect(first).not.toHaveAttribute("data-done", "true");
+    await expect
+      .poll(() => cli(["task", r("QST-0002"), "question", "list", "--status", "open"]))
+      .toContain("Keyboard first?");
 
-    // o opens the focused question's ticket (the deep-link focus pulse).
+    // o opens the selected question's ticket (the deep-link focus pulse).
     await page.keyboard.press("o");
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     expect(page.url()).toContain(r("/QST/t/QST-0002?tab=questions&focus="));
 
-    // TCK-7v8m: Enter with nothing chosen opens the focused question's page.
-    await page.goto(`${p.base}/QST/q`);
-    await expect(rows.first()).toHaveAttribute("data-focused", "true");
-    const focusedQid = await rows.first().getAttribute("data-qid");
-    await page.keyboard.press("Enter");
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", focusedQid!);
-    expect(new URL(page.url()).pathname).toBe(`/QST/q/${focusedQid}`);
-
     // The shortcut sheet documents the inbox keys.
+    await page.goto(`${p.base}/QST/q`);
     await page.keyboard.press("?");
-    await expect(page.getByTestId("shortcut-help")).toContainText("Choose an option of the focused, expanded question");
+    await expect(page.getByTestId("shortcut-help")).toContainText("Move the panel to the next / previous question");
   });
 
   test("TCK-0099: the detail panel renders inline markdown in questions; a card and Decide commit", async ({
@@ -651,37 +645,46 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     expect(cli(["task", ticket, "question", "list", "--status", "answered"])).toContain("3 (2 approved)");
   });
 
-  test("TCK-6cbv: Ask for more context from the inbox — waiting on agent until the agent edits (SSE)", async ({
+  test("TCK-6cbv: Ask for more context from the inbox — Waiting on agent until the agent edits (SSE)", async ({
     page,
   }) => {
     const [ticket, qid] = hostWithQuestion(
       "Clarify host",
       '{"question":"Ship the beta?","suggestions":[{"text":"yes"},{"text":"no"}]}',
     );
-    await page.goto(`${p.base}/QST/q`);
+    await page.goto(`${p.base}/QST/q?q=${qid}`);
     const row = page.locator(`[data-testid="inbox-row"][data-qid="${qid}"]`);
-    await expect(row).toBeVisible({ timeout: 8000 });
-    await row.getByRole("button", { name: "toggle question" }).click();
+    await expect(row).toHaveAttribute("aria-current", "true", { timeout: 8000 });
+    const panel = page.getByTestId("inbox-panel");
     // TCK-paa6: the clarify box opens on demand and takes the note.
-    await row.getByTestId("q-clarify-open").click();
-    await row.getByTestId("q-box-text").fill("Which beta — web or CLI?");
-    await row.getByTestId("q-box-send").click();
-    await expect(row.getByTestId("inbox-waiting-marker")).toBeVisible({ timeout: 8000 });
-    await expect(row.getByTestId("q-clarify-note")).toContainText("Which beta — web or CLI?");
-    await expect(row.getByTestId("q-status-clarify")).toContainText("Asked for more context");
+    await panel.getByTestId("q-clarify-open").click();
+    await panel.getByTestId("q-box-text").fill("Which beta — web or CLI?");
+    await panel.getByTestId("q-box-send").click();
+    await expect(row).toHaveAttribute("data-done", "true", { timeout: 8000 });
     expect(cli(["task", ticket, "question", "list"])).toContain("**clarify** · Ship the beta?");
     expect(cli(["task", ticket])).toContain(`${qid} clarify`);
 
-    // The agent answers by editing; the marker leaves live.
+    // It waits on the agent now: the Waiting tab shows the request.
+    await page.getByTestId("inbox-tab-waiting").click();
+    const item = page.locator(`[data-testid="inbox-item"][data-qid="${qid}"]`);
+    await expect(item.getByTestId("inbox-clarify-meta")).toContainText("asked for more context");
+    await expect(item.getByTestId("inbox-clarify-note")).toHaveText("Which beta — web or CLI?");
+    await expect(item.getByTestId("inbox-close-open")).toHaveCount(0);
+    await row.click();
+    await expect(panel.getByTestId("q-status-clarify")).toContainText("Asked for more context");
+
+    // The agent answers by editing; the question returns to To decide live.
     cli(["task", ticket, "question", "edit", qid], {
       input: '{"question":"Ship the web beta on Friday?","suggestions":[{"text":"yes"},{"text":"no"}]}',
     });
-    await expect(row.getByTestId("inbox-waiting-marker")).toHaveCount(0, { timeout: 15_000 });
-    await expect(row.getByTestId("q-question")).toContainText("Ship the web beta on Friday?");
-    await expect(row.getByTestId("q-edited-marker")).toContainText("after you saw it");
+    await expect(item).toHaveCount(0, { timeout: 15_000 });
+    await page.getByTestId("inbox-tab-decide").click();
+    await expect(row).toContainText("Ship the web beta on Friday?");
+    await row.click();
+    await expect(panel.getByTestId("q-edited-marker")).toContainText("after you saw it");
   });
 
-  test("TCK-y72z: answered cards show their outcome and its date without expanding", async ({ page }) => {
+  test("TCK-y72z: Waiting on agent rows show their outcome, its date and the waiting time", async ({ page }) => {
     const [freeTicket, freeQid] = hostWithQuestion(
       "Outcome free host",
       '{"question":"Whose phone may sign in?","suggestions":[{"text":"Any phone"},{"text":"A paired phone"},{"text":"No phones"}]}',
@@ -696,16 +699,196 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const listed = JSON.parse(cli(["task", pickTicket, "question", "list", "--status", "answered"], { json: true }));
     expect(typeof listed.data.rows[0].decided).toBe("string");
 
-    await page.goto(`${p.base}/QST/q`);
-    await page.getByTestId("inbox-view-answered").click();
-    const free = page.locator(`[data-testid="inbox-row"][data-qid="${freeQid}"]`);
-    const pick = page.locator(`[data-testid="inbox-row"][data-qid="${pickQid}"]`);
+    await page.goto(`${p.base}/QST/q?tab=waiting`);
+    const free = page.locator(`[data-testid="inbox-item"][data-qid="${freeQid}"]`);
+    const pick = page.locator(`[data-testid="inbox-item"][data-qid="${pickQid}"]`);
     await expect(free.getByTestId("q-outcome")).toBeVisible({ timeout: 8000 });
-    await expect(free.getByTestId("decision-panel")).toHaveCount(0); // still collapsed
     await expect(free.getByTestId("q-outcome-answer")).toHaveText("“Only the owner's own phone for now.”");
-    await expect(free.getByTestId("q-outcome-meta")).toContainText("answered just now");
+    await expect(free.getByTestId("q-outcome-date")).toHaveText(/^\d{4}-\d{2}-\d{2}$/);
+    await expect(free.getByTestId("q-outcome-waiting")).toHaveText("· waiting just now");
     await expect(pick.getByTestId("q-outcome-option")).toHaveText(/✓\s*Option 2 ·\s+sqlite/);
-    await expect(pick.getByTestId("q-outcome-meta")).toContainText("answered just now");
-    await expect(pick.getByTestId("inbox-age")).toHaveText("just now");
+    await expect(pick.getByTestId("q-outcome-meta")).toContainText("answered");
+  });
+});
+
+// TCK-t8a2: the v3 inbox — the triage list beside one decision panel,
+// over a world of three tickets: one blocking question, one flagged for
+// clarification, one answered on a ticket since moved to done.
+test.describe("questions inbox v3 (spawned server, hermetic temp project)", () => {
+  const p = useProject("QVT", () => {
+    cli(["task", "new", "Blocking host"]); // QVT-0001
+    cli(["task", "new", "Plain host"]); // QVT-0002
+    cli(["task", "new", "Closed host"]); // QVT-0003
+    cli(["task", r("QVT-0002"), "question", "add"], {
+      input: '{"question":"Plain first?","suggestions":[{"text":"keep"},{"text":"drop","recommended":true}]}',
+    }); // q-000001
+    cli(["task", r("QVT-0001"), "question", "add"], {
+      input: '{"question":"Blocking one?","blocking":true,"suggestions":[{"text":"go"},{"text":"stop"}]}',
+    }); // q-000002
+    cli(["task", r("QVT-0002"), "question", "add"], {
+      input: '{"question":"Plain second?","suggestions":[{"text":"left"},{"text":"right"}]}',
+    }); // q-000003
+    cli(["task", r("QVT-0001"), "question", "add"], {
+      input: '{"question":"Flagged one?","suggestions":[{"text":"a"},{"text":"b"}]}',
+    }); // q-000004
+    cli(["task", r("QVT-0001"), "question", "clarify", "q-000004", "--note", "Which a?"]);
+    cli(["task", r("QVT-0003"), "question", "add"], {
+      input: '{"question":"Closed one?","suggestions":[{"text":"x"}]}',
+    }); // q-000005
+    cli(["task", r("QVT-0003"), "question", "answer", "q-000005", "--text", "Only the owner's phone."]);
+    cli(["task", r("QVT-0003"), "move", "done"]);
+  });
+  const { cli, r } = p;
+
+  const rowOf = (page: Page, qid: string) => page.locator(r(`[data-testid="inbox-row"][data-qid="${qid}"]`));
+  /** The question's status as the CLI sees it. */
+  const status = (ticket: string, qid: string): string | undefined =>
+    ["open", "answered", "resolved"].find((state) => {
+      const json = JSON.parse(cli(["task", r(ticket), "question", "list", "--status", state], { json: true }));
+      return json.data.rows.some((row: { id: string }) => row.id === r(qid));
+    });
+
+  test("grouped by ticket in triage order; row meta; the tab counts; the badge", async ({ page }) => {
+    await page.goto(`${p.base}/QVT/q`);
+    const groups = page.getByTestId("inbox-group");
+    await expect(groups).toHaveCount(2);
+    // The ticket holding the blocking question leads.
+    await expect(groups.nth(0)).toHaveAttribute("data-ticket", r("QVT-0001"));
+    await expect(groups.nth(1)).toHaveAttribute("data-ticket", r("QVT-0002"));
+    const ids = await page.getByTestId("inbox-row").evaluateAll((els) => els.map((el) => el.getAttribute("data-qid")));
+    expect(ids).toEqual([r("q-000002"), r("q-000001"), r("q-000003")]);
+    await expect(rowOf(page, "q-000002").getByTestId("inbox-blocking")).toHaveText("● blocking");
+    await expect(rowOf(page, "q-000001").getByTestId("inbox-blocking")).toHaveCount(0);
+    await expect(rowOf(page, "q-000001").getByTestId("inbox-rec")).toHaveText("→ drop");
+    await expect(rowOf(page, "q-000003").getByTestId("inbox-rec")).toHaveText("no recommendation · no context");
+    await expect(page.getByTestId("inbox-tab-decide")).toHaveText(/To decide\s+3/);
+    await expect(page.getByTestId("inbox-tab-waiting")).toHaveText(/Waiting on agent\s+2/);
+    await expect(page.getByTestId("nav-questions-badge")).toHaveText("3");
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("1 of 3");
+    // The question page walks the same order.
+    await page.goto(r(`${p.base}/QVT/q/q-000001`));
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("2 of 3");
+  });
+
+  test("layout: side by side at 1024px, stacked at 800px, no horizontal scroll at 360px", async ({ page }) => {
+    const boxes = async () => ({
+      list: (await page.locator('nav.list[aria-label="Questions"]').boundingBox())!,
+      panel: await page.getByTestId("inbox-panel").boundingBox(),
+    });
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto(`${p.base}/QVT/q`);
+    await expect(page.getByTestId("decision-panel")).toBeVisible();
+    let at = await boxes();
+    expect(at.panel!.x).toBeGreaterThanOrEqual(at.list.x + at.list.width - 1);
+    await page.setViewportSize({ width: 800, height: 800 });
+    await expect.poll(async () => (await boxes()).panel!.y).toBeGreaterThanOrEqual(at.list.y + 10);
+    at = await boxes();
+    expect(at.panel!.y).toBeGreaterThanOrEqual(at.list.y + at.list.height - 1);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await expect(page.getByTestId("inbox-panel")).toHaveCount(0); // the list alone
+    await nextFrames(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  });
+
+  test("j/k move the panel; the URL keeps it across a reload without polluting Back", async ({ page }) => {
+    await page.goto(`${p.base}/QVT`);
+    await page.getByTestId("nav-questions").click();
+    await expect(rowOf(page, "q-000002")).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("j");
+    await expect(rowOf(page, "q-000001")).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", r("q-000001"));
+    await page.keyboard.press("j");
+    await expect(page).toHaveURL(r(`${p.base}/QVT/q?q=q-000003`));
+    await page.reload();
+    await expect(rowOf(page, "q-000003")).toHaveAttribute("aria-current", "true");
+    await page.getByTestId("inbox-tab-waiting").click();
+    await page.getByTestId("inbox-closed-chip").click();
+    await expect(page).toHaveURL(`${p.base}/QVT/q?tab=waiting&closed=1`);
+    await page.reload();
+    await expect(page.getByTestId("inbox-row")).toHaveCount(1);
+    await expect(page.getByTestId("inbox-closed-chip")).toHaveAttribute("aria-pressed", "true");
+    await page.goBack();
+    await expect(page).toHaveURL(`${p.base}/QVT`);
+  });
+
+  test("Decide by card and by Enter, the struck row, auto-advance, and u undo — the CLI agrees", async ({ page }) => {
+    await page.goto(`${p.base}/QVT/q`);
+    const panel = page.getByTestId("inbox-panel");
+    await panel.locator('[data-testid="q-option"][data-idx="0"]').click();
+    await panel.getByTestId("q-decide").click();
+    await expect(rowOf(page, "q-000002")).toHaveAttribute("data-done", "true", { timeout: 15_000 });
+    await expect(page.getByTestId("undo-toast")).toContainText("Decided “go”");
+    await expect.poll(() => status("QVT-0001", "q-000002")).toBe("answered");
+    // The panel moves to the next question to decide.
+    await expect(rowOf(page, "q-000001")).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("2");
+    await page.keyboard.press("Enter");
+    await expect(rowOf(page, "q-000001")).toHaveAttribute("data-done", "true", { timeout: 15_000 });
+    await expect.poll(() => status("QVT-0002", "q-000001")).toBe("answered");
+    await expect(rowOf(page, "q-000003")).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("u");
+    await expect(rowOf(page, "q-000001")).toHaveAttribute("aria-current", "true", { timeout: 15_000 });
+    await expect.poll(() => status("QVT-0002", "q-000001")).toBe("open");
+    await expect(rowOf(page, "q-000001")).not.toHaveAttribute("data-done", "true");
+    await expect(page.getByTestId("inbox-tab-decide")).toHaveText(/To decide\s+2/);
+  });
+
+  test("Waiting on agent: the closed-ticket chip filters; Close question confirms, then resolves", async ({ page }) => {
+    await page.goto(`${p.base}/QVT/q`);
+    await page.getByTestId("inbox-tab-waiting").click();
+    await expect(page.getByTestId("inbox-row")).toHaveCount(3); // q-000002 (answered), q-000004 (flagged), q-000005
+    const chip = page.getByTestId("inbox-closed-chip");
+    await expect(chip).toHaveText("1 on a closed ticket");
+    await chip.click();
+    await expect(page.getByTestId("inbox-row")).toHaveCount(1);
+    const item = page.locator(r('[data-testid="inbox-item"][data-qid="q-000005"]'));
+    await expect(page.getByTestId("inbox-group-status")).toContainText("done");
+    await expect(item.getByTestId("q-outcome-answer")).toHaveText("“Only the owner's phone.”");
+    await expect(item.getByTestId("inbox-closed-warning")).toHaveText("The ticket is done but the question was never resolved.");
+    const writes = trackWrites(page);
+    await item.getByTestId("inbox-close-open").click();
+    await expect(page.getByTestId("inbox-close-confirm")).toContainText(
+      r("Close q-000005 without the agent resolving it? Your answer stays on the ticket, but no agent will be asked to act on it."),
+    );
+    await page.getByTestId("inbox-close-cancel").click();
+    await settle(page);
+    expect(writes()).toEqual([]);
+    await item.getByTestId("inbox-close-open").click();
+    await page.getByTestId("inbox-close-confirm-yes").click();
+    await expect(item).toHaveCount(0, { timeout: 15_000 });
+    await expect.poll(() => status("QVT-0003", "q-000005")).toBe("resolved");
+    await expect(chip).toHaveCount(0);
+  });
+
+  test("SSE: a CLI ask joins To decide without moving the selection", async ({ page }) => {
+    await page.goto(r(`${p.base}/QVT/q?q=q-000003`));
+    await expect(rowOf(page, "q-000003")).toHaveAttribute("aria-current", "true");
+    cli(["task", r("QVT-0002"), "question", "add"], {
+      input: '{"question":"Live arrival?","blocking":true,"suggestions":[{"text":"in"},{"text":"out"}]}',
+    }); // q-000006
+    await expect(rowOf(page, "q-000006")).toBeVisible({ timeout: 8000 });
+    await expect(page.getByTestId("inbox-tab-decide")).toHaveText(/To decide\s+3/);
+    await expect(rowOf(page, "q-000003")).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", r("q-000003"));
+  });
+
+  test("the last decision shows Nothing to decide, with the waiting count and its button", async ({ page }) => {
+    await page.goto(`${p.base}/QVT/q`);
+    const panel = page.getByTestId("inbox-panel");
+    for (let left = 3; left > 0; left--) {
+      await expect(page.getByTestId("inbox-tab-decide")).toHaveText(new RegExp(`To decide\\s+${left}`), { timeout: 15_000 });
+      const qid = await page.locator('[data-testid="inbox-row"][aria-current="true"]').getAttribute("data-qid");
+      await panel.locator('[data-testid="q-option"][data-idx="0"]').click();
+      await panel.getByTestId("q-decide").click();
+      await expect(page.locator(`[data-testid="inbox-row"][data-qid="${qid}"]`)).toHaveAttribute("data-done", "true", {
+        timeout: 15_000,
+      });
+    }
+    const empty = page.getByTestId("nothing-to-decide");
+    await expect(empty).toContainText("Nothing to decide in QVT", { timeout: 15_000 });
+    await expect(page.getByTestId("nothing-waiting")).toHaveText("5 questions are waiting on the agent.");
+    await page.getByTestId("nothing-show-waiting").click();
+    await expect(page.getByTestId("inbox-tab-waiting")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("inbox-row")).toHaveCount(5);
   });
 });

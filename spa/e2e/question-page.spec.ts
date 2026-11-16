@@ -6,7 +6,7 @@
 // arrow walk, a card click + Decide and its Undo, digit + Enter, arrows on
 // cards and a note, a multiple-choice Decide, an own-words answer and `u`,
 // live updates and clarify with Withdraw, an agent edit's "after you saw
-// it" marker, the banner and All caught up, the legacy one-paragraph
+// it" marker, the banner and Nothing to decide, the legacy one-paragraph
 // question, the unknown and resolved qids, and the detail panel's "Open
 // full page" link. The CLI checks every write.
 
@@ -116,7 +116,7 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
   test("deep link: the panel, the context and the option cards, with nothing chosen", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${blocking}`);
     const $ = page$(page);
-    await expect($.position).toHaveText("1 of 5 open");
+    await expect($.position).toHaveText("1 of 5");
     const line = page.getByTestId("q-ticket-line");
     await expect(line).toContainText(host);
     await expect(line).toContainText("Adoption guard");
@@ -154,23 +154,23 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await page.goto(`${p.base}/QPG/q`);
     await page.goto(`${p.base}/QPG/q/${blocking}`);
     const $ = page$(page);
-    await expect($.position).toHaveText("1 of 5 open");
+    await expect($.position).toHaveText("1 of 5");
     await page.keyboard.press("j");
-    await expect($.position).toHaveText("2 of 5 open");
+    await expect($.position).toHaveText("2 of 5");
     expect(pathOf(page)).toBe(`/QPG/q/${single}`);
     await page.keyboard.press("ArrowRight");
-    await expect($.position).toHaveText("3 of 5 open");
+    await expect($.position).toHaveText("3 of 5");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("k");
-    await expect($.position).toHaveText("1 of 5 open");
+    await expect($.position).toHaveText("1 of 5");
     await page.keyboard.press("k"); // clamped
-    await expect($.position).toHaveText("1 of 5 open");
+    await expect($.position).toHaveText("1 of 5");
     // Prev/next replace the entry: Back returns to the inbox.
     await page.goBack();
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
   });
 
-  test("a card click and Decide advance at once; Undo restores it; 1 then Enter decides", async ({ page }) => {
+  test("a card click and Decide advance after the pause; Undo restores it; 1 then Enter decides", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${blocking}`);
     const $ = page$(page);
     // A click only chooses: nothing is sent.
@@ -197,7 +197,7 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Enter");
     await expect($.at).toHaveAttribute("data-qid", single);
     expect(seen(host, blocking)).toMatchObject({ status: "answered", approved: [1] });
-    await expect($.position).toHaveText("1 of 4 open");
+    await expect($.position).toHaveText("1 of 4");
   });
 
   test("arrows move between cards and choose; a note rides along with Decide", async ({ page }) => {
@@ -258,9 +258,9 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
   test("live: a CLI ask grows M in place; Ask for more context advances; Withdraw clears the flag", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${clarify}`);
     const $ = page$(page);
-    await expect($.position).toHaveText("1 of 1 open");
+    await expect($.position).toHaveText("1 of 1");
     [late] = ask(host, { question: "Late arrival?", suggestions: [{ text: "fine" }, { text: "later" }] }) as [string];
-    await expect($.position).toHaveText("1 of 2 open", { timeout: 15_000 });
+    await expect($.position).toHaveText("1 of 2", { timeout: 15_000 });
     expect(pathOf(page)).toBe(`/QPG/q/${clarify}`);
 
     await page.keyboard.press("c");
@@ -298,16 +298,16 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", late);
   });
 
-  test("an answer from elsewhere raises a banner and never moves; the last decision shows All caught up", async ({ page }) => {
+  test("an answer from elsewhere raises a banner and never moves; the last decision shows Nothing to decide", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${late}`);
     const $ = page$(page);
-    await expect($.position).toHaveText("1 of 1 open");
+    await expect($.position).toHaveText("1 of 1");
     const [last] = ask(other, { question: "One more?", suggestions: [{ text: "ok" }] });
-    await expect($.position).toHaveText("1 of 2 open", { timeout: 15_000 });
+    await expect($.position).toHaveText("1 of 2", { timeout: 15_000 });
     cli(["task", host, "question", "approve", late, "--suggestion", "2"]);
     await expect(page.getByTestId("qp-banner")).toContainText("Answered in another session", { timeout: 15_000 });
     expect(pathOf(page)).toBe(`/QPG/q/${late}`);
-    await expect($.position).toHaveText("answered · 1 open");
+    await expect($.position).toHaveText("answered · 1 to decide");
     await expect(page.getByTestId("q-decided-choice")).toHaveText("later");
     await expect(page.getByTestId("q-change")).toBeVisible();
 
@@ -316,9 +316,10 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await $.option(0).click();
     await $.decide.click();
     const caught = page.getByTestId("qp-caught-up");
-    await expect(caught).toContainText("All caught up");
+    await expect(caught).toContainText("Nothing to decide in QPG");
     await expect(caught).toContainText("You decided: ok.");
-    await caught.getByRole("link", { name: "← Questions" }).click();
+    await expect(caught.getByTestId("nothing-waiting")).toBeVisible();
+    await page.getByTestId("qp-back").click();
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
   });
 

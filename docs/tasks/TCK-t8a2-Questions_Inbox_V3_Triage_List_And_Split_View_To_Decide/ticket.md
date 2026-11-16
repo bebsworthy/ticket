@@ -3,9 +3,9 @@ id: TCK-t8a2
 
 title: 'Questions inbox v3 — triage list and split view, To decide / Waiting on agent, auto-advance'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T20:52:19Z
+status: done
+closed: 2026-11-16T22:33:50Z
+status_changed: 2026-11-16T22:33:50Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-3q0b
 
-rank: 6422528
+rank:
 ---
 
 # Description

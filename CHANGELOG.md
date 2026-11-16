@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-t8a2 — Questions inbox v3: a triage list beside one decision
+  panel.** The inbox lists questions grouped by ticket (a ticket with a
+  blocking question first), one line each with its age, a blocking marker
+  and the recommended option; `j`/`k` or a click shows a question in the
+  decision panel beside the list. After you decide, the row is struck
+  through, Undo shows for 8 seconds, and the panel moves on to the next
+  question; the last one shows "Nothing to decide". The tabs are now To
+  decide and Waiting on agent (answered or asked for more context, with the
+  outcome, its date and how long the agent has had it); a chip picks out
+  questions on done or canceled tickets, and "Close question…" resolves
+  one after a warning. The question page walks the same order and is the
+  phone layout. The nav badge counts the questions to decide.
 - **TCK-paa6 — Decision panel: option cards, Decide, undo.** Questions
   are decided in one panel on the inbox card, the question page and the
   ticket's Questions tab: the options are cards with nothing pre-selected,

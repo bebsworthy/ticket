@@ -352,9 +352,17 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
   test("no horizontal scroll at 390px; the sticky bar decides and walks by tap", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 740 });
     await page.goto(`${p.base}/MQP/q`);
+    // TCK-t8a2: at phone width the inbox is the list alone; a tap opens
+    // the question page (the panel's phone layout).
+    await expect(page.getByTestId("inbox-panel")).toHaveCount(0);
+    await nextFrames(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     const first = page.getByTestId("inbox-row").first();
     const qid = await first.getAttribute("data-qid");
-    await page.goto(`${p.base}/MQP/q/${qid}`);
+    await first.tap();
+    await expect(page).toHaveURL(`${p.base}/MQP/q/${qid}`);
+    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", qid!);
+    await expect(page.getByTestId("q-top").getByTestId("q-open-ticket")).toHaveText("Ticket");
     await expect(page.locator('[data-testid="q-option"] table')).toBeVisible();
     await nextFrames(page);
     const overflow = await page.evaluate(() => ({
@@ -371,7 +379,7 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
     const bar = page.getByTestId("q-stickybar");
     await expect(bar).toBeVisible();
     await expect(page.getByTestId("q-decide")).toHaveCount(0); // the inline one moved into the bar
-    await expect(page.getByTestId("q-nav-pos")).toHaveText("1 of 2 open");
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("1 of 2");
     const decide = bar.getByTestId("q-decide-bar");
     await expect(decide).toBeDisabled();
     await expect(decide).toHaveText("Choose an option");
@@ -384,7 +392,7 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await bar.getByTestId("q-nav-next").tap();
     await expect(page.getByTestId("q-question")).toContainText("Second question?");
-    await expect(page.getByTestId("q-nav-pos")).toHaveText("2 of 2 open");
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("2 of 2");
     await page.getByTestId("q-stickybar").getByTestId("q-nav-prev").tap();
     await expect(page.getByTestId("q-question")).toContainText("Which layout for the wide table?");
   });

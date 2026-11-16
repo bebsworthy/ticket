@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The nav's open-question badge query, isolated so it can be KEYED BY PROJECT
-  // (GATE-3 hardening): App mounts once per page load, but the badge's
+  // The nav's To decide badge query (TCK-t8a2: open questions not flagged
+  // for clarification — the inbox's first tab), isolated so it can be
+  // KEYED BY PROJECT (GATE-3 hardening): App mounts once per page load, but the badge's
   // data is project-scoped — wrapping this component in `{#key code}`
   // gives every project its own cache entry (projectKey) and its own
   // mount tracking, so a warm switch fetches the fresh project's count
@@ -8,7 +9,7 @@
   import { untrack } from "svelte";
   import { useQuery, trackMounted, projectKey } from "../state/queries.svelte.ts";
   import { questionsInbox } from "../api/questions.ts";
-  import { openQuestionCount } from "../lib/questions.ts";
+  import { toDecideCount } from "../lib/questions.ts";
   import type { QuestionInboxData } from "../api/types.ts";
 
   let { code }: { code: string } = $props();
@@ -30,13 +31,13 @@
     return () => trackMounted(open, false);
   });
 
-  const count = $derived(openQuestionCount(open.data?.rows ?? []));
+  const count = $derived(toDecideCount(open.data?.rows ?? []));
 </script>
 
 <!-- TCK-0100: just the number — the tab already says "Questions" (the
      old "Questions Q 2" said it twice); the tooltip spells it out. -->
 {#if count > 0}
-  <span class="badge" data-testid="nav-questions-badge" title={`${count} open question${count === 1 ? "" : "s"}`}>{count}</span>
+  <span class="badge" data-testid="nav-questions-badge" title={`${count} question${count === 1 ? "" : "s"} to decide`}>{count}</span>
 {/if}
 
 <style>

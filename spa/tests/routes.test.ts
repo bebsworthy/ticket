@@ -411,37 +411,29 @@ describe("App route smoke (jsdom)", () => {
     expect(target.querySelector('[data-testid="theme-slug-preview"]')).toBeTruthy();
   });
 
-  it("the questions inbox aggregates open+answered rows with focus deep links", async () => {
+  it("the questions inbox: To decide first, grouped by ticket; Waiting on agent one tab away", async () => {
     await goto("/TCK/q");
     const target = mountApp();
     const list = await waitForNode('[data-testid="inbox-list"]');
-    // TCK-0035 Q1: segmented views — default shows the OPEN queue.
-    target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-open"]');
     let rows = list.querySelectorAll('[data-testid="inbox-row"]');
     expect(rows.length).toBe(1);
-    // Oldest first within the view; row carries its ticket join + excerpt.
     expect(rows[0]?.getAttribute("data-qid")).toBe("q-000001");
     expect(rows[0]?.getAttribute("data-status")).toBe("open");
-    expect(rows[0]?.textContent).toContain("TCK-0001");
-    expect(rows[0]?.textContent).toContain("Foundation");
     expect(rows[0]?.textContent).toContain("Which DB driver");
-    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]');
-    expect(link?.getAttribute("href")).toBe("/TCK/t/TCK-0001?tab=questions&focus=q-000001");
-    // The answered queue is one click away, not interleaved.
-    target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
-    await waitForNode('[data-testid="inbox-view-answered"][aria-selected="true"]');
-    rows = list.querySelectorAll('[data-testid="inbox-row"]');
+    const group = list.querySelector('[data-testid="inbox-group"]')!;
+    expect(group.textContent).toContain("TCK-0001");
+    expect(group.textContent).toContain("Foundation");
+    // The one panel shows the selected (first) question, with its ticket's focus link.
+    expect(target.querySelector('[data-testid="inbox-panel"] [data-testid="decision-panel"]')?.getAttribute("data-qid")).toBe("q-000001");
+    target.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-waiting"]')!.click();
+    await waitForNode('[data-testid="inbox-tab-waiting"][aria-selected="true"]');
+    const waiting = await waitForNode('[data-testid="inbox-list"]');
+    rows = waiting.querySelectorAll('[data-testid="inbox-row"]');
     expect(rows.length).toBe(1);
     expect(rows[0]?.getAttribute("data-status")).toBe("answered");
-    // TCK-0096: expanded, a past-a-week answer date stands unsuffixed
-    // (the answer quote used to read "(2026-08-24 ago)").
-    rows[0]!.querySelector<HTMLButtonElement>("button.expand")!.click();
-    const answer = await waitForNode('[data-testid="inbox-row"][data-qid="q-000002"] blockquote.answer');
-    expect(answer.textContent).toContain("Answer (2026-08-24): yes");
-    expect(answer.textContent).not.toContain(" ago");
-    // The nav badge rides the same route's open-status count.
-    const badge = target.querySelector('[data-testid="nav-questions-badge"]');
-    expect(badge?.textContent?.trim()).toBe("1"); // TCK-0100: just the count
+    // The row shows its outcome (TCK-y72z).
+    const outcome = await waitForNode('[data-testid="inbox-item"][data-qid="q-000002"] [data-testid="q-outcome"]');
+    expect(outcome.textContent).toContain("yes");
   });
 
   it("a COLD load of a non-primary project fires only that project's requests (the project-context race)", async () => {
@@ -481,11 +473,13 @@ describe("App route smoke (jsdom)", () => {
     const list = await waitForNode('[data-testid="inbox-list"]');
     const rows = list.querySelectorAll('[data-testid="inbox-row"]');
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.textContent).toContain("ALP-0001");
-    expect(rows[0]?.textContent).toContain("Alpine only");
+    // TCK-t8a2: the ticket rides the group header above its rows.
+    const group = list.querySelector('[data-testid="inbox-group"]')!;
+    expect(group.textContent).toContain("ALP-0001");
+    expect(group.textContent).toContain("Alpine only");
     expect(list.textContent).not.toContain("Primary leak");
-    const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBe("/ALP/t/ALP-0001?tab=questions&focus=q-000001");
+    const link = group.querySelector('[data-testid="inbox-group-link"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/ALP/t/ALP-0001");
 
     // EVERY request carried the route's project — none went projectless
     // or anywhere else.

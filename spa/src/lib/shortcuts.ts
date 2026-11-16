@@ -32,24 +32,24 @@ export const shortcuts: readonly Shortcut[] = [
   { id: "board-open", scope: "board", keys: "↵", description: "Open the selected ticket" },
   { id: "board-escape", scope: "board", keys: "esc", description: "Clear the bulk selection, then the cursor" },
   { id: "board-find", scope: "board", keys: "/", description: "Jump to the Find field" },
-  // TCK-0100: the Questions inbox (lib/inboxKeys.ts); TCK-paa6: the
-  // expanded card's decision panel (lib/decisionKeys.ts).
-  { id: "questions-move", scope: "questions", keys: "j / k", description: "Move to the next / previous question" },
-  { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Choose an option of the focused, expanded question" },
-  { id: "questions-enter", scope: "questions", keys: "↵", description: "Decide the chosen option — or, with nothing chosen, open the question's page" },
+  // TCK-t8a2: the Questions inbox (lib/inboxKeys.ts) — the triage list
+  // moves the one decision panel, which owns choosing and deciding
+  // (lib/decisionKeys.ts).
+  { id: "questions-move", scope: "questions", keys: "j / k", description: "Move the panel to the next / previous question" },
+  { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Choose an option" },
+  { id: "questions-enter", scope: "questions", keys: "↵", description: "Decide the chosen option — the panel then moves on" },
   { id: "questions-answer", scope: "questions", keys: "a", description: "Answer in your own words — or add a note to your choice" },
   { id: "questions-clarify", scope: "questions", keys: "c", description: "Ask the agent for more context" },
+  { id: "questions-open", scope: "questions", keys: "o", description: "Open the question's ticket" },
   { id: "questions-undo", scope: "questions", keys: "u", description: "Undo the last decision (for 8 seconds)" },
-  { id: "questions-open", scope: "questions", keys: "o", description: "Open the focused question's ticket" },
-  { id: "questions-escape", scope: "questions", keys: "esc", description: "Close the open text box, then drop the focus" },
   // TCK-7v8m: the full-page question view; TCK-paa6: its decision panel.
-  { id: "question-walk", scope: "question", keys: "j / k  → / ←", description: "Next / previous question waiting on you" },
+  { id: "question-walk", scope: "question", keys: "j / k  → / ←", description: "Next / previous question to decide" },
   { id: "question-pick", scope: "question", keys: "1 … 9", description: "Choose an option" },
   { id: "question-enter", scope: "question", keys: "↵", description: "Decide" },
   { id: "question-answer", scope: "question", keys: "a", description: "Answer in your own words — or add a note to your choice" },
   { id: "question-clarify", scope: "question", keys: "c", description: "Ask the agent for more context" },
-  { id: "question-undo", scope: "question", keys: "u", description: "Undo the last decision (for 8 seconds)" },
   { id: "question-open", scope: "question", keys: "o", description: "Open the question's ticket" },
+  { id: "question-undo", scope: "question", keys: "u", description: "Undo the last decision (for 8 seconds)" },
   { id: "question-escape", scope: "question", keys: "esc", description: "Close the open text box, then back to the inbox" },
   { id: "global-palette", scope: "global", keys: "⌘K / ctrl K", description: "Command palette — jump or run" },
   { id: "global-help", scope: "global", keys: "?", description: "This sheet" },

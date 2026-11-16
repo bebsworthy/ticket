@@ -6,20 +6,25 @@
   // "answered <age> · by <actor>" dated from the server's derived
   // `decided` (`decisionDate`), never from the ask. The inbox card, the
   // ticket's Questions tab and the question page all render this; an
-  // outcome of kind "none" renders nothing.
+  // outcome of kind "none" renders nothing. TCK-t8a2: `waiting` (the
+  // inbox's Waiting on agent rows) reads "answered <local date> · waiting
+  // <age>" instead — how long the agent has had it.
   import type { QuestionView } from "../api/types.ts";
-  import { absoluteStamp, ageAgo, decisionDate, outcomeOf } from "../lib/questions.ts";
+  import { absoluteStamp, ageAgo, ageOf, decisionDate, localDate, outcomeOf } from "../lib/questions.ts";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
     view,
     assetUrls,
     compact = false,
+    waiting = false,
   }: {
     view: QuestionView;
     assetUrls?: Map<string, string>;
     /** The dense form (the ticket tab's collapsed card). */
     compact?: boolean;
+    /** The Waiting on agent form of the meta line. */
+    waiting?: boolean;
   } = $props();
 
   const outcome = $derived(outcomeOf(view));
@@ -50,7 +55,10 @@
     {/if}
     <p class="meta" data-testid="q-outcome-meta">
       {verb}
-      {#if date}<span title={absoluteStamp(date)} data-testid="q-outcome-date">{ageAgo(date)}</span>{/if}
+      {#if date && waiting}
+        <span title={absoluteStamp(date)} data-testid="q-outcome-date">{localDate(date)}</span>
+        <span data-testid="q-outcome-waiting">· waiting {ageOf(date)}</span>
+      {:else if date}<span title={absoluteStamp(date)} data-testid="q-outcome-date">{ageAgo(date)}</span>{/if}
       {#if view.answered_by}<span class="by">· by {view.answered_by}</span>{/if}
     </p>
   </div>
