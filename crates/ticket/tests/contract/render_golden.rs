@@ -329,6 +329,11 @@ fn reopened_question_block_is_pinned() {
             answered_by: None,
             resolved_by: None,
             revised_by: None,
+            context: None,
+            recommended_option: None,
+            default_option: None,
+            blocking: false,
+            multiple: false,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
@@ -337,6 +342,7 @@ fn reopened_question_block_is_pinned() {
                 question: "q-m2x7k3a".into(),
                 idx: idx as i64,
                 text: text.to_string(),
+                detail: None,
                 approved: false,
             })
             .collect(),
@@ -706,11 +712,17 @@ fn question_block_with_actors_is_pinned() {
             answered_by: Some("Ada".into()),
             resolved_by: None,
             revised_by: None,
+            context: None,
+            recommended_option: None,
+            default_option: None,
+            blocking: false,
+            multiple: false,
         },
         suggestions: vec![Suggestion {
             question: "q-m2x7k3a".into(),
             idx: 0,
             text: "Build it".into(),
+            detail: None,
             approved: true,
         }],
     };
@@ -842,4 +854,162 @@ fn golden_help_tree() {
         out.push_str("\n\n");
     }
     check_or_bless("help-tree.txt", out.trim_end());
+}
+
+// --- TCK-97av: the rich question model (MD_FMT_VERSION 11) -------------------------
+
+/// A question view from fixed strings: `(text, detail, approved)` options.
+fn rich_view(
+    id: &str,
+    status: &str,
+    text: &str,
+    options: &[(&str, Option<&str>, bool)],
+) -> ticket::store::QuestionView {
+    use ticket::model::{Question, Suggestion};
+    ticket::store::QuestionView {
+        question: Question {
+            id: id.into(),
+            ticket: "TCK-m2x7".into(),
+            date: "2026-08-22T09:00:00Z".into(),
+            status: status.into(),
+            question: text.into(),
+            answer_date: None,
+            answer_text: None,
+            revised_at: None,
+            was: None,
+            asked_by: None,
+            answered_by: None,
+            resolved_by: None,
+            revised_by: None,
+            context: None,
+            recommended_option: None,
+            default_option: None,
+            blocking: false,
+            multiple: false,
+        },
+        suggestions: options
+            .iter()
+            .enumerate()
+            .map(|(idx, (text, detail, approved))| Suggestion {
+                question: id.into(),
+                idx: idx as i64,
+                text: text.to_string(),
+                detail: detail.map(str::to_string),
+                approved: *approved,
+            })
+            .collect(),
+    }
+}
+
+/// Every rich field on one block: blocking + multiple choice in the
+/// heading, the context after the question, the recommended and default
+/// markers, details as list continuations (blank lines kept empty).
+fn rich_block_view() -> ticket::store::QuestionView {
+    let mut view = rich_view(
+        "q-m2x7k3a",
+        "answered",
+        "Which session store?",
+        &[
+            (
+                "Redis",
+                Some("Fast, but one more service.\n\n| cost | ops |\n|---|---|\n| low | high |"),
+                true,
+            ),
+            (
+                "Postgres",
+                Some("Already deployed.\n\n### Risk\n\nLock contention."),
+                false,
+            ),
+            ("Cookies only", None, true),
+        ],
+    );
+    let question = &mut view.question;
+    question.context = Some(
+        "Sessions outgrew memory (2 GB at peak).\n\n```mermaid\ngraph LR\n  A --> B\n```".into(),
+    );
+    question.recommended_option = Some(2);
+    question.default_option = Some(2);
+    question.blocking = true;
+    question.multiple = true;
+    question.asked_by = Some("agent-auth".into());
+    question.answer_date = Some("2026-08-22T11:00:00Z".into());
+    question.answer_text = Some("Both, behind a flag.".into());
+    question.answered_by = Some("Ada".into());
+    view
+}
+
+#[test]
+fn rich_question_block_is_pinned() {
+    let rendered = render::question_block(&rich_block_view());
+    assert!(rendered
+        .starts_with("## q-m2x7k3a · answered · blocking · multiple choice · by agent-auth\n"));
+    assert!(rendered.contains("- [ ] Postgres *(recommended · default if unanswered)*\n\n  Already deployed.\n\n  ### Risk\n"));
+    check_or_bless("question-block-rich.md", &rendered);
+}
+
+#[test]
+fn rich_questions_md_is_pinned() {
+    let mut recommended = rich_view(
+        "q-k3v9m2a",
+        "open",
+        "Ship behind a flag?",
+        &[("Yes", None, false), ("No", None, false)],
+    );
+    recommended.question.recommended_option = Some(1);
+    recommended.question.default_option = Some(2);
+    let plain = rich_view("q-p4n8x2b", "open", "Name the flag?", &[]);
+    let rendered =
+        ticket::mirror::render_questions_md("TCK-m2x7", &[rich_block_view(), recommended, plain]);
+    check_or_bless("questions-md-rich.md", &rendered);
+}
+
+#[test]
+fn rich_question_list_is_pinned() {
+    let mut blocking = rich_view(
+        "q-k3v9m2a",
+        "open",
+        "Ship behind a flag before the migration lands, or wait for the next release?",
+        &[
+            ("Flag", None, false),
+            ("Wait", None, false),
+            ("Both", None, false),
+        ],
+    );
+    blocking.question.blocking = true;
+    blocking.question.multiple = true;
+    blocking.question.default_option = Some(2);
+    let mut defaulted = rich_view(
+        "q-p4n8x2b",
+        "open",
+        "Name the flag?",
+        &[("ff_sessions", None, false), ("sessions_v2", None, false)],
+    );
+    defaulted.question.default_option = Some(1);
+    let plain = rich_view("q-w7c5d1e", "open", "Anything else?", &[]);
+    let rendered = format!(
+        "{}\n\n{}",
+        render::question_list_heading("TCK-m2x7", "open"),
+        render::question_list_table(&[blocking, defaulted, plain])
+    );
+    assert!(rendered.contains("| **blocking** · Ship behind"));
+    assert!(rendered.contains("| 3 (0 approved) · multiple · default 2 |"));
+    check_or_bless("question-list-rich.md", &rendered);
+}
+
+/// The counts line marks a blocking open question `q-… blocking`.
+#[test]
+fn show_with_a_blocking_question_is_pinned() {
+    let mut ticket = actor_ticket();
+    ticket.assignee = None;
+    let counts = ticket::store::TicketCounts {
+        open_questions: 2,
+        open_question_ids: vec!["q-k3v9m2a".into(), "q-p4n8x2b".into()],
+        open_blocking_question_ids: vec!["q-k3v9m2a".into()],
+        ..Default::default()
+    };
+    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[]);
+    assert!(
+        rendered.contains("open questions: 2 (q-k3v9m2a blocking, q-p4n8x2b) · open comments: 0")
+    );
+    check_or_bless("show-blocking.md", &rendered);
 }

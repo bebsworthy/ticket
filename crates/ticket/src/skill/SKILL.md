@@ -97,7 +97,10 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 - `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
 - `ticket task <ID> question add` with one JSON object per line, e.g.
   `{"question":"Use A or B?","suggestions":[{"text":"A"},{"text":"B"}]}`
-  (`suggestions` is optional; each one is an object with a `text` field)
+  (`suggestions` is optional; each one is an object with a `text` field);
+  optional keys: `context` (markdown: why you ask), per suggestion `detail`
+  (markdown) and `recommended: true` (at most one), `default` (1-based:
+  what you do if nobody answers), `blocking`, `multiple`
 
 ## Data model in brief
 

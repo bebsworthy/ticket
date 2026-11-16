@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use serde_json::{json, Value};
 use ticket::envelope::Output;
 use ticket::error::{ErrorKind, TicketError};
 use ticket::model::TicketStatus;
@@ -709,4 +710,192 @@ fn project_list_core_defaults_to_open_and_joins_ticket_id_and_title() {
         vec![(r("q-000001"), false), (r("q-000002"), true),],
         "the deleted ticket's row carries ticket_deleted=true"
     );
+}
+
+// --- TCK-97av: the rich question model -------------------------------------------
+
+/// Every new JSONL key on one question (option 1 recommended, option 2 the
+/// default), plus a plain question after it.
+const RICH: &str = concat!(
+    r#"{"question":"Which cache?","context":"\nWhy now: reads dominate.\n\n- p99 is 2 s\n","suggestions":[{"text":"LRU","detail":"Simple and bounded.\n\n| cost | low |","recommended":true},{"text":"No cache","detail":"Keep the zorblat path."},{"text":"Ask later"}],"default":2,"blocking":true,"multiple":true}"#,
+    "\n",
+    r#"{"question":"Plain one?","suggestions":[{"text":"yes"}]}"#,
+    "\n"
+);
+
+/// The discussion log of the sandbox's one ticket.
+fn log_lines(resolved: &ResolvedProject) -> Vec<String> {
+    let path = mirror_dir(resolved, &r("TCK-0001")).join("discussion.jsonl");
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_rich_question_round_trips_through_every_view() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    let out = add(&mut resolved, RICH).unwrap();
+    let row = out.data["rows"][0].clone();
+    assert_eq!(row["context"], "Why now: reads dominate.\n\n- p99 is 2 s");
+    assert_eq!(row["default"], 2);
+    assert_eq!(row["blocking"], true);
+    assert_eq!(row["multiple"], true);
+    let options: Vec<(Value, Value, Value)> = row["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["text"].clone(),
+                s["detail"].clone(),
+                s["recommended"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            (
+                json!("LRU"),
+                json!("Simple and bounded.\n\n| cost | low |"),
+                json!(true)
+            ),
+            (
+                json!("No cache"),
+                json!("Keep the zorblat path."),
+                json!(false)
+            ),
+            (json!("Ask later"), Value::Null, json!(false)),
+        ]
+    );
+    // A plain question carries every new key too, null/false.
+    let plain = &out.data["rows"][1];
+    assert_eq!(plain["context"], Value::Null);
+    assert_eq!(plain["default"], Value::Null);
+    assert_eq!(plain["blocking"], false);
+    assert_eq!(plain["multiple"], false);
+    assert_eq!(plain["suggestions"][0]["detail"], Value::Null);
+    assert_eq!(plain["suggestions"][0]["recommended"], false);
+
+    // `question list --json` and the project inbox give the same view.
+    let listed = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
+    assert_eq!(listed.data["rows"][0], row);
+    let inbox = list_project_with(&mut resolved, &[]).unwrap();
+    let mut joined = inbox.data["rows"][0].clone();
+    for key in [
+        "ticket",
+        "ticket_title",
+        "ticket_deleted",
+        "ticket_status",
+        "ticket_theme",
+    ] {
+        joined.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(joined, row);
+
+    // Both events are v2; the rich one in canonical key order.
+    let lines = log_lines(&resolved);
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| line.starts_with("{\"v\":2,")));
+    let tail = lines[0].split_once("\"by\":null").unwrap().1;
+    assert_eq!(
+        tail,
+        ",\"text\":\"Which cache?\",\"context\":\"Why now: reads dominate.\\n\\n- p99 is 2 s\",\
+         \"suggestions\":[{\"text\":\"LRU\",\"detail\":\"Simple and bounded.\\n\\n| cost | low |\"},\
+         {\"text\":\"No cache\",\"detail\":\"Keep the zorblat path.\"},\"Ask later\"],\
+         \"recommended\":1,\"default\":2,\"blocking\":true,\"multiple\":true}"
+    );
+    // The plain payload is exactly the pre-TCK-97av shape.
+    assert!(lines[1].ends_with(",\"by\":null,\"text\":\"Plain one?\",\"suggestions\":[\"yes\"]}"));
+
+    // Approve stays additive on a multiple question (TCK-6cbv changes it).
+    approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 1).unwrap();
+    let out = approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 3).unwrap();
+    let approved: Vec<Value> = out.data["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["approved"].clone())
+        .collect();
+    assert_eq!(approved, vec![json!(true), json!(false), json!(true)]);
+}
+
+#[test]
+fn rich_renders_mark_blocking_recommended_and_default() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, RICH).unwrap();
+    let list = list_with(&mut resolved, &r("TCK-0001"), None).unwrap();
+    assert!(list.markdown.contains(&r(
+        "| q-000001 | **blocking** · Which cache? | 3 (0 approved) · multiple · default 2 |"
+    )));
+    assert!(list
+        .markdown
+        .contains(&r("| q-000002 | Plain one? | 1 (0 approved) |")));
+    let show = show_with(&mut resolved, &r("TCK-0001")).unwrap();
+    assert!(show.markdown.contains(&r(
+        "open questions: 2 (q-000001 blocking, q-000002) · open comments: 0"
+    )));
+    let questions_md =
+        std::fs::read_to_string(mirror_dir(&resolved, &r("TCK-0001")).join("questions.md"))
+            .unwrap();
+    assert!(
+        questions_md.contains(&r("## q-000001 · open · blocking · multiple choice\n\n\
+         Which cache?\n\n\
+         Why now: reads dominate.\n\n\
+         - p99 is 2 s\n\n\
+         - [ ] LRU *(recommended)*\n\n\
+         \x20 Simple and bounded.\n\n\
+         \x20 | cost | low |\n\n\
+         - [ ] No cache *(default if unanswered)*\n\n\
+         \x20 Keep the zorblat path.\n\n\
+         - [ ] Ask later\n")),
+        "{questions_md}"
+    );
+    // The plain question keeps the pre-TCK-97av bytes.
+    assert!(questions_md.contains(&r("## q-000002 · open\n\nPlain one?\n\n- [ ] yes\n")));
+}
+
+#[test]
+fn context_and_option_words_are_searchable_in_the_question_scope() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, RICH).unwrap();
+    for word in ["dominate", "zorblat", "bounded", "LRU"] {
+        let out =
+            ticket::search::search_with(&resolved, word, ticket::search::SearchScope::Questions)
+                .unwrap();
+        let ids: Vec<&str> = out
+            .data
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![r("TCK-0001")], "{word}");
+    }
+}
+
+#[test]
+fn a_failing_rich_batch_writes_nothing() {
+    let (sb, mut resolved) = with_ticket("Questions");
+    let dir = mirror_dir(&resolved, &r("TCK-0001"));
+    let before = common::api::dump_db_raw(sb.root());
+    for stdin in [
+        r#"{"question":"q","suggestions":[{"text":"a","recommended":true},{"text":"b","recommended":true}]}"#,
+        r#"{"question":"q","suggestions":[{"text":"a"},{"text":"b"}],"default":3}"#,
+        r#"{"question":"q","default":1}"#,
+        r#"{"question":"q","suggestions":[{"text":"a"}],"multiple":true}"#,
+        r#"{"question":"q","suggestions":[{"text":"a","pros":"x"}]}"#,
+    ] {
+        let err = add(
+            &mut resolved,
+            &format!("{{\"question\":\"ok\"}}\n{stdin}\n"),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+        assert!(err.message.starts_with("line 2: "), "{}", err.message);
+    }
+    assert_eq!(common::api::dump_db_raw(sb.root()), before);
+    assert!(!dir.join("discussion.jsonl").exists());
 }

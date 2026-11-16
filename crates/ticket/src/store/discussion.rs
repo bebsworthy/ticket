@@ -491,6 +491,7 @@ fn apply_comment(
 }
 
 /// Existing question cache columns the fold owns.
+#[derive(PartialEq, Eq)]
 struct QuestionCache {
     date: String,
     created_n: i64,
@@ -500,6 +501,37 @@ struct QuestionCache {
     answer_text: Option<String>,
     revised_at: Option<String>,
     actors: [Option<String>; 4],
+    /// TCK-97av: context, recommended, default, blocking, multiple.
+    context: Option<String>,
+    recommended: Option<i64>,
+    default: Option<i64>,
+    blocking: bool,
+    multiple: bool,
+}
+
+impl QuestionCache {
+    fn of(question: &FoldQuestion) -> QuestionCache {
+        QuestionCache {
+            date: question.date.clone(),
+            created_n: question.created_n,
+            status: question.status.clone(),
+            question: question.text.clone(),
+            answer_date: question.answer_date.clone(),
+            answer_text: question.answer_text.clone(),
+            revised_at: question.revised_at.clone(),
+            actors: [
+                question.asked_by.clone(),
+                question.answered_by.clone(),
+                question.resolved_by.clone(),
+                question.revised_by.clone(),
+            ],
+            context: question.context.clone(),
+            recommended: question.recommended,
+            default: question.default,
+            blocking: question.blocking,
+            multiple: question.multiple,
+        }
+    }
 }
 
 fn apply_question(
@@ -510,7 +542,8 @@ fn apply_question(
     let existing: Option<QuestionCache> = conn
         .query_row(
             "SELECT date, created_n, status, question, answer_date, answer_text, revised_at, \
-             asked_by, answered_by, resolved_by, revised_by \
+             asked_by, answered_by, resolved_by, revised_by, context, recommended_option, \
+             default_option, blocking, multiple \
              FROM questions WHERE id = ?1 AND ticket = ?2",
             params![question.id, ticket.id],
             |row| {
@@ -523,6 +556,11 @@ fn apply_question(
                     answer_text: row.get(5)?,
                     revised_at: row.get(6)?,
                     actors: [row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?],
+                    context: row.get(11)?,
+                    recommended: row.get(12)?,
+                    default: row.get(13)?,
+                    blocking: row.get::<_, i64>(14)? != 0,
+                    multiple: row.get::<_, i64>(15)? != 0,
                 })
             },
         )
@@ -530,97 +568,108 @@ fn apply_question(
     if let Some(was) = &question.was {
         record_alias_tx(conn, &ticket.id, was, &question.id)?;
     }
-    let actors = [
-        question.asked_by.clone(),
-        question.answered_by.clone(),
-        question.resolved_by.clone(),
-        question.revised_by.clone(),
+    let want = QuestionCache::of(question);
+    let values = params![
+        question.id,
+        ticket.id,
+        want.date,
+        want.created_n,
+        want.status,
+        want.question,
+        want.answer_date,
+        want.answer_text,
+        want.revised_at,
+        want.actors[0],
+        want.actors[1],
+        want.actors[2],
+        want.actors[3],
+        want.context,
+        want.recommended,
+        want.default,
+        i64::from(want.blocking),
+        i64::from(want.multiple)
     ];
-    let reindex = match existing {
+    let mut reindex = match existing {
         Some(row) => {
-            let same = row.date == question.date
-                && row.created_n == question.created_n
-                && row.status == question.status
-                && row.question == question.text
-                && row.answer_date == question.answer_date
-                && row.answer_text == question.answer_text
-                && row.revised_at == question.revised_at
-                && row.actors == actors;
-            if !same {
+            if row != want {
                 conn.execute(
-                    "UPDATE questions SET date = ?1, created_n = ?2, status = ?3, question = ?4, \
-                     answer_date = ?5, answer_text = ?6, revised_at = ?7, asked_by = ?9, \
-                     answered_by = ?10, resolved_by = ?11, revised_by = ?12 WHERE id = ?8",
-                    params![
-                        question.date,
-                        question.created_n,
-                        question.status,
-                        question.text,
-                        question.answer_date,
-                        question.answer_text,
-                        question.revised_at,
-                        question.id,
-                        actors[0],
-                        actors[1],
-                        actors[2],
-                        actors[3]
-                    ],
+                    "UPDATE questions SET date = ?3, created_n = ?4, status = ?5, question = ?6, \
+                     answer_date = ?7, answer_text = ?8, revised_at = ?9, asked_by = ?10, \
+                     answered_by = ?11, resolved_by = ?12, revised_by = ?13, context = ?14, \
+                     recommended_option = ?15, default_option = ?16, blocking = ?17, \
+                     multiple = ?18 WHERE id = ?1 AND ticket = ?2",
+                    values,
                 )?;
             }
-            row.question != question.text || row.answer_text != question.answer_text
+            row.question != want.question
+                || row.answer_text != want.answer_text
+                || row.context != want.context
         }
         None => {
             conn.execute(
                 "INSERT INTO questions (id, ticket, date, created_n, status, question, \
                  answer_date, answer_text, revised_at, asked_by, answered_by, resolved_by, \
-                 revised_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    question.id,
-                    ticket.id,
-                    question.date,
-                    question.created_n,
-                    question.status,
-                    question.text,
-                    question.answer_date,
-                    question.answer_text,
-                    question.revised_at,
-                    actors[0],
-                    actors[1],
-                    actors[2],
-                    actors[3]
-                ],
+                 revised_by, context, recommended_option, default_option, blocking, multiple) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                 ?17, ?18)",
+                values,
             )?;
             true
         }
     };
+    // Upserted in place; a row beyond a shorter list is never deleted
+    // (nothing shortens a list yet — TCK-sydn's edit must).
     let mut stmt =
-        conn.prepare("SELECT idx, text, approved FROM suggestions WHERE question = ?1")?;
-    let stored: HashMap<i64, (String, bool)> = stmt
+        conn.prepare("SELECT idx, text, detail, approved FROM suggestions WHERE question = ?1")?;
+    type StoredSuggestion = (String, Option<String>, bool);
+    let stored: HashMap<i64, StoredSuggestion> = stmt
         .query_map(params![question.id], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                (row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0),
+                (
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                ),
             ))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    for (idx, (text, approved)) in question.suggestions.iter().enumerate() {
+    for (idx, suggestion) in question.suggestions.iter().enumerate() {
         let idx = idx as i64;
         match stored.get(&idx) {
-            Some((stored_text, stored_approved)) => {
-                if stored_text != text || stored_approved != approved {
+            Some((text, detail, approved)) => {
+                if *text != suggestion.text
+                    || *detail != suggestion.detail
+                    || *approved != suggestion.approved
+                {
                     conn.execute(
-                        "UPDATE suggestions SET text = ?1, approved = ?2 \
-                         WHERE question = ?3 AND idx = ?4",
-                        params![text, i64::from(*approved), question.id, idx],
+                        "UPDATE suggestions SET text = ?1, detail = ?2, approved = ?3 \
+                         WHERE question = ?4 AND idx = ?5",
+                        params![
+                            suggestion.text,
+                            suggestion.detail,
+                            i64::from(suggestion.approved),
+                            question.id,
+                            idx
+                        ],
                     )?;
+                    // The option texts ride the question's index row.
+                    reindex |= *text != suggestion.text || *detail != suggestion.detail;
                 }
             }
             None => {
                 conn.execute(
-                    "INSERT INTO suggestions (question, idx, text, approved) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![question.id, idx, text, i64::from(*approved)],
+                    "INSERT INTO suggestions (question, idx, text, detail, approved) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        question.id,
+                        idx,
+                        suggestion.text,
+                        suggestion.detail,
+                        i64::from(suggestion.approved)
+                    ],
                 )?;
+                reindex = true;
             }
         }
     }

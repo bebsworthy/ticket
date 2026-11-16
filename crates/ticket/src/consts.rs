@@ -30,9 +30,12 @@
 /// actor columns); `17` since TCK-0138 (`plan_streams`,
 /// `plan_stream_after`, `plan_items` — the parallel work plan); `18` since
 /// TCK-stcf (`fts_rows`, the FTS rowid → ticket map that makes a reindex a
-/// rowid delete instead of an index scan); migrations are append-only, so
+/// rowid delete instead of an index scan); `19` since TCK-97av (the rich
+/// question columns: `questions.context`, `recommended_option`,
+/// `default_option`, `blocking`, `multiple`, `suggestions.detail`);
+/// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 18;
+pub const STORAGE_SCHEMA_VERSION: u32 = 19;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

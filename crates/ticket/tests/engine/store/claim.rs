@@ -204,8 +204,7 @@ fn the_store_actor_stamps_moves_creation_and_events() {
         .add_questions(
             &made.id,
             &[ticket::store::NewQuestion {
-                question: "Why?".into(),
-                suggestions: vec![],
+                body: ticket::discussion::QuestionBody::plain("Why?".into(), vec![]),
             }],
         )
         .unwrap();

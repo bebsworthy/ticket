@@ -579,6 +579,42 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
         // questions
         row("task <ID> question add", &["task", t, "question", "add"], "invalid", "line 1: ")
             .stdin("nope"),
+        // TCK-97av: the rich keys' validation — a valid line before the bad
+        // one lands nothing either.
+        row(
+            "task <ID> question add",
+            &["task", t, "question", "add"],
+            "invalid",
+            "line 2: at most one suggestion may be recommended (2 are)",
+        )
+        .stdin(concat!(
+            "{\"question\":\"fine\"}\n",
+            r#"{"question":"q","suggestions":[{"text":"a","recommended":true},{"text":"b","recommended":true}]}"#
+        )),
+        row(
+            "task <ID> question add",
+            &["task", t, "question", "add"],
+            "invalid",
+            "line 2: default 3 is out of range — the question has 2 suggestions",
+        )
+        .stdin(concat!(
+            "{\"question\":\"fine\"}\n",
+            r#"{"question":"q","suggestions":[{"text":"a"},{"text":"b"}],"default":3}"#
+        )),
+        row(
+            "task <ID> question add",
+            &["task", t, "question", "add"],
+            "invalid",
+            "line 1: default needs suggestions",
+        )
+        .stdin(r#"{"question":"q","default":1}"#),
+        row(
+            "task <ID> question add",
+            &["task", t, "question", "add"],
+            "invalid",
+            "line 1: multiple needs at least 2 suggestions (1 given)",
+        )
+        .stdin(r#"{"question":"q","suggestions":[{"text":"a"}],"multiple":true}"#),
         row(
             "task <ID> question list",
             &["task", t, "question", "list", "--status", "bogus"],

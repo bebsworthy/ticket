@@ -148,12 +148,16 @@ fn questions_view_terminates_once() {
             a,
             &[
                 NewQuestion {
-                    question: "Open question?".to_string(),
-                    suggestions: vec!["Maybe".to_string()],
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Open question?".to_string(),
+                        vec!["Maybe".to_string()],
+                    ),
                 },
                 NewQuestion {
-                    question: "Answered question?".to_string(),
-                    suggestions: Vec::new(),
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Answered question?".to_string(),
+                        Vec::new(),
+                    ),
                 },
             ],
         )
@@ -180,8 +184,10 @@ fn questions_view_terminates_once() {
         .add_questions(
             b,
             &[NewQuestion {
-                question: "Done question?".to_string(),
-                suggestions: Vec::new(),
+                body: ticket::discussion::QuestionBody::plain(
+                    "Done question?".to_string(),
+                    Vec::new(),
+                ),
             }],
         )
         .expect("questions B");

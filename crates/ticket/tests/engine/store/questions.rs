@@ -74,8 +74,10 @@ fn batch(lines: &[(&str, &[&str])]) -> Vec<NewQuestion> {
     lines
         .iter()
         .map(|(question, suggestions)| NewQuestion {
-            question: question.to_string(),
-            suggestions: suggestions.iter().map(|text| text.to_string()).collect(),
+            body: ticket::discussion::QuestionBody::plain(
+                question.to_string(),
+                suggestions.iter().map(|text| text.to_string()).collect(),
+            ),
         })
         .collect()
 }

@@ -7,8 +7,11 @@
 //!   `line N: <serde message>` **before any DB write** — batch atomicity
 //!   beats partial landing (agents re-run cheaply). Each object needs
 //!   `question` (required, non-empty) and optional `suggestions` (array of
-//!   `{text}`, each ≥1 char; unknown fields rejected). Only a fully valid
-//!   batch reaches the store's single allocation/insert transaction.
+//!   `{text, detail?, recommended?}`, each text ≥1 char), plus (TCK-97av)
+//!   `context`, `default` (1-based), `blocking`, `multiple`; unknown fields
+//!   are rejected, and at most one option is recommended, `default` names
+//!   an option, `multiple` needs two. Only a fully valid batch reaches the
+//!   store's single allocation/insert transaction.
 //! - **`--suggestion N` is 1-based** (the flag's frozen help text; storage
 //!   keeps 0-based `idx` and converts at the store edge).
 //! - **Invariance (this ticket's spec, MUST hold): question ops never touch
@@ -29,6 +32,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::cli::CliContext;
+use crate::discussion::{OptionBody, QuestionBody};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::mirror;
@@ -370,19 +374,34 @@ fn file_side(
 // --- batch parsing ----------------------------------------------------------------
 
 /// One JSONL line of the batch, before validation (unknown fields are
-/// rejected so a typo'd key cannot silently vanish).
+/// rejected so a typo'd key cannot silently vanish). TCK-97av adds
+/// `context`, `default` (1-based), `blocking` and `multiple`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuestionInput {
     question: String,
     #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
     suggestions: Vec<SuggestionInput>,
+    #[serde(default)]
+    default: Option<i64>,
+    #[serde(default)]
+    blocking: bool,
+    #[serde(default)]
+    multiple: bool,
 }
 
+/// One option: its title (`text`), and (TCK-97av) free-markdown `detail`
+/// and the `recommended` flag (at most one per question).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SuggestionInput {
     text: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    recommended: bool,
 }
 
 /// Parse the whole stdin batch BEFORE any DB write: empty (and
@@ -398,25 +417,8 @@ fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
         }
         let input: QuestionInput =
             serde_json::from_str(line).map_err(|err| batch_line_error(number, &err.to_string()))?;
-        if input.question.trim().is_empty() {
-            return Err(batch_line_error(number, "question must be non-empty"));
-        }
-        for (position, suggestion) in input.suggestions.iter().enumerate() {
-            if suggestion.text.trim().is_empty() {
-                return Err(batch_line_error(
-                    number,
-                    &format!("suggestions[{position}].text must be at least 1 char (non-blank)"),
-                ));
-            }
-        }
-        batch.push(NewQuestion {
-            question: input.question,
-            suggestions: input
-                .suggestions
-                .into_iter()
-                .map(|suggestion| suggestion.text)
-                .collect(),
-        });
+        let body = question_from_input(input).map_err(|err| batch_line_error(number, &err))?;
+        batch.push(NewQuestion { body });
     }
     if batch.is_empty() {
         return Err(TicketError::new(
@@ -429,6 +431,70 @@ fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
     Ok(batch)
 }
 
+/// Validate and normalize one parsed line into the stored body; the error
+/// is the `line N:` tail.
+fn question_from_input(input: QuestionInput) -> Result<QuestionBody, String> {
+    if input.question.trim().is_empty() {
+        return Err("question must be non-empty".to_string());
+    }
+    for (position, suggestion) in input.suggestions.iter().enumerate() {
+        if suggestion.text.trim().is_empty() {
+            return Err(format!(
+                "suggestions[{position}].text must be at least 1 char (non-blank)"
+            ));
+        }
+    }
+    let recommended: Vec<i64> = input
+        .suggestions
+        .iter()
+        .enumerate()
+        .filter(|(_, suggestion)| suggestion.recommended)
+        .map(|(index, _)| index as i64 + 1)
+        .collect();
+    if recommended.len() > 1 {
+        return Err(format!(
+            "at most one suggestion may be recommended ({} are)",
+            recommended.len()
+        ));
+    }
+    let body = QuestionBody {
+        text: input.question,
+        context: input.context.as_deref().and_then(normalize_markdown),
+        suggestions: input
+            .suggestions
+            .into_iter()
+            .map(|suggestion| OptionBody {
+                text: suggestion.text,
+                detail: suggestion.detail.as_deref().and_then(normalize_markdown),
+            })
+            .collect(),
+        recommended: recommended.first().copied(),
+        default: input.default,
+        blocking: input.blocking,
+        multiple: input.multiple,
+    };
+    body.validate()?;
+    Ok(body)
+}
+
+/// Context / detail normalization: leading blank lines and trailing
+/// whitespace stripped; empty after that is none.
+fn normalize_markdown(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some((first, tail)) = rest.split_once('\n') {
+        if !first.trim().is_empty() {
+            break;
+        }
+        rest = tail;
+    }
+    let trimmed = rest.trim_end();
+    if trimmed.trim().is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// The spec-exact batch abort: `line N: <serde message>`, kind Invalid.
 fn batch_line_error(number: usize, message: &str) -> TicketError {
     TicketError::new(ErrorKind::Invalid, format!("line {number}: {message}"))
@@ -437,22 +503,33 @@ fn batch_line_error(number: usize, message: &str) -> TicketError {
 // --- helpers ----------------------------------------------------------------------
 
 /// The SPEC §4.3 JSON view of one question (the machine channel):
-/// `suggestions` as `{text, approved}` objects, `answer` as
-/// `{date, text}` or `null`, `revised` the last reopen date or `null`
-/// (TCK-0106, additive).
+/// `suggestions` as `{text, detail, recommended, approved}` objects,
+/// `answer` as `{date, text}` or `null`, `revised` the last reopen date or
+/// `null` (TCK-0106, additive). TCK-97av's keys (`context`, `default`,
+/// `blocking`, `multiple`, the option `detail`/`recommended`) are always
+/// present — null/false on a question without them.
 pub fn question_json(view: &QuestionView) -> Value {
     let mut value = json!({
         "id": view.question.id,
         "date": view.question.date,
         "status": view.question.status,
         "question": view.question.question,
+        "context": view.question.context,
         "suggestions": view
             .suggestions
             .iter()
             .map(|suggestion| {
-                json!({ "text": suggestion.text, "approved": suggestion.approved })
+                json!({
+                    "text": suggestion.text,
+                    "detail": suggestion.detail,
+                    "recommended": view.question.recommended_option == Some(suggestion.idx + 1),
+                    "approved": suggestion.approved,
+                })
             })
             .collect::<Vec<_>>(),
+        "default": view.question.default_option,
+        "blocking": view.question.blocking,
+        "multiple": view.question.multiple,
         "answer": match (&view.question.answer_date, &view.question.answer_text) {
             (Some(date), Some(text)) => json!({ "date": date, "text": text }),
             _ => Value::Null,
@@ -592,6 +669,13 @@ mod fuzz_props {
         "\"suggestions\":",
         "\"text\":",
         "\"extra\": 1",
+        "\"context\":",
+        "\"detail\":",
+        "\"recommended\": true",
+        "\"default\": 9",
+        "\"default\": 1",
+        "\"blocking\": true",
+        "\"multiple\": true",
         "[",
         "]",
         ",",
@@ -627,21 +711,66 @@ mod fuzz_props {
                 text.push('\n');
             }
             let question = format!("{}{}", rng.pick(TEXTS), rng.below(100));
-            let suggestions: Vec<String> = (0..rng.below(4))
-                .map(|index| format!("{} {index}", rng.pick(TEXTS)))
+            let count = rng.below(4);
+            // TCK-97av: the rich keys, each valid when present.
+            let recommended = (count > 0 && rng.below(2) == 0).then(|| rng.below(count));
+            let options: Vec<(String, Option<String>)> = (0..count)
+                .map(|index| {
+                    let detail = (rng.below(2) == 0).then(|| format!("\n{}\n\n", rng.pick(TEXTS)));
+                    (format!("{} {index}", rng.pick(TEXTS)), detail)
+                })
                 .collect();
             let mut object = serde_json::json!({ "question": question });
-            if !suggestions.is_empty() || rng.below(2) == 0 {
-                object["suggestions"] = suggestions
+            if !options.is_empty() || rng.below(2) == 0 {
+                object["suggestions"] = options
                     .iter()
-                    .map(|text| serde_json::json!({ "text": text }))
+                    .enumerate()
+                    .map(|(index, (text, detail))| {
+                        let mut item = serde_json::json!({ "text": text });
+                        if let Some(detail) = detail {
+                            item["detail"] = serde_json::json!(detail);
+                        }
+                        if recommended == Some(index) {
+                            item["recommended"] = serde_json::json!(true);
+                        }
+                        item
+                    })
                     .collect();
+            }
+            let context = (rng.below(2) == 0).then(|| format!("  \n{} ", rng.pick(TEXTS)));
+            if let Some(context) = &context {
+                object["context"] = serde_json::json!(context);
+            }
+            let default = (count > 0 && rng.below(2) == 0).then(|| 1 + rng.below(count) as i64);
+            if let Some(default) = default {
+                object["default"] = serde_json::json!(default);
+            }
+            let blocking = rng.below(2) == 0;
+            if blocking || rng.below(2) == 0 {
+                object["blocking"] = serde_json::json!(blocking);
+            }
+            let multiple = count >= 2 && rng.below(2) == 0;
+            if multiple {
+                object["multiple"] = serde_json::json!(true);
             }
             text.push_str(&object.to_string());
             text.push_str(rng.pick(&["\n", "\r\n", "\n"]));
             expected.push(NewQuestion {
-                question,
-                suggestions,
+                body: QuestionBody {
+                    text: question,
+                    context: context.as_deref().and_then(normalize_markdown),
+                    suggestions: options
+                        .into_iter()
+                        .map(|(text, detail)| OptionBody {
+                            text,
+                            detail: detail.as_deref().and_then(normalize_markdown),
+                        })
+                        .collect(),
+                    recommended: recommended.map(|index| index as i64 + 1),
+                    default,
+                    blocking,
+                    multiple,
+                },
             });
         }
         (text, expected)
@@ -673,5 +802,55 @@ mod fuzz_props {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rich_input {
+    //! TCK-97av: the rich keys' normalization and validation messages.
+    use super::*;
+
+    fn err(stdin: &str) -> String {
+        parse_batch(stdin).expect_err("refused").message
+    }
+
+    #[test]
+    fn validation_names_the_line() {
+        let two = r#"{"question":"q","suggestions":[{"text":"a","recommended":true},{"text":"b","recommended":true}]}"#;
+        assert_eq!(
+            err(&format!("{{\"question\":\"ok\"}}\n{two}\n")),
+            "line 2: at most one suggestion may be recommended (2 are)"
+        );
+        assert_eq!(
+            err(r#"{"question":"q","suggestions":[{"text":"a"},{"text":"b"}],"default":3}"#),
+            "line 1: default 3 is out of range — the question has 2 suggestions"
+        );
+        assert_eq!(
+            err(r#"{"question":"q","default":1}"#),
+            "line 1: default needs suggestions"
+        );
+        assert_eq!(
+            err(r#"{"question":"q","suggestions":[{"text":"a"}],"multiple":true}"#),
+            "line 1: multiple needs at least 2 suggestions (1 given)"
+        );
+        assert!(
+            err(r#"{"question":"q","suggestions":[{"text":"a","pros":"x"}]}"#)
+                .starts_with("line 1: unknown field `pros`")
+        );
+    }
+
+    #[test]
+    fn context_and_detail_are_normalized() {
+        let batch = parse_batch(
+            r#"{"question":"q","context":"\n  \nWhy:\n\n- a  \n\n","suggestions":[{"text":"a","detail":"  \n\t"},{"text":"b","detail":"\nB\n","recommended":true}],"default":1,"blocking":true,"multiple":true}"#,
+        )
+        .expect("valid");
+        let body = &batch[0].body;
+        assert_eq!(body.context.as_deref(), Some("Why:\n\n- a"));
+        assert_eq!(body.suggestions[0].detail, None);
+        assert_eq!(body.suggestions[1].detail.as_deref(), Some("B"));
+        assert_eq!(body.recommended, Some(2));
+        assert_eq!(body.default, Some(1));
+        assert!(body.blocking && body.multiple);
     }
 }

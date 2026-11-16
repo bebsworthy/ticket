@@ -628,11 +628,17 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         answered_by: None,
         resolved_by: None,
         revised_by: None,
+        context: None,
+        recommended_option: None,
+        default_option: None,
+        blocking: false,
+        multiple: false,
     };
     let suggestion = Suggestion {
         question: "q-000045".into(),
         idx: 0,
         text: "Every write".into(),
+        detail: None,
         approved: true,
     };
     let block = BlockLink {

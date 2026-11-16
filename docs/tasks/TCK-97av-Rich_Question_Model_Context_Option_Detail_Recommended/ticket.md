@@ -3,9 +3,9 @@ id: TCK-97av
 
 title: 'Rich question model — context, option detail, recommended, default, blocking'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:09Z
+status: done
+closed: 2026-11-16T15:05:51Z
+status_changed: 2026-11-16T15:05:51Z
 
 theme: comments-questions
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-1hys
 
-rank: 131072
+rank:
 ---
 
 # Description

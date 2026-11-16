@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.9.18 (changelog at the end of this file)
+- **Version:** 0.9.19 (changelog at the end of this file)
 - **Date:** 2026-11-16
-- **Status:** Describes the shipped behavior (storage schema 18, markdown format 10). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
+- **Status:** Describes the shipped behavior (storage schema 19, markdown format 11). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -160,10 +160,14 @@ rank: last-write-wins on order only.
   "date": "2026-08-24T12:00:00Z",
   "status": "open",               // "open" | "answered" | "resolved"
   "question": "Should the markdown mirror be regenerated on every write or debounced?",
+  "context": "Writes come in bursts during `sync`.",   // markdown, null when none (TCK-97av)
   "suggestions": [
-    { "text": "Every write — simpler, always consistent", "approved": true  },
-    { "text": "Debounced 500ms",                              "approved": false }
+    { "text": "Every write — simpler, always consistent", "detail": "One file write per mutation.", "recommended": true,  "approved": true  },
+    { "text": "Debounced 500ms",                           "detail": null,                           "recommended": false, "approved": false }
   ],
+  "default": 1,                   // 1-based option the agent takes if nobody answers, or null
+  "blocking": false,              // the agent cannot proceed without an answer (informational)
+  "multiple": false,              // the human may approve several options
   "answer": {                     // free-form human answer
     "date": "2026-08-24T14:10:00Z",
     "text": "Every write. Consistency beats performance here."
@@ -176,6 +180,8 @@ rank: last-write-wins on order only.
 Ids and storage (TCK-0131) follow §4.2: `q-` + a random suffix (≥ 7, never all digits), a legacy `q-000045` resolving as an alias (the JSON view names it as `was`, so a pre-migration `focus=` link still lands); every op appends its event to the ticket's `discussion.jsonl` and `questions.md` stays a generated, never-imported view of the fold, local to each clone and not committed (TCK-h33c: git-ignored by the task-dir block `ticket init` maintains, §8). A `question add` batch shares one stamp with consecutive `n`, so the batch order survives; questions list oldest first (`date, created_n, id`; the project inbox breaks same-second ties by local insertion order). `resolve` records the eid of the last decision it saw (`basis`, §5.2.1).
 
 Lifecycle: `open` → (human approves ≥1 suggestion **or** writes `answer`) → `answered` → (agent confirms it acted on it) → `resolved`.
+
+Rich questions (TCK-97av): a question may carry what a human needs to decide alone — `context` (markdown: why it is asked), per-option `detail` (free markdown; an option is a title `text` plus detail, no further structure), at most one `recommended` option, a `default` option (1-based: what the agent does if nobody answers), `blocking` (informational only — markers and JSON, no scheduler effect) and `multiple` (the human may approve several options; stored and shown, `approve` stays additive on every question for now). JSONL input keys: `context`, `default`, `blocking`, `multiple` on the question; `detail`, `recommended: true` on a suggestion; unknown keys are refused. Context and detail drop leading blank lines and trailing whitespace; empty after that is none. Validation, `line N: …` before any write: at most one recommended option (`at most one suggestion may be recommended (2 are)`), `default` within the options (`default 3 is out of range — the question has 2 suggestions`; `default needs suggestions` with none), `multiple` needs two options (`multiple needs at least 2 suggestions (1 given)`). The JSON view always carries `context`, `default`, `blocking`, `multiple` and each suggestion's `detail` and `recommended` (null/false on questions without them). Markdown (additive — a question without the new fields keeps its bytes): the block heading gains ` · blocking` and ` · multiple choice` after the status; the context follows the question text after a blank line, verbatim; an option line gains ` *(recommended)*`, ` *(default if unanswered)*` or ` *(recommended · default if unanswered)*`; an option's detail follows its line after a blank line, indented two spaces (blank lines stay empty), and when any option has detail the items are separated by blank lines. `question list` prefixes a blocking question's text with `**blocking** · ` and appends ` · multiple` and ` · default N` to the suggestion hint; the `task show` counts line reads `q-… blocking` for a blocking open question. The question's search row (`--scope questions`) holds the question, its context, each option's text and detail, then the answer.
 
 Actors (TCK-0137): `asked_by` (the add), `answered_by` (the latest answer or approve), `resolved_by` (the effective resolve; cleared by a reopen), `revised_by` (the latest reversal) — the fold of the events' `by`; each appears in the JSON view only when known, and the question block renders ` · by <asked_by>` on its heading and ` · by <answered_by>` inside the answer's parenthesis.
 
@@ -349,8 +355,8 @@ created_at = "2026-08-24T16:30:00Z"
 - **Purges propagate as `_purged.log` (TCK-0132).** One line per event, `purge <ID> <timestamp>` (appended by `task <ID> delete --purge` in the same pass that removes the directory) or `restore <ID> <timestamp>` (appended when `--keep-file` resurrects a purged ticket); an optional fourth field is reserved for TCK-0137's actor. The latest entry per id wins (on an equal timestamp `restore` wins); blank lines, git conflict markers and malformed lines are skipped, so a union merge is again a valid log. Never regenerated, never `mirror_state` tracked.
 
 - **Comments and questions travel as `discussion.jsonl` (TCK-0131).** One compact JSON object per line, keys in this fixed order, `\n`-terminated, never pretty-printed:
-  `{"v":1,"eid":"<16 hex>","at":"<UTC>","n":0,"op":"comment.add","id":"c-7k2m9xq","by":null, …payload}`.
-  `v` is the format version (a higher one than this build reads is a conflict: "written by a newer ticket"); `eid` = the first 16 hex of sha256 over the canonical line with `"eid":""` (content-addressed — union duplicates collapse, a mangled line fails verification); `at`/`n` are a hybrid logical clock — the writer stamps `at = max(now, the op's floor, the newest at in the log)` (floors: an edit/answer/reopen strictly after the entity's last date) and `n = 1 +` the highest `n` at that `at` (0 when none), so an event written after seeing another sorts after it; `by` is the actor slot (TCK-0137 fills it; `null` in v1, ignored by the fold). Ops: `comment.add {target, rev, from, to, src, text, was?}` (`rev` = the document hash), `comment.edit {text}`, `comment.close`/`reopen`/`remove {}`, `question.add {text, suggestions, was?}` (a batch shares one `at` with consecutive `n`), `question.answer {text}`, `question.approve {suggestion}` (1-based), `question.resolve {basis}` (the eid of the last decision its writer folded), `question.reopen {}`; `was` (the legacy id) appears only on backfilled adds. An unknown key, unknown op, mistyped field or missing trailing newline is a conflict — never a silent drop.
+  `{"v":2,"eid":"<16 hex>","at":"<UTC>","n":0,"op":"comment.add","id":"c-7k2m9xq","by":null, …payload}`.
+  `v` is the format version (TCK-97av: this build writes every new line as `v` 2 — comments and plain questions too — and reads 1 and 2; one key set and one op set serve both; `v` 0 is an unknown format, a higher one than this build reads is a conflict: "written by a newer ticket … — upgrade ticket"). Each event keeps the `v` it was written with — `v` is part of the eid preimage — so a v1 line is never rewritten and re-renders byte-identical with its eid; the backfill (§5.2.1) keeps writing v1, so its lines and eids are the same on every release; `eid` = the first 16 hex of sha256 over the canonical line with `"eid":""` (content-addressed — union duplicates collapse, a mangled line fails verification); `at`/`n` are a hybrid logical clock — the writer stamps `at = max(now, the op's floor, the newest at in the log)` (floors: an edit/answer/reopen strictly after the entity's last date) and `n = 1 +` the highest `n` at that `at` (0 when none), so an event written after seeing another sorts after it; `by` is the actor slot (TCK-0137 fills it; `null` in v1, ignored by the fold). Ops: `comment.add {target, rev, from, to, src, text, was?}` (`rev` = the document hash), `comment.edit {text}`, `comment.close`/`reopen`/`remove {}`, `question.add {text, context?, suggestions, recommended?, default?, blocking?, multiple?, was?}` (a batch shares one `at` with consecutive `n`; TCK-97av: a `suggestions` item is a plain string, or `{"text":…,"detail":…}` when the option has detail — an object without `detail` is refused; `recommended`/`default` are 1-based option indexes, `blocking`/`multiple` appear only as `true`, `context` only when set; the ranges are the input's and a violation is a malformed line), `question.answer {text}`, `question.approve {suggestion}` (1-based), `question.resolve {basis}` (the eid of the last decision its writer folded), `question.reopen {}`; `was` (the legacy id) appears only on backfilled adds. An unknown key, unknown op, mistyped field or missing trailing newline is a conflict — never a silent drop.
 - The comment/question rows are a cache of the log's fold (§5.2.1); anchors stay local (never logged). The file holds only what the log holds: no document positions are ever rewritten into it.
 - **Board order is per ticket (TCK-0133).** Each `ticket.md` carries its
   `card_rank` as `rank:` (below); restoring a project from markdown
@@ -619,7 +625,7 @@ Agent loop example (concept, mapped):
 ticket task PRJ-k3v9
 ticket task PRJ-k3v9 update            <<< {"status":"doing"}
 ticket task PRJ-k3v9 spec set          <<< <markdown>
-ticket task PRJ-k3v9 question add      <<< {"question":"You want A or B?","suggestions":[{"text":"A"},{"text":"B"}]}
+ticket task PRJ-k3v9 question add      <<< {"question":"You want A or B?","context":"Why it matters…","suggestions":[{"text":"A","detail":"What A means…","recommended":true},{"text":"B"}],"default":1}
 ticket task PRJ-k3v9 question list --status open
 ticket task PRJ-k3v9 question resolve q-7k2m9xq
 ```
@@ -832,6 +838,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.19 (2026-11-16, TCK-97av):** §4.3: the rich question model — `context`, per-option `detail`, at most one `recommended` option, a `default` option, `blocking` (informational) and `multiple` (stored and shown; `approve` stays additive); the JSONL keys, normalization and `line N:` validation; the always-present JSON view keys; the markdown segments (block heading ` · blocking` / ` · multiple choice`, context paragraph, option markers and detail continuations, `question list` prefix and hints, `q-… blocking` in the show counts line) — additive, a plain question keeps its bytes; the question search row adds the context and every option's text and detail. §5.2: `discussion.jsonl` format v2 — every new line is v2, v1 lines are still read and never rewritten (each event keeps its own `v`, part of the eid), the backfill keeps writing v1; the `question.add` payload gains `context?`, detail objects in `suggestions`, `recommended?`, `default?`, `blocking?`, `multiple?`. An older binary reads a ticket's log until its first v2 line and then treats it as a conflict ("written by a newer ticket — upgrade ticket"). §6: the JSONL example. Storage schema 19 (`questions.context`, `recommended_option`, `default_option`, `blocking`, `multiple`; `suggestions.detail`; the upgrade re-indexes every ticket with question options). `MD_FMT_VERSION` → 11 (new goldens question-block-rich.md, questions-md-rich.md, question-list-rich.md, show-blocking.md; every existing golden unchanged). CLI tree and help unchanged.
 
 - **0.9.18 (2026-11-16, TCK-n1kg):** §2.1: the SPA build output `crates/ticket/spa/dist/` is a gitignored build artifact (was committed); release and CI build it first. §7: a binary built without it serves a placeholder page at `/` and its deep links (`<meta name="ticket-spa" content="placeholder">`), the API is unaffected, and `serve` warns once on stderr. No CLI, help, markdown-render, schema or golden change: no `MD_FMT_VERSION` move.
 

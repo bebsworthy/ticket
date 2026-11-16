@@ -2923,8 +2923,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "ship it?".into(),
-                    suggestions: vec!["yes".into(), "no".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "ship it?".into(),
+                        vec!["yes".into(), "no".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3416,8 +3418,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "ship it?".into(),
-                    suggestions: vec!["yes".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "ship it?".into(),
+                        vec!["yes".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3425,8 +3429,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "really?".into(),
-                    suggestions: vec!["yes".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "really?".into(),
+                        vec!["yes".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3576,8 +3582,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "baselined?".into(),
-                    suggestions: vec!["yes".into(), "no".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "baselined?".into(),
+                        vec!["yes".into(), "no".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3612,8 +3620,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "fresh base?".into(),
-                    suggestions: vec!["yes".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "fresh base?".into(),
+                        vec!["yes".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3645,8 +3655,7 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "rushed?".into(),
-                    suggestions: vec![],
+                    body: crate::discussion::QuestionBody::plain("rushed?".into(), vec![]),
                 }],
             )
             .expect("questions");
@@ -3681,8 +3690,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "whole loop?".into(),
-                    suggestions: vec!["yes".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "whole loop?".into(),
+                        vec!["yes".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3715,8 +3726,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "plain open?".into(),
-                    suggestions: vec!["maybe".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "plain open?".into(),
+                        vec!["maybe".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3734,8 +3747,10 @@ mod tests {
             .add_questions(
                 &ticket.id,
                 &[NewQuestion {
-                    question: "in-process?".into(),
-                    suggestions: vec!["yes".into()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "in-process?".into(),
+                        vec!["yes".into()],
+                    ),
                 }],
             )
             .expect("questions");
@@ -3775,12 +3790,10 @@ mod tests {
                 &ticket.id,
                 &[
                     NewQuestion {
-                        question: "pair one?".into(),
-                        suggestions: vec![],
+                        body: crate::discussion::QuestionBody::plain("pair one?".into(), vec![]),
                     },
                     NewQuestion {
-                        question: "pair two?".into(),
-                        suggestions: vec![],
+                        body: crate::discussion::QuestionBody::plain("pair two?".into(), vec![]),
                     },
                 ],
             )

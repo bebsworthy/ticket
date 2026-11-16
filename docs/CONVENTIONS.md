@@ -151,6 +151,11 @@ discover a new gotcha, add it here under its area.
   on both sides need distinct second-precision stamps — they call
   `ticket::clock::advance_for_tests(2)` (a thread-local offset on
   `now_utc()`, in-process only), never sleep.
+- Every discussion event keeps the `v` it was written with (TCK-97av):
+  `v` is part of the eid preimage, so re-serialize only through
+  `Event::line()` and never restamp an old event. New events are
+  `LOG_VERSION` (2) via `Event::new`; the backfill stamps
+  `BACKFILL_LOG_VERSION` (1) so its lines reproduce on every release.
 - `discussion.jsonl` is set-based, not hash-guarded, and is not in
   `MIRROR_FILES`. Never write `comments`/`questions`/`suggestions` rows
   directly: append an event (`store::discussion::append_local_tx`) or replay

@@ -86,11 +86,16 @@ fn expected_rows(store: &Store, id: &str) -> Vec<(String, String, String)> {
         .list_questions(id, &QuestionFilter::default())
         .expect("questions")
     {
-        let body = match &view.question.answer_text {
-            Some(answer) => format!("{}\n\n{answer}", view.question.question),
-            None => view.question.question.clone(),
-        };
-        rows.push(("question".to_string(), body));
+        // TCK-97av: question, context, each option's text and detail,
+        // answer — the present parts joined by blank lines.
+        let mut parts = vec![view.question.question.clone()];
+        parts.extend(view.question.context.clone());
+        for suggestion in &view.suggestions {
+            parts.push(suggestion.text.clone());
+            parts.extend(suggestion.detail.clone());
+        }
+        parts.extend(view.question.answer_text.clone());
+        rows.push(("question".to_string(), parts.join("\n\n")));
     }
     let mut rows: Vec<(String, String, String)> = rows
         .into_iter()
@@ -348,18 +353,51 @@ fn index_rows_match_renderable_content_after_every_mutation() {
             &tid(1),
             &[
                 NewQuestion {
-                    question: "Where is the zorglub?".to_string(),
-                    suggestions: vec!["In the index".to_string(), "Nowhere".to_string()],
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Where is the zorglub?".to_string(),
+                        vec!["In the index".to_string(), "Nowhere".to_string()],
+                    ),
                 },
                 NewQuestion {
-                    question: "Is blorp settled?".to_string(),
-                    suggestions: Vec::new(),
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Is blorp settled?".to_string(),
+                        Vec::new(),
+                    ),
+                },
+                // TCK-97av: context and option detail ride the question row.
+                NewQuestion {
+                    body: ticket::discussion::QuestionBody {
+                        context: Some("Background on quuxification.".to_string()),
+                        suggestions: vec![
+                            ticket::discussion::OptionBody {
+                                text: "Frobnicate".to_string(),
+                                detail: Some("Costs a wibblet.".to_string()),
+                            },
+                            ticket::discussion::OptionBody {
+                                text: "Leave it".to_string(),
+                                detail: None,
+                            },
+                        ],
+                        recommended: Some(1),
+                        blocking: true,
+                        ..ticket::discussion::QuestionBody::plain(
+                            "Rich one?".to_string(),
+                            Vec::new(),
+                        )
+                    },
                 },
             ],
         )
         .expect("questions");
     let (q1, q2) = (added[0].question.id.clone(), added[1].question.id.clone());
     check(&store);
+    for word in ["quuxification", "wibblet", "Frobnicate", "Nowhere"] {
+        assert_eq!(
+            ids(&store, word),
+            vec![tid(1)],
+            "{word}: context, detail and option texts are searchable"
+        );
+    }
 
     store
         .answer_question(&tid(1), &q1, "Yes, in the smurf cave.")
@@ -433,8 +471,10 @@ fn deleted_tickets_never_match_across_their_comments_and_questions() {
         .add_questions(
             &tid(1),
             &[NewQuestion {
-                question: "zorglub question".to_string(),
-                suggestions: Vec::new(),
+                body: ticket::discussion::QuestionBody::plain(
+                    "zorglub question".to_string(),
+                    Vec::new(),
+                ),
             }],
         )
         .expect("question");
@@ -497,8 +537,10 @@ fn populate(store: &Store) {
         .add_questions(
             &tid(1),
             &[NewQuestion {
-                question: "question one".to_string(),
-                suggestions: Vec::new(),
+                body: ticket::discussion::QuestionBody::plain(
+                    "question one".to_string(),
+                    Vec::new(),
+                ),
             }],
         )
         .expect("q1");

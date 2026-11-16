@@ -86,12 +86,16 @@ fn answered_question_renders_the_answer_quote_and_resolved_collapses() {
             &t,
             &[
                 NewQuestion {
-                    question: "Which way?".to_string(),
-                    suggestions: vec!["Left".to_string()],
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Which way?".to_string(),
+                        vec!["Left".to_string()],
+                    ),
                 },
                 NewQuestion {
-                    question: "Settled in review?".to_string(),
-                    suggestions: vec![],
+                    body: ticket::discussion::QuestionBody::plain(
+                        "Settled in review?".to_string(),
+                        vec![],
+                    ),
                 },
             ],
         )

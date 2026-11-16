@@ -783,6 +783,11 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
         log.contains("\"was\":\"c-000007\"") && log.contains("\"was\":\"q-000003\""),
         "{log}"
     );
+    // TCK-97av: the backfill writes v1, reproducible on every release.
+    assert!(
+        log.lines().all(|line| line.starts_with("{\"v\":1,")),
+        "{log}"
+    );
     let questions_md =
         std::fs::read_to_string(sb.root().join(&rel_dir).join("questions.md")).unwrap();
     assert!(questions_md.contains(&qid), "{questions_md}");
@@ -802,6 +807,12 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
         .expect("approve by legacy id (any case)");
     assert_eq!(out.data["id"], qid);
     assert_eq!(out.data["was"], "q-000003");
+    // New events append as v2; the backfilled v1 lines stay byte-identical.
+    let grown = read_log(sb.root(), &rel_dir);
+    assert!(grown.starts_with(&log), "{grown}");
+    let appended: Vec<&str> = grown[log.len()..].lines().collect();
+    assert_eq!(appended.len(), 2, "{grown}");
+    assert!(appended.iter().all(|line| line.starts_with("{\"v\":2,")));
     let err = ticket::comments::set_status_with(&mut resolved, &id, "c-000008", false)
         .expect_err("unknown legacy id");
     assert_eq!(err.kind, ticket::error::ErrorKind::NotFound);
@@ -831,4 +842,122 @@ fn a_fresh_clone_restores_aliases_from_the_log() {
     assert_eq!(out.data["id"], qid);
     sb.assert_fts_consistent();
     osb.assert_fts_consistent();
+}
+
+// --- TCK-97av: the v2 format ---------------------------------------------------------
+
+/// Lines an earlier release wrote (v1): a backfilled question's add, answer
+/// and resolve, and a plain add with an actor.
+const V1_LOG: [&str; 4] = [
+    r#"{"v":1,"eid":"e8b3f3f8c88b47c9","at":"2026-08-29T09:18:51Z","n":0,"op":"question.add","id":"q-0k21ykk","by":null,"text":"probe","suggestions":["a"],"was":"q-000008"}"#,
+    r#"{"v":1,"eid":"14371c8c20bae975","at":"2026-08-29T09:19:08Z","n":0,"op":"question.answer","id":"q-0k21ykk","by":null,"text":"Format probe while learning the suggestions shape — not a real question; resolving."}"#,
+    r#"{"v":1,"eid":"69b33b6cf01911ff","at":"2026-08-29T09:19:08Z","n":1,"op":"question.resolve","id":"q-0k21ykk","by":null,"basis":"14371c8c20bae975"}"#,
+    r#"{"v":1,"eid":"889000c300be45d1","at":"2026-11-14T18:15:56Z","n":2,"op":"question.add","id":"q-rq5s5ca","by":"Boyd","text":"May an edit change the suggestions, or only the question text?","suggestions":["Text and suggestions (suggestions replaced wholesale, like add)","Text only; suggestions stay as asked"]}"#,
+];
+
+#[test]
+fn v1_lines_stay_byte_identical_through_a_clean_rewrite_and_a_v2_append() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Old log");
+    let rel_dir = log_dir(&resolved, &id);
+    let path = log_path(sb.root(), &rel_dir);
+    // A union merge made without the attribute: markers, a blank line and
+    // a duplicate around the v1 lines.
+    let marked = format!(
+        "<<<<<<< HEAD\n{}\n{}\n=======\n\n{}\n{}\n{}\n>>>>>>> theirs\n",
+        V1_LOG[0], V1_LOG[1], V1_LOG[2], V1_LOG[3], V1_LOG[0]
+    );
+    std::fs::write(&path, &marked).unwrap();
+    let out = sync_with(&resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let clean: String = V1_LOG.iter().map(|line| format!("{line}\n")).collect();
+    assert_eq!(
+        read_log(sb.root(), &rel_dir),
+        clean,
+        "rewritten clean, bytes kept"
+    );
+    let questions = resolved
+        .store
+        .list_questions(&id, &QuestionFilter::default())
+        .unwrap();
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].question.status, "resolved");
+    assert_eq!(questions[1].question.asked_by.as_deref(), Some("Boyd"));
+    // The cached lines re-render the same bytes too.
+    let cached: String = resolved
+        .store
+        .discussion_events(&id)
+        .unwrap()
+        .iter()
+        .map(ticket::discussion::Event::line)
+        .collect();
+    assert_eq!(cached, clean);
+
+    // This build appends v2 — a comment and a plain question alike.
+    desc_set(&mut resolved, &id, "alpha\n").expect("desc");
+    comment(&mut resolved, &id, "L1-C1", "L1-C5", "new note");
+    ticket::questions::add_with(&mut resolved, &id, "{\"question\":\"New?\"}\n").expect("add");
+    let log = read_log(sb.root(), &rel_dir);
+    assert!(log.starts_with(&clean), "{log}");
+    let appended: Vec<&str> = log[clean.len()..].lines().collect();
+    assert_eq!(appended.len(), 2, "{log}");
+    assert!(appended[0].starts_with("{\"v\":2,") && appended[0].contains("\"op\":\"comment.add\""));
+    assert!(
+        appended[1].starts_with("{\"v\":2,") && appended[1].contains("\"op\":\"question.add\"")
+    );
+    // Every line still parses and verifies; the next sync is a no-op.
+    ticket::discussion::parse_log(log.as_bytes()).expect("valid log");
+    let again = sync_with(&resolved, false, false, false).expect("resync");
+    assert_eq!(again.data["counts"]["conflicts"], 0, "{}", again.markdown);
+    assert_eq!(read_log(sb.root(), &rel_dir), log);
+    sb.assert_fts_consistent();
+}
+
+/// The JSON views of a clone's questions (the rich keys included).
+fn question_views(resolved: &mut ResolvedProject, id: &str) -> Vec<serde_json::Value> {
+    let out = ticket::questions::list_with(resolved, id, Some("open")).unwrap();
+    out.data["rows"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_rich_question_travels_to_the_other_clone() {
+    let mut c = shared_clones("alpha\n", true);
+    ticket::questions::add_with(
+        &mut c.a,
+        &c.id,
+        concat!(
+            r#"{"question":"Rich?","context":"Because.\n\n| a | b |","suggestions":"#,
+            r#"[{"text":"one","detail":"Detail *one*.","recommended":true},{"text":"two"}],"#,
+            r#""default":2,"blocking":true,"multiple":true}"#,
+            "\n"
+        ),
+    )
+    .expect("rich add");
+    commit_all(&c.a_path, "a: rich question");
+    assert!(!pull(&c.b_path), "union merge, no git conflict");
+    let out = sync_with(&c.b, false, false, false).expect("b imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let on_b = question_views(&mut c.b, &c.id);
+    assert_eq!(on_b, question_views(&mut c.a, &c.id), "the same view");
+    let rich = on_b
+        .iter()
+        .find(|row| row["question"] == "Rich?")
+        .expect("replayed");
+    assert_eq!(rich["context"], "Because.\n\n| a | b |");
+    assert_eq!(rich["blocking"], true);
+    assert_eq!(rich["multiple"], true);
+    assert_eq!(rich["default"], 2);
+    assert_eq!(rich["suggestions"][0]["detail"], "Detail *one*.");
+    assert_eq!(rich["suggestions"][0]["recommended"], true);
+    let view = std::fs::read_to_string(c.b_path.join(&c.rel_dir).join("questions.md")).unwrap();
+    assert!(
+        view.contains(" · open · blocking · multiple choice"),
+        "{view}"
+    );
+    assert_eq!(git(&c.b_path, &["status", "--porcelain"]), "");
+    let out = sync_with(&c.b, false, false, false).expect("resync");
+    assert_eq!(out.data["imports"].as_array().unwrap().len(), 0);
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
 }

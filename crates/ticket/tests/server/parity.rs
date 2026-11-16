@@ -37,6 +37,9 @@ use serde_json::Value;
 /// Both twins' actor (claims need one; authored rows carry it).
 const ACTOR: &str = "parity-agent";
 
+/// TCK-97av: a rich-question validation error (exit 1 / 422 alike).
+const TWO_RECOMMENDED: &str = r#"{"question":"q","suggestions":[{"text":"a","recommended":true},{"text":"b","recommended":true}]}"#;
+
 // TCK-0128: ids are random hash ids, so the two twins allocate DIFFERENT
 // ids for the same scenario. Each world keeps its own placeholder map
 // (`TCK-0001` = that world's first ticket): CLI steps translate through
@@ -269,8 +272,9 @@ fn cli_and_api_produce_identical_worlds() {
         Some(r#"{"target":"spec","from":"L1-C1","to":"L1-C4","text":"first four chars"}"#),
     );
 
-    // question → approve → answer → resolve → reopen
-    let jsonl = r#"{"question":"Ship parity?","suggestions":[{"text":"yes"},{"text":"no"}]}"#;
+    // question → approve → answer → resolve → reopen (TCK-97av: every
+    // rich key, so the twins' stored bodies are compared too)
+    let jsonl = r#"{"question":"Ship parity?","context":"Why: the twins must agree.","suggestions":[{"text":"yes","detail":"Ship *now*.","recommended":true},{"text":"no"}],"default":2,"blocking":true,"multiple":true}"#;
     cli_expect(
         &cli.world,
         &cli.root,
@@ -960,6 +964,15 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             "POST",
             "/api/projects/TCK/tasks/TCK-0001/questions",
             Some(r#"{"question":""}"#),
+            422,
+        ),
+        case(
+            "two recommended options",
+            &["task", "TCK-0001", "question", "add", "--json"],
+            Some(TWO_RECOMMENDED),
+            "POST",
+            "/api/projects/TCK/tasks/TCK-0001/questions",
+            Some(TWO_RECOMMENDED),
             422,
         ),
         case(

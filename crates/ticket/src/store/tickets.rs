@@ -192,6 +192,9 @@ pub struct TicketCounts {
     /// Ids of the open questions, id-ascending (rendered inline when
     /// `open_questions > 0`).
     pub open_question_ids: Vec<String>,
+    /// TCK-97av: the blocking ones among `open_question_ids` (the counts
+    /// line marks them `q-… blocking`).
+    pub open_blocking_question_ids: Vec<String>,
     /// Ids of the open, non-deleted comments (JSON payload only — the
     /// markdown counts line carries a bare comment count).
     pub open_comment_ids: Vec<String>,
@@ -928,6 +931,10 @@ impl Store {
             open_question_ids: ids(
                 "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' \
                  ORDER BY date, created_n, id",
+            )?,
+            open_blocking_question_ids: ids(
+                "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' \
+                 AND blocking = 1 ORDER BY date, created_n, id",
             )?,
             open_comment_ids: ids(
                 "SELECT id FROM comments WHERE ticket = ?1 AND status = 'open' \

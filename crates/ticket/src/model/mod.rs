@@ -418,6 +418,14 @@ pub struct Question {
     pub answered_by: Option<String>,
     pub resolved_by: Option<String>,
     pub revised_by: Option<String>,
+    /// TCK-97av (schema 19): why it is asked (markdown), the recommended
+    /// and the default option (1-based; the default is what the agent does
+    /// if nobody answers), and the blocking / multiple-choice flags.
+    pub context: Option<String>,
+    pub recommended_option: Option<i64>,
+    pub default_option: Option<i64>,
+    pub blocking: bool,
+    pub multiple: bool,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1
@@ -429,6 +437,8 @@ pub struct Suggestion {
     /// Position within the question's suggestion list.
     pub idx: i64,
     pub text: String,
+    /// TCK-97av: the option's free-markdown detail.
+    pub detail: Option<String>,
     pub approved: bool,
 }
 

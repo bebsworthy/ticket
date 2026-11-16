@@ -21,6 +21,13 @@
 //! gives the same state. Local verbs keep their strict CLI errors; only the
 //! fold is lenient (the concurrent-reversal and stale-resolve rules below).
 //!
+//! **Versions** (TCK-97av, SPEC §5.2.1): this build writes every new line
+//! as [`LOG_VERSION`] 2 and reads v1 and v2 (one key set, one op set). Each
+//! event keeps the `v` it was written with — `v` is part of the eid
+//! preimage, so a v1 line re-renders byte-identical with its original eid.
+//! The backfill keeps writing v1 ([`BACKFILL_LOG_VERSION`]) so a re-run on
+//! any clone reproduces the same lines.
+//!
 //! **Strictness**: a line with a higher `v` than this build knows, an
 //! unknown key, an unknown op, a missing or mistyped field, a bad eid, or a
 //! missing trailing newline makes the whole file a conflict — never a
@@ -32,8 +39,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
-/// The event-format version this build writes and reads.
-pub const LOG_VERSION: u64 = 1;
+/// The event-format version this build writes; it reads `1..=LOG_VERSION`.
+pub const LOG_VERSION: u64 = 2;
+
+/// The version the backfill stamps (TCK-97av): its lines must reproduce
+/// what every earlier release synthesized, eids included.
+pub const BACKFILL_LOG_VERSION: u64 = 1;
 
 /// The per-ticket log's file name inside `<ID>-<slug>/`.
 pub const DISCUSSION_LOG: &str = "discussion.jsonl";
@@ -44,6 +55,9 @@ pub const MIN_DISCUSSION_SUFFIX: usize = 7;
 /// One event of the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
+    /// The event-format version the line was written with (part of the
+    /// eid preimage, so never rewritten).
+    pub v: u64,
     /// Content-addressed id (16 hex).
     pub eid: String,
     /// Canonical UTC timestamp.
@@ -81,8 +95,7 @@ pub enum Op {
     CommentReopen,
     CommentRemove,
     QuestionAdd {
-        text: String,
-        suggestions: Vec<String>,
+        body: QuestionBody,
         was: Option<String>,
     },
     QuestionAnswer {
@@ -97,6 +110,68 @@ pub enum Op {
         basis: String,
     },
     QuestionReopen,
+}
+
+/// One option of a question (TCK-97av): the title (`text`, the frozen
+/// name) and free markdown `detail`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionBody {
+    pub text: String,
+    pub detail: Option<String>,
+}
+
+/// What a question asks (TCK-97av) — the `question.add` payload, shared by
+/// the later `question.edit` (whole-body replace). `recommended` and
+/// `default` are 1-based option indexes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuestionBody {
+    pub text: String,
+    pub context: Option<String>,
+    pub suggestions: Vec<OptionBody>,
+    pub recommended: Option<i64>,
+    pub default: Option<i64>,
+    pub blocking: bool,
+    pub multiple: bool,
+}
+
+impl QuestionBody {
+    /// A body with only the question text and option titles (what every
+    /// event before TCK-97av carries).
+    pub fn plain(text: String, suggestions: Vec<String>) -> QuestionBody {
+        QuestionBody {
+            text,
+            suggestions: suggestions
+                .into_iter()
+                .map(|text| OptionBody { text, detail: None })
+                .collect(),
+            ..QuestionBody::default()
+        }
+    }
+
+    /// The structural rules the input parser and the event parser share:
+    /// `recommended`/`default` name an option (1-based), `multiple` needs
+    /// two options. The message is the input's `line N:` tail.
+    pub fn validate(&self) -> Result<(), String> {
+        let len = self.suggestions.len();
+        for (key, index) in [("recommended", self.recommended), ("default", self.default)] {
+            let Some(index) = index else { continue };
+            if len == 0 {
+                return Err(format!("{key} needs suggestions"));
+            }
+            if index < 1 || index as u64 > len as u64 {
+                return Err(format!(
+                    "{key} {index} is out of range — the question has {len} suggestion{}",
+                    if len == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        if self.multiple && len < 2 {
+            return Err(format!(
+                "multiple needs at least 2 suggestions ({len} given)"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Op {
@@ -153,14 +228,39 @@ impl Op {
             Op::CommentEdit { text } | Op::QuestionAnswer { text } => {
                 push("text", json_string(text))
             }
-            Op::QuestionAdd {
-                text,
-                suggestions,
-                was,
-            } => {
-                push("text", json_string(text));
-                let items: Vec<String> = suggestions.iter().map(|s| json_string(s)).collect();
+            Op::QuestionAdd { body, was } => {
+                // TCK-97av: `text, context?, suggestions, recommended?,
+                // default?, blocking?, multiple?, was?`; an option is a plain
+                // string unless it has detail.
+                push("text", json_string(&body.text));
+                if let Some(context) = &body.context {
+                    push("context", json_string(context));
+                }
+                let items: Vec<String> = body
+                    .suggestions
+                    .iter()
+                    .map(|option| match &option.detail {
+                        None => json_string(&option.text),
+                        Some(detail) => format!(
+                            "{{\"text\":{},\"detail\":{}}}",
+                            json_string(&option.text),
+                            json_string(detail)
+                        ),
+                    })
+                    .collect();
                 push("suggestions", format!("[{}]", items.join(",")));
+                if let Some(recommended) = body.recommended {
+                    push("recommended", recommended.to_string());
+                }
+                if let Some(default) = body.default {
+                    push("default", default.to_string());
+                }
+                if body.blocking {
+                    push("blocking", "true".to_string());
+                }
+                if body.multiple {
+                    push("multiple", "true".to_string());
+                }
                 if let Some(was) = was {
                     push("was", json_string(was));
                 }
@@ -174,9 +274,17 @@ impl Op {
 }
 
 impl Event {
-    /// Build an event and compute its eid.
+    /// Build an event in this build's format ([`LOG_VERSION`]) and compute
+    /// its eid.
     pub fn new(at: &str, n: i64, id: &str, by: Option<String>, op: Op) -> Event {
+        Event::with_version(LOG_VERSION, at, n, id, by, op)
+    }
+
+    /// [`Event::new`] stamping an explicit format version (the backfill's
+    /// v1, [`BACKFILL_LOG_VERSION`]).
+    pub fn with_version(v: u64, at: &str, n: i64, id: &str, by: Option<String>, op: Op) -> Event {
         let mut event = Event {
+            v,
             eid: String::new(),
             at: at.to_string(),
             n,
@@ -195,7 +303,8 @@ impl Event {
             None => "null".to_string(),
         };
         format!(
-            "{{\"v\":{LOG_VERSION},\"eid\":{},\"at\":{},\"n\":{},\"op\":{},\"id\":{},\"by\":{by}{}}}",
+            "{{\"v\":{},\"eid\":{},\"at\":{},\"n\":{},\"op\":{},\"id\":{},\"by\":{by}{}}}",
+            self.v,
             json_string(eid),
             json_string(&self.at),
             self.n,
@@ -413,7 +522,7 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
              — upgrade ticket"
         ));
     }
-    if version != LOG_VERSION {
+    if version == 0 {
         return Err(format!("unknown event format v{version}"));
     }
     let string = |key: &str| -> Result<String, String> {
@@ -496,21 +605,18 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
         "comment.reopen" => Op::CommentReopen,
         "comment.remove" => Op::CommentRemove,
         "question.add" => {
-            allowed.extend(["text", "suggestions", "was"]);
-            let suggestions = match map.get("suggestions") {
-                Some(serde_json::Value::Array(items)) => items
-                    .iter()
-                    .map(|item| match item {
-                        serde_json::Value::String(text) => Ok(text.clone()),
-                        _ => Err("\"suggestions\" holds a non-string item".to_string()),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => return Err("\"suggestions\" is not an array".to_string()),
-                None => return Err("missing \"suggestions\"".to_string()),
-            };
+            allowed.extend([
+                "text",
+                "context",
+                "suggestions",
+                "recommended",
+                "default",
+                "blocking",
+                "multiple",
+                "was",
+            ]);
             Op::QuestionAdd {
-                text: string("text")?,
-                suggestions,
+                body: parse_question_body(&map)?,
                 was: optional_string("was")?,
             }
         }
@@ -561,6 +667,7 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
         ));
     }
     let event = Event {
+        v: version,
         eid: eid.clone(),
         at,
         n,
@@ -575,6 +682,99 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
         ));
     }
     Ok(event)
+}
+
+/// The TCK-97av question body of a `question.add` line. Each new key has
+/// exactly one spelling (an absent key is the default, so `false`, `null`
+/// and an empty text are refused), and the ranges are
+/// [`QuestionBody::validate`]'s — a violation is a malformed line.
+fn parse_question_body(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<QuestionBody, String> {
+    use serde_json::Value;
+    let text = match map.get("text") {
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => return Err("\"text\" is not a string".to_string()),
+        None => return Err("missing \"text\"".to_string()),
+    };
+    let markdown = |key: &str, value: Option<&Value>| -> Result<Option<String>, String> {
+        match value {
+            None => Ok(None),
+            Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+            Some(Value::String(_)) => Err(format!("\"{key}\" is empty (omit it instead)")),
+            Some(_) => Err(format!("\"{key}\" is not a string")),
+        }
+    };
+    let context = markdown("context", map.get("context"))?;
+    let suggestions = match map.get("suggestions") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| match item {
+                Value::String(text) => Ok(OptionBody {
+                    text: text.clone(),
+                    detail: None,
+                }),
+                Value::Object(option) => {
+                    if let Some(key) = option.keys().find(|key| *key != "text" && *key != "detail")
+                    {
+                        return Err(format!("\"suggestions\"[{index}] has unknown key {key:?}"));
+                    }
+                    let text = match option.get("text") {
+                        Some(Value::String(text)) => text.clone(),
+                        _ => {
+                            return Err(format!("\"suggestions\"[{index}] needs a string \"text\""))
+                        }
+                    };
+                    match markdown("detail", option.get("detail"))? {
+                        Some(detail) => Ok(OptionBody {
+                            text,
+                            detail: Some(detail),
+                        }),
+                        None => Err(format!(
+                            "\"suggestions\"[{index}] is an object without \"detail\" (a \
+                             detail-less option is a plain string)"
+                        )),
+                    }
+                }
+                _ => Err(
+                    "\"suggestions\" holds an item that is neither a string nor an object"
+                        .to_string(),
+                ),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("\"suggestions\" is not an array".to_string()),
+        None => return Err("missing \"suggestions\"".to_string()),
+    };
+    let index = |key: &str| -> Result<Option<i64>, String> {
+        match map.get(key) {
+            None => Ok(None),
+            Some(Value::Number(number)) => number
+                .as_i64()
+                .filter(|n| *n >= 1)
+                .map(Some)
+                .ok_or_else(|| format!("\"{key}\" is not a 1-based number")),
+            Some(_) => Err(format!("\"{key}\" is not a 1-based number")),
+        }
+    };
+    let flag = |key: &str| -> Result<bool, String> {
+        match map.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(true)) => Ok(true),
+            Some(_) => Err(format!("\"{key}\" must be true when present")),
+        }
+    };
+    let body = QuestionBody {
+        text,
+        context,
+        suggestions,
+        recommended: index("recommended")?,
+        default: index("default")?,
+        blocking: flag("blocking")?,
+        multiple: flag("multiple")?,
+    };
+    body.validate()?;
+    Ok(body)
 }
 
 /// Dedupe by eid and sort by `(at, n, eid)` — the fold order.
@@ -612,6 +812,14 @@ pub struct FoldComment {
     pub actor: Option<String>,
 }
 
+/// One option as the fold sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldSuggestion {
+    pub text: String,
+    pub detail: Option<String>,
+    pub approved: bool,
+}
+
 /// One question as the fold sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldQuestion {
@@ -619,8 +827,15 @@ pub struct FoldQuestion {
     pub date: String,
     pub created_n: i64,
     pub text: String,
-    /// `(text, approved)`, idx order.
-    pub suggestions: Vec<(String, bool)>,
+    /// TCK-97av: the body's context, recommended/default option (1-based),
+    /// and the blocking / multiple-choice flags.
+    pub context: Option<String>,
+    pub recommended: Option<i64>,
+    pub default: Option<i64>,
+    pub blocking: bool,
+    pub multiple: bool,
+    /// Idx order.
+    pub suggestions: Vec<FoldSuggestion>,
     /// `open` | `answered` | `resolved`.
     pub status: String,
     pub answer_date: Option<String>,
@@ -722,11 +937,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     _ => comment.deleted_at = Some(event.at.clone()),
                 }
             }
-            Op::QuestionAdd {
-                text,
-                suggestions,
-                was,
-            } => {
+            Op::QuestionAdd { body, was } => {
                 if let Some((_, eid)) = questions.get(&event.id) {
                     return Err(collision(&event.id, eid, &event.eid));
                 }
@@ -735,8 +946,21 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     id: event.id.clone(),
                     date: event.at.clone(),
                     created_n: event.n,
-                    text: text.clone(),
-                    suggestions: suggestions.iter().map(|s| (s.clone(), false)).collect(),
+                    text: body.text.clone(),
+                    context: body.context.clone(),
+                    recommended: body.recommended,
+                    default: body.default,
+                    blocking: body.blocking,
+                    multiple: body.multiple,
+                    suggestions: body
+                        .suggestions
+                        .iter()
+                        .map(|option| FoldSuggestion {
+                            text: option.text.clone(),
+                            detail: option.detail.clone(),
+                            approved: false,
+                        })
+                        .collect(),
                     status: "open".to_string(),
                     answer_date: None,
                     answer_text: None,
@@ -777,7 +1001,9 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         let Some(slot) = index.and_then(|i| question.suggestions.get_mut(i)) else {
                             continue; // out of range: no effect
                         };
-                        slot.1 = true;
+                        // TCK-97av: additive on every question — `multiple`
+                        // changes no verb yet (TCK-6cbv).
+                        slot.approved = true;
                         if question.status == "resolved" {
                             question.revised_at = Some(event.at.clone());
                             question.revised_by = event.by.clone();
@@ -804,7 +1030,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                             continue;
                         }
                         for slot in &mut question.suggestions {
-                            slot.1 = false;
+                            slot.approved = false;
                         }
                         question.status = if question.answer_text.is_some() {
                             "answered"
@@ -966,16 +1192,19 @@ fn question_drafts(question: &LegacyQuestion, drafts: &mut Vec<Draft>) {
             op,
         })
     };
+    // TCK-97av: a backfilled body never uses the new keys.
     push(
         drafts,
         &question.date,
         Op::QuestionAdd {
-            text: question.text.clone(),
-            suggestions: question
-                .suggestions
-                .iter()
-                .map(|(t, _)| t.clone())
-                .collect(),
+            body: QuestionBody::plain(
+                question.text.clone(),
+                question
+                    .suggestions
+                    .iter()
+                    .map(|(t, _)| t.clone())
+                    .collect(),
+            ),
             was: question.legacy.clone(),
         },
     );
@@ -1104,7 +1333,8 @@ fn seal(mut drafts: Vec<Draft>) -> Vec<Event> {
                 | Op::QuestionApprove { .. }
                 | Op::QuestionReopen
         );
-        let event = Event::new(&draft.at, n, &draft.id, None, op);
+        // v1: a re-run on any clone, of any release, reproduces the line.
+        let event = Event::with_version(BACKFILL_LOG_VERSION, &draft.at, n, &draft.id, None, op);
         if decision {
             last_decision.insert(draft.id.clone(), event.eid.clone());
         }
@@ -1142,8 +1372,7 @@ mod tests {
             id,
             None,
             Op::QuestionAdd {
-                text: "Which?".into(),
-                suggestions: vec!["a".into(), "b".into()],
+                body: QuestionBody::plain("Which?".into(), vec!["a".into(), "b".into()]),
                 was: None,
             },
         )
@@ -1159,7 +1388,7 @@ mod tests {
         let event = add_comment(T0, 0, "c-7k2m9xq", "tab\there é \u{1}");
         let line = event.line();
         assert!(line.ends_with('\n'));
-        assert!(line.starts_with("{\"v\":1,\"eid\":\""));
+        assert!(line.starts_with("{\"v\":2,\"eid\":\""));
         assert!(line.contains("\"by\":null,\"target\":\"desc\""));
         let parsed = parse_line(line.trim_end_matches('\n')).unwrap();
         assert_eq!(parsed, event);
@@ -1181,7 +1410,7 @@ mod tests {
         assert!(parse_line(extra.trim_end())
             .unwrap_err()
             .contains("unknown key"));
-        let newer = line.replacen("{\"v\":1", "{\"v\":2", 1);
+        let newer = line.replacen("{\"v\":2", "{\"v\":3", 1);
         assert!(parse_line(newer.trim_end())
             .unwrap_err()
             .contains("newer ticket"));
@@ -1293,7 +1522,7 @@ mod tests {
         .unwrap();
         let question = state.question("q-qqqqqqq").unwrap();
         // Whatever sorts first, a later approval is never lost.
-        let approved: Vec<bool> = question.suggestions.iter().map(|s| s.1).collect();
+        let approved: Vec<bool> = question.suggestions.iter().map(|s| s.approved).collect();
         assert!(approved.contains(&true));
         assert_eq!(question.status, "answered");
     }
@@ -1391,7 +1620,12 @@ mod tests {
         assert_eq!(folded.answer_text, row.answer_text, "{row:?}");
         assert_eq!(folded.answer_date, row.answer_date, "{row:?}");
         assert_eq!(folded.revised_at, row.revised_at, "{row:?}\n{events:#?}");
-        assert_eq!(folded.suggestions, row.suggestions, "{row:?}");
+        let suggestions: Vec<(String, bool)> = folded
+            .suggestions
+            .iter()
+            .map(|s| (s.text.clone(), s.approved))
+            .collect();
+        assert_eq!(suggestions, row.suggestions, "{row:?}");
         assert!(state.stale_resolves.is_empty());
     }
 
@@ -1466,5 +1700,278 @@ mod tests {
         );
         // Deterministic.
         assert_eq!(events, backfill_events(&rows, &[]));
+    }
+
+    // --- TCK-97av: the v2 format and the rich question body --------------------------
+
+    /// Real lines written by earlier releases (copied from a v1 log): a
+    /// backfilled question's add/answer/resolve, a plain add with an actor,
+    /// and a comment add.
+    const V1_LINES: [&str; 5] = [
+        r#"{"v":1,"eid":"e8b3f3f8c88b47c9","at":"2026-08-29T09:18:51Z","n":0,"op":"question.add","id":"q-0k21ykk","by":null,"text":"probe","suggestions":["a"],"was":"q-000008"}"#,
+        r#"{"v":1,"eid":"14371c8c20bae975","at":"2026-08-29T09:19:08Z","n":0,"op":"question.answer","id":"q-0k21ykk","by":null,"text":"Format probe while learning the suggestions shape — not a real question; resolving."}"#,
+        r#"{"v":1,"eid":"69b33b6cf01911ff","at":"2026-08-29T09:19:08Z","n":1,"op":"question.resolve","id":"q-0k21ykk","by":null,"basis":"14371c8c20bae975"}"#,
+        r#"{"v":1,"eid":"889000c300be45d1","at":"2026-11-14T18:15:56Z","n":2,"op":"question.add","id":"q-rq5s5ca","by":"Boyd","text":"May an edit change the suggestions, or only the question text?","suggestions":["Text and suggestions (suggestions replaced wholesale, like add)","Text only; suggestions stay as asked"]}"#,
+        r#"{"v":1,"eid":"dd34e263a892e848","at":"2026-09-10T10:04:12Z","n":0,"op":"comment.add","id":"c-cytbnsh","by":null,"target":"desc","rev":"21d060c3e75ea1e1","from":"L2-C1","to":"L2-C80","src":"We should at leave invert that to have the title/description on top of the page","text":"Ruled 2026-09-10 (Boyd): minimal inversion only — the broader narrow-viewport rethink and the collapse variant are out of scope. Spec is set (90 lines): delete the `order: -1` stacked override (`Detail.svelte:1383-1393`), keep the ≤45rem sticky Save bar, rewrite the `mobile.spec.ts` stacked-detail assertions. Supersedes TCK-0078 R6's ordering clause only.","was":"c-000006"}"#,
+    ];
+
+    #[test]
+    fn v1_lines_parse_verify_and_re_render_byte_identical() {
+        let mut log = String::new();
+        for line in V1_LINES {
+            let event = parse_line(line).unwrap_or_else(|err| panic!("{err}: {line}"));
+            assert_eq!(event.v, 1);
+            assert_eq!(
+                event.line(),
+                format!("{line}\n"),
+                "byte-identical re-render"
+            );
+            assert_eq!(event.compute_eid(), event.eid);
+            log.push_str(line);
+            log.push('\n');
+        }
+        // A v2 line appended after them leaves every v1 line as it was.
+        let fresh = add_question(T0, 0, "q-qqqqqqq");
+        assert_eq!(fresh.v, LOG_VERSION);
+        log.push_str(&fresh.line());
+        let parsed = parse_log(log.as_bytes()).unwrap();
+        let rendered: String = parsed.events.iter().map(Event::line).collect();
+        assert_eq!(rendered, log);
+        let state = fold(&parsed.events).unwrap();
+        let probe = state.question("q-0k21ykk").unwrap();
+        assert_eq!(probe.status, "resolved");
+        assert_eq!(probe.context, None);
+        assert!(!probe.blocking && !probe.multiple);
+        assert_eq!(
+            state.question("q-rq5s5ca").unwrap().asked_by.as_deref(),
+            Some("Boyd")
+        );
+    }
+
+    #[test]
+    fn new_events_are_v2_and_a_plain_payload_is_unchanged() {
+        let event = add_question(T0, 0, "q-qqqqqqq");
+        assert_eq!(event.v, 2);
+        let line = event.line();
+        assert_eq!(
+            line,
+            format!(
+                "{{\"v\":2,\"eid\":\"{}\",\"at\":\"{T0}\",\"n\":0,\"op\":\"question.add\",\
+                 \"id\":\"q-qqqqqqq\",\"by\":null,\"text\":\"Which?\",\"suggestions\":[\"a\",\"b\"]}}\n",
+                event.eid
+            )
+        );
+        // The same event at v1 differs only in `v` (and so in its eid).
+        let v1 = Event::with_version(1, T0, 0, "q-qqqqqqq", None, event.op.clone());
+        assert_ne!(v1.eid, event.eid);
+        assert_eq!(
+            v1.line()
+                .replacen(&v1.eid, &event.eid, 1)
+                .replacen("\"v\":1", "\"v\":2", 1),
+            line
+        );
+        assert_eq!(add_comment(T0, 0, "c-7k2m9xq", "x").v, 2);
+    }
+
+    #[test]
+    fn backfill_stamps_v1_and_reproduces_a_previous_release() {
+        let legacy = LegacyQuestion {
+            id: "q-0k21ykk".into(),
+            legacy: Some("q-000008".into()),
+            date: "2026-08-29T09:18:51Z".into(),
+            status: "resolved".into(),
+            text: "probe".into(),
+            answer_date: Some("2026-08-29T09:19:08Z".into()),
+            answer_text: Some(
+                "Format probe while learning the suggestions shape — not a real question; \
+                 resolving."
+                    .into(),
+            ),
+            revised_at: None,
+            suggestions: vec![("a".into(), false)],
+        };
+        let events = backfill_events(&[], &[legacy]);
+        assert!(events.iter().all(|event| event.v == BACKFILL_LOG_VERSION));
+        let lines: Vec<String> = events.iter().map(Event::line).collect();
+        let expected: Vec<String> = V1_LINES[..3].iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(lines, expected, "the eids an earlier release wrote");
+    }
+
+    fn rich_body() -> QuestionBody {
+        QuestionBody {
+            text: "Which cache?".into(),
+            context: Some("Why:\n\n- reads dominate".into()),
+            suggestions: vec![
+                OptionBody {
+                    text: "LRU".into(),
+                    detail: Some("Simple.\n\n| a | b |".into()),
+                },
+                OptionBody {
+                    text: "None".into(),
+                    detail: None,
+                },
+            ],
+            recommended: Some(1),
+            default: Some(2),
+            blocking: true,
+            multiple: true,
+        }
+    }
+
+    #[test]
+    fn rich_question_add_round_trips_in_canonical_key_order() {
+        let event = Event::new(
+            T0,
+            0,
+            "q-qqqqqqq",
+            Some("Ada".into()),
+            Op::QuestionAdd {
+                body: rich_body(),
+                was: None,
+            },
+        );
+        let line = event.line();
+        let tail = line.split_once("\"by\":\"Ada\"").unwrap().1;
+        assert_eq!(
+            tail,
+            ",\"text\":\"Which cache?\",\"context\":\"Why:\\n\\n- reads dominate\",\
+             \"suggestions\":[{\"text\":\"LRU\",\"detail\":\"Simple.\\n\\n| a | b |\"},\"None\"],\
+             \"recommended\":1,\"default\":2,\"blocking\":true,\"multiple\":true}\n"
+        );
+        let parsed = parse_line(line.trim_end()).unwrap();
+        assert_eq!(parsed, event);
+        let state = fold(&[parsed]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(
+            question.context.as_deref(),
+            Some("Why:\n\n- reads dominate")
+        );
+        assert_eq!(question.recommended, Some(1));
+        assert_eq!(question.default, Some(2));
+        assert!(question.blocking && question.multiple);
+        assert_eq!(
+            question.suggestions[0].detail.as_deref(),
+            Some("Simple.\n\n| a | b |")
+        );
+        assert_eq!(question.suggestions[1].detail, None);
+        // Approve stays additive on a multiple question (TCK-6cbv changes it).
+        let one = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let two = q(Op::QuestionApprove { suggestion: 2 }, T1, 1);
+        let state = fold(&[event, one, two]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert!(question.suggestions.iter().all(|s| s.approved));
+    }
+
+    #[test]
+    fn the_parser_rejects_bad_versions_and_non_canonical_rich_shapes() {
+        let line = Event::new(
+            T0,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionAdd {
+                body: rich_body(),
+                was: None,
+            },
+        )
+        .line();
+        let line = line.trim_end();
+        let zero = line.replacen("{\"v\":2", "{\"v\":0", 1);
+        assert!(parse_line(&zero)
+            .unwrap_err()
+            .contains("unknown event format v0"));
+        let three = line.replacen("{\"v\":2", "{\"v\":3", 1);
+        let err = parse_line(&three).unwrap_err();
+        assert!(
+            err.contains("written by a newer ticket (event format v3; this build reads v2)"),
+            "{err}"
+        );
+        let cases = [
+            (
+                line.replacen(",\"detail\":\"Simple.\\n\\n| a | b |\"", "", 1),
+                "without \"detail\"",
+            ),
+            (
+                line.replacen(
+                    "\"detail\":\"Simple.\\n\\n| a | b |\"",
+                    "\"detail\":null",
+                    1,
+                ),
+                "\"detail\" is not a string",
+            ),
+            (
+                line.replacen("\"blocking\":true", "\"blocking\":false", 1),
+                "\"blocking\" must be true",
+            ),
+            (
+                line.replacen(
+                    "\"context\":\"Why:\\n\\n- reads dominate\"",
+                    "\"context\":\"\"",
+                    1,
+                ),
+                "\"context\" is empty",
+            ),
+            (
+                line.replacen("\"default\":2", "\"default\":3", 1),
+                "default 3 is out of range — the question has 2 suggestions",
+            ),
+            (
+                line.replacen("\"recommended\":1", "\"recommended\":0", 1),
+                "\"recommended\" is not a 1-based number",
+            ),
+            (
+                line.replacen(",\"None\"]", "]", 1)
+                    .replacen(",\"default\":2", "", 1),
+                "multiple needs at least 2 suggestions (1 given)",
+            ),
+            (
+                line.replacen("{\"text\":\"LRU\"", "{\"mood\":1,\"text\":\"LRU\"", 1),
+                "unknown key \"mood\"",
+            ),
+            (line.replacen("\"LRU\"", "7", 1), "needs a string \"text\""),
+        ];
+        for (edited, expected) in cases {
+            let err = parse_line(&edited).unwrap_err();
+            assert!(
+                err.contains(expected),
+                "{expected:?} not in {err:?}\n{edited}"
+            );
+        }
+        // No suggestions at all: `default` has nothing to name.
+        let bare = Event::new(
+            T0,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionAdd {
+                body: QuestionBody::plain("x".into(), vec![]),
+                was: None,
+            },
+        )
+        .line()
+        .replacen("\"suggestions\":[]", "\"suggestions\":[],\"default\":1", 1);
+        // (Shape errors precede the eid check, so the stale eid is not judged.)
+        assert!(parse_line(&bare)
+            .unwrap_err()
+            .contains("default needs suggestions"));
+    }
+
+    #[test]
+    fn a_v1_line_may_carry_the_new_keys() {
+        // No binary writes one, but the key set is shared across versions.
+        let event = Event::with_version(
+            1,
+            T0,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionAdd {
+                body: rich_body(),
+                was: None,
+            },
+        );
+        let parsed = parse_line(event.line().trim_end()).unwrap();
+        assert_eq!(parsed.v, 1);
+        assert_eq!(parsed, event);
     }
 }

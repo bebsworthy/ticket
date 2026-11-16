@@ -43,7 +43,7 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Question, Suggestion};
 
-use crate::discussion::Op;
+use crate::discussion::{Op, QuestionBody};
 
 use super::comments::bump_modified_at;
 use super::discussion::{
@@ -61,12 +61,22 @@ pub struct QuestionFilter {
 }
 
 /// One parsed batch line (already validated by the command layer): the
-/// question text plus its optional suggestion texts, in order.
+/// question's body (TCK-97av), suggestions stored at `idx` 0..n in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewQuestion {
-    pub question: String,
-    /// Suggestion texts, stored at `idx` 0..n in this order.
-    pub suggestions: Vec<String>,
+    pub body: QuestionBody,
+}
+
+impl NewQuestion {
+    /// A question with only its text and option titles.
+    pub fn plain(question: &str, suggestions: &[&str]) -> NewQuestion {
+        NewQuestion {
+            body: QuestionBody::plain(
+                question.to_string(),
+                suggestions.iter().map(|text| text.to_string()).collect(),
+            ),
+        }
+    }
 }
 
 /// A question joined with its suggestions (SPEC §4.3's view shape) — what
@@ -132,8 +142,7 @@ impl Store {
                     (
                         id.clone(),
                         Op::QuestionAdd {
-                            text: input.question.clone(),
-                            suggestions: input.suggestions.clone(),
+                            body: input.body.clone(),
                             was: None,
                         },
                     )
@@ -166,6 +175,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
+                     context, recommended_option, default_option, blocking, multiple, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
                 )?;
@@ -178,6 +188,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
+                     context, recommended_option, default_option, blocking, multiple, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
                 )?;
@@ -220,7 +231,8 @@ impl Store {
                     q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
                     t.status AS ticket_status, t.theme AS ticket_theme, \
                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
-                    q.asked_by, q.answered_by, q.resolved_by, q.revised_by \
+                    q.asked_by, q.answered_by, q.resolved_by, q.revised_by, \
+                    q.context, q.recommended_option, q.default_option, q.blocking, q.multiple \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
@@ -335,8 +347,7 @@ impl Store {
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
             // TCK-0016: approve only flips flags/status — no searchable text
-            // changes (suggestions are not in the index), so no reindex.
-            // Logged decision.
+            // changes (the option texts in the index stay), so no reindex.
             require_question(conn, ticket_id, qid)
         })();
         self.finish_tx(result)
@@ -483,8 +494,8 @@ impl Store {
                 Op::QuestionReopen,
             )?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
-            // Reopen changes no searchable text (the answer stays; suggestions
-            // are not indexed) — no reindex, the resolve rule.
+            // Reopen changes no searchable text (the answer and the option
+            // texts stay) — no reindex, the resolve rule.
             require_question(conn, ticket_id, qid)
         })();
         self.finish_tx(result)
@@ -515,6 +526,7 @@ fn require_question(
         .query_row(
             "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
+                     context, recommended_option, default_option, blocking, multiple, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
@@ -531,7 +543,8 @@ fn require_question(
             other => other.into(),
         })?;
     let mut stmt = conn.prepare(
-        "SELECT question, idx, text, approved FROM suggestions WHERE question = ?1 ORDER BY idx",
+        "SELECT question, idx, text, detail, approved FROM suggestions WHERE question = ?1 \
+         ORDER BY idx",
     )?;
     let suggestions = stmt
         .query_map(params![qid], map_suggestion)?
@@ -553,7 +566,7 @@ fn suggestions_by_question(
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
-        "SELECT question, idx, text, approved FROM suggestions \
+        "SELECT question, idx, text, detail, approved FROM suggestions \
          WHERE question IN ({placeholders}) ORDER BY question, idx"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -587,6 +600,11 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         answered_by: row.get("answered_by")?,
         resolved_by: row.get("resolved_by")?,
         revised_by: row.get("revised_by")?,
+        context: row.get("context")?,
+        recommended_option: row.get("recommended_option")?,
+        default_option: row.get("default_option")?,
+        blocking: row.get::<_, i64>("blocking")? != 0,
+        multiple: row.get::<_, i64>("multiple")? != 0,
     })
 }
 
@@ -618,6 +636,7 @@ fn map_suggestion(row: &Row<'_>) -> rusqlite::Result<Suggestion> {
         question: row.get("question")?,
         idx: row.get("idx")?,
         text: row.get("text")?,
+        detail: row.get("detail")?,
         approved: row.get::<_, i64>("approved")? != 0,
     })
 }

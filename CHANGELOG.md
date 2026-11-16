@@ -5,6 +5,32 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-97av — Rich questions: context, option detail, recommended,
+  default, blocking, multiple choice (CLI, API, storage).** A question can
+  now say why it is asked (`context`, markdown), what each option means
+  (`suggestions[].detail`), which option is `recommended` (at most one),
+  what the agent does if nobody answers (`default`, 1-based), whether it
+  is `blocking` (informational) and whether several options may be
+  approved (`multiple`). New JSONL keys on `question add` (validated with
+  `line N:` errors, nothing written on a bad batch), always-present JSON
+  view keys, and additive markdown: ` · blocking` / ` · multiple choice`
+  on the block heading, the context paragraph, ` *(recommended)*` /
+  ` *(default if unanswered)*` option markers with indented detail, a
+  `**blocking** · ` prefix and ` · multiple` / ` · default N` hints in
+  `question list`, `q-… blocking` in `ticket task <ID>`. Questions without
+  the new fields render exactly as before. `ticket search --scope
+  questions` now also matches the context and every option's text and
+  detail (existing databases re-index those tickets on upgrade). Storage
+  schema 19, markdown format 11, SPEC 0.9.19. **Upgrade note:**
+  `discussion.jsonl` moves to event format v2 — every new comment or
+  question event is written as v2 (existing v1 lines are never rewritten
+  and keep their eids). After upgrading, any ticket that gets a new comment
+  or question event becomes unreadable to older `ticket` binaries (a
+  conflict "written by a newer ticket — upgrade ticket"): upgrade every
+  clone, agent and CI image together, and never resolve that conflict with
+  `--keep-db` on an old binary (it archives the newer events and that
+  clone loses them).
+
 - **TCK-n1kg — The SPA build is no longer committed (build, web UI).**
   `crates/ticket/spa/dist/` is now a gitignored build artifact: `just spa`
   builds it, `just check`/`just install`/`just e2e*` and CI build it first,

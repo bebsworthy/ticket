@@ -28,10 +28,10 @@
 //! - Chunking (spec): description/spec split on blank lines into paragraphs,
 //!   hard-split at ~2 KB; title is one row; each visible comment is one row
 //!   (open or closed — both render); each question is one row whose body is
-//!   the question text plus `\n\n` + the answer text when one exists (both
-//!   searchable through the single `question` source the spec's scope enum
-//!   names). Removed (soft-deleted) comments are never indexed; suggestions
-//!   are not searchable (not in the spec's source enum).
+//!   the question text, then (TCK-97av) its context and each option's text
+//!   and detail, then the answer text, the present parts joined by `\n\n`
+//!   (all searchable through the single `question` source the spec's scope
+//!   enum names). Removed (soft-deleted) comments are never indexed.
 //! - Soft-deleted tickets have no rows at all (deleted exclusion is
 //!   structural); restore reinserts; purge drops the rows with the ticket.
 //! - Ranking: `CASE source WHEN 'title' THEN 5.0 ELSE 1.0 END * bm25(fts)`
@@ -40,6 +40,8 @@
 //!   app-side factor is the simplest correct implementation. bm25 values are
 //!   negative and lower = better, so multiplying title rows by 5.0 boosts
 //!   them (more negative = ranks first under ascending ORDER BY).
+
+use std::collections::HashMap;
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, Row};
@@ -159,27 +161,27 @@ fn rows_at(
     for body in comments {
         rows.push((SOURCE_COMMENT, body));
     }
-    let mut stmt = conn.prepare(if v2 {
-        "SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY date, id"
-    } else {
-        "SELECT question, answer_text FROM questions WHERE ticket = ?1 \
-         ORDER BY date, created_n, id"
-    })?;
-    let question_bodies = stmt
-        .query_map(params![ticket.id], |row| {
-            let question: String = row.get(0)?;
-            let answer: Option<String> = row.get(1)?;
-            Ok(match answer {
-                Some(answer) => format!("{question}\n\n{answer}"),
-                None => question,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for body in question_bodies {
-        rows.push((SOURCE_QUESTION, body));
-    }
     if v2 {
+        let mut stmt = conn.prepare(
+            "SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY date, id",
+        )?;
+        let question_bodies = stmt
+            .query_map(params![ticket.id], |row| {
+                let question: String = row.get(0)?;
+                let answer: Option<String> = row.get(1)?;
+                Ok(match answer {
+                    Some(answer) => format!("{question}\n\n{answer}"),
+                    None => question,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for body in question_bodies {
+            rows.push((SOURCE_QUESTION, body));
+        }
         return Ok(rows);
+    }
+    for body in question_bodies(conn, &ticket.id)? {
+        rows.push((SOURCE_QUESTION, body));
     }
     // TCK-0086: one row per live asset — the filename plus its caption, so
     // `ticket search screenshot` lands on the ticket that carries one.
@@ -203,6 +205,73 @@ fn rows_at(
         rows.push((SOURCE_ASSET, body));
     }
     Ok(rows)
+}
+
+/// One index row per question (TCK-97av, schema 19+): the question, its
+/// context, each option's text and detail, then the answer — the present
+/// parts joined by blank lines, creation order.
+fn question_bodies(conn: &Connection, ticket: &str) -> Result<Vec<String>, TicketError> {
+    let mut stmt = conn.prepare(
+        "SELECT s.question, s.text, s.detail FROM suggestions s JOIN questions q \
+         ON q.id = s.question WHERE q.ticket = ?1 ORDER BY s.question, s.idx",
+    )?;
+    let mut options: HashMap<String, Vec<String>> = HashMap::new();
+    let rows = stmt.query_map(params![ticket], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (question, text, detail) = row?;
+        let parts = options.entry(question).or_default();
+        parts.push(text);
+        parts.extend(detail);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, question, context, answer_text FROM questions WHERE ticket = ?1 \
+         ORDER BY date, created_n, id",
+    )?;
+    let questions = stmt
+        .query_map(params![ticket], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(questions
+        .into_iter()
+        .map(|(id, question, context, answer)| {
+            let mut parts = vec![question];
+            parts.extend(context);
+            parts.extend(options.remove(&id).unwrap_or_default());
+            parts.extend(answer);
+            parts.join("\n\n")
+        })
+        .collect())
+}
+
+/// The v19 post-migration hook (TCK-97av): re-index every live ticket with
+/// at least one question option, whose question row now carries the
+/// option texts. Runs at schema 19 through the current [`rows_at`]; a later
+/// migration that makes `rows_at` read a newer column must keep this hook
+/// valid at level 19 (the prefix matrix catches it).
+pub(crate) fn reindex_option_texts_v19(conn: &Connection) -> Result<(), TicketError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT q.ticket FROM questions q JOIN suggestions s ON s.question = q.id \
+         JOIN tickets t ON t.id = q.ticket WHERE t.deleted_at IS NULL ORDER BY 1",
+    )?;
+    let ids = stmt
+        .query_map((), |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in &ids {
+        reindex_in_tx(conn, id, true)?;
+    }
+    Ok(())
 }
 
 /// `reindex_ticket(tx, id)` (spec): delete every index row of the ticket and
@@ -586,8 +655,10 @@ mod tests {
             .add_questions(
                 &live,
                 &[NewQuestion {
-                    question: "Which way?".to_string(),
-                    suggestions: vec!["left".to_string()],
+                    body: crate::discussion::QuestionBody::plain(
+                        "Which way?".to_string(),
+                        vec!["left".to_string()],
+                    ),
                 }],
             )
             .expect("question");

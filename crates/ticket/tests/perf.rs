@@ -260,11 +260,13 @@ fn fixture() -> &'static Fixture {
                     .add_questions(
                         &id,
                         &[NewQuestion {
-                            question: format!(
-                                "Fixture question {index}: {}",
-                                SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
+                            body: ticket::discussion::QuestionBody::plain(
+                                format!(
+                                    "Fixture question {index}: {}",
+                                    SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
+                                ),
+                                vec!["yes".to_string(), "no".to_string()],
                             ),
-                            suggestions: vec!["yes".to_string(), "no".to_string()],
                         }],
                     )
                     .expect("fixture question");

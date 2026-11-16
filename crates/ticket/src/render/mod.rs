@@ -154,7 +154,17 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// mirror file format under the same governance (SPEC §5.2). No render or
 /// help text changes; MD_FMT_VERSION stays `10`, with this paragraph as the
 /// paired marker.
-pub const MD_FMT_VERSION: u32 = 10;
+/// TCK-97av **adds segments** for the rich question model: a question
+/// block's heading gains ` · blocking` / ` · multiple choice`, its context
+/// follows the question text, option lines gain ` *(recommended)*` /
+/// ` *(default if unanswered)*` and their detail as a list continuation;
+/// the `question list` table gains a `**blocking** · ` prefix and ` ·
+/// multiple` / ` · default N` hints; the show counts line reads `q-…
+/// blocking`. A question without the new fields renders the exact earlier
+/// bytes; MD_FMT_VERSION moves to `11` with the new goldens
+/// (question-block-rich.md, questions-md-rich.md, question-list-rich.md,
+/// show-blocking.md).
+pub const MD_FMT_VERSION: u32 = 11;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -249,11 +259,19 @@ pub fn ticket_show(
         meta.push_str(&format!("\n{line}"));
     }
     let questions = if counts.open_questions > 0 {
-        format!(
-            "{} ({})",
-            counts.open_questions,
-            counts.open_question_ids.join(", ")
-        )
+        // TCK-97av: a blocking question reads `q-… blocking`.
+        let ids: Vec<String> = counts
+            .open_question_ids
+            .iter()
+            .map(|id| {
+                if counts.open_blocking_question_ids.contains(id) {
+                    format!("{id} blocking")
+                } else {
+                    id.clone()
+                }
+            })
+            .collect();
+        format!("{} ({})", counts.open_questions, ids.join(", "))
     } else {
         counts.open_questions.to_string()
     };
@@ -534,7 +552,8 @@ pub fn question_list_heading(id: &str, status: &str) -> String {
 /// ```
 ///
 /// The Suggestions hint is `N (M approved)`; a suggestion-less question
-/// renders a bare `0`.
+/// renders a bare `0`. TCK-97av: a blocking question's Question cell starts
+/// `**blocking** · `, and the hint gains ` · multiple` and ` · default N`.
 pub fn question_list_table(questions: &[QuestionView]) -> String {
     let mut table = String::from("| ID | Question | Suggestions |\n|---|---|---|");
     for view in questions {
@@ -548,8 +567,22 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
                     .count()
             ),
         };
+        // TCK-97av: the blocking prefix (TCK-6cbv's marker shares the
+        // slot) and the multiple / default hints.
+        let prefix = if view.question.blocking {
+            "**blocking** · "
+        } else {
+            ""
+        };
+        let mut hint = hint;
+        if view.question.multiple {
+            hint.push_str(" · multiple");
+        }
+        if let Some(default) = view.question.default_option {
+            hint.push_str(&format!(" · default {default}"));
+        }
         table.push_str(&format!(
-            "\n| {} | {} | {} |",
+            "\n| {} | {prefix}{} | {} |",
             view.question.id,
             cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH)),
             hint
@@ -579,27 +612,55 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
 /// inside the quote). A reopened question (TCK-0106) carries
 /// ` · revised <YYYY-MM-DD HH:MM>` after the status in the heading — the
 /// decision changed after it was resolved; never-reopened questions keep
-/// the exact pre-TCK-0106 bytes. The `questions.md` renderer emits this
+/// the exact pre-TCK-0106 bytes. TCK-97av (additive): the heading gains
+/// ` · blocking` and ` · multiple choice` after the status, the context
+/// follows the question text after a blank line, an option line gains
+/// ` *(recommended)*` / ` *(default if unanswered)*` (both:
+/// ` *(recommended · default if unanswered)*`), and an option's detail
+/// continues its list item. The `questions.md` renderer emits this
 /// block per open/answered question and collapses resolved ones to an id
 /// list.
 pub fn question_block(view: &QuestionView) -> String {
     let question = &view.question;
     let mut body = question.question.clone();
+    if let Some(context) = &question.context {
+        body.push_str("\n\n");
+        body.push_str(context);
+    }
     if !view.suggestions.is_empty() {
+        // TCK-97av: an option with detail continues its list item (a blank
+        // line, then the detail indented two spaces), and the items are
+        // then separated by blank lines.
+        let detailed = view.suggestions.iter().any(|s| s.detail.is_some());
         body.push_str("\n\n");
         body.push_str(
             &view
                 .suggestions
                 .iter()
                 .map(|suggestion| {
-                    format!(
-                        "- [{}] {}",
+                    let number = suggestion.idx + 1;
+                    let marker = match (
+                        question.recommended_option == Some(number),
+                        question.default_option == Some(number),
+                    ) {
+                        (true, true) => " *(recommended · default if unanswered)*",
+                        (true, false) => " *(recommended)*",
+                        (false, true) => " *(default if unanswered)*",
+                        (false, false) => "",
+                    };
+                    let mut item = format!(
+                        "- [{}] {}{marker}",
                         if suggestion.approved { 'x' } else { ' ' },
                         suggestion.text
-                    )
+                    );
+                    if let Some(detail) = &suggestion.detail {
+                        item.push_str("\n\n");
+                        item.push_str(&indent_continuation(detail));
+                    }
+                    item
                 })
                 .collect::<Vec<_>>()
-                .join("\n"),
+                .join(if detailed { "\n\n" } else { "\n" }),
         );
     }
     if let Some(text) = &question.answer_text {
@@ -622,12 +683,37 @@ pub fn question_block(view: &QuestionView) -> String {
         .as_deref()
         .map(|date| format!(" · revised {}", header_datetime(date)))
         .unwrap_or_default();
+    let blocking = if question.blocking {
+        " · blocking"
+    } else {
+        ""
+    };
+    let multiple = if question.multiple {
+        " · multiple choice"
+    } else {
+        ""
+    };
     format!(
-        "## {} · {}{revised}{}\n\n{body}",
+        "## {} · {}{blocking}{multiple}{revised}{}\n\n{body}",
         question.id,
         question.status,
         by_segment(question.asked_by.as_deref())
     )
+}
+
+/// A markdown list-item continuation: every non-blank line indented two
+/// spaces, blank lines left empty.
+fn indent_continuation(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            if line.trim().is_empty() {
+                String::new()
+            } else {
+                format!("  {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The document name a comment target renders as in headings/summaries

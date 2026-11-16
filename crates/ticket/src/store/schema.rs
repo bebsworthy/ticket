@@ -441,6 +441,23 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   SELECT rowid, ticket_id FROM fts;",
             post_fn: None,
         },
+        Migration {
+            // TCK-97av: the rich question model — the fold of the
+            // `question.add` body's new keys. No column backfill: no event
+            // written before carries them, so NULL/0 is their fold.
+            // `default` is a SQL keyword, hence `_option`. The question's
+            // index row now also holds its option texts, so the hook
+            // re-indexes every live ticket that has an option (the others'
+            // rows are unchanged).
+            version: 19,
+            sql: "ALTER TABLE questions ADD COLUMN context TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN recommended_option INTEGER;\n\
+                  ALTER TABLE questions ADD COLUMN default_option INTEGER;\n\
+                  ALTER TABLE questions ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0;\n\
+                  ALTER TABLE questions ADD COLUMN multiple INTEGER NOT NULL DEFAULT 0;\n\
+                  ALTER TABLE suggestions ADD COLUMN detail TEXT;",
+            post_fn: Some(fts::reindex_option_texts_v19),
+        },
     ]
 }
 
@@ -954,12 +971,17 @@ mod tests {
                 .expect("owners");
             assert_eq!(unowned, 0, "v18 fts_rows backfill, n={n}");
         }
+        if n < 13 && seeded {
+            // v19 (only levels below 13 seed a question): the legacy
+            // question's option `yes` joined its index row.
+            assert_eq!(matching(conn, "yes"), [open], "v19 option texts, n={n}");
+        }
     }
 
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 18);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 19);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

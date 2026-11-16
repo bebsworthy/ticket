@@ -481,8 +481,25 @@ fn seed_log(index: u64) -> Vec<u8> {
         "q-7k2m9xq",
         None,
         Op::QuestionAdd {
-            text: format!("Which {index}?"),
-            suggestions: vec!["a".into(), "b \"quoted\"\nline".into()],
+            // TCK-97av: a rich body, so the mutations reach the new keys.
+            body: ticket::discussion::QuestionBody {
+                text: format!("Which {index}?"),
+                context: Some("Why:\n\n- because".into()),
+                suggestions: vec![
+                    ticket::discussion::OptionBody {
+                        text: "a".into(),
+                        detail: Some("A *detail*".into()),
+                    },
+                    ticket::discussion::OptionBody {
+                        text: "b \"quoted\"\nline".into(),
+                        detail: None,
+                    },
+                ],
+                recommended: Some(1),
+                default: Some(2),
+                blocking: true,
+                multiple: index.is_multiple_of(2),
+            },
             was: None,
         },
     );
