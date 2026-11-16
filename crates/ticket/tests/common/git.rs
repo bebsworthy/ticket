@@ -4,6 +4,13 @@
 //! `GIT_CONFIG_NOSYSTEM=1`, the world's `HOME`/`TICKET_*`) plus a fixed
 //! author and committer — nothing of the developer's git config or
 //! identity reaches the repository. A `dir` outside every world panics.
+//!
+//! TCK-y2h2: every call also runs with `maintenance.auto=false` and
+//! `gc.auto=0`. Otherwise `git commit` (and fetch/merge) ends by spawning
+//! a detached `git maintenance run --auto` that can outlive the command
+//! and repack in the background — its `pack/.tmp-*`, `pack/tmp_*` and
+//! `objects/bitmap-ref-tips_*` temp files then show up in a test's
+//! later snapshot of the repository as writes nobody under test made.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,6 +25,7 @@ pub fn git_raw(dir: &Path, args: &[&str]) -> Output {
         .unwrap_or_else(|| panic!("git in {} — outside every test World", dir.display()));
     command_at(&root, "git")
         .current_dir(dir)
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
         .args(args)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@t")
