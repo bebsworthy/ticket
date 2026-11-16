@@ -1,1 +1,3 @@
 {"v":1,"eid":"ee0a6e58f0183d29","at":"2026-11-15T23:13:23Z","n":0,"op":"question.add","id":"q-d94qgb7","by":"Boyd","text":"The deleted banner was asked to show who deleted the ticket, but tickets only store deleted_at (no deleted_by). Show when only, or add a deleted_by column (migration + mirror field + SPEC §4.1)?","suggestions":["When only for now; file a follow-up ticket for deleted_by if wanted (default)","Add deleted_by in this ticket (schema migration, mirror and goldens move)"]}
+{"v":1,"eid":"d5fe1a2c3755efa3","at":"2026-11-16T08:10:22Z","n":0,"op":"question.approve","id":"q-d94qgb7","by":"Boyd","suggestion":1}
+{"v":1,"eid":"6fa9d0b279a0ad5c","at":"2026-11-16T08:12:20Z","n":0,"op":"question.resolve","id":"q-d94qgb7","by":"Boyd","basis":"d5fe1a2c3755efa3"}

@@ -19,7 +19,7 @@ lives in `docs/SPEC.md`; this file tracks the product.
   failing mutation no longer records the pre-flight's bookkeeping (the
   bootstrap marker, the git fingerprint, the task-dir mtime) — it lands
   with the next successful write. Pending imports a command depends on
-  still land (q-wtwk15p's default). SPEC 0.9.17.
+  still land (q-wtwk15p, decided). SPEC 0.9.17.
 
 - **TCK-c04z — Deleted ticket's detail page: banner, Restore, read-only
   panes (web UI).** A deep link (or board peek) to a soft-deleted ticket

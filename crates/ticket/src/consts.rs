@@ -47,7 +47,7 @@ pub const MIRROR_HISTORY_KEEP: usize = 32;
 /// not a knob.
 pub const MOVE_AUTO_IMPORT_MAX: usize = 25;
 
-/// TCK-5cra, question q-wtwk15p (open; this is the spec's default): may a
+/// TCK-5cra, question q-wtwk15p (decided: yes, exempt): may a
 /// failing command keep a pending import of the very theme or conflict it
 /// names? `true`: a cheap refusal (`theme rename|delete` of an unknown
 /// slug, a `theme add` collision, a `sync --keep-*` spec that matches
