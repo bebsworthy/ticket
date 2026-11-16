@@ -17,7 +17,7 @@
   // with the comments filter at its right edge, and `e` starts an edit
   // session on the active document; a Comments tab lists every thread
   // beside Questions; question text and suggestions render inline
-  // markdown; each suggestion approves in one click; the sync internals
+  // markdown; questions decide in the shared DecisionPanel (TCK-paa6); the sync internals
   // sit behind a quiet Details disclosure at the sidebar's foot.
   //
   // TCK-c04z: a soft-deleted ticket (the show payload's `deleted`) renders
@@ -99,9 +99,9 @@
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import MarkdownView from "../components/MarkdownView.svelte";
-  import QuestionDecision from "../components/QuestionDecision.svelte";
+  import DecisionPanel from "../components/DecisionPanel.svelte";
   import QuestionOutcome from "../components/QuestionOutcome.svelte";
-  import type { QuestionActions } from "../lib/questions.ts";
+  import type { DecisionActions } from "../lib/decisionModel.ts";
   import {
     COMMENT_FILTERS,
     commentThreads,
@@ -827,8 +827,8 @@
 
   // Per-question UI state: answered cards collapse to their header until
   // expanded, resolve/reopen/clear errors surfaced inline, and an in-flight
-  // lock. TCK-7v8m: the decision itself (approve, answer drafts, clarify)
-  // lives in the shared QuestionDecision.
+  // lock. TCK-paa6: the decision itself (cards, Decide, the note, answer
+  // and clarify boxes) lives in the shared DecisionPanel.
   let expanded = $state<Record<string, boolean>>({});
   let errors = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
@@ -855,25 +855,29 @@
     }
   }
 
-  /** TCK-7v8m: one QuestionDecision write. A ConflictError committed
+  /** TCK-7v8m: one decision-panel write. A ConflictError committed
    * (drift left): toast + refresh, and it counts as landed; any other
-   * error rejects to the component, which shows it under its section. */
-  async function decisionWrite(view: QuestionView, send: () => Promise<unknown>): Promise<void> {
+   * error rejects to the panel, which shows it under its decide row. */
+  async function decisionWrite<T>(view: QuestionView, send: () => Promise<T>): Promise<T | undefined> {
     try {
-      await send();
+      const result = await send();
       expanded[view.id] = true; // the new state stays visible across the regroup
       refreshQuestions();
+      return result;
     } catch (error) {
       if (!(error instanceof ConflictError)) throw error;
+      expanded[view.id] = true;
       noteError(view, error);
+      return undefined;
     }
   }
 
-  function questionActions(view: QuestionView): QuestionActions {
+  function questionActions(view: QuestionView): DecisionActions {
     return {
       approve: (n) => decisionWrite(view, () => questionApprove(ticketId, view.id, n)),
       unapprove: (n) => decisionWrite(view, () => questionUnapprove(ticketId, view.id, n)),
       answer: (text) => decisionWrite(view, () => questionAnswer(ticketId, view.id, text)),
+      unanswer: () => decisionWrite(view, () => questionUnanswer(ticketId, view.id)),
       clarify: (note) => decisionWrite(view, () => questionClarify(ticketId, view.id, note)),
       unclarify: () => decisionWrite(view, () => questionUnclarify(ticketId, view.id)),
     };
@@ -1549,13 +1553,13 @@
                     title={decided ? absoluteStamp(decided) : undefined}
                     onclick={() => toggleExpand(view.id)}
                   >
-                    {isOpen ? "▾" : "▸"} {view.id} · {view.status.toUpperCase()}
+                    {isOpen ? "▾" : "▸"} {view.id} · {view.status}
                     {#if decided}({ageOf(decided)}){/if} —
                     {isOpen ? "collapse" : "expand"}
                   </button>
                 {:else}
                   <span class="qid mono">{view.id}</span>
-                  <span class="qstatus" data-status={view.status}>{view.status.toUpperCase()}</span>
+                  <span class="qstatus" data-status={view.status}>{view.status}</span>
                   <!-- TCK-0054: relative age at a glance, the absolute
                        timestamp riding the tooltip (the house rule). -->
                   <span class="qdate" title={absoluteStamp(view.date)}>{ageOf(view.date)}</span>
@@ -1580,16 +1584,17 @@
               {/if}
 
               {#if isOpen}
-                <!-- TCK-7v8m: the shared decision layout (question, context,
-                     one section per option with its own Approve, the free
-                     answer); the answer and resolve blocks stay here. -->
-                <QuestionDecision
-                  {view}
+                <!-- TCK-paa6: the shared decision panel (question, context,
+                     option cards, Decide, the boxes); the answer and
+                     resolve blocks stay here. -->
+                <DecisionPanel
+                  view={{ ...view, ticket: ticketId }}
+                  code={projectCode}
                   {assetUrls}
                   actions={isDeleted ? undefined : questionActions(view)}
+                  ticketLine={false}
                   headingLevel={3}
                   disabled={busy[view.id] === true}
-                  compact
                 />
 
                 {#if view.answer}
@@ -2451,7 +2456,7 @@
   .qtoggle:hover {
     color: var(--tk-text);
   }
-  /* TCK-7v8m: the decision itself is QuestionDecision's; the card keeps
+  /* TCK-paa6: the decision itself is DecisionPanel's; the card keeps
      the answer, resolve and full-page blocks. */
   .qpage {
     color: var(--tk-text-muted);

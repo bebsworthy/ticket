@@ -1,6 +1,6 @@
 // Pure helpers for the Q&A surfaces (TCK-0027): status grouping + ordering
 // for the ticket tab, the inbox row math (badge count, excerpt, age), the
-// answer-overwrite confirm decision, and the deep-link param handling
+// deep-link param handling
 // (`?tab=questions&focus=q-000045`). No fetches, no state — unit-tested
 // directly; Detail/Questions/App consume these.
 
@@ -61,24 +61,6 @@ export function groupQuestions(rows: QuestionView[]): QuestionGroups {
   groups.answered.sort(oldestFirst);
   groups.resolved.sort(oldestFirst);
   return groups;
-}
-
-/** Whether suggestion `index` (0-based) shows an [Approve] action: never on
- * a resolved question (reopen it first — TCK-0106), never on an
- * already-approved row (it offers Undo instead — re-approving is the
- * Invalid guard), never for an out-of-range index. TCK-6cbv: on a
- * single-choice question approving another option SWITCHES the approval;
- * on a `multiple` one it adds. */
-export function isApprovable(view: QuestionView, index: number): boolean {
-  const suggestion = view.suggestions[index];
-  return view.status !== "resolved" && suggestion !== undefined && !suggestion.approved;
-}
-
-/** TCK-6cbv: whether approved suggestion `index` offers Undo (withdraw
- * that approval) — any approved row of an unresolved question. */
-export function isUndoable(view: QuestionView, index: number): boolean {
-  const suggestion = view.suggestions[index];
-  return view.status !== "resolved" && suggestion !== undefined && suggestion.approved;
 }
 
 /** TCK-y72z: when the question's standing decision was made — the
@@ -236,16 +218,6 @@ export function absoluteStamp(dateIso: string): string {
   return zone ? `${stamp} ${zone}` : stamp;
 }
 
-/** The confirm-on-overwrite decision (v1 keeps ONE answer slot): confirm
- * only when an answer EXISTS and the draft actually changes it — a
- * byte-identical re-answer is a no-op, not an overwrite. */
-export function shouldConfirmAnswerOverwrite(
-  existingAnswer: string | null,
-  draft: string,
-): boolean {
-  return existingAnswer !== null && draft !== existingAnswer;
-}
-
 /** The deep-link shape the inbox hands the detail route. */
 export interface QuestionsDeepLink {
   tab: "questions" | "comments" | null;
@@ -287,19 +259,4 @@ export function detailFocusLink(code: string, ticket: string, qid: string): stri
  * project-unique, so the URL names no ticket. */
 export function questionPageLink(code: string, qid: string): string {
   return `/${code}/q/${encodeURIComponent(qid)}`;
-}
-
-/** TCK-7v8m: the writes a QuestionDecision surface can make. Each
- * resolves when the write landed (a ConflictError — committed, drift
- * left — is the caller's to swallow) and rejects with the house envelope
- * error, which the component shows under the section that sent it.
- * Absent `unapprove` hides Undo/Remove; absent `clarify` hides "Need more
- * context"; `done` (the page only) is the multiple-choice "Done → next". */
-export interface QuestionActions {
-  approve(n: number): Promise<unknown>;
-  unapprove?(n: number): Promise<unknown>;
-  answer(text: string): Promise<unknown>;
-  clarify?(note: string): Promise<unknown>;
-  unclarify?(): Promise<unknown>;
-  done?(): void;
 }

@@ -163,7 +163,9 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     );
 
     await page.goto(r(`${p.base}/MDR/t/MDR-0001?tab=questions`));
-    const text = page.getByTestId("q-question").first();
+    // TCK-paa6: a context-less question splits after its first sentence,
+    // so the image and the diagram render in the panel's context block.
+    const text = page.getByTestId("q-context").first();
     await expect(text.locator("img.md-img")).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
     await expect(text.getByTestId("md-diagram")).toBeVisible();
 

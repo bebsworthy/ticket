@@ -1,27 +1,28 @@
 <script lang="ts">
-  // The question page (/:code/q/:qid, TCK-7v8m) — one question read like a
-  // short design doc with the decision inline (the layout agreed
-  // 2026-11-14): a header (← Questions, prev/next with "N of M open", the
-  // ticket, blocking, asker, age), then QuestionDecision (question,
-  // Context, one full-width section per option with its own Approve, and
-  // "None of these, or not sure").
+  // The question page (/:code/q/:qid, TCK-7v8m) — one question in the
+  // decision panel (TCK-paa6): ← Questions, then DecisionPanel with the
+  // walk's prev/next and "N of M open" in its top row, the ticket line,
+  // the option cards and Decide.
   //
   // - It reads the SAME cache entry as the inbox, so prev/next needs no
   //   fetch; a qid not in that list costs one lazy resolved-inbox call
   //   (read-only, or "No question …"). A legacy `q-000045` redirects to
   //   its live id through `was`.
-  // - After a decision it advances at once to the next question waiting
-  //   on you (lib/questionWalk.ts), or shows All caught up. A multiple
-  //   choice question advances on "Done → next" only.
+  // - After a decision it offers undo (8 s, `u`) and advances at once to
+  //   the next question waiting on you (lib/questionWalk.ts), or shows All
+  //   caught up. The undo store is module level, so the toast survives the
+  //   per-qid remount; an undo walks back to the restored question.
   // - Live updates refetch in place and never move the reader: a banner
   //   says what changed elsewhere (answered, handed back, edited).
-  // - Keys (lib/questionKeys.ts): j/→ k/← walk, 1–9 pick, Enter approves
-  //   the pick, o opens the ticket, Esc drops the pick then goes back.
-  import { tick, untrack } from "svelte";
+  // - Keys: the panel owns 1–9, Enter, a, c and a box's Esc; the page
+  //   keeps j/→ k/← (walk), o (the ticket), u (undo) and Esc (back).
+  import { untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import {
     questionAnswer,
     questionApprove,
     questionClarify,
+    questionUnanswer,
     questionUnapprove,
     questionUnclarify,
     questionsInbox,
@@ -30,15 +31,15 @@
   import type { AssetRow, QuestionInboxData, QuestionInboxRow, QuestionView } from "../api/types.ts";
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
-  import { absoluteStamp, ageAgo, decisionDate, detailFocusLink, questionPageLink } from "../lib/questions.ts";
+  import { detailFocusLink, questionPageLink } from "../lib/questions.ts";
   import { advanceTarget, inboxOrder, inWalk, walk, walkPosition } from "../lib/questionWalk.ts";
-  import { questionKey } from "../lib/questionKeys.ts";
+  import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
+  import { undo } from "../lib/undo.svelte.ts";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
-  import QuestionDecision from "../components/QuestionDecision.svelte";
-  import QuestionOutcome from "../components/QuestionOutcome.svelte";
-  import type { QuestionActions } from "../lib/questions.ts";
+  import DecisionPanel from "../components/DecisionPanel.svelte";
+  import UndoToast from "../components/UndoToast.svelte";
 
   let { code, qid }: { code: string; qid: string } = $props();
 
@@ -77,8 +78,6 @@
   });
   const resolvedRow = $derived(resolvedRows?.find((row) => row.id === target));
   const row: QuestionInboxRow | undefined = $derived(listed ?? resolvedRow);
-  // TCK-y72z: the meta line's decision date (approvals included).
-  const decided = $derived(row ? decisionDate(row) : null);
   const missing = $derived(inbox.data !== undefined && listed === undefined && resolvedRows !== null && !resolvedRow);
 
   // TCK-0131: a legacy id (`q-000045`) names the live question as `was`.
@@ -128,14 +127,24 @@
     if (row) router.go(detailFocusLink(projectCode, row.ticket, row.id));
   }
 
+  // A touch screen or a phone-width window gets the sticky Decide bar.
+  // (jsdom ships no matchMedia; browsers always do.)
+  const phoneQuery = typeof matchMedia === "function" ? new MediaQuery("(pointer: coarse), (max-width: 48rem)", false) : null;
+  const coarse = $derived(phoneQuery?.current ?? false);
+
   /** The decision just recorded, when nothing is left to walk to. */
   let caughtUp = $state<string | null>(null);
 
-  function advance(snapshot: string[], summary: string): void {
-    const next = advanceTarget(snapshot, target, new Set(walk(rows).map((candidate) => candidate.id)));
-    if (next !== null) go(next);
-    else caughtUp = summary;
-  }
+  const stateLabel: Record<string, string> = {
+    answered: "answered",
+    waiting: "waiting on agent",
+    resolved: "resolved",
+  };
+  const nav = $derived({
+    pos: position.n !== null ? `${position.n} of ${position.m} open` : `${stateLabel[position.state]} · ${position.m} open`,
+    prev: position.prev !== null ? () => go(position.prev) : undefined,
+    next: position.next !== null ? () => go(position.next) : undefined,
+  });
 
   // --- live updates: refetches land in place; a banner names the change ----------
 
@@ -160,7 +169,6 @@
 
   let baseline: Sig | null = null;
   let banner = $state<{ text: string; next: boolean } | null>(null);
-  let pick = $state<number | null>(null);
 
   $effect(() => {
     const current = row;
@@ -170,7 +178,6 @@
       const before = baseline;
       baseline = now;
       if (before === null || sameSig(before, now)) return;
-      if (before.options !== now.options) pick = null;
       if (now.edited !== null && now.edited !== before.edited) {
         const by = current.edited_by ?? "the agent";
         const cleared = before.approvals > 0 && now.approvals === 0 && now.walking;
@@ -199,60 +206,56 @@
   /** One write: a ConflictError committed (drift left) — it counts as
    * success. The response re-baselines the banner check, so our own
    * write never reads as "changed elsewhere". */
-  async function write(send: () => Promise<QuestionView>): Promise<void> {
+  async function write(send: () => Promise<QuestionView>): Promise<QuestionView | undefined> {
     try {
-      baseline = sigOf(await send());
+      const view = await send();
+      baseline = sigOf(view);
+      return view;
     } catch (cause) {
       if (!(cause instanceof ConflictError)) throw cause;
       baseline = null;
+      return undefined;
     } finally {
       invalidate("/api/questions");
+      banner = null;
     }
-    banner = null;
   }
+
+  function ticketOf(): string {
+    if (!row) throw new Error("the question is not loaded");
+    return row.ticket;
+  }
+
+  const actions: DecisionActions = {
+    approve: (n) => write(() => questionApprove(ticketOf(), target, n)),
+    unapprove: (n) => write(() => questionUnapprove(ticketOf(), target, n)),
+    answer: (text) => write(() => questionAnswer(ticketOf(), target, text)),
+    unanswer: () => write(() => questionUnanswer(ticketOf(), target)),
+    clarify: (note) => write(() => questionClarify(ticketOf(), target, note)),
+    unclarify: () => write(() => questionUnclarify(ticketOf(), target)),
+  };
 
   const snapshot = (): string[] => inboxOrder(rows).map((candidate) => candidate.id);
 
-  const actions: QuestionActions = {
-    approve: async (n) => {
-      if (!row) return;
-      const { ticket, multiple } = row;
-      const text = row.suggestions[n - 1]?.text ?? "";
-      const before = snapshot();
-      await write(() => questionApprove(ticket, target, n));
-      pick = null;
-      if (!multiple) advance(before, `You approved option ${n} — ${text}.`);
-    },
-    unapprove: async (n) => {
-      if (!row) return;
-      const ticket = row.ticket;
-      await write(() => questionUnapprove(ticket, target, n));
-      pick = null;
-    },
-    answer: async (text) => {
-      if (!row) return;
-      const ticket = row.ticket;
-      const before = snapshot();
-      await write(() => questionAnswer(ticket, target, text));
-      advance(before, "You sent your answer.");
-    },
-    clarify: async (note) => {
-      if (!row) return;
-      const ticket = row.ticket;
-      const before = snapshot();
-      await write(() => questionClarify(ticket, target, note));
-      advance(before, "You asked the agent for more context.");
-    },
-    unclarify: async () => {
-      if (!row) return;
-      const ticket = row.ticket;
-      await write(() => questionUnclarify(ticket, target));
-    },
-    done: () => {
-      const approved = (row?.suggestions ?? []).flatMap((s, index) => (s.approved ? [index + 1] : []));
-      advance(snapshot(), `You approved option${approved.length === 1 ? "" : "s"} ${approved.join(", ")}.`);
-    },
-  };
+  function ondecided(record: DecisionRecord): void {
+    undo.offer(record);
+    const summary =
+      record.kind === "clarify"
+        ? "You asked the agent for more context."
+        : record.kind === "answer"
+          ? "You sent your answer."
+          : `You decided: ${record.label}.`;
+    // The current question is still listed (open + answered), so the
+    // order at decision time places it.
+    const next = advanceTarget(snapshot(), target, new Set(walk(rows).map((candidate) => candidate.id)));
+    if (next !== null) go(next);
+    else caughtUp = summary;
+  }
+
+  function restored(qidBack: string): void {
+    if (qidBack === target) caughtUp = null;
+    else go(qidBack);
+  }
 
   // --- keys -------------------------------------------------------------------------
 
@@ -261,106 +264,47 @@
     return !!el?.closest?.("input, textarea, select, [contenteditable]");
   }
 
-  async function focusPick(index: number): Promise<void> {
-    await tick();
-    const section = document.querySelector(`[data-testid="q-option"][data-idx="${index}"]`);
-    if (section && typeof section.scrollIntoView === "function") section.scrollIntoView({ block: "nearest" });
-    section?.querySelector<HTMLButtonElement>("button")?.focus();
-  }
-
   function onKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || typingInto(event)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (help.open || palette.open) return; // a modal owns the keyboard
-    // A focused link/button owns its own Enter (the picked option's
-    // button is focused, so Enter there IS the approve).
-    if (event.key === "Enter" && (event.target as Element | null)?.closest?.("a, button")) return;
     const live = row !== undefined && caughtUp === null;
-    const action = questionKey(event.key, {
-      options: live ? row.suggestions : [],
-      multiple: row?.multiple === true,
-      actionable: live && !readOnly,
-      pick,
-      hasPrev: live && position.prev !== null,
-      hasNext: live && position.next !== null,
-    });
-    switch (action.kind) {
-      case "none":
-        return;
-      case "prev":
-        go(position.prev);
-        break;
-      case "next":
+    switch (event.key) {
+      case "j":
+      case "ArrowRight":
+        if (!live || position.next === null) return;
         go(position.next);
         break;
-      case "pick":
-        pick = action.index;
-        void focusPick(action.index);
+      case "k":
+      case "ArrowLeft":
+        if (!live || position.prev === null) return;
+        go(position.prev);
         break;
-      case "approve":
-        void actions.approve(action.index + 1).catch(() => undefined);
-        break;
-      case "unapprove":
-        void actions.unapprove?.(action.index + 1).catch(() => undefined);
-        break;
-      case "open":
+      case "o":
         if (!row) return;
         openTicket();
         break;
-      case "unpick":
-        pick = null;
-        (document.activeElement as HTMLElement | null)?.blur?.();
+      case "u":
+        if (undo.current === null) return;
+        void undo.run().then((qidBack) => {
+          if (qidBack !== null) restored(qidBack);
+        });
         break;
-      case "back":
+      case "Escape":
         back();
         break;
+      default:
+        return;
     }
     event.preventDefault();
   }
-
-  const stateLabel: Record<string, string> = {
-    answered: "answered",
-    waiting: "waiting on agent",
-    resolved: "resolved",
-  };
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
-{#snippet walker(where: string)}
-  <span class="walk" data-testid={`qp-walk-${where}`}>
-    <button
-      type="button"
-      class="tk-btn tk-btn-secondary step"
-      aria-label="Previous question"
-      data-testid="qp-prev"
-      disabled={position.prev === null || caughtUp !== null}
-      onclick={() => go(position.prev)}>‹</button
-    >
-    <span class="pos" data-testid="qp-position">
-      {#if position.n !== null}
-        {position.n} of {position.m} open
-      {:else}
-        {stateLabel[position.state]} · {position.m} open
-      {/if}
-    </span>
-    <button
-      type="button"
-      class="tk-btn tk-btn-secondary step"
-      aria-label="Next question"
-      data-testid="qp-next"
-      disabled={position.next === null || caughtUp !== null}
-      onclick={() => go(position.next)}>›</button
-    >
-  </span>
-{/snippet}
-
 <section class="page" data-testid="question-page" data-qid={target}>
   <nav class="nav" aria-label="Question navigation">
     <a class="back" href={inboxPath} data-testid="qp-back" onclick={back}>← Questions</a>
-    {#if row && caughtUp === null}
-      {@render walker("top")}
-    {/if}
   </nav>
 
   {#if inbox.error && !inbox.data}
@@ -383,28 +327,7 @@
       <span class="tk-skel-line" style="width:80%"></span>
     </div>
   {:else}
-    <article class="doc" data-testid="qp-doc" data-status={row.status}>
-      <p class="meta" data-testid="qp-meta">
-        <a
-          class="mono"
-          href={detailFocusLink(projectCode, row.ticket, row.id)}
-          data-testid="qp-ticket"
-          onclick={(event) => {
-            if (!isPlainClick(event)) return;
-            event.preventDefault();
-            openTicket();
-          }}>{row.ticket}</a
-        >
-        · <span data-testid="qp-ticket-title">{row.ticket_title}</span>
-        {#if row.blocking}· <span class="warn" data-testid="qp-blocking">blocking</span>{/if}
-        {#if row.asked_by}· <span data-testid="qp-asker">asked by {row.asked_by}</span>{/if}
-        · <span title={absoluteStamp(row.date)}>asked {ageAgo(row.date)}</span>
-        {#if row.status !== "open" && decided}· <span title={absoluteStamp(decided)} data-testid="qp-decided"
-            >{row.status === "resolved" ? "resolved" : "answered"} {ageAgo(decided)}</span
-          >{/if}
-        {#if row.ticket_deleted}· <span class="warn">ticket deleted</span>{/if}
-      </p>
-
+    <article class="qdoc" data-testid="qp-doc" data-status={row.status}>
       {#if banner}
         <p class="banner" data-testid="qp-banner" role="status">
           {banner.text}
@@ -415,30 +338,39 @@
           {/if}
         </p>
       {/if}
+      {#if row.ticket_deleted}
+        <p class="banner" data-testid="qp-deleted">The ticket {row.ticket} is deleted, so this question is read-only.</p>
+      {/if}
       {#if row.status === "resolved"}
         <p class="banner" data-testid="qp-resolved">
           Resolved — this decision is final here. To change it, reopen it from
-          <a href={detailFocusLink(projectCode, row.ticket, row.id)} onclick={(event) => {
-            if (!isPlainClick(event)) return;
-            event.preventDefault();
-            openTicket();
-          }}>{row.ticket}</a>.
+          <a
+            href={detailFocusLink(projectCode, row.ticket, row.id)}
+            aria-label={`Open ticket ${row.ticket}: ${row.ticket_title}`}
+            onclick={(event) => {
+              if (!isPlainClick(event)) return;
+              event.preventDefault();
+              openTicket();
+            }}>{row.ticket}</a
+          >.
         </p>
       {/if}
 
-      <QuestionDecision view={row} {assetUrls} actions={readOnly ? undefined : actions} {pick} headingLevel={1} />
-
-      {#if row.status !== "open"}
-        <!-- TCK-y72z: the shared outcome block (options, free answer, note). -->
-        <QuestionOutcome view={row} {assetUrls} />
-      {/if}
+      <DecisionPanel
+        view={row}
+        code={projectCode}
+        {assetUrls}
+        actions={readOnly ? undefined : actions}
+        {nav}
+        onopenticket={(ticket) => router.go(ticket === row?.ticket ? detailFocusLink(projectCode, ticket, target) : `/${projectCode}/t/${encodeURIComponent(ticket)}`)}
+        {ondecided}
+        keys
+        layout={coarse ? "phone" : "panel"}
+        headingLevel={1}
+      />
     </article>
-
-    <!-- Mobile: the header's prev/next again, under the decision. -->
-    <nav class="bottom" aria-label="Question navigation (bottom)">
-      {@render walker("bottom")}
-    </nav>
   {/if}
+  <UndoToast onundone={restored} />
 </section>
 
 <style>
@@ -465,19 +397,6 @@
     color: var(--tk-accent);
     text-decoration: underline;
   }
-  .walk {
-    align-items: center;
-    display: inline-flex;
-    gap: var(--tk-space-2);
-  }
-  .pos {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    white-space: nowrap;
-  }
-  .step {
-    min-width: 2rem;
-  }
   .doc {
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
@@ -485,28 +404,16 @@
     min-width: 0;
     padding: var(--tk-space-4) var(--tk-space-5);
   }
-  .meta {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .meta a {
-    color: var(--tk-accent);
-    text-decoration: none;
-  }
-  .mono {
-    font-family: var(--tk-font-mono);
-  }
-  .warn {
-    color: var(--tk-status-doing-ink);
-  }
   .banner {
     background: color-mix(in srgb, var(--tk-accent) 10%, transparent);
     border-radius: var(--tk-radius);
     font-size: var(--tk-font-size-sm);
-    margin: var(--tk-space-2) 0 0;
+    margin: 0 0 var(--tk-space-3);
     padding: var(--tk-space-1) var(--tk-space-2);
+  }
+  /* The decision panel draws its own cards and strips on the page. */
+  .qdoc {
+    min-width: 0;
   }
   .caught p {
     margin: var(--tk-space-2) 0;
@@ -516,17 +423,6 @@
   }
   .error {
     color: var(--tk-danger);
-  }
-  /* The bottom bar is for touch: a fine pointer has the header and j/k. */
-  .bottom {
-    display: none;
-  }
-  @media (pointer: coarse) {
-    .bottom {
-      display: flex;
-      justify-content: center;
-      margin-top: var(--tk-space-3);
-    }
   }
   @media (max-width: 48rem) {
     .doc {

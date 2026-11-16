@@ -1,8 +1,9 @@
 // The `?` sheet's rows (TCK-4mks) — data, not markup, so the sheet
 // (components/ShortcutHelp.svelte) renders from here and
 // tests/shortcuts.test.ts drives every row against the real handlers
-// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, QuestionPage.svelte
-// via lib/questionKeys.ts, Detail.svelte, App.svelte's shell keys). A new row without a driver fails that test.
+// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, QuestionPage.svelte,
+// DecisionPanel.svelte via lib/decisionKeys.ts, Detail.svelte, App.svelte's
+// shell keys). A new row without a driver fails that test.
 //
 // `id` is stable test identity; `keys` and `description` are the sheet's
 // visible text, verbatim.
@@ -31,18 +32,25 @@ export const shortcuts: readonly Shortcut[] = [
   { id: "board-open", scope: "board", keys: "↵", description: "Open the selected ticket" },
   { id: "board-escape", scope: "board", keys: "esc", description: "Clear the bulk selection, then the cursor" },
   { id: "board-find", scope: "board", keys: "/", description: "Jump to the Find field" },
-  // TCK-0100: the Questions inbox's answering keys (lib/inboxKeys.ts).
+  // TCK-0100: the Questions inbox (lib/inboxKeys.ts); TCK-paa6: the
+  // expanded card's decision panel (lib/decisionKeys.ts).
   { id: "questions-move", scope: "questions", keys: "j / k", description: "Move to the next / previous question" },
-  { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Pick that suggestion of the focused question (nothing is sent yet)" },
-  { id: "questions-enter", scope: "questions", keys: "↵", description: "Approve the picked suggestion — or, with no pick, open the question's page" },
+  { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Choose an option of the focused, expanded question" },
+  { id: "questions-enter", scope: "questions", keys: "↵", description: "Decide the chosen option — or, with nothing chosen, open the question's page" },
+  { id: "questions-answer", scope: "questions", keys: "a", description: "Answer in your own words — or add a note to your choice" },
+  { id: "questions-clarify", scope: "questions", keys: "c", description: "Ask the agent for more context" },
+  { id: "questions-undo", scope: "questions", keys: "u", description: "Undo the last decision (for 8 seconds)" },
   { id: "questions-open", scope: "questions", keys: "o", description: "Open the focused question's ticket" },
-  { id: "questions-escape", scope: "questions", keys: "esc", description: "Drop the pick, then the focus" },
-  // TCK-7v8m: the full-page question view (lib/questionKeys.ts).
+  { id: "questions-escape", scope: "questions", keys: "esc", description: "Close the open text box, then drop the focus" },
+  // TCK-7v8m: the full-page question view; TCK-paa6: its decision panel.
   { id: "question-walk", scope: "question", keys: "j / k  → / ←", description: "Next / previous question waiting on you" },
-  { id: "question-pick", scope: "question", keys: "1 … 9", description: "Pick that option and focus its Approve (nothing is sent yet)" },
-  { id: "question-enter", scope: "question", keys: "↵", description: "Approve the picked option — on a multiple-choice question, remove it if approved" },
+  { id: "question-pick", scope: "question", keys: "1 … 9", description: "Choose an option" },
+  { id: "question-enter", scope: "question", keys: "↵", description: "Decide" },
+  { id: "question-answer", scope: "question", keys: "a", description: "Answer in your own words — or add a note to your choice" },
+  { id: "question-clarify", scope: "question", keys: "c", description: "Ask the agent for more context" },
+  { id: "question-undo", scope: "question", keys: "u", description: "Undo the last decision (for 8 seconds)" },
   { id: "question-open", scope: "question", keys: "o", description: "Open the question's ticket" },
-  { id: "question-escape", scope: "question", keys: "esc", description: "Drop the pick, then back to the inbox" },
+  { id: "question-escape", scope: "question", keys: "esc", description: "Close the open text box, then back to the inbox" },
   { id: "global-palette", scope: "global", keys: "⌘K / ctrl K", description: "Command palette — jump or run" },
   { id: "global-help", scope: "global", keys: "?", description: "This sheet" },
   // TCK-0099: the detail page's edit key.

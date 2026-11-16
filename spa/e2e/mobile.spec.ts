@@ -322,7 +322,7 @@ test.describe("mobile markdown media (spawned server, hermetic temp project)", (
 
 // TCK-7v8m: the full-page question view at phone width — a wide table in
 // an option body scrolls inside its block, the page itself never scrolls
-// sideways, and the bottom bar repeats prev/next for the thumb.
+// sideways. TCK-paa6: the sticky bottom bar carries Decide and prev/next.
 test.describe("mobile question page (spawned server, hermetic temp project)", () => {
   const p = useProject("MQP", () => {
     cli(["task", "new", "Question host"]); // MQP-0001
@@ -349,8 +349,8 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
   });
   const { cli, r } = p;
 
-  test("no horizontal scroll at 360px; the bottom bar walks by tap", async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 740 });
+  test("no horizontal scroll at 390px; the sticky bar decides and walks by tap", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
     await page.goto(`${p.base}/MQP/q`);
     const first = page.getByTestId("inbox-row").first();
     const qid = await first.getAttribute("data-qid");
@@ -368,13 +368,24 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
       .evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
     expect(table.scroll).toBeGreaterThan(table.client);
 
-    const bottom = page.getByTestId("qp-walk-bottom");
-    await expect(bottom).toBeVisible();
-    await expect(bottom.getByTestId("qp-position")).toHaveText("1 of 2 open");
-    await bottom.getByTestId("qp-next").tap();
+    const bar = page.getByTestId("q-stickybar");
+    await expect(bar).toBeVisible();
+    await expect(page.getByTestId("q-decide")).toHaveCount(0); // the inline one moved into the bar
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("1 of 2 open");
+    const decide = bar.getByTestId("q-decide-bar");
+    await expect(decide).toBeDisabled();
+    await expect(decide).toHaveText("Choose an option");
+    await page.locator('[data-card="2"]').tap();
+    await expect(decide).toBeEnabled();
+    await expect(decide).toContainText("Decide: Wrap cells");
+    await nextFrames(page);
+    const stuck = await bar.evaluate((el) => getComputedStyle(el).position);
+    expect(stuck).toBe("sticky");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await bar.getByTestId("q-nav-next").tap();
     await expect(page.getByTestId("q-question")).toContainText("Second question?");
-    await expect(page.getByTestId("qp-walk-bottom").getByTestId("qp-position")).toHaveText("2 of 2 open");
-    await page.getByTestId("qp-walk-bottom").getByTestId("qp-prev").tap();
+    await expect(page.getByTestId("q-nav-pos")).toHaveText("2 of 2 open");
+    await page.getByTestId("q-stickybar").getByTestId("q-nav-prev").tap();
     await expect(page.getByTestId("q-question")).toContainText("Which layout for the wide table?");
   });
 });

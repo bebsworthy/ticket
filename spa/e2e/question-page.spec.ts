@@ -1,13 +1,14 @@
 // The full-page question view (TCK-7v8m) on a SPAWNED `ticket serve` over
 // a HERMETIC temp project, seeded through the CLI's JSONL with the rich
 // TCK-97av keys (context, option detail, recommended, default, blocking,
-// multiple). One walk, in order: deep link + header + layout, the j/k and
-// arrow walk, click approve and digit+Enter approve (the CLI sees them),
-// a multiple-choice question approving two options then "Done → next",
-// a free answer, live updates from the CLI (M grows, an answer elsewhere
-// raises a banner and never moves the reader), "Need more context",
-// All caught up, the unknown and resolved qids, and the detail panel's
-// "Open full page" link.
+// multiple). TCK-paa6: the page renders the decision panel. One walk, in
+// order: deep link + layout (no preselect, inactive Decide), the j/k and
+// arrow walk, a card click + Decide and its Undo, digit + Enter, arrows on
+// cards and a note, a multiple-choice Decide, an own-words answer and `u`,
+// live updates and clarify with Withdraw, an agent edit's "after you saw
+// it" marker, the banner and All caught up, the legacy one-paragraph
+// question, the unknown and resolved qids, and the detail panel's "Open
+// full page" link. The CLI checks every write.
 
 import { expect, test, type Page } from "@playwright/test";
 import { settle, trackWrites, useProject } from "./fixture.ts";
@@ -79,43 +80,74 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
   });
   const { cli } = p;
 
+  type Row = {
+    id: string;
+    status: string;
+    answer: { text: string } | null;
+    clarify: { note: string | null } | null;
+    suggestions: Array<{ approved: boolean }>;
+  };
+  /** The question as the CLI sees it (any status). */
+  function seen(ticket: string, qid: string): { status: string; approved: number[]; answer: string | null; clarify: Row["clarify"] } {
+    for (const status of ["open", "answered", "resolved"]) {
+      const rows = JSON.parse(cli(["task", ticket, "question", "list", "--status", status, "--json"])).data.rows as Row[];
+      const row = rows.find((candidate) => candidate.id === qid);
+      if (row) {
+        return {
+          status: row.status,
+          approved: row.suggestions.flatMap((suggestion, index) => (suggestion.approved ? [index + 1] : [])),
+          answer: row.answer?.text ?? null,
+          clarify: row.clarify,
+        };
+      }
+    }
+    throw new Error(`no question ${qid} on ${ticket}`);
+  }
+
   const page$ = (page: Page) => ({
-    position: page.getByTestId("qp-walk-top").getByTestId("qp-position"),
+    position: page.getByTestId("q-nav-pos"),
     doc: page.getByTestId("qp-doc"),
     option: (idx: number) => page.locator(`[data-testid="q-option"][data-idx="${idx}"]`),
+    decide: page.getByTestId("q-decide"),
+    at: page.getByTestId("question-page"),
   });
   const pathOf = (page: Page) => new URL(page.url()).pathname;
 
-  test("deep link: the header, the context and every option inline, in the agreed order", async ({ page }) => {
+  test("deep link: the panel, the context and the option cards, with nothing chosen", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${blocking}`);
     const $ = page$(page);
     await expect($.position).toHaveText("1 of 5 open");
-    const meta = page.getByTestId("qp-meta");
-    await expect(meta).toContainText(host);
-    await expect(meta).toContainText("Adoption guard");
-    await expect(meta.getByTestId("qp-blocking")).toHaveText("blocking");
+    const line = page.getByTestId("q-ticket-line");
+    await expect(line).toContainText(host);
+    await expect(line).toContainText("Adoption guard");
+    await expect(page.getByTestId("q-ticket-id")).toHaveAttribute("aria-label", `Open ticket ${host}: Adoption guard`);
+    await expect(page.getByTestId("q-blocking")).toHaveText("● blocking");
     await expect(page.getByRole("heading", { level: 1 })).toContainText("refuse while the backlog");
     // Context: prose, a mermaid diagram and a table, full width.
     const context = page.getByTestId("q-context");
     await expect(context.locator("code").first()).toHaveText("git clone");
     await expect(context.getByTestId("md-diagram")).toBeVisible();
     await expect(context.locator("table")).toBeVisible();
-    // One section per option: badges, the body as written, its own Approve.
+    // Option cards: badges, the body as written, nothing chosen.
     await expect(page.getByTestId("q-option")).toHaveCount(2);
-    await expect($.option(0).getByTestId("q-badge-recommended")).toBeVisible();
-    await expect($.option(0).getByTestId("q-badge-default")).toHaveText("default if unanswered");
+    await expect(page.getByRole("radiogroup", { name: "Options" })).toBeVisible();
+    await expect($.option(0).getByTestId("q-badge-recommended")).toHaveText("Recommended");
+    await expect($.option(0).getByTestId("q-badge-default")).toHaveText("Default if unanswered");
     await expect($.option(0).locator('[data-testid="q-option-detail"] li')).toHaveCount(2);
     await expect($.option(1).getByTestId("q-badge-recommended")).toHaveCount(0);
-    await expect($.option(0).getByTestId("q-option-approve")).toHaveText("✓ Approve option 1");
-    await expect($.option(1).getByTestId("q-option-approve")).toHaveText("✓ Approve option 2");
-    // The document reads top to bottom: question, context, options, none.
+    await expect(page.locator('[data-testid="q-option"][aria-checked="true"]')).toHaveCount(0);
+    await expect($.decide).toBeDisabled();
+    await expect($.decide).toHaveText("Choose an option");
+    await expect(page.getByTestId("q-default-hint")).toHaveText("If nobody answers, the agent proceeds with option 1.");
+    // The panel reads top to bottom: question, context, cards, decide row.
     const order = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-testid="q-question"], [data-testid="q-context"], [data-testid="q-option"], [data-testid="q-none"]')].map(
+      [...document.querySelectorAll('[data-testid="q-question"], [data-testid="q-context"], [data-testid="q-option"], [data-testid="q-decide-row"]')].map(
         (el) => el.getAttribute("data-testid"),
       ),
     );
-    expect(order).toEqual(["q-question", "q-context", "q-option", "q-option", "q-none"]);
-    await expect(page.getByTestId("q-none").getByTestId("q-clarify")).toHaveText("Need more context");
+    expect(order).toEqual(["q-question", "q-context", "q-option", "q-option", "q-decide-row"]);
+    await expect(page.getByTestId("q-clarify-open")).toContainText("Ask for more context");
+    await expect(page.getByTestId("q-box")).toHaveCount(0); // boxes open on demand
   });
 
   test("j/k and the arrows walk the inbox order without pushing history", async ({ page }) => {
@@ -138,55 +170,92 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
   });
 
-  test("a click approve advances at once; digit + Enter approves the pick", async ({ page }) => {
+  test("a card click and Decide advance at once; Undo restores it; 1 then Enter decides", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${blocking}`);
     const $ = page$(page);
-    await $.option(0).getByTestId("q-option-approve").click();
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", single);
-    await expect($.position).toHaveText("1 of 4 open");
-    expect(cli(["task", host, "question", "list", "--status", "answered"])).toContain(blocking);
-
-    // A digit only picks: the option's button takes the focus, nothing is sent.
+    // A click only chooses: nothing is sent.
     const writes = trackWrites(page);
-    await page.keyboard.press("2");
-    await expect($.option(1)).toHaveAttribute("data-picked", "true");
-    await expect($.option(1).getByTestId("q-pick-hint")).toHaveText("↵ to approve · esc to cancel");
-    await expect($.option(1).getByTestId("q-option-approve")).toBeFocused();
+    await $.option(1).click();
+    await expect($.option(1)).toHaveAttribute("aria-checked", "true");
+    await expect($.decide).toHaveText(/Decide: Allow, keep warning/);
     await settle(page);
     expect(writes()).toEqual([]);
+    await $.decide.click();
+    await expect($.at).toHaveAttribute("data-qid", single);
+    expect(seen(host, blocking)).toMatchObject({ status: "answered", approved: [2], answer: null });
+    // The undo toast, within its 8 s: the CLI sees it open again.
+    const toast = page.getByTestId("undo-toast");
+    await expect(toast).toContainText(`Decided “Allow, keep warning” on ${host}`);
+    await toast.getByTestId("undo-run").click();
+    await expect($.at).toHaveAttribute("data-qid", blocking);
+    await expect(toast).toHaveCount(0);
+    expect(seen(host, blocking)).toMatchObject({ status: "open", approved: [], answer: null });
+    // 1 then Enter (focus on no card or button) decides.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("1");
+    await expect($.option(0)).toHaveAttribute("aria-checked", "true");
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", multiple);
-    const answered = cli(["task", other, "question", "list", "--status", "answered"]);
-    expect(answered).toContain(single);
-    expect(answered).toContain("2 (1 approved)");
+    await expect($.at).toHaveAttribute("data-qid", single);
+    expect(seen(host, blocking)).toMatchObject({ status: "answered", approved: [1] });
+    await expect($.position).toHaveText("1 of 4 open");
   });
 
-  test("multiple choice: each Approve adds without moving; Done → next advances", async ({ page }) => {
+  test("arrows move between cards and choose; a note rides along with Decide", async ({ page }) => {
+    await page.goto(`${p.base}/QPG/q/${single}`);
+    const $ = page$(page);
+    await $.option(0).click();
+    await expect($.option(0)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect($.option(1)).toBeFocused();
+    await expect($.option(1)).toHaveAttribute("aria-checked", "true");
+    await expect($.option(0)).toHaveAttribute("aria-checked", "false");
+    // Enter on a card only selects it; nothing is sent.
+    await page.keyboard.press("Enter");
+    expect(pathOf(page)).toBe(`/QPG/q/${single}`);
+    await page.keyboard.press("a");
+    await expect(page.getByTestId("q-box")).toHaveAttribute("data-box", "note");
+    await page.getByTestId("q-box-text").fill("small heap, please");
+    await $.decide.click();
+    await expect($.at).toHaveAttribute("data-qid", multiple);
+    expect(seen(other, single)).toMatchObject({ status: "answered", approved: [2], answer: "small heap, please" });
+  });
+
+  test("multiple choice: checkboxes, Decide counts them, one approve each", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${multiple}`);
     const $ = page$(page);
-    await expect(page.getByTestId("q-multiple")).toHaveText("Multiple choice — pick any");
-    await expect(page.getByTestId("q-done")).toHaveCount(0);
-    await $.option(0).getByTestId("q-option-approve").click();
-    await expect($.option(0).getByTestId("q-option-approved")).toBeVisible();
-    await expect($.option(0).getByTestId("q-option-undo")).toHaveText("Remove");
-    await $.option(2).getByTestId("q-option-approve").click();
-    await expect(page.getByTestId("q-option-approved")).toHaveCount(2);
-    expect(pathOf(page)).toBe(`/QPG/q/${multiple}`); // never advanced
+    await expect(page.getByRole("group", { name: "Options" })).toBeVisible();
+    await expect(page.getByTestId("q-multi-hint")).toHaveText("No default: the agent waits for you.");
+    await expect($.decide).toHaveText("Choose one or more");
+    await $.option(0).click();
+    await $.option(2).click();
+    await expect($.decide).toHaveText(/Decide: 2 chosen/);
+    await $.decide.click();
+    await expect($.at).toHaveAttribute("data-qid", free);
+    expect(seen(other, multiple)).toMatchObject({ status: "answered", approved: [1, 3] });
     await expect(page.getByTestId("qp-banner")).toHaveCount(0); // our own writes raise no banner
-    expect(cli(["task", other, "question", "list", "--status", "answered"])).toContain("3 (2 approved)");
-    await page.getByTestId("q-done").click();
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", free);
   });
 
-  test("a free answer advances", async ({ page }) => {
+  test("an own-words answer advances; u undoes it", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${free}`);
-    await page.getByTestId("q-answer-text").fill("Nothing else — ship it.");
-    await page.getByTestId("q-answer-send").click();
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", clarify);
-    expect(cli(["task", other, "question", "list", "--status", "answered"])).toContain(free);
+    const $ = page$(page);
+    await expect(page.getByTestId("q-thin")).toContainText("The agent gave no context for this question.");
+    await page.getByTestId("q-answer-open").click();
+    await page.getByTestId("q-box-text").fill("Nothing else — ship it.");
+    await page.getByTestId("q-box-send").click();
+    await expect($.at).toHaveAttribute("data-qid", clarify);
+    expect(seen(other, free)).toMatchObject({ status: "answered", answer: "Nothing else — ship it." });
+    await page.keyboard.press("u");
+    await expect($.at).toHaveAttribute("data-qid", free);
+    await expect.poll(() => seen(other, free).status).toBe("open");
+    expect(seen(other, free).answer).toBeNull();
+    // Answer it again for the rest of the walk.
+    await page.keyboard.press("a");
+    await page.getByTestId("q-box-text").fill("Nothing else — ship it.");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect($.at).toHaveAttribute("data-qid", clarify);
   });
 
-  test("live: a CLI ask grows M in place; Need more context advances to it", async ({ page }) => {
+  test("live: a CLI ask grows M in place; Ask for more context advances; Withdraw clears the flag", async ({ page }) => {
     await page.goto(`${p.base}/QPG/q/${clarify}`);
     const $ = page$(page);
     await expect($.position).toHaveText("1 of 1 open");
@@ -194,10 +263,39 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await expect($.position).toHaveText("1 of 2 open", { timeout: 15_000 });
     expect(pathOf(page)).toBe(`/QPG/q/${clarify}`);
 
-    await page.getByTestId("q-answer-text").fill("Which beta — web or CLI?");
-    await page.getByTestId("q-clarify").click();
+    await page.keyboard.press("c");
+    await page.getByTestId("q-box-text").fill("Which beta — web or CLI?");
+    await page.getByTestId("q-box-send").click();
+    await expect($.at).toHaveAttribute("data-qid", late);
+    expect(seen(other, clarify).clarify?.note).toBe("Which beta — web or CLI?");
+
+    await page.goto(`${p.base}/QPG/q/${clarify}`);
+    const strip = page.getByTestId("q-status-clarify");
+    await expect(strip).toContainText("Asked for more context");
+    await expect(strip.getByTestId("q-clarify-note")).toHaveText("Which beta — web or CLI?");
+    await expect(page.getByTestId("q-option")).toHaveCount(0);
+    await strip.getByTestId("q-unclarify").click();
+    await expect(page.getByTestId("q-option")).toHaveCount(2);
+    expect(seen(other, clarify).clarify).toBeNull();
+  });
+
+  test("an agent edit after a clarify returns the question marked edited after you saw it", async ({ page }) => {
+    await page.goto(`${p.base}/QPG/q/${clarify}`);
+    await expect(page.getByTestId("q-option")).toHaveCount(2); // loaded: the panel owns the keys
+    await page.keyboard.press("c");
+    await page.getByTestId("q-box-text").fill("Web or CLI?");
+    await page.getByTestId("q-box-send").click();
     await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", late);
-    expect(cli(["task", other, "question", "list"])).toContain("**clarify** · Ship the beta?");
+    cli(["task", other, "question", "edit", clarify], {
+      input: JSON.stringify({ question: "Ship the web beta?", context: "Web only; the CLI ships later.", suggestions: [{ text: "yes" }, { text: "no" }] }),
+    });
+    await page.goto(`${p.base}/QPG/q/${clarify}`);
+    await expect(page.getByTestId("q-edited-marker")).toContainText("after you saw it");
+    await expect(page.getByTestId("q-question")).toContainText("Ship the web beta?");
+    // Decide it, to leave only the late question waiting.
+    await page.keyboard.press("1");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", late);
   });
 
   test("an answer from elsewhere raises a banner and never moves; the last decision shows All caught up", async ({ page }) => {
@@ -210,16 +308,33 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("qp-banner")).toContainText("Answered in another session", { timeout: 15_000 });
     expect(pathOf(page)).toBe(`/QPG/q/${late}`);
     await expect($.position).toHaveText("answered · 1 open");
-    await expect($.option(1).getByTestId("q-option-approved")).toBeVisible();
+    await expect(page.getByTestId("q-decided-choice")).toHaveText("later");
+    await expect(page.getByTestId("q-change")).toBeVisible();
 
     await page.getByTestId("qp-banner-next").click();
-    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", last!);
-    await page.getByTestId("q-option-approve").click();
+    await expect($.at).toHaveAttribute("data-qid", last!);
+    await $.option(0).click();
+    await $.decide.click();
     const caught = page.getByTestId("qp-caught-up");
     await expect(caught).toContainText("All caught up");
-    await expect(caught).toContainText("You approved option 1");
+    await expect(caught).toContainText("You decided: ok.");
     await caught.getByRole("link", { name: "← Questions" }).click();
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
+  });
+
+  test("a legacy one-paragraph question splits, and its (recommended) text shows as the badge", async ({ page }) => {
+    const [legacy] = ask(host, {
+      question: "There is only Classic. Where should the second layout come from? Choose one, and I'll file it.",
+      suggestions: [{ text: "Design one — same fields (recommended)" }, { text: "Import one" }],
+    });
+    await page.goto(`${p.base}/QPG/q/${legacy}`);
+    await expect(page.getByTestId("q-question")).toHaveText(/Where should the second layout come from\?\s*$/);
+    await expect(page.getByTestId("q-context")).toContainText("Choose one, and I'll file it.");
+    await expect(page.getByTestId("q-split-note")).toBeVisible();
+    await expect(page.getByTestId("q-option").first().getByTestId("q-badge-recommended")).toBeVisible();
+    await expect(page.getByTestId("q-option").first().getByTestId("q-option-detail")).toHaveText("same fields");
+    await expect(page.getByTestId("q-rec-note")).toBeVisible();
+    cli(["task", host, "question", "answer", legacy!, "--text", "later"]);
   });
 
   test("unknown and resolved qids show their own states", async ({ page }) => {
@@ -227,16 +342,17 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("qp-notfound")).toContainText("No question q-nope in QPG");
     await page.goto(`${p.base}/QPG/q/${settled}`);
     await expect(page.getByTestId("qp-resolved")).toBeVisible();
-    await expect(page.getByTestId("q-option-approve")).toHaveCount(0);
-    await expect(page.getByTestId("q-none")).toHaveCount(0);
-    await expect(page.getByTestId("qp-walk-top").getByTestId("qp-position")).toContainText("resolved");
+    await expect(page.getByTestId("q-decide-row")).toHaveCount(0);
+    await expect(page.getByTestId("q-change")).toHaveCount(0);
+    await expect(page.getByTestId("q-decided-meta")).toContainText("resolved");
+    await expect(page.getByTestId("q-nav-pos")).toContainText("resolved");
   });
 
   test("the detail panel's Open full page link lands on the question", async ({ page }) => {
     const [fresh] = ask(other, { question: "From the detail panel?", suggestions: [{ text: "yes" }] });
     await page.goto(`${p.base}/QPG/t/${other}?tab=questions`);
     const card = page.locator(`[data-testid="question-card"][data-qid="${fresh}"]`);
-    await expect(card.getByTestId("question-decision")).toBeVisible();
+    await expect(card.getByTestId("decision-panel")).toBeVisible();
     await card.getByTestId("question-open-page").click();
     await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", fresh!);
     expect(pathOf(page)).toBe(`/QPG/q/${fresh}`);

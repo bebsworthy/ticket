@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-paa6 — Decision panel: option cards, Decide, undo.** Questions
+  are decided in one panel on the inbox card, the question page and the
+  ticket's Questions tab: the options are cards with nothing pre-selected,
+  and Decide (or `1`–`9` then Enter) commits the choice, with an optional
+  note. "Answer in my own words" and "Ask for more context" open their
+  text box only when asked for. Every decision can be undone for 8 seconds
+  (`u`). A decided question shows the choice with Change; a clarify
+  request shows the note with Withdraw. Questions with no context get a
+  notice, old one-paragraph questions are split at their first sentence,
+  an old "(recommended)" in an option shows as the badge, ticket ids are
+  links, and a question the agent edited since you last saw it is marked.
 - **TCK-y72z — Answered questions show their answer and its date.** An
   answered card in the Questions inbox now shows what was decided without
   expanding — the approved option(s), or the free answer quoted (a note

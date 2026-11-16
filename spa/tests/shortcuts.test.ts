@@ -13,6 +13,7 @@ import ShortcutHelp from "../src/components/ShortcutHelp.svelte";
 import { shortcuts, shortcutsIn } from "../src/lib/shortcuts.ts";
 import { closePalette, palette } from "../src/lib/palette.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
+import { undo } from "../src/lib/undo.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { QuestionInboxRow, Ticket } from "../src/api/types.ts";
 import { captureDefault, fakeApi, mountInto, navigate, ok, settled, type FakeApi } from "./helpers.ts";
@@ -70,6 +71,7 @@ function extraRoutes(url: URL): Response | null {
   const path = url.pathname;
   if (path === "/api/questions") return ok({ rows: QUESTIONS, total: QUESTIONS.length, shown: QUESTIONS.length });
   if (/\/questions\/q-\d+\/approve$/.test(path)) return ok({ ...QUESTIONS[0], status: "answered" });
+  if (/\/questions\/q-\d+\/approve\/\d+$/.test(path)) return ok({ ...QUESTIONS[0] });
   const doc = /^\/api\/tasks\/([^/]+)\/(desc|spec)$/.exec(path);
   if (doc) {
     return ok({
@@ -108,6 +110,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  undo.dismiss();
   closePalette();
   help.open = false;
   vi.unstubAllGlobals();
@@ -147,12 +150,22 @@ async function board(): Promise<void> {
 const inboxRow = (qid: string): Element | null => document.querySelector(`[data-testid="inbox-row"][data-qid="${qid}"]`);
 const focusedQuestion = (): string | null =>
   document.querySelector('[data-testid="inbox-row"][data-focused="true"]')?.getAttribute("data-qid") ?? null;
-const pickedSuggestion = (): string | null =>
-  document.querySelector('[data-testid="q-option"][data-picked="true"]')?.getAttribute("data-idx") ?? null;
+const chosen = (): string[] =>
+  [...document.querySelectorAll('[data-testid="q-option"][aria-checked="true"]')].map((el) => el.getAttribute("data-card") ?? "");
+const box = (): string | null => document.querySelector('[data-testid="q-box"]')?.getAttribute("data-box") ?? null;
 
 async function inbox(): Promise<void> {
   await openApp("/TCK/q");
   await settled(() => expect(focusedQuestion()).toBe("q-000001")); // the inbox focuses its first row
+}
+
+/** The inbox with its focused (first) card expanded: its panel owns the
+ * decision keys. */
+async function inboxExpanded(): Promise<void> {
+  await inbox();
+  (inboxRow("q-000001")!.querySelector("button.expand") as HTMLButtonElement).click();
+  flushSync();
+  await settled(() => expect(inboxRow("q-000001")!.querySelector('[data-card="2"]')).not.toBeNull());
 }
 
 async function questionPage(): Promise<void> {
@@ -275,25 +288,46 @@ const drivers: Record<string, () => Promise<void>> = {
     expect(focusedQuestion()).toBe("q-000001");
   },
   "questions-pick": async () => {
-    await inbox();
+    await inboxExpanded();
     press("2");
-    expect(pickedSuggestion()).toBe("1");
-    expect(inboxRow("q-000001")!.querySelector('[data-picked="true"]')).not.toBeNull();
+    expect(chosen()).toEqual(["2"]);
     expect(api.calls.filter((call) => call.method === "POST")).toEqual([]); // nothing sent
   },
   "questions-enter": async () => {
-    await inbox();
+    await inboxExpanded();
     press("1");
-    press("Enter");
+    expect(press("Enter").defaultPrevented).toBe(true);
     await settled(() => expect(api.calls.filter((call) => call.method === "POST")).toHaveLength(1));
     const post = api.calls.find((call) => call.method === "POST")!;
     expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
     expect(JSON.parse(String(post.body))).toEqual({ suggestion: 1 });
-    // The approve drops the pick; then, with no pick, Enter opens the
-    // focused question's page (TCK-7v8m).
-    await settled(() => expect(pickedSuggestion()).toBeNull());
+    // With nothing chosen, Enter opens the focused question's page (TCK-7v8m).
+    press("j");
     press("Enter");
-    expect(location.pathname).toBe("/TCK/q/q-000001");
+    expect(location.pathname).toBe("/TCK/q/q-000002");
+  },
+  "questions-answer": async () => {
+    await inboxExpanded();
+    press("a");
+    await settled(() => expect(box()).toBe("answer"));
+    press("Escape");
+    press("1");
+    press("a");
+    await settled(() => expect(box()).toBe("note"));
+  },
+  "questions-clarify": async () => {
+    await inboxExpanded();
+    press("c");
+    await settled(() => expect(box()).toBe("clarify"));
+  },
+  "questions-undo": async () => {
+    await inboxExpanded();
+    press("1");
+    press("Enter");
+    await settled(() => expect(document.querySelector('[data-testid="undo-toast"]')).not.toBeNull());
+    expect(press("u").defaultPrevented).toBe(true);
+    await settled(() => expect(api.calls.filter((call) => call.method === "DELETE")).toHaveLength(1));
+    expect(api.calls.find((call) => call.method === "DELETE")!.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
   },
   "questions-open": async () => {
     await inbox();
@@ -302,11 +336,11 @@ const drivers: Record<string, () => Promise<void>> = {
     expect(location.pathname).toBe("/TCK/t/TCK-0002");
   },
   "questions-escape": async () => {
-    await inbox();
-    press("1");
-    expect(pickedSuggestion()).toBe("0");
+    await inboxExpanded();
+    press("c");
+    await settled(() => expect(box()).toBe("clarify"));
     press("Escape");
-    expect(pickedSuggestion()).toBeNull();
+    expect(box()).toBeNull();
     expect(focusedQuestion()).toBe("q-000001");
     press("Escape");
     expect(focusedQuestion()).toBeNull();
@@ -328,10 +362,7 @@ const drivers: Record<string, () => Promise<void>> = {
   "question-pick": async () => {
     await questionPage();
     press("2");
-    expect(pickedSuggestion()).toBe("1");
-    await settled(() =>
-      expect(document.activeElement?.closest('[data-testid="q-option"]')?.getAttribute("data-idx")).toBe("1"),
-    );
+    expect(chosen()).toEqual(["2"]);
     expect(api.calls.filter((call) => call.method === "POST")).toEqual([]); // nothing sent
   },
   "question-enter": async () => {
@@ -342,8 +373,27 @@ const drivers: Record<string, () => Promise<void>> = {
     const post = api.calls.find((call) => call.method === "POST")!;
     expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
     expect(JSON.parse(String(post.body))).toEqual({ suggestion: 1 });
-    // A single-choice approve advances to the next question.
+    // A decision advances to the next question.
     await settled(() => expect(location.pathname).toBe("/TCK/q/q-000002"));
+  },
+  "question-answer": async () => {
+    await questionPage();
+    press("a");
+    await settled(() => expect(box()).toBe("answer"));
+  },
+  "question-clarify": async () => {
+    await questionPage();
+    press("c");
+    await settled(() => expect(box()).toBe("clarify"));
+  },
+  "question-undo": async () => {
+    await questionPage();
+    press("1");
+    press("Enter");
+    await settled(() => expect(location.pathname).toBe("/TCK/q/q-000002"));
+    expect(press("u").defaultPrevented).toBe(true);
+    await settled(() => expect(api.calls.filter((call) => call.method === "DELETE")).toHaveLength(1));
+    await settled(() => expect(location.pathname).toBe("/TCK/q/q-000001"));
   },
   "question-open": async () => {
     await questionPage();
@@ -352,10 +402,10 @@ const drivers: Record<string, () => Promise<void>> = {
   },
   "question-escape": async () => {
     await questionPage();
-    press("1");
-    expect(pickedSuggestion()).toBe("0");
+    press("a");
+    await settled(() => expect(box()).toBe("answer"));
     expect(press("Escape").defaultPrevented).toBe(true);
-    expect(pickedSuggestion()).toBeNull();
+    expect(box()).toBeNull();
     expect(location.pathname).toBe("/TCK/q/q-000001");
     press("Escape");
     expect(location.pathname).toBe("/TCK/q");

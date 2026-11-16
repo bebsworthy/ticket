@@ -17,22 +17,32 @@
   // its warnings; the effect reads `theme.applied`, so a theme switch
   // re-themes diagrams (from the cache, or one new render). A click on a
   // markdown image or diagram opens the shared Lightbox.
+  //
+  // TCK-paa6: opt-in `linkifyIds` turns the current project's ticket ids
+  // in the text (outside code and links) into links; a plain click calls
+  // `onopen` (default: the router). The comment-anchored renderer
+  // (CommentableDoc) never sets it.
   import { renderDocument } from "../lib/markdown/render.ts";
   import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
   import { theme } from "../lib/theme.svelte.ts";
   import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
+  import { linkifyTicketIds } from "../lib/markdown/linkify.ts";
+  import { router } from "../lib/router.svelte.ts";
   import Lightbox from "./Lightbox.svelte";
 
   let {
     source = "",
     assetUrls,
     inline = false,
+    linkifyIds,
   }: {
     source?: string;
     /** TCK-0099: phrasing-content mode (see the header note). */
     inline?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
     assetUrls?: Map<string, string>;
+    /** TCK-paa6: link this project's ticket ids (see the header note). */
+    linkifyIds?: { code: string; onopen?: (id: string) => void };
   } = $props();
 
   let host: HTMLElement | undefined = $state();
@@ -51,6 +61,10 @@
       span.className = "md-render md-inline";
       span.append(...Array.from(lone.childNodes));
       rendered = span;
+    }
+    if (linkifyIds) {
+      const { code, onopen } = linkifyIds;
+      linkifyTicketIds(rendered, code, onopen ?? ((id) => router.go(`/${code}/t/${encodeURIComponent(id)}`)));
     }
     target.replaceChildren(rendered);
     warnings = result.warnings;
@@ -155,6 +169,16 @@
   .md-view :global(.md-render .unsafe-link) {
     color: var(--tk-danger);
     text-decoration: line-through;
+  }
+  .md-view :global(a.tid) {
+    color: var(--tk-accent);
+    font-family: var(--tk-font-mono);
+    font-size: 0.92em;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .md-view :global(a.tid:hover) {
+    text-decoration: underline;
   }
   .md-warnings {
     color: var(--tk-danger);

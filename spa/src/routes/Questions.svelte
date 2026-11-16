@@ -11,13 +11,13 @@
   // its full page, /:code/q/<qid>), a three-line context excerpt, the
   // blocking / multiple-choice badges, the asker and age, and the option
   // titles with their badges. A card expands in place into the shared
-  // QuestionDecision (context, option bodies, Approve per option, the
-  // free answer). The Open view is ordered blocking first, then oldest
-  // (q-khxrprx) — the question page walks the same order.
-  // - Keyboard (lib/inboxKeys.ts): j/k move the focused card, 1–9 PICK an
-  //   option (the card expands to show it) and Enter approves the pick
-  //   (digits alone never commit); Enter without a pick opens the question
-  //   page, o opens the ticket, Esc unwinds.
+  // DecisionPanel (TCK-paa6: context, option cards, Decide, the note,
+  // answer and clarify boxes). The Open view is ordered blocking first,
+  // then oldest (q-khxrprx) — the question page walks the same order.
+  // - Keyboard (lib/inboxKeys.ts): j/k move the focused card, Enter opens
+  //   the question page, o opens the ticket, u undoes the last decision,
+  //   Esc drops the focus. The focused card's panel, when expanded, owns
+  //   1–9, Enter (with a choice), a, c and a box's Esc.
   // - Each row shows its ticket's status and theme.
   import { tick, untrack } from "svelte";
   import {
@@ -30,9 +30,11 @@
     questionUnclarify,
     questionsInbox,
   } from "../api/questions.ts";
-  import QuestionDecision from "../components/QuestionDecision.svelte";
+  import DecisionPanel from "../components/DecisionPanel.svelte";
   import QuestionOutcome from "../components/QuestionOutcome.svelte";
-  import type { QuestionActions } from "../lib/questions.ts";
+  import UndoToast from "../components/UndoToast.svelte";
+  import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
+  import { undo } from "../lib/undo.svelte.ts";
   import { inboxOrder } from "../lib/questionWalk.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
@@ -46,7 +48,7 @@
     detailFocusLink,
     questionPageLink,
   } from "../lib/questions.ts";
-  import { inboxKey, type InboxKeyRow } from "../lib/inboxKeys.ts";
+  import { inboxKey } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
@@ -138,16 +140,9 @@
     setExpanded(row, !isExpanded(row));
   }
 
-  function approvable(row: QuestionInboxRow): number[] {
-    if (row.status !== "open") return [];
-    return row.suggestions.flatMap((suggestion, index) => (suggestion.approved ? [] : [index]));
-  }
-
   // --- keyboard focus (TCK-0100) ------------------------------------------------------
 
   let focusId = $state<string | null>(null);
-  /** The picked suggestion (0-based) of the FOCUSED question. */
-  let pick = $state<number | null>(null);
   // Plain memory (not state): where the focus sat, so a row that leaves
   // the view (approved → answered) hands the focus to its successor.
   let focusIndex = 0;
@@ -165,7 +160,6 @@
       }
       if (focusId !== null && !ids.includes(focusId)) {
         focusId = ids.length > 0 ? ids[Math.min(focusIndex, ids.length - 1)]! : null;
-        pick = null;
       }
       if (focusId !== null) focusIndex = ids.indexOf(focusId);
     });
@@ -175,11 +169,9 @@
     view = next;
     focusId = rows.find((row) => row.status === next)?.id ?? null;
     focusIndex = 0;
-    pick = null;
   }
 
   function focusRow(id: string, scroll: boolean): void {
-    if (focusId !== id) pick = null;
     focusId = id;
     // The effect above reads focusId untracked, so a move by j/k or a
     // click must record its position itself (TCK-0115) — otherwise the
@@ -202,12 +194,23 @@
   }
 
   function onInboxKeydown(event: KeyboardEvent): void {
+    // The focused card's panel handled it (a choice, Decide, a box's Esc).
+    if (event.defaultPrevented) return;
     if (typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (help.open || palette.open) return; // a modal owns the keyboard
-    // A focused link/button owns its own Enter (the row link, Approve, …).
-    if (event.key === "Enter" && (event.target as Element | null)?.closest?.("a, button")) return;
-    const keyRows: InboxKeyRow[] = visible.map((row) => ({ id: row.id, approvable: approvable(row) }));
-    const action = inboxKey(event.key, keyRows, { focus: focusId, pick });
+    // A focused link/button/card owns its own Enter.
+    if (event.key === "Enter" && (event.target as Element | null)?.closest?.("a, button, [data-card]")) return;
+    if (event.key === "u") {
+      if (undo.current === null) return;
+      event.preventDefault();
+      void undo.run();
+      return;
+    }
+    const action = inboxKey(
+      event.key,
+      visible.map((row) => row.id),
+      focusId,
+    );
     const rowOf = (id: string) => visible.find((row) => row.id === id);
     switch (action.kind) {
       case "none":
@@ -215,27 +218,13 @@
       case "focus":
         focusRow(action.id, true);
         break;
-      case "pick": {
-        pick = action.index;
-        const row = rowOf(action.id);
-        if (row && !isExpanded(row)) setExpanded(row, true);
-        break;
-      }
-      case "approve": {
-        const row = rowOf(action.id);
-        if (row) void approve(row, action.index);
-        break;
-      }
       case "open": {
-        // TCK-7v8m: Enter (no pick) opens the question page; o the ticket.
+        // TCK-7v8m: Enter opens the question page; o the ticket.
         const row = rowOf(action.id);
         if (row && event.key === "Enter") router.go(questionPageLink(projectCode, row.id));
         else if (row) openTicket(row);
         break;
       }
-      case "unpick":
-        pick = null;
-        break;
       case "blur":
         focusId = null;
         break;
@@ -259,23 +248,6 @@
     }
   }
 
-  /** Enter on a keyboard pick: approve suggestion `index` (0-based). The
-   * card's own buttons go through {@link rowActions}. */
-  async function approve(row: QuestionInboxRow, index: number): Promise<void> {
-    if (busy[row.id]) return;
-    busy = { ...busy, [row.id]: true };
-    errors = { ...errors, [row.id]: "" };
-    try {
-      await questionApprove(row.ticket, row.id, index + 1);
-      if (focusId === row.id) pick = null;
-      refresh(); // the row moves to Answered on the refetch
-    } catch (cause) {
-      noteError(row, cause);
-    } finally {
-      busy = { ...busy, [row.id]: false };
-    }
-  }
-
   /** TCK-6cbv: clear the free answer (the answered card's Clear). */
   async function clearAnswer(row: QuestionInboxRow): Promise<void> {
     if (busy[row.id]) return;
@@ -291,31 +263,36 @@
     }
   }
 
-  /** One QuestionDecision write: a ConflictError committed (drift left)
-   * and counts as landed; any other error rejects to the component, which
-   * shows it under the section that sent it. */
-  async function write(send: () => Promise<unknown>): Promise<void> {
+  /** One decision-panel write: a ConflictError committed (drift left)
+   * and counts as landed; any other error rejects to the panel, which
+   * shows it under its decide row. */
+  async function write<T>(send: () => Promise<T>): Promise<T | undefined> {
     try {
-      await send();
+      return await send();
     } catch (cause) {
       if (!(cause instanceof ConflictError)) throw cause;
+      return undefined;
     } finally {
       refresh();
     }
   }
 
   /** TCK-7v8m: the expanded card's decision writes. */
-  function rowActions(row: QuestionInboxRow): QuestionActions {
+  function rowActions(row: QuestionInboxRow): DecisionActions {
     return {
-      approve: async (n) => {
-        await write(() => questionApprove(row.ticket, row.id, n));
-        if (focusId === row.id) pick = null;
-      },
+      approve: (n) => write(() => questionApprove(row.ticket, row.id, n)),
       unapprove: (n) => write(() => questionUnapprove(row.ticket, row.id, n)),
       answer: (text) => write(() => questionAnswer(row.ticket, row.id, text)),
+      unanswer: () => write(() => questionUnanswer(row.ticket, row.id)),
       clarify: (note) => write(() => questionClarify(row.ticket, row.id, note)),
       unclarify: () => write(() => questionUnclarify(row.ticket, row.id)),
     };
+  }
+
+  /** TCK-paa6: a decision landed — offer undo (`u`, the toast). */
+  function ondecided(record: DecisionRecord): void {
+    undo.offer(record);
+    refresh();
   }
 
   async function resolve(row: QuestionInboxRow): Promise<void> {
@@ -340,8 +317,8 @@
   <p class="note">
     The agent's decisions land here — approve, answer, and the loop closes itself.
     <span class="keys">
-      <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>1</kbd>–<kbd>9</kbd> pick · <kbd>↵</kbd> approve or
-      open the question · <kbd>o</kbd> open the ticket
+      <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>↵</kbd> open the question · <kbd>o</kbd> open the ticket ·
+      <kbd>u</kbd> undo · on an open card: <kbd>1</kbd>–<kbd>9</kbd> choose · <kbd>↵</kbd> decide
     </span>
   </p>
 
@@ -427,10 +404,21 @@
               >
                 {isOpen ? "▾" : "▸"}
               </button>
-            <span class="qid mono">{row.id}</span>
+            <a
+              class="qid mono"
+              href={questionPageLink(projectCode, row.id)}
+              aria-label={`Open question ${row.id}`}
+              data-testid="inbox-qid-link"
+              onclick={(event) => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                router.go(questionPageLink(projectCode, row.id));
+              }}>{row.id}</a
+            >
             <a
               class="ticket mono"
               data-testid="inbox-row-link"
+              aria-label={`Open ticket ${row.ticket}: ${row.ticket_title}`}
               href={detailFocusLink(projectCode, row.ticket, row.id)}
               onclick={(event) => {
                 if (!isPlainClick(event)) return;
@@ -511,14 +499,16 @@
             {/if}
           {:else}
             <div class="body">
-              <QuestionDecision
+              <DecisionPanel
                 view={row}
+                code={projectCode}
                 assetUrls={assetMaps.get(row.ticket)}
                 actions={row.ticket_deleted ? undefined : rowActions(row)}
-                pick={focused ? pick : null}
+                ticketLine={false}
+                keys={focused}
+                {ondecided}
                 headingLevel={3}
                 disabled={busy[row.id] === true}
-                compact
               />
               {#if row.status === "answered"}
                 {#if row.answer}
@@ -556,7 +546,11 @@
                 router.go(questionPageLink(projectCode, row.id));
               }}>Full page ↗</a
             >
-            <a class="context" href={detailFocusLink(projectCode, row.ticket, row.id)}>Open in {row.ticket} ↗</a>
+            <a
+              class="context"
+              href={detailFocusLink(projectCode, row.ticket, row.id)}
+              aria-label={`Open ticket ${row.ticket}: ${row.ticket_title}`}>Open in {row.ticket} ↗</a
+            >
           </p>
 
           {#if errors[row.id]}
@@ -566,6 +560,7 @@
       {/each}
     </ul>
   {/if}
+  <UndoToast />
 </section>
 
 <style>
@@ -580,7 +575,6 @@
   }
   .keys {
     margin-left: var(--tk-space-2);
-    white-space: nowrap;
   }
   /* At phone width there is no keyboard to teach. */
   @media (pointer: coarse) {

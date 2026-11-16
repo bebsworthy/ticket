@@ -12,6 +12,7 @@ import Detail from "../src/routes/Detail.svelte";
 import Questions from "../src/routes/Questions.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
+import { undo } from "../src/lib/undo.svelte.ts";
 import type { AssetRow, QuestionView, Ticket } from "../src/api/types.ts";
 import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 import {
@@ -23,13 +24,10 @@ import {
   detailFocusLink,
   groupQuestions,
   inboxExcerpt,
-  isApprovable,
-  isUndoable,
   openQuestionCount,
   outcomeOf,
   parseQuestionsParams,
   resolveFocusQid,
-  shouldConfirmAnswerOverwrite,
 } from "../src/lib/questions.ts";
 
 // --- pure helpers -----------------------------------------------------------------
@@ -108,40 +106,6 @@ describe("groupQuestions", () => {
     const again = groupQuestions([reopened, reResolved]);
     expect(again.answered).toHaveLength(0);
     expect(again.resolved).toHaveLength(1);
-  });
-});
-
-describe("isApprovable (the guard matrix mirrored client-side)", () => {
-  const suggestions = [{ text: "A", approved: false }, { text: "B", approved: true }];
-
-  it("allows unapproved rows on open and answered questions", () => {
-    expect(isApprovable(view({ status: "open", suggestions }), 0)).toBe(true);
-    expect(isApprovable(view({ status: "answered", suggestions }), 0)).toBe(true);
-  });
-
-  it("refuses resolved questions (terminal) and already-approved rows", () => {
-    expect(isApprovable(view({ status: "resolved", suggestions }), 0)).toBe(false);
-    expect(isApprovable(view({ status: "answered", suggestions }), 1)).toBe(false);
-    expect(isApprovable(view({ status: "open", suggestions: [] }), 3)).toBe(false);
-  });
-});
-
-describe("isUndoable (TCK-6cbv: withdraw an approval before resolve)", () => {
-  const suggestions = [{ text: "A", approved: false }, { text: "B", approved: true }];
-
-  it("offers Undo on approved rows of unresolved questions only", () => {
-    expect(isUndoable(view({ status: "answered", suggestions }), 1)).toBe(true);
-    expect(isUndoable(view({ status: "answered", suggestions }), 0)).toBe(false);
-    expect(isUndoable(view({ status: "resolved", suggestions }), 1)).toBe(false);
-    expect(isUndoable(view({ status: "open", suggestions: [] }), 0)).toBe(false);
-  });
-});
-
-describe("shouldConfirmAnswerOverwrite", () => {
-  it("confirms only when an answer exists AND the draft changes it", () => {
-    expect(shouldConfirmAnswerOverwrite(null, "new")).toBe(false);
-    expect(shouldConfirmAnswerOverwrite("old", "old")).toBe(false); // identical: no-op
-    expect(shouldConfirmAnswerOverwrite("old", "new")).toBe(true);
   });
 });
 
@@ -515,11 +479,12 @@ describe("the Detail Questions tab", () => {
     });
     const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
     expect(open?.getAttribute("data-status")).toBe("open");
+    expect(open?.querySelector(".qstatus")?.textContent).toBe("open"); // TCK-paa6: one lowercase vocabulary
     expect(open?.querySelector('[data-testid="q-question"]')).toBeTruthy(); // expanded
-    // TCK-0099: one Approve per approvable row (TCK-0042's radios + one
-    // submit are gone); the text is inert.
-    expect(open?.querySelectorAll('[data-testid="q-option-approve"]')).toHaveLength(2);
-    expect(open?.querySelector('[data-testid="question-approve"]')).toBeNull();
+    // TCK-paa6: option cards, nothing chosen, Decide inactive.
+    expect(open?.querySelectorAll('[data-testid="q-option"]')).toHaveLength(2);
+    expect(open?.querySelector('[aria-checked="true"]')).toBeNull();
+    expect((open?.querySelector('[data-testid="q-decide"]') as HTMLButtonElement).disabled).toBe(true);
 
     const answered = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000002"]',
@@ -530,8 +495,8 @@ describe("the Detail Questions tab", () => {
     await waitFor(() => {
       if (!answered.querySelector('[data-testid="q-question"]')) throw new Error("not expanded");
     });
-    // The answered block: ✓ suggestion, answer blockquote, guarded resolve.
-    expect(answered.querySelector('[data-testid="q-option-approved"]')).toBeTruthy();
+    // The answered block: the decided strip, answer blockquote, guarded resolve.
+    expect(answered.querySelector('[data-testid="q-decided-choice"]')?.textContent).toBe("yes");
     expect(answered.querySelector('[data-testid="question-answer"]')?.textContent).toContain(
       "went with yes",
     );
@@ -609,84 +574,67 @@ describe("the Detail Questions tab", () => {
     expect(target.querySelector('[data-testid="questions-tab"]')?.textContent).not.toMatch(/20\d\d-/);
   });
 
-  it("approve is one click per option section; clicking the text never commits (TCK-0099)", async () => {
+  it("TCK-paa6: a card click only chooses; Decide sends one approve and the card stays expanded", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-qid="q-000001"] [data-card="2"]')) throw new Error("not loaded");
     });
-    // The suggestion TEXT is inert (TCK-0042's guard survives): no POST.
-    (target.querySelector('[data-testid="q-option"][data-idx="1"] [data-testid="q-option-title"]') as HTMLElement).click();
+    const card = (): HTMLElement => target.querySelector('[data-testid="question-card"][data-qid="q-000001"]') as HTMLElement;
+    (card().querySelector('[data-card="2"] [data-testid="q-option-title"]') as HTMLElement).click();
     flushSync();
     expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(0);
-
-    const approve = target.querySelector(
-      '[data-qid="q-000001"] [data-testid="q-option-approve"][data-idx="1"]',
-    ) as HTMLButtonElement;
-    expect(approve.textContent?.trim()).toBe("✓ Approve option 2"); // TCK-7v8m: the option's own button
-    approve.click();
+    expect(card().querySelector('[data-card="2"]')?.getAttribute("aria-checked")).toBe("true");
+    const decide = card().querySelector('[data-testid="q-decide"]') as HTMLButtonElement;
+    expect(decide.textContent).toContain("Decide: Debounced 500ms");
+    decide.click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/approve")).length !== 1) throw new Error("no POST");
     });
-    expect(posts.find((post) => post.path.endsWith("/approve"))?.body).toBe(
-      JSON.stringify({ suggestion: 2 }),
-    );
-    // The refetch lands the question in the ANSWERED group — and the card
-    // STAYS expanded across the regroup so the ✓ state is visible (the
-    // ticket's acceptance: "approve buttons show ✓ state").
+    expect(posts.find((post) => post.path.endsWith("/approve"))?.body).toBe(JSON.stringify({ suggestion: 2 }));
+    // The refetch lands it in the ANSWERED group; the card STAYS expanded
+    // across the regroup so the decision is visible.
     await waitFor(() => {
-      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
-      if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
+      if (card()?.getAttribute("data-status") !== "answered") throw new Error("not answered");
     });
-    const card = target.querySelector(
-      '[data-testid="question-card"][data-qid="q-000001"]',
-    ) as HTMLElement;
-    expect(card.querySelector('[data-testid="q-question"]')).toBeTruthy();
-    expect(card.querySelector('[data-testid="q-option-approved"]')).toBeTruthy();
+    expect(card().querySelector('[data-testid="q-decided-choice"]')?.textContent).toBe("Debounced 500ms");
   });
 
-  it("surfaces the re-approve guard error VERBATIM (the house envelope message)", async () => {
+  it("surfaces the approve guard error VERBATIM (the house envelope message)", async () => {
     approveShouldFailWith =
       "suggestion 1 of question q-000001 is already approved (multi-select is legal — pick another, 1..=2)";
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-card="1"]')) throw new Error("not loaded");
     });
-    (target.querySelector('[data-testid="q-option-approve"]') as HTMLButtonElement).click();
+    (target.querySelector('[data-card="1"]') as HTMLElement).click();
+    flushSync();
+    (target.querySelector('[data-testid="q-decide"]') as HTMLButtonElement).click();
     await waitFor(() => {
       const error = target.querySelector('[data-testid="q-error"]');
       if (!error?.textContent?.includes("already approved")) throw new Error("no error");
     });
-    expect(target.querySelector('[data-testid="q-error"]')?.textContent).toContain(
-      "multi-select is legal",
-    );
+    expect(target.querySelector('[data-testid="q-error"]')?.textContent).toContain("multi-select is legal");
   });
 
-  it("multi-approve: a second, DIFFERENT suggestion stays legal", async () => {
+  it("TCK-paa6: Change on a decided card re-opens the cards with the current choice", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]')) throw new Error("not loaded");
     });
-    // First approve moves it to answered; the card stays expanded (the
-    // local-mutation rule), so the second, DIFFERENT row is right there.
-    const approve = (idx: string): HTMLButtonElement =>
-      target.querySelector(
-        `[data-qid="q-000001"] [data-testid="q-option-approve"][data-idx="${idx}"]`,
-      )!;
-    approve("0").click();
+    (target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]') as HTMLButtonElement).click();
     await waitFor(() => {
-      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
-      if (card?.getAttribute("data-status") !== "answered") throw new Error("not answered");
+      if (!target.querySelector('[data-qid="q-000002"] [data-testid="q-change"]')) throw new Error("not expanded");
     });
+    (target.querySelector('[data-qid="q-000002"] [data-testid="q-change"]') as HTMLButtonElement).click();
+    flushSync();
+    expect(target.querySelector('[data-qid="q-000002"] [data-card="1"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(target.querySelector('[data-qid="q-000002"] [data-testid="q-clarify-open"]')).toBeNull();
+    // The same choice again writes nothing.
+    (target.querySelector('[data-qid="q-000002"] [data-testid="q-decide"]') as HTMLButtonElement).click();
     await waitFor(() => {
-      if (!approve("1")) throw new Error("second approve missing");
+      if (!target.querySelector('[data-qid="q-000002"] [data-testid="q-status-decided"]')) throw new Error("still changing");
     });
-    approve("1").click();
-    await waitFor(() => {
-      const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
-      const marks = card?.querySelectorAll('[data-testid="q-option-approved"]');
-      if (marks?.length !== 2) throw new Error("both not approved");
-    });
-    expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(2);
+    expect(posts).toHaveLength(0);
   });
 
   it("question text and suggestions render inline markdown — code spans, bold — as DOM, never raw (TCK-0099)", async () => {
@@ -718,6 +666,7 @@ describe("the Detail Questions tab", () => {
   it("asset images resolve in the question text and suggestions (TCK-hg07)", async () => {
     detailAssets = [assetRow("a-000001", "pic.png"), assetRow("a-000002", "alt.png")];
     world.open[0]!.question = "Which layout? ![now](assets/pic.png)";
+    world.open[0]!.context = "The two candidates."; // a stored context: the question is not split
     world.open[0]!.suggestions = [
       { text: "This one ![alt](assets/alt.png)", approved: false },
       { text: "No", approved: false },
@@ -734,66 +683,33 @@ describe("the Detail Questions tab", () => {
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002");
   });
 
-  it("answer composer is prefilled and overwrites only behind the confirm", async () => {
+  it("an own-words answer opens on demand; empty text never POSTs", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]')) {
-        throw new Error("not loaded");
-      }
+      if (!target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-open"]')) throw new Error("not loaded");
     });
-    (target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]') as HTMLButtonElement).click();
-    const area = (): HTMLTextAreaElement =>
-      target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-text"]')!;
+    expect(target.querySelector('[data-qid="q-000001"] [data-testid="q-box-text"]')).toBeNull(); // closed by default
+    (target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-open"]') as HTMLButtonElement).click();
     await waitFor(() => {
-      if (area()?.value !== "went with yes") throw new Error("not prefilled");
+      if (!target.querySelector('[data-qid="q-000001"] [data-testid="q-box-text"]')) throw new Error("no box");
     });
-
-    // Decline the confirm: no POST, the answer stands.
-    confirmState.next = false;
-    area().value = "changed my mind";
-    area().dispatchEvent(new Event("input", { bubbles: true }));
-    flushSync();
-    (target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-send"]') as HTMLButtonElement).click();
-    await waitFor(() => {
-      if (confirmState.count !== 1) throw new Error("no confirm");
-    });
-    expect(posts.filter((post) => post.path.endsWith("/answer"))).toHaveLength(0);
-
-    // Accept: the overwrite lands.
-    confirmState.next = true;
-    (target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-send"]') as HTMLButtonElement).click();
-    await waitFor(() => {
-      if (posts.filter((post) => post.path.endsWith("/answer")).length !== 1) throw new Error("no POST");
-    });
-    expect(posts.find((post) => post.path.endsWith("/answer"))?.body).toBe(
-      JSON.stringify({ text: "changed my mind" }),
-    );
-  });
-
-  it("a fresh open answer needs no confirm; empty text never POSTs", async () => {
-    const target = mountDetail("?tab=questions");
-    await waitFor(() => {
-      if (!target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-text"]')) {
-        throw new Error("not loaded");
-      }
-    });
-    const save = target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-send"]') as HTMLButtonElement;
-    save.click();
+    const send = target.querySelector('[data-qid="q-000001"] [data-testid="q-box-send"]') as HTMLButtonElement;
+    send.click();
     await waitFor(() => {
       const error = target.querySelector('[data-qid="q-000001"] [data-testid="q-error"]');
-      if (!error?.textContent?.includes("empty answer text")) throw new Error("no empty guard");
+      if (!error?.textContent?.includes("Write the answer first")) throw new Error("no empty guard");
     });
     expect(posts.filter((post) => post.path.endsWith("/answer"))).toHaveLength(0);
-
-    const area = target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-text"]') as HTMLTextAreaElement;
+    const area = target.querySelector('[data-qid="q-000001"] [data-testid="q-box-text"]') as HTMLTextAreaElement;
     area.value = "free answer";
     area.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
-    save.click();
+    send.click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/answer")).length !== 1) throw new Error("no POST");
     });
-    expect(confirmState.count).toBe(0); // no existing answer → no confirm
+    expect(posts.find((post) => post.path.endsWith("/answer"))?.body).toBe(JSON.stringify({ text: "free answer" }));
+    expect(confirmState.count).toBe(0);
   });
 
   it("resolve is confirm-guarded and collapses the card to a chip", async () => {
@@ -920,7 +836,7 @@ describe("the inbox route", () => {
     const qlink = openRow.querySelector('[data-testid="inbox-question-link"]') as HTMLAnchorElement;
     expect(qlink.textContent?.trim()).toBe("first one");
     expect(qlink.getAttribute("href")).toBe("/TCK/q/q-000001");
-    expect(openRow.querySelector('[data-testid="question-decision"]')).toBeNull();
+    expect(openRow.querySelector('[data-testid="decision-panel"]')).toBeNull();
     // …and the row carries its ticket's status + theme.
     expect(openRow.querySelector('[data-testid="inbox-ticket-status"]')?.textContent?.trim()).toBe("doing");
     expect(openRow.querySelector('[data-testid="inbox-ticket-theme"] [data-testid="theme-chip"]')?.getAttribute("data-slug")).toBe("web-ui");
@@ -992,7 +908,7 @@ describe("the inbox route", () => {
     const free = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000001"]') as HTMLElement;
     const picked = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000002"]') as HTMLElement;
     // Collapsed: no decision body, but the outcome shows.
-    expect(free.querySelector('[data-testid="question-decision"]')).toBeNull();
+    expect(free.querySelector('[data-testid="decision-panel"]')).toBeNull();
     const freeOutcome = free.querySelector('[data-testid="q-outcome"]') as HTMLElement;
     expect(freeOutcome.getAttribute("data-kind")).toBe("free");
     expect(freeOutcome.querySelector('[data-testid="q-outcome-answer"]')?.textContent).toBe(
@@ -1070,7 +986,7 @@ describe("the inbox route", () => {
       if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
     });
     const rowEl = harness.target.querySelector('[data-testid="inbox-row"]') as HTMLElement;
-    const expanded = (): Element | null => rowEl.querySelector('[data-testid="question-decision"]');
+    const expanded = (): Element | null => rowEl.querySelector('[data-testid="decision-panel"]');
     expect(expanded()).toBeNull(); // TCK-7v8m: every card starts collapsed
 
     // The title span toggles…
@@ -1142,11 +1058,11 @@ describe("the inbox route", () => {
   }
 
   function press(key: string): void {
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     flushSync();
   }
 
-  it("TCK-0100: an expanded card approves each option in one click on its own button; the text never commits", async () => {
+  it("TCK-paa6: an expanded card chooses on click and decides with Decide; the focus hands over", async () => {
     const { posts: localPosts } = interactiveInbox();
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
@@ -1160,23 +1076,25 @@ describe("the inbox route", () => {
     const title = rowEl.querySelector('[data-testid="inbox-option"][data-idx="0"]')!;
     expect(title.querySelector("code")?.textContent).toBe("option");
     expect(title.textContent).not.toContain("`");
+    // TCK-paa6: the qid is a named link to the question's page.
+    expect(rowEl.querySelector('[data-testid="inbox-qid-link"]')?.getAttribute("aria-label")).toBe("Open question q-000009");
     (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
     flushSync();
-    const first = rowEl.querySelector('[data-testid="q-option"][data-idx="0"]')!;
-    // A click on the option TEXT is inert (the mis-click case).
-    (first.querySelector('[data-testid="q-option-title"]') as HTMLElement).click();
+    // A click on a card only chooses it.
+    (rowEl.querySelector('[data-card="2"]') as HTMLElement).click();
     flushSync();
     expect(localPosts).toHaveLength(0);
-
-    // The second option's Approve commits exactly that option.
-    rowEl.querySelector<HTMLButtonElement>('[data-testid="q-option-approve"][data-idx="1"]')!.click();
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="q-decide"]')!.click();
     await waitFor(() => {
       if (localPosts.length !== 1) throw new Error("no POST");
     });
     expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
     expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 2 }));
-    // The refetch moves it out of the open view; the focus hands over to
-    // the next question.
+    // The undo toast names it; the refetch moves the row out of the open
+    // view and the focus hands over to the next question.
+    await waitFor(() => {
+      expect(harness.target.querySelector('[data-testid="undo-message"]')?.textContent).toContain("on TCK-0009");
+    });
     await waitFor(() => {
       if (harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')) {
         throw new Error("still open");
@@ -1185,9 +1103,10 @@ describe("the inbox route", () => {
     expect(
       harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000010"]')?.getAttribute("data-focused"),
     ).toBe("true");
+    undo.dismiss();
   });
 
-  it("TCK-0100: keyboard — j/k move, a digit only PICKS, Enter approves the pick, Esc drops it", async () => {
+  it("TCK-paa6: keyboard — j/k move; on the focused expanded card a digit chooses, Enter decides, Esc unwinds", async () => {
     const { posts: localPosts } = interactiveInbox();
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
@@ -1203,21 +1122,25 @@ describe("the inbox route", () => {
     press("k");
     expect(row("q-000009").getAttribute("data-focused")).toBe("true");
 
-    // A digit picks — visibly — and sends nothing.
+    // Collapsed: a digit does nothing (no panel). Expanded: it chooses.
     press("2");
-    // (the pick expands the card to show it)
-    const picked = (): Element => row("q-000009").querySelector('[data-testid="q-option"][data-idx="1"]')!;
-    expect(picked().getAttribute("data-picked")).toBe("true");
-    expect(picked().querySelector('[data-testid="q-pick-hint"]')).toBeTruthy();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(row("q-000009").querySelector('[data-testid="q-option"]')).toBeNull();
+    (row("q-000009").querySelector("button.expand") as HTMLButtonElement).click();
+    flushSync();
+    press("2");
+    const card = (n: number): Element => row("q-000009").querySelector(`[data-card="${n}"]`)!;
+    expect(card(2).getAttribute("aria-checked")).toBe("true");
     expect(localPosts).toHaveLength(0);
-    // Esc drops the pick; an out-of-range digit picks nothing.
+    // a opens the note box; Esc closes it and keeps the focus.
+    press("a");
+    await waitFor(() => {
+      if (!row("q-000009").querySelector('[data-testid="q-box"]')) throw new Error("no box");
+    });
     press("Escape");
-    expect(picked().getAttribute("data-picked")).toBeNull();
-    press("7");
-    expect(row("q-000009").querySelector('[data-picked="true"]')).toBeNull();
-
-    // Pick + Enter approves exactly the picked suggestion.
+    expect(row("q-000009").querySelector('[data-testid="q-box"]')).toBeNull();
+    expect(row("q-000009").getAttribute("data-focused")).toBe("true");
+    press("7"); // out of range
+    expect(card(2).getAttribute("aria-checked")).toBe("true");
     press("1");
     press("Enter");
     await waitFor(() => {
@@ -1225,9 +1148,10 @@ describe("the inbox route", () => {
     });
     expect(localPosts[0]?.path).toBe("/api/tasks/TCK-0009/questions/q-000009/approve");
     expect(localPosts[0]?.body).toBe(JSON.stringify({ suggestion: 1 }));
+    undo.dismiss();
   });
 
-  it("approving a mid-list question hands the focus to the row after it, not the top (TCK-0115)", async () => {
+  it("deciding a mid-list question hands the focus to the row after it, not the top (TCK-0115)", async () => {
     const { posts: localPosts } = interactiveInbox(true);
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
@@ -1237,6 +1161,8 @@ describe("the inbox route", () => {
     });
     press("j");
     expect(row("q-000010")?.getAttribute("data-focused")).toBe("true");
+    (row("q-000010")!.querySelector("button.expand") as HTMLButtonElement).click();
+    flushSync();
     press("1");
     press("Enter");
     await waitFor(() => {
@@ -1247,9 +1173,10 @@ describe("the inbox route", () => {
     });
     expect(row("q-000011")?.getAttribute("data-focused")).toBe("true");
     expect(row("q-000009")?.getAttribute("data-focused")).toBeNull();
+    undo.dismiss();
   });
 
-  it("TCK-7v8m: Enter (no pick) opens the focused question's page; o its ticket", async () => {
+  it("TCK-7v8m: Enter opens the focused question's page; o its ticket", async () => {
     interactiveInbox();
     navigate("/TCK/q");
     const harness = mountInto(Questions, { code: "TCK" });

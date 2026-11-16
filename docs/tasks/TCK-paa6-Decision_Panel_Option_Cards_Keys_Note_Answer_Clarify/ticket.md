@@ -3,9 +3,9 @@ id: TCK-paa6
 
 title: 'Decision panel — option cards, keys, note/answer/clarify, decided states and undo'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T20:52:19Z
+status: done
+closed: 2026-11-16T22:07:05Z
+status_changed: 2026-11-16T22:07:05Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-3q0b
 
-rank: 6356992
+rank:
 ---
 
 # Description

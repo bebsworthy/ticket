@@ -62,8 +62,8 @@ test.describe("a soft-deleted ticket's detail page", () => {
     await thread.getByTestId("thread-dismiss").click();
     await page.getByTestId("tab-questions").click();
     await expect(page.getByTestId("question-card")).toHaveCount(1);
-    await expect(page.getByTestId("q-answer-text")).toHaveCount(0);
-    await expect(page.getByTestId("q-option-approve")).toHaveCount(0);
+    await expect(page.getByTestId("q-answer-open")).toHaveCount(0);
+    await expect(page.getByTestId("q-decide")).toHaveCount(0);
     await settle(page);
     expect(writes()).toEqual([]);
 

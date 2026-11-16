@@ -686,7 +686,9 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("?");
     const sheet = page.getByTestId("shortcut-help");
     await expect(sheet).toContainText("h / l");
-    await expect(sheet.locator("kbd", { hasText: /^c$/ })).toHaveCount(1);
+    // `c` is the board's new-ticket key (the question sections list their own `c`).
+    const boardSection = sheet.locator("section").filter({ has: page.locator("h3", { hasText: /^Board$/ }) });
+    await expect(boardSection.locator("kbd", { hasText: /^c$/ })).toHaveCount(1);
     await expect(sheet).not.toContainText("+ New");
   });
 
