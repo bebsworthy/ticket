@@ -1325,7 +1325,8 @@ pub fn question_json(view: &QuestionView) -> Value {
 /// marks those rows; TCK-0027 Run 2 F3's LOGGED row-shape addition, the
 /// deletion flag was not in the payload before). TCK-0100 adds
 /// `ticket_status` and `ticket_theme` (slug or null) — the inbox row
-/// shows both beside the link.
+/// shows both beside the link. TCK-7v8m adds `ticket_excerpt` (the
+/// description's first paragraph, [`render::description_excerpt`], or null).
 fn inbox_row_json(row: &ProjectQuestion) -> Value {
     let mut value = question_json(&row.view);
     if let Value::Object(map) = &mut value {
@@ -1334,6 +1335,10 @@ fn inbox_row_json(row: &ProjectQuestion) -> Value {
         map.insert("ticket_deleted".into(), json!(row.ticket_deleted));
         map.insert("ticket_status".into(), json!(row.ticket_status));
         map.insert("ticket_theme".into(), json!(row.ticket_theme));
+        map.insert(
+            "ticket_excerpt".into(),
+            json!(render::description_excerpt(&row.description, 200)),
+        );
     }
     value
 }

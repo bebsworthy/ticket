@@ -60,7 +60,7 @@
     ThemeRow,
   } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed, type SseEvent } from "../events/feed.svelte.ts";
-  import { router } from "../lib/router.svelte.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
@@ -69,11 +69,9 @@
     ageAgo,
     ageOf,
     groupQuestions,
-    isApprovable,
-    isUndoable,
     parseQuestionsParams,
+    questionPageLink,
     resolveFocusQid,
-    shouldConfirmAnswerOverwrite,
   } from "../lib/questions.ts";
   import { formatRelease, parseRelease } from "../lib/release.ts";
   import {
@@ -100,7 +98,8 @@
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import MarkdownView from "../components/MarkdownView.svelte";
-  import ClarifyAction from "../components/ClarifyAction.svelte";
+  import QuestionDecision from "../components/QuestionDecision.svelte";
+  import type { QuestionActions } from "../lib/questions.ts";
   import {
     COMMENT_FILTERS,
     commentThreads,
@@ -825,23 +824,15 @@
   );
 
   // Per-question UI state: answered cards collapse to their header until
-  // expanded, answer drafts (prefilled when an answer exists), guard
-  // errors surfaced inline, and an in-flight lock. TCK-0099: approving is
-  // one click on the suggestion row's own Approve button (TCK-0042's
-  // select-then-submit radios are gone — the guard it bought, "a bare
-  // click on the TEXT never commits", holds: the text is inert, only the
-  // labelled button approves).
+  // expanded, resolve/reopen/clear errors surfaced inline, and an in-flight
+  // lock. TCK-7v8m: the decision itself (approve, answer drafts, clarify)
+  // lives in the shared QuestionDecision.
   let expanded = $state<Record<string, boolean>>({});
-  let drafts = $state<Record<string, string>>({});
   let errors = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
 
   function toggleExpand(qid: string): void {
     expanded[qid] = !expanded[qid];
-  }
-
-  function answerDraft(view: QuestionView): string {
-    return drafts[view.id] ?? view.answer?.text ?? "";
   }
 
   /** Authoritative refresh of everything question-shaped for this ticket
@@ -862,60 +853,38 @@
     }
   }
 
-  async function approveSuggestion(view: QuestionView, suggestion: number): Promise<void> {
+  /** TCK-7v8m: one QuestionDecision write. A ConflictError committed
+   * (drift left): toast + refresh, and it counts as landed; any other
+   * error rejects to the component, which shows it under its section. */
+  async function decisionWrite(view: QuestionView, send: () => Promise<unknown>): Promise<void> {
+    try {
+      await send();
+      expanded[view.id] = true; // the new state stays visible across the regroup
+      refreshQuestions();
+    } catch (error) {
+      if (!(error instanceof ConflictError)) throw error;
+      noteError(view, error);
+    }
+  }
+
+  function questionActions(view: QuestionView): QuestionActions {
+    return {
+      approve: (n) => decisionWrite(view, () => questionApprove(ticketId, view.id, n)),
+      unapprove: (n) => decisionWrite(view, () => questionUnapprove(ticketId, view.id, n)),
+      answer: (text) => decisionWrite(view, () => questionAnswer(ticketId, view.id, text)),
+      clarify: (note) => decisionWrite(view, () => questionClarify(ticketId, view.id, note)),
+      unclarify: () => decisionWrite(view, () => questionUnclarify(ticketId, view.id)),
+    };
+  }
+
+  /** TCK-6cbv: clear the free answer (the answer block's Clear). */
+  async function clearAnswer(view: QuestionView): Promise<void> {
     if (busy[view.id] || isDeleted) return;
     busy[view.id] = true;
     errors[view.id] = "";
     try {
-      await questionApprove(ticketId, view.id, suggestion);
-      expanded[view.id] = true; // the ✓ state stays visible across the regroup
-      refreshQuestions();
-    } catch (error) {
-      noteError(view, error);
-    } finally {
-      busy[view.id] = false;
-    }
-  }
-
-  /** TCK-6cbv: one decision-change or clarify write (unapprove, unanswer,
-   * clarify, unclarify) — the shared busy/error/refresh shape. Resolves
-   * true when the write landed. */
-  async function questionWrite(view: QuestionView, write: () => Promise<unknown>): Promise<boolean> {
-    if (busy[view.id] || isDeleted) return false;
-    busy[view.id] = true;
-    errors[view.id] = "";
-    try {
-      await write();
+      await questionUnanswer(ticketId, view.id);
       expanded[view.id] = true;
-      refreshQuestions();
-      return true;
-    } catch (error) {
-      noteError(view, error);
-      return false;
-    } finally {
-      busy[view.id] = false;
-    }
-  }
-
-  async function submitAnswer(view: QuestionView): Promise<void> {
-    if (busy[view.id] || isDeleted) return;
-    const text = answerDraft(view);
-    if (text.trim().length === 0) {
-      errors[view.id] = "empty answer text — write the answer first";
-      return;
-    }
-    if (shouldConfirmAnswerOverwrite(view.answer?.text ?? null, text)) {
-      const overwrite = confirm(
-        `Question ${view.id} already has an answer — overwrite it? (v1 keeps a single answer slot; the previous text is lost)`,
-      );
-      if (!overwrite) return;
-    }
-    busy[view.id] = true;
-    errors[view.id] = "";
-    try {
-      await questionAnswer(ticketId, view.id, text);
-      delete drafts[view.id]; // the stored answer becomes the prefill again
-      expanded[view.id] = true; // the new answer blockquote stays visible
       refreshQuestions();
     } catch (error) {
       noteError(view, error);
@@ -1602,88 +1571,17 @@
               </header>
 
               {#if isOpen}
-                <!-- TCK-0099: question text and suggestions render inline
-                     markdown (`code`, **bold**, links) through the tracked
-                     renderer — by-construction DOM, no raw-HTML injection. -->
-                <div class="qtext" data-testid="question-text"><MarkdownView source={view.question} inline {assetUrls} /></div>
-
-                {#if view.multiple && view.status !== "resolved"}
-                  <p class="qhint" data-testid="question-multiple-hint">Multiple choice — pick any</p>
-                {/if}
-
-                {#if view.suggestions.length > 0}
-                  <!-- TCK-0099: one click per row — the row's own Approve
-                       button commits; the text itself is inert. -->
-                  <ul class="suggest" aria-label="suggestions">
-                    {#each view.suggestions as suggestion, index (index)}
-                      <li
-                        class="suggestion"
-                        class:approved={suggestion.approved}
-                        data-testid="question-suggestion"
-                        data-qid={view.id}
-                        data-idx={index}
-                      >
-                        <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : "○"}</span>
-                        <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline {assetUrls} /></span>
-                        {#if suggestion.approved}
-                          <span class="tag" data-testid="suggestion-approved">approved</span>
-                          {#if isUndoable(view, index) && !isDeleted}
-                            <!-- TCK-6cbv: withdraw this approval. -->
-                            <button
-                              type="button"
-                              class="tk-btn tk-btn-ghost tk-btn-sm"
-                              data-testid="question-suggestion-undo"
-                              data-qid={view.id}
-                              data-idx={index}
-                              aria-label={`undo approval ${index + 1}`}
-                              disabled={busy[view.id] === true}
-                              onclick={() =>
-                                void questionWrite(view, () => questionUnapprove(ticketId, view.id, index + 1))}
-                            >
-                              Undo
-                            </button>
-                          {/if}
-                        {:else if isApprovable(view, index) && !isDeleted}
-                          <button
-                            type="button"
-                            class="tk-btn tk-btn-secondary tk-btn-sm"
-                            data-testid="question-suggestion-approve"
-                            data-qid={view.id}
-                            data-idx={index}
-                            aria-label={`approve suggestion ${index + 1}`}
-                            disabled={busy[view.id] === true}
-                            onclick={() => void approveSuggestion(view, index + 1)}
-                          >
-                            Approve
-                          </button>
-                        {/if}
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-
-                {#if !isDeleted}
-                  <div class="composer">
-                    <textarea
-                      data-testid="question-answer-text"
-                      data-qid={view.id}
-                      rows="2"
-                      placeholder="or answer directly…"
-                      value={answerDraft(view)}
-                      oninput={(event) => (drafts[view.id] = event.currentTarget.value)}
-                    ></textarea>
-                    <button
-                      type="button"
-                      class="tk-btn tk-btn-secondary"
-                      data-testid="question-answer-save"
-                      data-qid={view.id}
-                      disabled={busy[view.id] === true}
-                      onclick={() => void submitAnswer(view)}
-                    >
-                      Answer
-                    </button>
-                  </div>
-                {/if}
+                <!-- TCK-7v8m: the shared decision layout (question, context,
+                     one section per option with its own Approve, the free
+                     answer); the answer and resolve blocks stay here. -->
+                <QuestionDecision
+                  {view}
+                  {assetUrls}
+                  actions={isDeleted ? undefined : questionActions(view)}
+                  headingLevel={3}
+                  disabled={busy[view.id] === true}
+                  compact
+                />
 
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
@@ -1697,21 +1595,12 @@
                         data-testid="question-answer-clear"
                         data-qid={view.id}
                         disabled={busy[view.id] === true}
-                        onclick={() => void questionWrite(view, () => questionUnanswer(ticketId, view.id))}
+                        onclick={() => void clearAnswer(view)}
                       >
                         Clear
                       </button>
                     {/if}
                   </blockquote>
-                {/if}
-
-                {#if view.status === "open" && !isDeleted}
-                  <ClarifyAction
-                    clarify={view.clarify ?? null}
-                    disabled={busy[view.id] === true}
-                    onask={(note) => questionWrite(view, () => questionClarify(ticketId, view.id, note))}
-                    onwithdraw={() => void questionWrite(view, () => questionUnclarify(ticketId, view.id))}
-                  />
                 {/if}
 
                 {#if view.status === "answered" && !isDeleted}
@@ -1729,6 +1618,16 @@
                     <span class="agent-action">agent action — force close</span>
                   </div>
                 {/if}
+                <a
+                  class="qpage"
+                  href={questionPageLink(projectCode, view.id)}
+                  data-testid="question-open-page"
+                  onclick={(event) => {
+                    if (!isPlainClick(event)) return;
+                    event.preventDefault();
+                    router.go(questionPageLink(projectCode, view.id));
+                  }}>Open full page ↗</a
+                >
               {/if}
 
               {#if errors[view.id]}
@@ -2543,61 +2442,16 @@
   .qtoggle:hover {
     color: var(--tk-text);
   }
-  .qtext {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .suggest {
-    display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-2);
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .suggestion {
-    align-items: center;
-    display: flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-2);
-  }
-  .suggestion .mark {
+  /* TCK-7v8m: the decision itself is QuestionDecision's; the card keeps
+     the answer, resolve and full-page blocks. */
+  .qpage {
     color: var(--tk-text-muted);
-    font-family: var(--tk-font-mono);
-    width: 1.25em;
+    font-size: var(--tk-font-size-xs);
+    text-decoration: none;
   }
-  .suggestion.approved .mark {
-    color: var(--tk-status-done);
-    font-weight: 600;
-  }
-  .suggestion.approved .stext {
-    background: color-mix(in srgb, var(--tk-status-done) 14%, transparent);
-    border-radius: var(--tk-radius);
-    padding: 0 var(--tk-space-1);
-  }
-  .suggestion .stext {
-    flex: 1;
-  }
-  .tag {
-    color: var(--tk-status-done);
-    font-size: var(--tk-font-size-sm);
-  }
-  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary
-     (TCK-0099: each suggestion row carries its own small Approve). */
-  .composer {
-    display: flex;
-    gap: var(--tk-space-2);
-  }
-  .composer textarea {
-    background: var(--tk-bg);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text);
-    flex: 1;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
-    resize: vertical;
+  .qpage:hover {
+    color: var(--tk-accent);
+    text-decoration: underline;
   }
   .answer {
     border-left: 3px solid var(--tk-accent);
@@ -2660,11 +2514,6 @@
     color: var(--tk-status-doing-ink);
     font-size: var(--tk-font-size-sm);
     padding: 0 var(--tk-space-1);
-  }
-  .qhint {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: var(--tk-space-1) 0 0;
   }
   .qrevised {
     color: var(--tk-text-muted);

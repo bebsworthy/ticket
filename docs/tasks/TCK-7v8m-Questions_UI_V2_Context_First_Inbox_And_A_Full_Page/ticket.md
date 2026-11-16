@@ -3,9 +3,9 @@ id: TCK-7v8m
 
 title: 'Questions UI v2 — context-first inbox and a full-page question view'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:10Z
+status: done
+closed: 2026-11-16T18:38:24Z
+status_changed: 2026-11-16T18:38:24Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-5kha]
 
 parent: TCK-1hys
 
-rank: 524288
+rank:
 ---
 
 # Description

@@ -126,11 +126,21 @@ fn questions_inbox_project_wide_join() {
     create(port, "Alpha ticket");
     create(port, "Beta ticket");
     create(port, "Gamma ticket");
+    // TCK-7v8m: the card's `ticket_excerpt` — the description's first
+    // real paragraph (headings skipped, whitespace flattened).
+    ok(
+        port,
+        "PUT",
+        &r("/api/projects/TCK/tasks/TCK-0001/desc"),
+        Some(r###"{"content":"## Problem\nThe inbox  shows\nonly the question.\n\nMore.\n"}"###),
+    );
     ok(
         port,
         "POST",
         &r("/api/projects/TCK/tasks/TCK-0001/questions"),
-        Some(r#"{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}"#),
+        Some(
+            r#"{"question":"A or B?","context":"Why it matters.","suggestions":[{"text":"A","detail":"- fast"},{"text":"B","recommended":true}],"default":2,"blocking":true}"#,
+        ),
     );
     ok(
         port,
@@ -202,6 +212,30 @@ fn questions_inbox_project_wide_join() {
     assert_eq!(both["rows"][1]["ticket_theme"], json!("web-ui"));
     assert_eq!(both["rows"][0]["ticket_theme"], json!(null));
     assert!(both["rows"][0]["ticket_status"].is_string());
+    // TCK-7v8m: the excerpt (null without a description) and the
+    // TCK-97av keys ride every inbox row.
+    assert_eq!(
+        both["rows"][0]["ticket_excerpt"],
+        json!("The inbox shows only the question.")
+    );
+    assert_eq!(both["rows"][1]["ticket_excerpt"], json!(null));
+    assert_eq!(both["rows"][0]["context"], json!("Why it matters."));
+    assert_eq!(both["rows"][0]["suggestions"][0]["detail"], json!("- fast"));
+    assert_eq!(
+        both["rows"][0]["suggestions"][0]["recommended"],
+        json!(false)
+    );
+    assert_eq!(
+        both["rows"][0]["suggestions"][1]["recommended"],
+        json!(true)
+    );
+    assert_eq!(both["rows"][0]["default"], json!(2));
+    assert_eq!(both["rows"][0]["blocking"], json!(true));
+    assert_eq!(both["rows"][0]["multiple"], json!(false));
+    assert_eq!(both["rows"][1]["context"], json!(null));
+    assert_eq!(both["rows"][1]["default"], json!(null));
+    assert_eq!(both["rows"][1]["blocking"], json!(false));
+    assert_eq!(both["rows"][1]["clarify"], json!(null));
 
     // Single-status and the resolved corner.
     let answered = ok(

@@ -8,6 +8,7 @@
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
 //   /:code/q              -> open-questions inbox
+//   /:code/q/:qid         -> one question, full page (TCK-7v8m)
 //   /:code/history        -> status history timeline (TCK-0119)
 //   /:code/plan           -> the parallel work plan, read-only (TCK-0138)
 //   /:code/<CODE>-<n>     -> alias of /:code/t/<CODE>-<nnnn> (TCK-0100: the
@@ -27,6 +28,7 @@ export type Route =
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
   | { name: "questions"; code: string }
+  | { name: "question"; code: string; qid: string }
   | { name: "history"; code: string }
   | { name: "plan"; code: string }
   | { name: "notfound"; path: string; code: string | null };
@@ -66,6 +68,9 @@ export function parseRoute(pathname: string): Route {
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "history" && parts.length === 2) return { name: "history", code };
   if (second === "plan" && parts.length === 2) return { name: "plan", code };
+  if (second === "q" && parts.length === 3) {
+    return { name: "question", code, qid: safeDecode(parts[2] as string) };
+  }
   if (second === "t" && parts.length === 3) {
     return { name: "detail", code, id: safeDecode(parts[2] as string) };
   }
@@ -101,6 +106,7 @@ export function navSection(
     case "themes":
       return "themes";
     case "questions":
+    case "question":
       return "questions";
     case "history":
       return "history";

@@ -336,6 +336,9 @@ export class ProjectFeed {
         invalidate("/api/history");
         // TCK-0138: stream states derive from ticket status.
         invalidate("/api/plan");
+        // TCK-7v8m: inbox rows and the question page carry the ticket's
+        // title, status, theme and description excerpt.
+        invalidate("/api/questions");
         // Project counts (TCK-0053): the switcher's registry rows and Root's
         // health carry per-project ticket totals — created/deleted/restored
         // change them; a status move does not. /api/projects opens every

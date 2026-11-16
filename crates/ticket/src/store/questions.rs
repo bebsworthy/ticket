@@ -130,6 +130,9 @@ pub struct ProjectQuestion {
     /// shows both beside the ticket link).
     pub ticket_status: String,
     pub ticket_theme: Option<String>,
+    /// TCK-7v8m: the owning ticket's description (the inbox card's
+    /// `ticket_excerpt` derives from it; the full text stays on `task show`).
+    pub description: String,
 }
 
 impl Store {
@@ -367,6 +370,7 @@ impl Store {
         let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
                     q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
                     t.status AS ticket_status, t.theme AS ticket_theme, \
+                    t.description AS ticket_description, \
                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
                     q.asked_by, q.answered_by, q.resolved_by, q.revised_by, \
                     q.context, q.recommended_option, q.default_option, q.blocking, q.multiple, \
@@ -411,6 +415,7 @@ impl Store {
                     ticket_deleted: parts.ticket_deleted,
                     ticket_status: parts.ticket_status,
                     ticket_theme: parts.ticket_theme,
+                    description: parts.description,
                 }
             })
             .collect())
@@ -953,6 +958,7 @@ struct ProjectRowParts {
     ticket_deleted: bool,
     ticket_status: String,
     ticket_theme: Option<String>,
+    description: String,
 }
 
 /// [`map_question`] plus the joined ticket title, soft-delete flag, and
@@ -965,6 +971,7 @@ fn map_question_with_title(row: &Row<'_>) -> rusqlite::Result<ProjectRowParts> {
         ticket_deleted: row.get::<_, i64>(9)? != 0,
         ticket_status: row.get("ticket_status")?,
         ticket_theme: row.get("ticket_theme")?,
+        description: row.get("ticket_description")?,
     })
 }
 

@@ -803,6 +803,7 @@ fn a_rich_question_round_trips_through_every_view() {
         "ticket_deleted",
         "ticket_status",
         "ticket_theme",
+        "ticket_excerpt",
     ] {
         joined.as_object_mut().unwrap().remove(key);
     }

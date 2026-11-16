@@ -1,13 +1,13 @@
 // The `?` sheet's rows (TCK-4mks) — data, not markup, so the sheet
 // (components/ShortcutHelp.svelte) renders from here and
 // tests/shortcuts.test.ts drives every row against the real handlers
-// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, Detail.svelte,
-// App.svelte's shell keys). A new row without a driver fails that test.
+// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, QuestionPage.svelte
+// via lib/questionKeys.ts, Detail.svelte, App.svelte's shell keys). A new row without a driver fails that test.
 //
 // `id` is stable test identity; `keys` and `description` are the sheet's
 // visible text, verbatim.
 
-export type ShortcutScope = "board" | "questions" | "global";
+export type ShortcutScope = "board" | "questions" | "question" | "global";
 
 export interface Shortcut {
   id: string;
@@ -34,9 +34,15 @@ export const shortcuts: readonly Shortcut[] = [
   // TCK-0100: the Questions inbox's answering keys (lib/inboxKeys.ts).
   { id: "questions-move", scope: "questions", keys: "j / k", description: "Move to the next / previous question" },
   { id: "questions-pick", scope: "questions", keys: "1 … 9", description: "Pick that suggestion of the focused question (nothing is sent yet)" },
-  { id: "questions-enter", scope: "questions", keys: "↵", description: "Approve the picked suggestion — or, with no pick, open the ticket" },
+  { id: "questions-enter", scope: "questions", keys: "↵", description: "Approve the picked suggestion — or, with no pick, open the question's page" },
   { id: "questions-open", scope: "questions", keys: "o", description: "Open the focused question's ticket" },
   { id: "questions-escape", scope: "questions", keys: "esc", description: "Drop the pick, then the focus" },
+  // TCK-7v8m: the full-page question view (lib/questionKeys.ts).
+  { id: "question-walk", scope: "question", keys: "j / k  → / ←", description: "Next / previous question waiting on you" },
+  { id: "question-pick", scope: "question", keys: "1 … 9", description: "Pick that option and focus its Approve (nothing is sent yet)" },
+  { id: "question-enter", scope: "question", keys: "↵", description: "Approve the picked option — on a multiple-choice question, remove it if approved" },
+  { id: "question-open", scope: "question", keys: "o", description: "Open the question's ticket" },
+  { id: "question-escape", scope: "question", keys: "esc", description: "Drop the pick, then back to the inbox" },
   { id: "global-palette", scope: "global", keys: "⌘K / ctrl K", description: "Command palette — jump or run" },
   { id: "global-help", scope: "global", keys: "?", description: "This sheet" },
   // TCK-0099: the detail page's edit key.

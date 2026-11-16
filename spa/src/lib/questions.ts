@@ -93,6 +93,50 @@ export function inboxExcerpt(text: string, width = 96): string {
   return flat.length <= width ? flat : `${flat.slice(0, width)}…`;
 }
 
+/** TCK-7v8m: the inbox card's context excerpt — the first paragraph of
+ * the question's context that is not a heading, fence, table, image or
+ * HTML (the server's `ticket_excerpt` rule): list markers stripped and
+ * items joined with ` · `, whitespace flattened. The card clamps it to
+ * three lines (CSS). Null when nothing qualifies. */
+export function contextExcerpt(context: string | null | undefined): string | null {
+  if (!context) return null;
+  let fence: string | null = null;
+  let items: string[] = [];
+  let skip = false;
+  const flush = (): string | null => {
+    const text = skip
+      ? ""
+      : items
+          .map((item) => item.replace(/\s+/g, " ").trim())
+          .filter((item) => item.length > 0)
+          .join(" · ");
+    items = [];
+    skip = false;
+    return text.length > 0 ? text : null;
+  };
+  for (const raw of context.split("\n")) {
+    const line = raw.trim();
+    if (fence !== null) {
+      if (line.startsWith(fence)) fence = null;
+      continue;
+    }
+    const opens = /^(```|~~~)/.exec(line);
+    if (line === "" || opens || /^#{1,6}(\s|$)/.test(line)) {
+      const text = flush();
+      if (text !== null) return text;
+      if (opens) fence = opens[1]!;
+      continue;
+    }
+    if (items.length === 0 && /^(\||!\[|<)/.test(line)) skip = true;
+    const unquoted = line.replace(/^>\s?/, "");
+    const item = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(unquoted);
+    if (item) items.push(item[1]!);
+    else if (items.length > 0) items[items.length - 1] += ` ${unquoted}`;
+    else items.push(unquoted);
+  }
+  return flush();
+}
+
 /** An age and its form: `relative` for the m/h/d spans (the ones an
  * " ago" suffix reads right on), false for "just now", the date
  * fallback, and unparseable input. */
@@ -210,4 +254,25 @@ export function resolveFocusQid(
  * focus pulse anchor. */
 export function detailFocusLink(code: string, ticket: string, qid: string): string {
   return `/${code}/t/${encodeURIComponent(ticket)}?tab=questions&focus=${encodeURIComponent(qid)}`;
+}
+
+/** TCK-7v8m: the full-page question view (`/:code/q/:qid`) — qids are
+ * project-unique, so the URL names no ticket. */
+export function questionPageLink(code: string, qid: string): string {
+  return `/${code}/q/${encodeURIComponent(qid)}`;
+}
+
+/** TCK-7v8m: the writes a QuestionDecision surface can make. Each
+ * resolves when the write landed (a ConflictError — committed, drift
+ * left — is the caller's to swallow) and rejects with the house envelope
+ * error, which the component shows under the section that sent it.
+ * Absent `unapprove` hides Undo/Remove; absent `clarify` hides "Need more
+ * context"; `done` (the page only) is the multiple-choice "Done → next". */
+export interface QuestionActions {
+  approve(n: number): Promise<unknown>;
+  unapprove?(n: number): Promise<unknown>;
+  answer(text: string): Promise<unknown>;
+  clarify?(note: string): Promise<unknown>;
+  unclarify?(): Promise<unknown>;
+  done?(): void;
 }

@@ -19,6 +19,7 @@
   // drives row by row); the sheet only lays them out per section.
   const board = shortcutsIn("board");
   const questions = shortcutsIn("questions");
+  const question = shortcutsIn("question");
   const global = shortcutsIn("global");
 </script>
 
@@ -50,6 +51,12 @@
           <section>
             <h3 class="tk-section-label">Questions</h3>
             {#each questions as row (row.id)}
+              <p><kbd>{row.keys}</kbd><span>{row.description}</span></p>
+            {/each}
+          </section>
+          <section>
+            <h3 class="tk-section-label">Question page</h3>
+            {#each question as row (row.id)}
               <p><kbd>{row.keys}</kbd><span>{row.description}</span></p>
             {/each}
           </section>

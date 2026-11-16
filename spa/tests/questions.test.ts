@@ -464,23 +464,23 @@ describe("the Detail Questions tab", () => {
     });
     const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
     expect(open?.getAttribute("data-status")).toBe("open");
-    expect(open?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded
+    expect(open?.querySelector('[data-testid="q-question"]')).toBeTruthy(); // expanded
     // TCK-0099: one Approve per approvable row (TCK-0042's radios + one
     // submit are gone); the text is inert.
-    expect(open?.querySelectorAll('[data-testid="question-suggestion-approve"]')).toHaveLength(2);
+    expect(open?.querySelectorAll('[data-testid="q-option-approve"]')).toHaveLength(2);
     expect(open?.querySelector('[data-testid="question-approve"]')).toBeNull();
 
     const answered = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000002"]',
     ) as HTMLElement;
     expect(answered?.getAttribute("data-status")).toBe("answered");
-    expect(answered?.querySelector('[data-testid="question-text"]')).toBeNull(); // collapsed
+    expect(answered?.querySelector('[data-testid="q-question"]')).toBeNull(); // collapsed
     (answered?.querySelector('[data-testid="question-expand"]') as HTMLButtonElement).click();
     await waitFor(() => {
-      if (!answered.querySelector('[data-testid="question-text"]')) throw new Error("not expanded");
+      if (!answered.querySelector('[data-testid="q-question"]')) throw new Error("not expanded");
     });
     // The answered block: ✓ suggestion, answer blockquote, guarded resolve.
-    expect(answered.querySelector('[data-testid="suggestion-approved"]')).toBeTruthy();
+    expect(answered.querySelector('[data-testid="q-option-approved"]')).toBeTruthy();
     expect(answered.querySelector('[data-testid="question-answer"]')?.textContent).toContain(
       "went with yes",
     );
@@ -528,20 +528,20 @@ describe("the Detail Questions tab", () => {
     expect(target.querySelector('[data-testid="questions-tab"]')?.textContent).not.toMatch(/20\d\d-/);
   });
 
-  it("approve is one click per suggestion row; clicking the text never commits (TCK-0099)", async () => {
+  it("approve is one click per option section; clicking the text never commits (TCK-0099)", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
     });
     // The suggestion TEXT is inert (TCK-0042's guard survives): no POST.
-    (target.querySelector('[data-testid="question-suggestion"][data-idx="1"] .stext') as HTMLElement).click();
+    (target.querySelector('[data-testid="q-option"][data-idx="1"] [data-testid="q-option-title"]') as HTMLElement).click();
     flushSync();
     expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(0);
 
     const approve = target.querySelector(
-      '[data-testid="question-suggestion-approve"][data-qid="q-000001"][data-idx="1"]',
+      '[data-qid="q-000001"] [data-testid="q-option-approve"][data-idx="1"]',
     ) as HTMLButtonElement;
-    expect(approve.getAttribute("aria-label")).toBe("approve suggestion 2");
+    expect(approve.textContent?.trim()).toBe("✓ Approve option 2"); // TCK-7v8m: the option's own button
     approve.click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/approve")).length !== 1) throw new Error("no POST");
@@ -559,8 +559,8 @@ describe("the Detail Questions tab", () => {
     const card = target.querySelector(
       '[data-testid="question-card"][data-qid="q-000001"]',
     ) as HTMLElement;
-    expect(card.querySelector('[data-testid="question-text"]')).toBeTruthy();
-    expect(card.querySelector('[data-testid="suggestion-approved"]')).toBeTruthy();
+    expect(card.querySelector('[data-testid="q-question"]')).toBeTruthy();
+    expect(card.querySelector('[data-testid="q-option-approved"]')).toBeTruthy();
   });
 
   it("surfaces the re-approve guard error VERBATIM (the house envelope message)", async () => {
@@ -568,14 +568,14 @@ describe("the Detail Questions tab", () => {
       "suggestion 1 of question q-000001 is already approved (multi-select is legal — pick another, 1..=2)";
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
     });
-    (target.querySelector('[data-testid="question-suggestion-approve"]') as HTMLButtonElement).click();
+    (target.querySelector('[data-testid="q-option-approve"]') as HTMLButtonElement).click();
     await waitFor(() => {
-      const error = target.querySelector('[data-testid="question-error"]');
+      const error = target.querySelector('[data-testid="q-error"]');
       if (!error?.textContent?.includes("already approved")) throw new Error("no error");
     });
-    expect(target.querySelector('[data-testid="question-error"]')?.textContent).toContain(
+    expect(target.querySelector('[data-testid="q-error"]')?.textContent).toContain(
       "multi-select is legal",
     );
   });
@@ -583,13 +583,13 @@ describe("the Detail Questions tab", () => {
   it("multi-approve: a second, DIFFERENT suggestion stays legal", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-suggestion-approve"]')) throw new Error("not loaded");
+      if (!target.querySelector('[data-testid="q-option-approve"]')) throw new Error("not loaded");
     });
     // First approve moves it to answered; the card stays expanded (the
     // local-mutation rule), so the second, DIFFERENT row is right there.
     const approve = (idx: string): HTMLButtonElement =>
       target.querySelector(
-        `[data-testid="question-suggestion-approve"][data-qid="q-000001"][data-idx="${idx}"]`,
+        `[data-qid="q-000001"] [data-testid="q-option-approve"][data-idx="${idx}"]`,
       )!;
     approve("0").click();
     await waitFor(() => {
@@ -602,7 +602,7 @@ describe("the Detail Questions tab", () => {
     approve("1").click();
     await waitFor(() => {
       const card = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]');
-      const marks = card?.querySelectorAll('[data-testid="suggestion-approved"]');
+      const marks = card?.querySelectorAll('[data-testid="q-option-approved"]');
       if (marks?.length !== 2) throw new Error("both not approved");
     });
     expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(2);
@@ -616,11 +616,11 @@ describe("the Detail Questions tab", () => {
     ];
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-qid="q-000001"] [data-testid="question-text"] code')) {
+      if (!target.querySelector('[data-qid="q-000001"] [data-testid="q-question"] code')) {
         throw new Error("not rendered");
       }
     });
-    const text = target.querySelector('[data-qid="q-000001"] [data-testid="question-text"]') as HTMLElement;
+    const text = target.querySelector('[data-qid="q-000001"] [data-testid="q-question"]') as HTMLElement;
     expect(text.querySelector("code")?.textContent).toBe("open");
     expect(text.querySelector("strong")?.textContent).toBe("active");
     expect(text.textContent).not.toContain("`");
@@ -629,7 +629,7 @@ describe("the Detail Questions tab", () => {
     expect(text.textContent).toContain("<b>work</b>");
     // Inline: the lone paragraph is unwrapped, no block <p> in the line.
     expect(text.querySelector("p")).toBeNull();
-    const row = target.querySelector('[data-testid="question-suggestion"][data-qid="q-000001"][data-idx="0"]')!;
+    const row = target.querySelector('[data-qid="q-000001"] [data-testid="q-option"][data-idx="0"]')!;
     expect(row.querySelector("code")?.textContent).toBe("open");
     expect(row.textContent).not.toContain("`");
   });
@@ -643,13 +643,13 @@ describe("the Detail Questions tab", () => {
     ];
     const target = mountDetail("?tab=questions");
     const text = (): HTMLImageElement | null =>
-      target.querySelector('[data-qid="q-000001"] [data-testid="question-text"] img');
+      target.querySelector('[data-qid="q-000001"] [data-testid="q-question"] img');
     await waitFor(() => {
       if (!text()) throw new Error("not rendered");
     });
     expect(text()?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000001");
     expect(text()?.className).toBe("md-img");
-    const row = target.querySelector('[data-testid="question-suggestion"][data-qid="q-000001"][data-idx="0"]')!;
+    const row = target.querySelector('[data-qid="q-000001"] [data-testid="q-option"][data-idx="0"]')!;
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002");
   });
 
@@ -662,7 +662,7 @@ describe("the Detail Questions tab", () => {
     });
     (target.querySelector('[data-testid="question-expand"][data-qid="q-000002"]') as HTMLButtonElement).click();
     const area = (): HTMLTextAreaElement =>
-      target.querySelector('[data-testid="question-answer-text"][data-qid="q-000002"]')!;
+      target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-text"]')!;
     await waitFor(() => {
       if (area()?.value !== "went with yes") throw new Error("not prefilled");
     });
@@ -672,7 +672,7 @@ describe("the Detail Questions tab", () => {
     area().value = "changed my mind";
     area().dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
-    (target.querySelector('[data-testid="question-answer-save"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    (target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-send"]') as HTMLButtonElement).click();
     await waitFor(() => {
       if (confirmState.count !== 1) throw new Error("no confirm");
     });
@@ -680,7 +680,7 @@ describe("the Detail Questions tab", () => {
 
     // Accept: the overwrite lands.
     confirmState.next = true;
-    (target.querySelector('[data-testid="question-answer-save"][data-qid="q-000002"]') as HTMLButtonElement).click();
+    (target.querySelector('[data-qid="q-000002"] [data-testid="q-answer-send"]') as HTMLButtonElement).click();
     await waitFor(() => {
       if (posts.filter((post) => post.path.endsWith("/answer")).length !== 1) throw new Error("no POST");
     });
@@ -692,19 +692,19 @@ describe("the Detail Questions tab", () => {
   it("a fresh open answer needs no confirm; empty text never POSTs", async () => {
     const target = mountDetail("?tab=questions");
     await waitFor(() => {
-      if (!target.querySelector('[data-testid="question-answer-text"][data-qid="q-000001"]')) {
+      if (!target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-text"]')) {
         throw new Error("not loaded");
       }
     });
-    const save = target.querySelector('[data-testid="question-answer-save"][data-qid="q-000001"]') as HTMLButtonElement;
+    const save = target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-send"]') as HTMLButtonElement;
     save.click();
     await waitFor(() => {
-      const error = target.querySelector('[data-testid="question-error"][data-qid="q-000001"]');
+      const error = target.querySelector('[data-qid="q-000001"] [data-testid="q-error"]');
       if (!error?.textContent?.includes("empty answer text")) throw new Error("no empty guard");
     });
     expect(posts.filter((post) => post.path.endsWith("/answer"))).toHaveLength(0);
 
-    const area = target.querySelector('[data-testid="question-answer-text"][data-qid="q-000001"]') as HTMLTextAreaElement;
+    const area = target.querySelector('[data-qid="q-000001"] [data-testid="q-answer-text"]') as HTMLTextAreaElement;
     area.value = "free answer";
     area.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
@@ -790,7 +790,7 @@ describe("the Detail Questions tab", () => {
     const card = target.querySelector('[data-testid="question-card"][data-qid="q-000002"]');
     expect(card?.getAttribute("data-focused")).toBe("true");
     expect(card?.className).toContain("focus-pulse");
-    expect(card?.querySelector('[data-testid="question-text"]')).toBeTruthy(); // expanded by focus
+    expect(card?.querySelector('[data-testid="q-question"]')).toBeTruthy(); // expanded by focus
   });
 });
 
@@ -834,9 +834,12 @@ describe("the inbox route", () => {
     const openRow = harness.target.querySelector('[data-testid="inbox-row"]')!;
     expect(openRow.getAttribute("data-qid")).toBe("q-000001"); // oldest first within a view
     expect(openRow.getAttribute("data-status")).toBe("open");
-    // TCK-0100: open questions start expanded — the full text, no excerpt.
-    expect(openRow.querySelector('[data-testid="inbox-question-text"]')?.textContent?.trim()).toBe("first one");
-    expect(openRow.querySelector('[data-testid="inbox-excerpt"]')).toBeNull();
+    // TCK-7v8m: every card starts collapsed — the question links to its
+    // full page; no decision body until expanded.
+    const qlink = openRow.querySelector('[data-testid="inbox-question-link"]') as HTMLAnchorElement;
+    expect(qlink.textContent?.trim()).toBe("first one");
+    expect(qlink.getAttribute("href")).toBe("/TCK/q/q-000001");
+    expect(openRow.querySelector('[data-testid="question-decision"]')).toBeNull();
     // …and the row carries its ticket's status + theme.
     expect(openRow.querySelector('[data-testid="inbox-ticket-status"]')?.textContent?.trim()).toBe("doing");
     expect(openRow.querySelector('[data-testid="inbox-ticket-theme"] [data-testid="theme-chip"]')?.getAttribute("data-slug")).toBe("web-ui");
@@ -886,7 +889,7 @@ describe("the inbox route", () => {
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
     const img = (): HTMLImageElement | null =>
-      harness.target.querySelector('[data-qid="q-000001"] [data-testid="inbox-question-text"] img');
+      harness.target.querySelector('[data-qid="q-000001"] [data-testid="inbox-question-link"] img');
     await waitFor(() => {
       if (!img()) throw new Error("asset image not resolved");
     });
@@ -908,10 +911,13 @@ describe("the inbox route", () => {
       if (!harness.target.querySelector('[data-testid="inbox-row"]')) throw new Error("no row");
     });
     const rowEl = harness.target.querySelector('[data-testid="inbox-row"]') as HTMLElement;
-    const expanded = (): Element | null => rowEl.querySelector(".qtext"); // the expanded question body
-    expect(expanded()).toBeTruthy(); // TCK-0100: an OPEN question starts expanded
+    const expanded = (): Element | null => rowEl.querySelector('[data-testid="question-decision"]');
+    expect(expanded()).toBeNull(); // TCK-7v8m: every card starts collapsed
 
     // The title span toggles…
+    (rowEl.querySelector(".title") as HTMLElement).click();
+    flushSync();
+    expect(expanded()).toBeTruthy();
     (rowEl.querySelector(".title") as HTMLElement).click();
     flushSync();
     expect(expanded()).toBeNull();
@@ -981,27 +987,30 @@ describe("the inbox route", () => {
     flushSync();
   }
 
-  it("TCK-0100: each suggestion approves in one click on its own button; the text never commits", async () => {
+  it("TCK-0100: an expanded card approves each option in one click on its own button; the text never commits", async () => {
     const { posts: localPosts } = interactiveInbox();
     const harness = mountInto(Questions, { code: "TCK" });
     teardown = harness.destroy;
     await waitFor(() => {
-      if (harness.target.querySelectorAll('[data-testid="inbox-suggestion-approve"]').length !== 4) {
-        throw new Error("suggestions not inline");
+      if (harness.target.querySelectorAll('[data-testid="inbox-option"]').length !== 4) {
+        throw new Error("option titles not listed");
       }
     });
     const rowEl = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000009"]')!;
-    // Inline markdown: the code span renders as <code>, no backticks.
-    const first = rowEl.querySelector('[data-testid="inbox-suggestion"][data-idx="0"]')!;
-    expect(first.querySelector("code")?.textContent).toBe("option");
-    expect(first.textContent).not.toContain("`");
-    // A click on the suggestion TEXT is inert (the mis-click case).
-    (first.querySelector(".stext") as HTMLElement).click();
+    // The collapsed card lists the option titles — inline markdown.
+    const title = rowEl.querySelector('[data-testid="inbox-option"][data-idx="0"]')!;
+    expect(title.querySelector("code")?.textContent).toBe("option");
+    expect(title.textContent).not.toContain("`");
+    (rowEl.querySelector("button.expand") as HTMLButtonElement).click();
+    flushSync();
+    const first = rowEl.querySelector('[data-testid="q-option"][data-idx="0"]')!;
+    // A click on the option TEXT is inert (the mis-click case).
+    (first.querySelector('[data-testid="q-option-title"]') as HTMLElement).click();
     flushSync();
     expect(localPosts).toHaveLength(0);
 
-    // The second row's Approve commits exactly that suggestion.
-    rowEl.querySelector<HTMLButtonElement>('[data-testid="inbox-suggestion-approve"][data-idx="1"]')!.click();
+    // The second option's Approve commits exactly that option.
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="q-option-approve"][data-idx="1"]')!.click();
     await waitFor(() => {
       if (localPosts.length !== 1) throw new Error("no POST");
     });
@@ -1037,14 +1046,15 @@ describe("the inbox route", () => {
 
     // A digit picks — visibly — and sends nothing.
     press("2");
-    const picked = row("q-000009").querySelector('[data-testid="inbox-suggestion"][data-idx="1"]')!;
-    expect(picked.getAttribute("data-picked")).toBe("true");
-    expect(picked.querySelector('[data-testid="inbox-pick-hint"]')).toBeTruthy();
+    // (the pick expands the card to show it)
+    const picked = (): Element => row("q-000009").querySelector('[data-testid="q-option"][data-idx="1"]')!;
+    expect(picked().getAttribute("data-picked")).toBe("true");
+    expect(picked().querySelector('[data-testid="q-pick-hint"]')).toBeTruthy();
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(localPosts).toHaveLength(0);
     // Esc drops the pick; an out-of-range digit picks nothing.
     press("Escape");
-    expect(picked.getAttribute("data-picked")).toBeNull();
+    expect(picked().getAttribute("data-picked")).toBeNull();
     press("7");
     expect(row("q-000009").querySelector('[data-picked="true"]')).toBeNull();
 
@@ -1080,7 +1090,7 @@ describe("the inbox route", () => {
     expect(row("q-000009")?.getAttribute("data-focused")).toBeNull();
   });
 
-  it("TCK-0100: Enter (no pick) and o open the focused question's ticket", async () => {
+  it("TCK-7v8m: Enter (no pick) opens the focused question's page; o its ticket", async () => {
     interactiveInbox();
     navigate("/TCK/q");
     const harness = mountInto(Questions, { code: "TCK" });
@@ -1091,7 +1101,7 @@ describe("the inbox route", () => {
       }
     });
     press("Enter");
-    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0009?tab=questions&focus=q-000009");
+    expect(location.pathname).toBe("/TCK/q/q-000009");
     navigate("/TCK/q");
     press("j");
     press("o");

@@ -3,9 +3,9 @@ id: TCK-1hys
 
 title: 'Questions v2 — context-rich questions the human can actually decide'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:12Z
+status: done
+closed: 2026-11-16T18:38:24Z
+status_changed: 2026-11-16T18:38:24Z
 
 theme: comments-questions
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 589824
+rank:
 ---
 
 # Description

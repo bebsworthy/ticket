@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-7v8m — Questions UI v2: context-first inbox and a full-page question view.**
+  Each question has its own page, `/:code/q/<qid>`, that reads like a
+  short design doc: the ticket and asker, the question, its context
+  (diagrams, images, tables), one section per option with its own
+  `Approve option N`, and "None of these, or not sure" (free answer or
+  `Need more context`). A decision moves straight to the next question
+  waiting on you (blocking first, then oldest) until **All caught up**;
+  `j`/`k`, `1`–`9` + `Enter`, `o` and `Esc` work on the page, and live
+  updates never move you (a banner says what changed elsewhere). The
+  inbox shows collapsed cards with the ticket's own words (the new
+  `ticket_excerpt` field), a context excerpt and the option titles;
+  `Enter` opens the page. The inbox and the ticket's Questions tab share
+  the same decision layout. SPEC 0.9.25.
 - **TCK-1fxx — Skill and template nudges for rich questions.**
   `ticket task <ID> question template` prints a ready-to-paste
   `question add` heredoc for the ticket (front matter keys commented, a

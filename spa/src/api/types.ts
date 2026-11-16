@@ -231,10 +231,16 @@ export interface QuestionView {
   date: string;
   status: "open" | "answered" | "resolved";
   question: string;
-  /** TCK-97av: the question's context (markdown) — rendered by TCK-7v8m;
-   * typed here so asset lookups (TCK-hg07) see it. */
+  /** TCK-97av: the question's context (markdown, any length) — the
+   * question page's Context section (TCK-7v8m). */
   context?: string | null;
-  suggestions: Array<{ text: string; approved: boolean; detail?: string | null }>;
+  /** TCK-97av: each option's free-markdown `detail` body and the agent's
+   * `recommended` mark. */
+  suggestions: Array<{ text: string; approved: boolean; detail?: string | null; recommended?: boolean }>;
+  /** TCK-97av: the 1-based option taken when nobody answers, or null. */
+  default?: number | null;
+  /** TCK-97av: the agent is stuck until this is decided. */
+  blocking?: boolean;
   answer: { date: string; text: string } | null;
   /** TCK-0106: the last reopen date — the decision changed after it was
    * resolved; null (or absent on an older server) when never reopened. */
@@ -244,6 +250,9 @@ export interface QuestionView {
   multiple?: boolean;
   /** TCK-sydn: the last in-place edit date, null until edited. */
   edited?: string | null;
+  /** TCK-0137: the actors, each present only when known. */
+  asked_by?: string;
+  edited_by?: string;
   /** TCK-6cbv: the standing "need more context" request, or null. */
   clarify?: { note: string | null; by?: string | null; date: string } | null;
   /** TCK-0131: the legacy sequential id (`q-000045`) a migrated question
@@ -270,6 +279,9 @@ export interface QuestionInboxRow extends QuestionView {
    * the wire for an older server). */
   ticket_status?: string;
   ticket_theme?: string | null;
+  /** TCK-7v8m: the ticket description's first paragraph (≤ 200 chars),
+   * null when it has none — the inbox card's ticket line. */
+  ticket_excerpt?: string | null;
 }
 
 /** `GET /api/questions` data. */

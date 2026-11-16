@@ -163,12 +163,12 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     );
 
     await page.goto(r(`${p.base}/MDR/t/MDR-0001?tab=questions`));
-    const text = page.getByTestId("question-text").first();
+    const text = page.getByTestId("q-question").first();
     await expect(text.locator("img.md-img")).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
     await expect(text.getByTestId("md-diagram")).toBeVisible();
 
     await page.goto(`${p.base}/MDR/q`);
-    const inbox = page.getByTestId("inbox-question-text").first();
+    const inbox = page.getByTestId("inbox-question-link").first();
     await expect(inbox.locator("img.md-img")).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
     await expect
       .poll(() => inbox.locator("img.md-img").evaluate((el) => (el as HTMLImageElement).naturalWidth))

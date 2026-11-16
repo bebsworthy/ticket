@@ -21,6 +21,7 @@
   import Detail from "./routes/Detail.svelte";
   import Themes from "./routes/Themes.svelte";
   import Questions from "./routes/Questions.svelte";
+  import QuestionPage from "./routes/QuestionPage.svelte";
   import History from "./routes/History.svelte";
   import Plan from "./routes/Plan.svelte";
 
@@ -100,6 +101,9 @@
       return;
     }
     if (event.key === "Escape" && menuOpen) {
+      // TCK-7v8m: consumed — a view's own Esc (the question page's "back
+      // to the inbox") must not also fire.
+      event.preventDefault();
       menuOpen = false;
       return;
     }
@@ -257,6 +261,8 @@
         <Themes code={route.code} />
       {:else if route.name === "questions"}
         <Questions code={route.code} />
+      {:else if route.name === "question"}
+        <QuestionPage code={route.code} qid={route.qid} />
       {:else if route.name === "history"}
         <History code={route.code} {feed} />
       {:else if route.name === "plan"}

@@ -319,3 +319,62 @@ test.describe("mobile markdown media (spawned server, hermetic temp project)", (
     for (const box of widths) expect(box.right).toBeLessThanOrEqual(box.viewport + 0.5);
   });
 });
+
+// TCK-7v8m: the full-page question view at phone width — a wide table in
+// an option body scrolls inside its block, the page itself never scrolls
+// sideways, and the bottom bar repeats prev/next for the thumb.
+test.describe("mobile question page (spawned server, hermetic temp project)", () => {
+  const p = useProject("MQP", () => {
+    cli(["task", "new", "Question host"]); // MQP-0001
+    const wide = Array.from({ length: 12 }, (_, i) => `col${i}`);
+    const table = [
+      `| ${wide.join(" | ")} |`,
+      `| ${wide.map(() => "---").join(" | ")} |`,
+      `| ${wide.map((c) => `${c}-a-rather-long-cell-value`).join(" | ")} |`,
+    ].join("\n");
+    cli(["task", r("MQP-0001"), "question", "add"], {
+      input: [
+        JSON.stringify({
+          question: "Which layout for the wide table?",
+          context: "The table below is far wider than a phone.",
+          suggestions: [
+            { text: "Scroll inside", detail: table, recommended: true },
+            { text: "Wrap cells", detail: "```\n" + "x".repeat(300) + "\n```" },
+          ],
+          default: 1,
+        }),
+        JSON.stringify({ question: "Second question?", suggestions: [{ text: "yes" }] }),
+      ].join("\n"),
+    });
+  });
+  const { cli, r } = p;
+
+  test("no horizontal scroll at 360px; the bottom bar walks by tap", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto(`${p.base}/MQP/q`);
+    const first = page.getByTestId("inbox-row").first();
+    const qid = await first.getAttribute("data-qid");
+    await page.goto(`${p.base}/MQP/q/${qid}`);
+    await expect(page.locator('[data-testid="q-option"] table')).toBeVisible();
+    await nextFrames(page);
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+    // The table scrolls inside its own block.
+    const table = await page
+      .locator('[data-testid="q-option"] table')
+      .evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(table.scroll).toBeGreaterThan(table.client);
+
+    const bottom = page.getByTestId("qp-walk-bottom");
+    await expect(bottom).toBeVisible();
+    await expect(bottom.getByTestId("qp-position")).toHaveText("1 of 2 open");
+    await bottom.getByTestId("qp-next").tap();
+    await expect(page.getByTestId("q-question")).toContainText("Second question?");
+    await expect(page.getByTestId("qp-walk-bottom").getByTestId("qp-position")).toHaveText("2 of 2 open");
+    await page.getByTestId("qp-walk-bottom").getByTestId("qp-prev").tap();
+    await expect(page.getByTestId("q-question")).toContainText("Which layout for the wide table?");
+  });
+});

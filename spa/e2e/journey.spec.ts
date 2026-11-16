@@ -95,8 +95,8 @@ test.describe("golden-path journey (spawned server, hermetic temp project)", () 
     await page.getByTestId("tab-questions").click();
     const question = questionCard(page, r("q-000001"));
     await expect(question).toBeVisible();
-    await question.getByTestId("question-answer-text").fill(ANSWER);
-    await question.getByTestId("question-answer-save").click();
+    await question.getByTestId("q-answer-text").fill(ANSWER);
+    await question.getByTestId("q-answer-send").click();
     await expect(question).toHaveAttribute("data-status", "answered");
     await expect(question.getByTestId("question-answer")).toContainText(ANSWER);
 

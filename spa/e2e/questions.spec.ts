@@ -88,12 +88,13 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(rows.nth(0)).toContainText("Mirror regeneration");
     await expect(rows.nth(1)).toHaveAttribute("data-qid", r("q-000004"));
     await expect(rows.nth(1)).toContainText("Search tuning");
-    // TCK-0100: open questions start expanded — full text + inline
-    // suggestions, and each row shows its ticket's status.
-    await expect(rows.nth(0).getByTestId("inbox-question-text")).toContainText(
+    // TCK-7v8m: every card starts collapsed — the question (a link to its
+    // page) and the option titles; each row shows its ticket's status.
+    await expect(rows.nth(0).getByTestId("inbox-question-link")).toContainText(
       "Should the mirror regenerate",
     );
-    await expect(rows.nth(0).getByTestId("inbox-suggestion-approve")).toHaveCount(2);
+    await expect(rows.nth(0).getByTestId("inbox-option")).toHaveCount(2);
+    await expect(rows.nth(0).getByTestId("q-option-approve")).toHaveCount(0);
     await expect(rows.nth(0).getByTestId("inbox-ticket-status")).toHaveText("doing");
     await expect(rows.nth(1).getByTestId("inbox-ticket-status")).toHaveText("todo");
     await expect(rows.nth(0)).toHaveAttribute("data-focused", "true");
@@ -134,7 +135,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
 
     // 4. Approve a suggestion in the web — one click on the row's own
     //    Approve (TCK-0099), the question flips to answered.
-    await card.getByTestId("question-suggestion-approve").first().click();
+    await card.getByTestId("q-option-approve").first().click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("2", { timeout: 15_000 });
 
@@ -175,26 +176,26 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
 
     const open = page.locator(r('[data-testid="question-card"][data-qid="q-000001"]'));
     await expect(open).toHaveAttribute("data-status", "open");
-    await expect(open.getByTestId("question-text")).toBeVisible(); // expanded
+    await expect(open.getByTestId("q-question")).toBeVisible(); // expanded
     // TCK-0099: one Approve per row (TCK-0042's radios + submit are
     // gone); clicking the suggestion TEXT never commits (the mis-click
     // case the select-then-submit guarded).
-    expect(await open.getByTestId("question-suggestion-approve").count()).toBe(2);
+    expect(await open.getByTestId("q-option-approve").count()).toBe(2);
     await expect(open.getByTestId("question-approve")).toHaveCount(0);
     const writes = trackWrites(page);
-    await open.getByTestId("question-suggestion").first().getByTestId("question-suggestion-text").click();
+    await open.getByTestId("q-option").first().getByTestId("q-option-title").click();
     await settle(page);
     expect(writes()).toEqual([]);
     await expect(open).toHaveAttribute("data-status", "open");
 
     const answered = page.locator(r('[data-testid="question-card"][data-qid="q-000002"]'));
     await expect(answered).toHaveAttribute("data-status", "answered");
-    await expect(answered.getByTestId("question-text")).toHaveCount(0); // collapsed
+    await expect(answered.getByTestId("q-question")).toHaveCount(0); // collapsed
     await answered.getByTestId("question-expand").click();
-    await expect(answered.getByTestId("question-text")).toBeVisible();
-    await expect(answered.getByTestId("suggestion-approved")).toHaveCount(1);
+    await expect(answered.getByTestId("q-question")).toBeVisible();
+    await expect(answered.getByTestId("q-option-approved")).toHaveCount(1);
     await expect(
-      answered.locator('[data-testid="question-suggestion"][data-idx="0"]'),
+      answered.locator('[data-testid="q-option"][data-idx="0"]'),
     ).toContainText("10k");
     await expect(answered.getByTestId("question-answer")).toHaveCount(0); // approved, not answered
     await expect(answered.getByTestId("question-resolve")).toBeVisible();
@@ -243,19 +244,19 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
 
     await page.goto(r(`${p.base}/QST/t/QST-0002?tab=questions`));
     const card = page.locator(r('[data-testid="question-card"][data-qid="q-000004"]'));
-    expect(await card.getByTestId("question-suggestion-approve").count()).toBe(2);
+    expect(await card.getByTestId("q-option-approve").count()).toBe(2);
 
     // Same suggestion (one click, TCK-0099): the real server refuses; the
     // guard surfaces.
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="0"]').click();
-    await expect(card.getByTestId("question-error")).toContainText("already approved", {
+    await card.locator('[data-testid="q-option-approve"][data-idx="0"]').click();
+    await expect(card.getByTestId("q-error")).toContainText("already approved", {
       timeout: 8000,
     });
-    await expect(card.getByTestId("question-error")).toContainText("single choice");
+    await expect(card.getByTestId("q-error")).toContainText("single choice");
 
     // A DIFFERENT suggestion switches (TCK-6cbv: single choice replaces).
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
-    await expect(card.getByTestId("question-error")).toHaveCount(0, { timeout: 8000 });
+    await card.locator('[data-testid="q-option-approve"][data-idx="1"]').click();
+    await expect(card.getByTestId("q-error")).toHaveCount(0, { timeout: 8000 });
     const answered = cli(["task", r("QST-0002"), "question", "list", "--status", "answered"]);
     expect(answered).toContain(r("q-000004"));
     expect(answered).toContain("2 (1 approved)");
@@ -275,26 +276,26 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       void dialog.dismiss(); // a fresh answer must never even ask
     };
     page.on("dialog", counter);
-    await card.getByTestId("question-answer-text").fill("Regenerate on every write.");
-    await card.getByTestId("question-answer-save").click();
+    await card.getByTestId("q-answer-text").fill("Regenerate on every write.");
+    await card.getByTestId("q-answer-send").click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(card.getByTestId("question-answer")).toContainText("Regenerate on every write.");
     expect(dialogs).toBe(0);
     page.off("dialog", counter);
-    await expect(card.getByTestId("question-answer-text")).toHaveValue("Regenerate on every write.");
+    await expect(card.getByTestId("q-answer-text")).toHaveValue("Regenerate on every write.");
 
     // Overwrite DECLINED: the dialog refuses, nothing changes.
     page.once("dialog", (dialog) => void dialog.dismiss());
-    await card.getByTestId("question-answer-text").fill("Actually, debounce.");
+    await card.getByTestId("q-answer-text").fill("Actually, debounce.");
     const declinedWrites = trackWrites(page);
-    await card.getByTestId("question-answer-save").click();
+    await card.getByTestId("q-answer-send").click();
     await settle(page);
     expect(declinedWrites()).toEqual([]);
     await expect(card.getByTestId("question-answer")).toContainText("Regenerate on every write.");
 
     // Overwrite ACCEPTED: the single slot is rewritten.
     page.once("dialog", (dialog) => void dialog.accept());
-    await card.getByTestId("question-answer-save").click();
+    await card.getByTestId("q-answer-send").click();
     await expect(card.getByTestId("question-answer")).toContainText("Actually, debounce.", {
       timeout: 8000,
     });
@@ -335,22 +336,22 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       await page2.goto(r(`${p.base}/QST/t/QST-0001?tab=questions`));
       const card2 = page2.locator(r('[data-testid="question-card"][data-qid="q-000002"]'));
       await card2.getByTestId("question-expand").click();
-      await expect(card2.getByTestId("question-text")).toBeVisible();
-      expect(await card2.getByTestId("question-suggestion-approve").count()).toBe(1);
+      await expect(card2.getByTestId("q-question")).toBeVisible();
+      expect(await card2.getByTestId("q-option-approve").count()).toBe(1);
 
       // q-000002 has suggestion 2 un-approved; approve it in tab 1 (one
       // click, TCK-0099)…
       const card = page.locator(r('[data-testid="question-card"][data-qid="q-000002"]'));
       await card.getByTestId("question-expand").click();
-      await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
+      await card.locator('[data-testid="q-option-approve"][data-idx="1"]').click();
 
       // …and tab 2 sees the approval SWITCH (single choice, TCK-6cbv)
       // without any reload.
       await expect(
-        card2.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]'),
+        card2.locator('[data-testid="q-option"][data-idx="1"] [data-testid="q-option-approved"]'),
       ).toBeVisible({ timeout: 8000 });
-      await expect(card2.getByTestId("suggestion-approved")).toHaveCount(1);
-      await expect(card2.locator('[data-testid="question-suggestion-approve"][data-idx="0"]')).toBeVisible();
+      await expect(card2.getByTestId("q-option-approved")).toHaveCount(1);
+      await expect(card2.locator('[data-testid="q-option-approve"][data-idx="0"]')).toBeVisible();
     } finally {
       await context2.close();
     }
@@ -362,7 +363,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     await expect(card).toHaveAttribute("data-focused", "true");
     await expect(card).toHaveClass(/focus-pulse/);
-    await expect(card.getByTestId("question-text")).toBeVisible(); // focus expands
+    await expect(card.getByTestId("q-question")).toBeVisible(); // focus expands
     await expect(page.getByTestId("editor-source")).toHaveCount(0); // the tab switched
   });
 
@@ -429,21 +430,23 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.goto(`${p.base}/QST/q`);
     const row = page.locator('[data-testid="inbox-row"]').filter({ hasText: "Inbox mis-click safety" });
     await expect(row).toBeVisible();
-    // Expanded on arrival; markdown renders inline (no backticks).
-    await expect(row.getByTestId("inbox-question-text").locator("code")).toHaveText("code");
-    await expect(row.getByTestId("inbox-suggestion")).toHaveCount(2);
-    await expect(row.getByTestId("inbox-suggestion").first().locator("code")).toHaveText("a");
+    // Collapsed on arrival (TCK-7v8m); markdown renders inline (no backticks).
+    await expect(row.getByTestId("inbox-question-link").locator("code")).toHaveText("code");
+    await expect(row.getByTestId("inbox-option").first().locator("code")).toHaveText("a");
+    await row.getByRole("button", { name: "toggle question" }).click();
+    await expect(row.getByTestId("q-option")).toHaveCount(2);
+    await expect(row.getByTestId("q-option").first().locator("code")).toHaveText("a");
 
-    // A click on the suggestion text alone must NOT commit.
+    // A click on the option text alone must NOT commit.
     const writes = trackWrites(page);
-    await row.locator('[data-testid="inbox-suggestion"][data-idx="1"]').getByTestId("question-suggestion-text").click();
+    await row.locator('[data-testid="q-option"][data-idx="1"]').getByTestId("q-option-title").click();
     await settle(page);
     expect(writes()).toEqual([]);
     const stillOpen = cli(["task", r("QST-0003"), "question", "list", "--status", "open"]);
     expect(stillOpen).toContain("Inbox mis-click safety");
 
     // The row's own Approve commits exactly that suggestion (the second).
-    await row.locator('[data-testid="inbox-suggestion-approve"][data-idx="1"]').click();
+    await row.locator('[data-testid="q-option-approve"][data-idx="1"]').click();
     await expect(row).toHaveCount(0, { timeout: 15_000 });
     await page.getByTestId("inbox-view-answered").click();
     const answeredRow = page
@@ -477,7 +480,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     // A digit only PICKS: visible, nothing sent.
     const writes = trackWrites(page);
     await page.keyboard.press("2");
-    await expect(first.locator('[data-testid="inbox-suggestion"][data-idx="1"]')).toHaveAttribute("data-picked", "true");
+    await expect(first.locator('[data-testid="q-option"][data-idx="1"]')).toHaveAttribute("data-picked", "true");
     await settle(page);
     expect(writes()).toEqual([]);
     expect(cli(["task", r("QST-0002"), "question", "list", "--status", "open"])).toContain("Keyboard first?");
@@ -492,6 +495,14 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("o");
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     expect(page.url()).toContain(r("/QST/t/QST-0002?tab=questions&focus="));
+
+    // TCK-7v8m: Enter with no pick opens the focused question's page.
+    await page.goto(`${p.base}/QST/q`);
+    await expect(rows.first()).toHaveAttribute("data-focused", "true");
+    const focusedQid = await rows.first().getAttribute("data-qid");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", focusedQid!);
+    expect(new URL(page.url()).pathname).toBe(`/QST/q/${focusedQid}`);
 
     // The shortcut sheet documents the inbox keys.
     await page.keyboard.press("?");
@@ -508,18 +519,18 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.goto(r(`${p.base}/QST/t/QST-0003?tab=questions`));
     const card = page.locator('[data-testid="question-card"]').filter({ hasText: "count as" });
     await expect(card).toHaveAttribute("data-status", "open");
-    const text = card.getByTestId("question-text");
+    const text = card.getByTestId("q-question");
     await expect(text.locator("code")).toHaveText("open");
     await expect(text.locator("strong")).toHaveText("active");
     await expect(text).not.toContainText("`");
-    await expect(card.getByTestId("question-suggestion").first().locator("code")).toHaveText("open");
+    await expect(card.getByTestId("q-option").first().locator("code")).toHaveText("open");
     // No "Questions · <id>" heading (the tab names the panel).
     await expect(page.getByTestId("questions-tab")).not.toContainText("Questions ·");
 
     // One click on the second row's Approve commits exactly that row.
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
+    await card.locator('[data-testid="q-option-approve"][data-idx="1"]').click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
-    await expect(card.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]')).toBeVisible();
+    await expect(card.locator('[data-testid="q-option"][data-idx="1"] [data-testid="q-option-approved"]')).toBeVisible();
     const answered = cli(["task", r("QST-0003"), "question", "list", "--status", "answered"]);
     expect(answered).toContain("count as");
   });
@@ -584,18 +595,18 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     );
     await page.goto(`${p.base}/QST/t/${ticket}?tab=questions`);
     const card = page.locator(`[data-testid="question-card"][data-qid="${qid}"]`);
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="0"]').click();
+    await card.locator('[data-testid="q-option-approve"][data-idx="0"]').click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 8000 });
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
+    await card.locator('[data-testid="q-option-approve"][data-idx="1"]').click();
     await expect(
-      card.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]'),
+      card.locator('[data-testid="q-option"][data-idx="1"] [data-testid="q-option-approved"]'),
     ).toBeVisible({ timeout: 8000 });
-    await expect(card.getByTestId("suggestion-approved")).toHaveCount(1);
+    await expect(card.getByTestId("q-option-approved")).toHaveCount(1);
     expect(cli(["task", ticket, "question", "list", "--status", "answered"])).toContain("2 (1 approved)");
 
-    await card.locator('[data-testid="question-suggestion-undo"][data-idx="1"]').click();
+    await card.locator('[data-testid="q-option-undo"][data-idx="1"]').click();
     await expect(card).toHaveAttribute("data-status", "open", { timeout: 8000 });
-    await expect(card.getByTestId("suggestion-approved")).toHaveCount(0);
+    await expect(card.getByTestId("q-option-approved")).toHaveCount(0);
 
     // A free answer (CLI) can be cleared from the web: open again.
     cli(["task", ticket, "question", "answer", qid, "--text", "neither, for now"]);
@@ -613,15 +624,15 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     );
     await page.goto(`${p.base}/QST/t/${ticket}?tab=questions`);
     const card = page.locator(`[data-testid="question-card"][data-qid="${qid}"]`);
-    await expect(card.getByTestId("question-multiple-hint")).toHaveText("Multiple choice — pick any");
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="0"]').click();
+    await expect(card.getByTestId("q-multiple")).toHaveText("Multiple choice — pick any");
+    await card.locator('[data-testid="q-option-approve"][data-idx="0"]').click();
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 8000 });
-    await card.locator('[data-testid="question-suggestion-approve"][data-idx="2"]').click();
-    await expect(card.getByTestId("suggestion-approved")).toHaveCount(2, { timeout: 8000 });
-    await card.locator('[data-testid="question-suggestion-undo"][data-idx="0"]').click();
-    await expect(card.getByTestId("suggestion-approved")).toHaveCount(1, { timeout: 8000 });
+    await card.locator('[data-testid="q-option-approve"][data-idx="2"]').click();
+    await expect(card.getByTestId("q-option-approved")).toHaveCount(2, { timeout: 8000 });
+    await card.locator('[data-testid="q-option-undo"][data-idx="0"]').click();
+    await expect(card.getByTestId("q-option-approved")).toHaveCount(1, { timeout: 8000 });
     await expect(
-      card.locator('[data-testid="question-suggestion"][data-idx="2"] [data-testid="suggestion-approved"]'),
+      card.locator('[data-testid="q-option"][data-idx="2"] [data-testid="q-option-approved"]'),
     ).toBeVisible();
   });
 
@@ -635,11 +646,12 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await page.goto(`${p.base}/QST/q`);
     const row = page.locator(`[data-testid="inbox-row"][data-qid="${qid}"]`);
     await expect(row).toBeVisible({ timeout: 8000 });
-    await row.getByTestId("question-clarify-open").click();
-    await row.getByTestId("question-clarify-text").fill("Which beta — web or CLI?");
-    await row.getByTestId("question-clarify-send").click();
+    await row.getByRole("button", { name: "toggle question" }).click();
+    // TCK-7v8m: the free-answer textarea doubles as the clarify note.
+    await row.getByTestId("q-answer-text").fill("Which beta — web or CLI?");
+    await row.getByTestId("q-clarify").click();
     await expect(row.getByTestId("inbox-waiting-marker")).toBeVisible({ timeout: 8000 });
-    await expect(row.getByTestId("question-clarify-note")).toContainText("Which beta — web or CLI?");
+    await expect(row.getByTestId("q-clarify-note")).toContainText("Which beta — web or CLI?");
     expect(cli(["task", ticket, "question", "list"])).toContain("**clarify** · Ship the beta?");
     expect(cli(["task", ticket])).toContain(`${qid} clarify`);
 
@@ -648,6 +660,6 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       input: '{"question":"Ship the web beta on Friday?","suggestions":[{"text":"yes"},{"text":"no"}]}',
     });
     await expect(row.getByTestId("inbox-waiting-marker")).toHaveCount(0, { timeout: 15_000 });
-    await expect(row.getByTestId("inbox-question-text")).toContainText("Ship the web beta on Friday?");
+    await expect(row.getByTestId("q-question")).toContainText("Ship the web beta on Friday?");
   });
 });

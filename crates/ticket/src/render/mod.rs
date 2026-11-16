@@ -1465,3 +1465,165 @@ fn header_datetime(timestamp: &str) -> String {
 pub fn cell(value: &str) -> String {
     value.replace('|', "\\|")
 }
+
+/// TCK-7v8m: a ticket description's one-paragraph excerpt (the questions
+/// inbox card's `ticket_excerpt`): the first paragraph that is not a
+/// heading, fenced code, a table, an image or an HTML comment. List
+/// markers are stripped (items joined with ` · `), whitespace is flattened,
+/// and the text is cut at `max` chars (char-safe, trailing `…`). `None`
+/// when nothing qualifies. A derived field — not part of any markdown
+/// golden; the full text stays on `task show`.
+pub fn description_excerpt(desc: &str, max: usize) -> Option<String> {
+    let mut para: Vec<&str> = Vec::new();
+    let mut skip = false;
+    let mut fence: Option<char> = None;
+    let mut in_comment = false;
+    for raw in desc.lines() {
+        let line = raw.trim();
+        if let Some(marker) = fence {
+            if fence_marker(line) == Some(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if in_comment {
+            in_comment = !line.contains("-->");
+            continue;
+        }
+        let opens_fence = fence_marker(line);
+        let comment = line.starts_with("<!--");
+        if line.is_empty() || opens_fence.is_some() || comment || is_atx_heading(line) {
+            if let Some(text) = excerpt_paragraph(&para, skip, max) {
+                return Some(text);
+            }
+            para.clear();
+            skip = false;
+            fence = opens_fence;
+            in_comment = comment && !line.contains("-->");
+            continue;
+        }
+        if para.is_empty() && (line.starts_with('|') || line.starts_with("![")) {
+            skip = true;
+        }
+        para.push(line);
+    }
+    excerpt_paragraph(&para, skip, max)
+}
+
+/// The fence character (`` ` `` or `~`) a line opens/closes with, if any.
+fn fence_marker(line: &str) -> Option<char> {
+    ["```", "~~~"]
+        .iter()
+        .find(|marker| line.starts_with(**marker))
+        .and_then(|marker| marker.chars().next())
+}
+
+/// An ATX heading line: 1–6 `#` then a space or the end of the line.
+fn is_atx_heading(line: &str) -> bool {
+    let hashes = line.chars().take_while(|ch| *ch == '#').count();
+    (1..=6).contains(&hashes)
+        && line[hashes..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+}
+
+/// A list item's text without its marker (`-`, `*`, `+`, `1.`, `1)`, and a
+/// task box), or `None` for a plain line.
+fn strip_list_marker(line: &str) -> Option<&str> {
+    let rest = if let Some(rest) = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|marker| line.strip_prefix(*marker))
+    {
+        rest
+    } else {
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        line[digits..]
+            .strip_prefix(". ")
+            .or_else(|| line[digits..].strip_prefix(") "))?
+    };
+    let rest = rest.trim_start();
+    Some(
+        ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|boxed| rest.strip_prefix(*boxed))
+            .unwrap_or(rest),
+    )
+}
+
+/// One collected paragraph as excerpt text (see [`description_excerpt`]).
+fn excerpt_paragraph(lines: &[&str], skip: bool, max: usize) -> Option<String> {
+    if skip {
+        return None;
+    }
+    let mut items: Vec<String> = Vec::new();
+    for line in lines {
+        let line = line.strip_prefix('>').map_or(*line, str::trim_start);
+        match (strip_list_marker(line), items.last_mut()) {
+            (None, Some(last)) => {
+                last.push(' ');
+                last.push_str(line);
+            }
+            (Some(item), _) => items.push(item.to_string()),
+            (None, None) => items.push(line.to_string()),
+        }
+    }
+    let flat = items
+        .iter()
+        .map(|item| item.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if flat.is_empty() {
+        return None;
+    }
+    if flat.chars().count() <= max {
+        return Some(flat);
+    }
+    let cut: String = flat.chars().take(max).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::description_excerpt;
+
+    #[test]
+    fn excerpt_skips_headings_fences_tables_images_and_comments() {
+        let desc = "# Title\n\n<!-- a\nnote -->\n\n```rust\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n\n![shot](assets/a.png)\n\n## Problem\nThe inbox  shows\nonly the question.\n\nSecond paragraph.";
+        assert_eq!(
+            description_excerpt(desc, 200).as_deref(),
+            Some("The inbox shows only the question.")
+        );
+    }
+
+    #[test]
+    fn excerpt_joins_list_items() {
+        let desc = "- first item\n- [x] second\n  continued\n1. third";
+        assert_eq!(
+            description_excerpt(desc, 200).as_deref(),
+            Some("first item · second continued · third")
+        );
+    }
+
+    #[test]
+    fn excerpt_is_none_when_nothing_qualifies() {
+        assert_eq!(description_excerpt("", 200), None);
+        assert_eq!(description_excerpt("   \n\n", 200), None);
+        assert_eq!(
+            description_excerpt("## Only a heading\n```\ncode\n```", 200),
+            None
+        );
+    }
+
+    #[test]
+    fn excerpt_cuts_on_char_boundaries() {
+        let desc = "é".repeat(10);
+        assert_eq!(description_excerpt(&desc, 4).as_deref(), Some("éééé…"));
+        assert_eq!(description_excerpt("ab  cd", 3).as_deref(), Some("ab…"));
+        assert_eq!(description_excerpt("abc", 3).as_deref(), Some("abc"));
+    }
+}

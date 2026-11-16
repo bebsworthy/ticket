@@ -1,25 +1,23 @@
 <script lang="ts">
   // Questions inbox route (/:code/q) — the human's answering surface
-  // (TCK-0027), rebuilt as a WORKING surface (TCK-0035 Q1): rows expand
-  // in place with approve / answer / resolve so the loop closes without
-  // leaving the inbox; each row still deep-links into its ticket's tab
-  // with a focus pulse (`?tab=questions&focus=<qid>`) for full context.
-  // The nav's open-count badge rides this same route's open-status count;
-  // SSE question events keep both live across tabs and CLI subprocesses.
+  // (TCK-0027), rebuilt as a WORKING surface (TCK-0035 Q1); each row still
+  // deep-links into its ticket's tab with a focus pulse
+  // (`?tab=questions&focus=<qid>`). The nav's open-count badge rides this
+  // same route's open-status count; SSE question events keep both live
+  // across tabs and CLI subprocesses.
   //
-  // TCK-0100 (the answering pass):
-  // - OPEN questions start EXPANDED — every one, not just the first: the
-  //   page exists to answer them, an open queue is short by nature (the
-  //   badge counts it), and a collapsed row hid the very suggestions the
-  //   human came to pick. Each row still folds; answered rows (history)
-  //   start folded.
-  // - Each approvable suggestion carries its own one-click Approve — the
-  //   TCK-0099 detail pattern (the text itself stays inert, so a stray
-  //   click on the words never commits). Question + suggestion text render
-  //   inline markdown through the tracked renderer (`code`, **bold**).
-  // - Keyboard (lib/inboxKeys.ts): j/k move the focused question, 1–9 PICK
-  //   a suggestion and Enter approves the pick (digits alone never commit
-  //   — an approve is irreversible), Enter/o open the ticket, Esc unwinds.
+  // TCK-7v8m (context first): every row is a COLLAPSED card (q-9xhjqkz) —
+  // the ticket line with its description excerpt, the question (a link to
+  // its full page, /:code/q/<qid>), a three-line context excerpt, the
+  // blocking / multiple-choice badges, the asker and age, and the option
+  // titles with their badges. A card expands in place into the shared
+  // QuestionDecision (context, option bodies, Approve per option, the
+  // free answer). The Open view is ordered blocking first, then oldest
+  // (q-khxrprx) — the question page walks the same order.
+  // - Keyboard (lib/inboxKeys.ts): j/k move the focused card, 1–9 PICK an
+  //   option (the card expands to show it) and Enter approves the pick
+  //   (digits alone never commit); Enter without a pick opens the question
+  //   page, o opens the ticket, Esc unwinds.
   // - Each row shows its ticket's status and theme.
   import { tick, untrack } from "svelte";
   import {
@@ -32,16 +30,25 @@
     questionUnclarify,
     questionsInbox,
   } from "../api/questions.ts";
+  import QuestionDecision from "../components/QuestionDecision.svelte";
+  import type { QuestionActions } from "../lib/questions.ts";
+  import { inboxOrder } from "../lib/questionWalk.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import { absoluteStamp, ageAgo, ageOf, detailFocusLink } from "../lib/questions.ts";
+  import {
+    absoluteStamp,
+    ageAgo,
+    ageOf,
+    contextExcerpt,
+    detailFocusLink,
+    questionPageLink,
+  } from "../lib/questions.ts";
   import { inboxKey, type InboxKeyRow } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import MarkdownView from "../components/MarkdownView.svelte";
-  import ClarifyAction from "../components/ClarifyAction.svelte";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import type { QueryEntry } from "../state/queries.svelte.ts";
   import type { AssetRow } from "../api/types.ts";
@@ -75,11 +82,8 @@
 
   // Q1 (TCK-0035): opens first-class; answered one click away.
   let view = $state<"open" | "answered">("open");
-  /** TCK-0100: open rows are expanded unless folded; answered rows are
-   * folded unless expanded — one id set per default. */
-  let foldedIds = $state<Set<string>>(new Set());
+  /** TCK-7v8m: every card starts collapsed; these are the expanded ones. */
   let expandedIds = $state<Set<string>>(new Set());
-  let drafts = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
   let errors = $state<Record<string, string>>({});
 
@@ -114,24 +118,18 @@
       ]),
     ),
   );
-  const visible = $derived(rows.filter((row) => row.status === view));
+  // TCK-7v8m: blocking first, then oldest — the question page's walk.
+  const visible = $derived(inboxOrder(rows).filter((row) => row.status === view));
 
   function isExpanded(row: QuestionInboxRow): boolean {
-    return row.status === "open" ? !foldedIds.has(row.id) : expandedIds.has(row.id);
+    return expandedIds.has(row.id);
   }
 
   function setExpanded(row: QuestionInboxRow, open: boolean): void {
-    if (row.status === "open") {
-      const next = new Set(foldedIds);
-      if (open) next.delete(row.id);
-      else next.add(row.id);
-      foldedIds = next;
-    } else {
-      const next = new Set(expandedIds);
-      if (open) next.add(row.id);
-      else next.delete(row.id);
-      expandedIds = next;
-    }
+    const next = new Set(expandedIds);
+    if (open) next.add(row.id);
+    else next.delete(row.id);
+    expandedIds = next;
   }
 
   function toggle(row: QuestionInboxRow): void {
@@ -227,8 +225,10 @@
         break;
       }
       case "open": {
+        // TCK-7v8m: Enter (no pick) opens the question page; o the ticket.
         const row = rowOf(action.id);
-        if (row) openTicket(row);
+        if (row && event.key === "Enter") router.go(questionPageLink(projectCode, row.id));
+        else if (row) openTicket(row);
         break;
       }
       case "unpick":
@@ -257,8 +257,8 @@
     }
   }
 
-  /** One-click approve of suggestion `index` (0-based) — the row's own
-   * labelled button, or Enter on a keyboard pick. */
+  /** Enter on a keyboard pick: approve suggestion `index` (0-based). The
+   * card's own buttons go through {@link rowActions}. */
   async function approve(row: QuestionInboxRow, index: number): Promise<void> {
     if (busy[row.id]) return;
     busy = { ...busy, [row.id]: true };
@@ -274,42 +274,46 @@
     }
   }
 
-  /** TCK-6cbv: one decision-change or clarify write (unapprove, unanswer,
-   * clarify, unclarify); resolves true when it landed. */
-  async function change(row: QuestionInboxRow, write: () => Promise<unknown>): Promise<boolean> {
-    if (busy[row.id]) return false;
+  /** TCK-6cbv: clear the free answer (the answered card's Clear). */
+  async function clearAnswer(row: QuestionInboxRow): Promise<void> {
+    if (busy[row.id]) return;
     busy = { ...busy, [row.id]: true };
     errors = { ...errors, [row.id]: "" };
     try {
-      await write();
+      await questionUnanswer(row.ticket, row.id);
       refresh();
-      return true;
     } catch (cause) {
       noteError(row, cause);
-      return false;
     } finally {
       busy = { ...busy, [row.id]: false };
     }
   }
 
-  async function answer(row: QuestionInboxRow): Promise<void> {
-    if (busy[row.id]) return;
-    const text = drafts[row.id] ?? "";
-    if (text.trim().length === 0) {
-      errors = { ...errors, [row.id]: "empty answer text — write the answer first" };
-      return;
-    }
-    busy = { ...busy, [row.id]: true };
-    errors = { ...errors, [row.id]: "" };
+  /** One QuestionDecision write: a ConflictError committed (drift left)
+   * and counts as landed; any other error rejects to the component, which
+   * shows it under the section that sent it. */
+  async function write(send: () => Promise<unknown>): Promise<void> {
     try {
-      await questionAnswer(row.ticket, row.id, text);
-      delete drafts[row.id];
-      refresh(); // the row flips to answered under its own view toggle
+      await send();
     } catch (cause) {
-      noteError(row, cause);
+      if (!(cause instanceof ConflictError)) throw cause;
     } finally {
-      busy = { ...busy, [row.id]: false };
+      refresh();
     }
+  }
+
+  /** TCK-7v8m: the expanded card's decision writes. */
+  function rowActions(row: QuestionInboxRow): QuestionActions {
+    return {
+      approve: async (n) => {
+        await write(() => questionApprove(row.ticket, row.id, n));
+        if (focusId === row.id) pick = null;
+      },
+      unapprove: (n) => write(() => questionUnapprove(row.ticket, row.id, n)),
+      answer: (text) => write(() => questionAnswer(row.ticket, row.id, text)),
+      clarify: (note) => write(() => questionClarify(row.ticket, row.id, note)),
+      unclarify: () => write(() => questionUnclarify(row.ticket, row.id)),
+    };
   }
 
   async function resolve(row: QuestionInboxRow): Promise<void> {
@@ -335,7 +339,7 @@
     The agent's decisions land here — approve, answer, and the loop closes itself.
     <span class="keys">
       <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>1</kbd>–<kbd>9</kbd> pick · <kbd>↵</kbd> approve or
-      open · <kbd>o</kbd> open
+      open the question · <kbd>o</kbd> open the ticket
     </span>
   </p>
 
@@ -455,115 +459,101 @@
             <span class="age" title={absoluteStamp(row.date)}>{ageOf(row.date)}</span>
           </header>
 
-          {#if !isOpen}
-            <p class="excerpt" data-testid="inbox-excerpt">{row.question}</p>
-          {:else}
-            <div class="qtext" data-testid="inbox-question-text"><MarkdownView source={row.question} inline assetUrls={assetMaps.get(row.ticket)} /></div>
-            {#if row.multiple}
-              <p class="qhint" data-testid="inbox-multiple-hint">Multiple choice — pick any</p>
-            {/if}
-            {#if row.suggestions.length > 0}
-              <!-- TCK-0100: the TCK-0099 detail pattern — each approvable
-                   row carries its own Approve; the text itself is inert.
-                   The [n] key hint is the keyboard pick (1–9 + Enter). -->
-              <ul class="suggest" aria-label="suggestions">
-                {#each row.suggestions as suggestion, index (index)}
-                  {@const picked = focused && pick === index}
-                  <li
-                    class="suggestion"
-                    class:approved={suggestion.approved}
-                    class:picked
-                    data-testid="inbox-suggestion"
-                    data-idx={index}
-                    data-picked={picked ? "true" : undefined}
-                  >
-                    <span class="mark" aria-hidden="true">
-                      {#if suggestion.approved}✓{:else if row.status === "open" && index < 9}{index + 1}{:else}○{/if}
-                    </span>
-                    <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline assetUrls={assetMaps.get(row.ticket)} /></span>
-                    {#if suggestion.approved}
-                      <span class="tag">approved</span>
-                      <!-- TCK-6cbv: withdraw this approval. -->
-                      <button
-                        type="button"
-                        class="tk-btn tk-btn-ghost tk-btn-sm"
-                        data-testid="inbox-suggestion-undo"
-                        data-idx={index}
-                        aria-label={`undo approval ${index + 1}`}
-                        disabled={busy[row.id] === true}
-                        onclick={() => void change(row, () => questionUnapprove(row.ticket, row.id, index + 1))}
-                      >
-                        Undo
-                      </button>
-                    {:else}
-                      {#if picked}
-                        <span class="pickhint" data-testid="inbox-pick-hint">↵ to approve · esc to cancel</span>
-                      {/if}
-                      <button
-                        type="button"
-                        class="tk-btn tk-btn-secondary tk-btn-sm"
-                        data-testid="inbox-suggestion-approve"
-                        data-idx={index}
-                        aria-label={`approve suggestion ${index + 1}`}
-                        disabled={busy[row.id] === true}
-                        onclick={() => void approve(row, index)}
-                      >
-                        Approve
-                      </button>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-
-            {#if row.status === "open"}
-              <div class="composer">
-                <textarea
-                  rows="2"
-                  placeholder="or answer directly…"
-                  data-testid="inbox-answer-text"
-                  value={drafts[row.id] ?? ""}
-                  oninput={(event) => (drafts = { ...drafts, [row.id]: event.currentTarget.value })}
-                ></textarea>
-                <button type="button" class="tk-btn tk-btn-secondary" data-testid="inbox-answer" disabled={busy[row.id] === true} onclick={() => void answer(row)}>
-                  Answer
-                </button>
-              </div>
-              <ClarifyAction
-                clarify={row.clarify ?? null}
-                disabled={busy[row.id] === true}
-                onask={(note) => change(row, () => questionClarify(row.ticket, row.id, note))}
-                onwithdraw={() => void change(row, () => questionUnclarify(row.ticket, row.id))}
-              />
-            {:else if row.answer}
-              <blockquote class="answer">
-                <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
-                <!-- TCK-6cbv: clear the free answer. -->
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-ghost tk-btn-sm"
-                  data-testid="inbox-answer-clear"
-                  disabled={busy[row.id] === true}
-                  onclick={() => void change(row, () => questionUnanswer(row.ticket, row.id))}
-                >
-                  Clear
-                </button>
-              </blockquote>
-              <div class="resolve">
-                <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
-                  Resolve
-                </button>
-                <span class="agent-action">agent action — force close</span>
-              </div>
-            {/if}
-
-            <a class="context" href={detailFocusLink(projectCode, row.ticket, row.id)}>
-              Open in {row.ticket} ↗
-            </a>
+          <!-- TCK-7v8m: the ticket's own words, two lines at most. -->
+          {#if row.ticket_excerpt}
+            <p class="texcerpt" data-testid="inbox-ticket-excerpt">{row.ticket_excerpt}</p>
+          {/if}
+          {#if row.blocking || row.multiple || row.asked_by}
+            <p class="badges">
+              {#if row.blocking}<span class="badge warn" data-testid="inbox-blocking">blocking</span>{/if}
+              {#if row.multiple}<span class="badge" data-testid="inbox-multiple">multiple choice</span>{/if}
+              {#if row.asked_by}<span class="asker" data-testid="inbox-asker">asked by {row.asked_by}</span>{/if}
+            </p>
           {/if}
 
+          {#if !isOpen}
+            {@const excerpt = contextExcerpt(row.context)}
+            <a
+              class="qlink"
+              href={questionPageLink(projectCode, row.id)}
+              data-testid="inbox-question-link"
+              onclick={(event) => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                router.go(questionPageLink(projectCode, row.id));
+              }}
+            >
+              <MarkdownView source={row.question} inline assetUrls={assetMaps.get(row.ticket)} />
+            </a>
+            {#if excerpt}
+              <div class="cexcerpt" data-testid="inbox-context-excerpt">
+                <MarkdownView source={excerpt} inline assetUrls={assetMaps.get(row.ticket)} />
+              </div>
+            {/if}
+            {#if row.suggestions.length > 0}
+              <ol class="opts" aria-label="options">
+                {#each row.suggestions as suggestion, index (index)}
+                  <li class:approved={suggestion.approved} data-testid="inbox-option" data-idx={index}>
+                    <span class="mark" aria-hidden="true">{suggestion.approved ? "✓" : index + 1}</span>
+                    <MarkdownView source={suggestion.text} inline assetUrls={assetMaps.get(row.ticket)} />
+                    {#if suggestion.recommended}<span class="badge rec">recommended</span>{/if}
+                    {#if row.default === index + 1}<span class="badge">default if unanswered</span>{/if}
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+          {:else}
+            <div class="body">
+              <QuestionDecision
+                view={row}
+                assetUrls={assetMaps.get(row.ticket)}
+                actions={row.ticket_deleted ? undefined : rowActions(row)}
+                pick={focused ? pick : null}
+                headingLevel={3}
+                disabled={busy[row.id] === true}
+                compact
+              />
+              {#if row.status === "answered"}
+                {#if row.answer}
+                  <blockquote class="answer">
+                    <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
+                    <!-- TCK-6cbv: clear the free answer. -->
+                    <button
+                      type="button"
+                      class="tk-btn tk-btn-ghost tk-btn-sm"
+                      data-testid="inbox-answer-clear"
+                      disabled={busy[row.id] === true}
+                      onclick={() => void clearAnswer(row)}
+                    >
+                      Clear
+                    </button>
+                  </blockquote>
+                {/if}
+                <div class="resolve">
+                  <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
+                    Resolve
+                  </button>
+                  <span class="agent-action">agent action — force close</span>
+                </div>
+              {/if}
+            </div>
+          {/if}
+          <p class="links">
+            <a
+              class="context"
+              href={questionPageLink(projectCode, row.id)}
+              data-testid="inbox-open-page"
+              onclick={(event) => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                router.go(questionPageLink(projectCode, row.id));
+              }}>Full page ↗</a
+            >
+            <a class="context" href={detailFocusLink(projectCode, row.ticket, row.id)}>Open in {row.ticket} ↗</a>
+          </p>
+
           {#if errors[row.id]}
-            <p class="error rowerror">{errors[row.id]}</p>
+            <p class="error rowerror" data-testid="inbox-row-error">{errors[row.id]}</p>
           {/if}
         </li>
       {/each}
@@ -701,11 +691,6 @@
     font-size: var(--tk-font-size-xs, 11px);
     padding: 0 var(--tk-space-2);
   }
-  .qhint {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    margin: var(--tk-space-1) 0 0;
-  }
   .deleted-chip {
     border: 1px solid var(--tk-danger);
     border-radius: 999px;
@@ -716,91 +701,113 @@
   .age {
     color: var(--tk-text-muted);
   }
-  .excerpt,
-  .qtext,
   .rowerror {
-    color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
-    margin: 0 0 0 calc(var(--tk-space-4));
+    margin: 0 0 0 var(--tk-space-4);
     overflow-wrap: anywhere;
   }
-  .qtext {
-    color: var(--tk-text);
+  /* TCK-7v8m: the collapsed card. */
+  .texcerpt,
+  .cexcerpt {
+    -webkit-box-orient: vertical;
+    color: var(--tk-text-muted);
+    display: -webkit-box;
+    font-size: var(--tk-font-size-sm);
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    margin: 0 0 0 var(--tk-space-4);
+    overflow: hidden;
+    overflow-wrap: anywhere;
   }
-  .suggest {
+  .cexcerpt {
+    color: var(--tk-text);
+    line-clamp: 3;
+    -webkit-line-clamp: 3;
+  }
+  .badges {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-xs);
+    gap: var(--tk-space-2);
+    margin: 0 0 0 var(--tk-space-4);
+  }
+  .badge {
+    background: color-mix(in srgb, var(--tk-text) 8%, transparent);
+    border-radius: 6px;
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    padding: 0 var(--tk-space-2);
+    white-space: nowrap;
+  }
+  .badge.warn {
+    color: var(--tk-status-doing-ink);
+  }
+  .badge.rec {
+    background: color-mix(in srgb, var(--tk-accent) 16%, transparent);
+    color: var(--tk-accent);
+  }
+  .asker {
+    color: var(--tk-text-muted);
+  }
+  .qlink {
+    color: var(--tk-text);
+    font-weight: 600;
+    margin-left: var(--tk-space-4);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+  }
+  .qlink:hover {
+    color: var(--tk-accent);
+    text-decoration: underline;
+  }
+  .opts {
     display: flex;
     flex-direction: column;
-    gap: var(--tk-space-1);
+    font-size: var(--tk-font-size-sm);
+    gap: 2px;
     list-style: none;
     margin: 0 0 0 var(--tk-space-4);
     padding: 0;
   }
-  .suggestion {
-    align-items: center;
+  .opts li {
+    align-items: baseline;
     display: flex;
-    font-size: var(--tk-font-size-sm);
+    flex-wrap: wrap;
     gap: var(--tk-space-2);
-    padding: 2px var(--tk-space-1);
   }
-  /* The mark column doubles as the 1–9 key hint on open questions. */
-  .suggestion .mark {
+  .opts .mark {
     color: var(--tk-text-muted);
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size-xs);
     text-align: center;
     width: 1.25em;
   }
-  .suggestion.approved .mark {
+  .opts li.approved .mark {
     color: var(--tk-status-done);
     font-weight: 600;
   }
-  .suggestion .stext {
-    flex: 1;
+  .body {
+    margin-left: var(--tk-space-4);
+    min-width: 0;
   }
-  .suggestion.approved .stext {
-    background: color-mix(in srgb, var(--tk-status-done) 14%, transparent);
-    border-radius: var(--tk-radius);
-    padding: 0 var(--tk-space-1);
-  }
-  .tag {
-    color: var(--tk-status-done);
-    font-size: var(--tk-font-size-sm);
-  }
-  .composer,
   .resolve {
+    align-items: center;
     display: flex;
     gap: var(--tk-space-2);
-    margin-left: var(--tk-space-4);
-  }
-  .composer textarea {
-    background: var(--tk-bg);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    flex: 1;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
-    resize: vertical;
-  }
-  /* TCK-0101: Approve / Answer / Resolve are .tk-btn-secondary
-     (tokens.css). TCK-0100: a keyboard pick tints its row and shows the
-     Enter hint — nothing is sent until Enter (or the row's Approve). */
-  .suggestion.picked {
-    background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
-    border-radius: var(--tk-radius);
-    outline: 1px solid color-mix(in srgb, var(--tk-accent) 55%, transparent);
-  }
-  .pickhint {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-xs);
-    white-space: nowrap;
+    margin-top: var(--tk-space-2);
   }
   .answer {
     border-left: 3px solid var(--tk-accent);
     font-size: var(--tk-font-size-sm);
-    margin: 0 0 0 var(--tk-space-4);
+    margin: var(--tk-space-2) 0 0;
     padding-left: var(--tk-space-2);
     white-space: pre-wrap;
+  }
+  .links {
+    display: flex;
+    gap: var(--tk-space-3);
+    margin: 0 0 0 var(--tk-space-4);
   }
   .agent-action {
     color: var(--tk-text-muted);
@@ -810,7 +817,6 @@
   .context {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-xs, 11px);
-    margin-left: var(--tk-space-4);
     text-decoration: none;
   }
   .context:hover {
@@ -849,8 +855,5 @@
     overflow: hidden;
     position: absolute;
     width: 1px;
-  }
-  .rowerror {
-    font-size: var(--tk-font-size-sm);
   }
 </style>

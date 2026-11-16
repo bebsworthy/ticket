@@ -148,11 +148,16 @@ const inboxRow = (qid: string): Element | null => document.querySelector(`[data-
 const focusedQuestion = (): string | null =>
   document.querySelector('[data-testid="inbox-row"][data-focused="true"]')?.getAttribute("data-qid") ?? null;
 const pickedSuggestion = (): string | null =>
-  document.querySelector('[data-testid="inbox-suggestion"][data-picked="true"]')?.getAttribute("data-idx") ?? null;
+  document.querySelector('[data-testid="q-option"][data-picked="true"]')?.getAttribute("data-idx") ?? null;
 
 async function inbox(): Promise<void> {
   await openApp("/TCK/q");
   await settled(() => expect(focusedQuestion()).toBe("q-000001")); // the inbox focuses its first row
+}
+
+async function questionPage(): Promise<void> {
+  await openApp("/TCK/q/q-000001");
+  await settled(() => expect(document.querySelector('[data-testid="q-option"][data-idx="1"]')).not.toBeNull());
 }
 
 async function detail(): Promise<void> {
@@ -285,10 +290,10 @@ const drivers: Record<string, () => Promise<void>> = {
     expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
     expect(JSON.parse(String(post.body))).toEqual({ suggestion: 1 });
     // The approve drops the pick; then, with no pick, Enter opens the
-    // focused question's ticket.
+    // focused question's page (TCK-7v8m).
     await settled(() => expect(pickedSuggestion()).toBeNull());
     press("Enter");
-    expect(location.pathname).toBe("/TCK/t/TCK-0001");
+    expect(location.pathname).toBe("/TCK/q/q-000001");
   },
   "questions-open": async () => {
     await inbox();
@@ -305,6 +310,55 @@ const drivers: Record<string, () => Promise<void>> = {
     expect(focusedQuestion()).toBe("q-000001");
     press("Escape");
     expect(focusedQuestion()).toBeNull();
+  },
+
+  "question-walk": async () => {
+    await questionPage();
+    for (const [key, path] of [
+      ["j", "/TCK/q/q-000002"],
+      ["k", "/TCK/q/q-000001"],
+      ["ArrowRight", "/TCK/q/q-000002"],
+      ["ArrowLeft", "/TCK/q/q-000001"],
+    ] as const) {
+      press(key);
+      expect(location.pathname, key).toBe(path);
+      await settled(() => expect(document.querySelector('[data-testid="q-option"]')).not.toBeNull());
+    }
+  },
+  "question-pick": async () => {
+    await questionPage();
+    press("2");
+    expect(pickedSuggestion()).toBe("1");
+    await settled(() =>
+      expect(document.activeElement?.closest('[data-testid="q-option"]')?.getAttribute("data-idx")).toBe("1"),
+    );
+    expect(api.calls.filter((call) => call.method === "POST")).toEqual([]); // nothing sent
+  },
+  "question-enter": async () => {
+    await questionPage();
+    press("1");
+    press("Enter");
+    await settled(() => expect(api.calls.filter((call) => call.method === "POST")).toHaveLength(1));
+    const post = api.calls.find((call) => call.method === "POST")!;
+    expect(post.path).toBe("/api/tasks/TCK-0001/questions/q-000001/approve");
+    expect(JSON.parse(String(post.body))).toEqual({ suggestion: 1 });
+    // A single-choice approve advances to the next question.
+    await settled(() => expect(location.pathname).toBe("/TCK/q/q-000002"));
+  },
+  "question-open": async () => {
+    await questionPage();
+    press("o");
+    expect(location.pathname).toBe("/TCK/t/TCK-0001");
+  },
+  "question-escape": async () => {
+    await questionPage();
+    press("1");
+    expect(pickedSuggestion()).toBe("0");
+    expect(press("Escape").defaultPrevented).toBe(true);
+    expect(pickedSuggestion()).toBeNull();
+    expect(location.pathname).toBe("/TCK/q/q-000001");
+    press("Escape");
+    expect(location.pathname).toBe("/TCK/q");
   },
 
   "global-palette": async () => {
@@ -373,9 +427,10 @@ describe("ShortcutHelp renders lib/shortcuts.ts", () => {
     expect(sections.map((section) => section.querySelector("h3")?.textContent)).toEqual([
       "Board",
       "Questions",
+      "Question page",
       "Everywhere",
     ]);
-    const scopes = ["board", "questions", "global"] as const;
+    const scopes = ["board", "questions", "question", "global"] as const;
     sections.forEach((section, index) => {
       const rows = [...section.querySelectorAll("p")].map((p) => [
         p.querySelector("kbd")?.textContent,
