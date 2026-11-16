@@ -311,6 +311,26 @@ in the context what changed.
 **Images**: reference local files (`![alt](./shot.png)`) and they
 upload as ticket assets; don't paste base64.
 
+## Agreed artifacts
+
+When the human agrees a mockup, diagram, schema, sample output or any
+other artifact, attach it to the ticket **in the same turn** — never leave
+it only in chat or a scratch file:
+
+    ticket task <ID> asset add mockup.html --caption "Question page mockup — agreed 2026-11-14"
+
+`asset add` prints a `reference:` line (image syntax for images and SVG,
+a link for everything else); put it in the description or spec
+(`desc append` / `spec append`) next to the decision it records.
+
+- **Source over pictures.** Attach the HTML, SVG, mermaid (`.mmd`),
+  markdown or JSON source: it is reviewable and diffable. Add a
+  screenshot beside it when that helps.
+- **Superseded versions stay.** When a new version is agreed, attach it
+  as a new asset and move the link to it; never remove the old one.
+- The caption says what was agreed and when. `ticket task <ID> brief`
+  lists every asset, so the implementer starts from the agreed artifact.
+
 ## Parallelize the backlog (orchestrating N implementers)
 
 A **plan** splits work into **streams** — ordered lists of tickets — that
