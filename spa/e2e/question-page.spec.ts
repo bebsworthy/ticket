@@ -11,7 +11,7 @@
 // full page" link. The CLI checks every write.
 
 import { expect, test, type Page } from "@playwright/test";
-import { settle, trackWrites, useProject } from "./fixture.ts";
+import { nextFrames, settle, trackWrites, useProject } from "./fixture.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -357,5 +357,54 @@ test.describe("question page (spawned server, hermetic temp project)", () => {
     await card.getByTestId("question-open-page").click();
     await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", fresh!);
     expect(pathOf(page)).toBe(`/QPG/q/${fresh}`);
+  });
+
+  test("TCK-srfk: o opens the ticket drawer from the page; a linkified id swaps it; Esc returns, then leaves; Back closes", async ({
+    page,
+  }) => {
+    cli(["task", host, "link", "add", "blocked-by", other]);
+    const [drawerQ] = ask(host, {
+      question: "Peek before deciding?",
+      context: `It waits on ${other} first.`,
+      suggestions: [{ text: "peek" }, { text: "skip" }],
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${p.base}/QPG/q/${drawerQ}`);
+    await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", drawerQ!);
+    await page.keyboard.press("o");
+    const drawer = page.getByTestId("peek");
+    await expect(drawer).toBeVisible();
+    // At 1440px the drawer pushes the page: the question stays whole.
+    await nextFrames(page);
+    const edge = (await drawer.boundingBox())!.x;
+    for (const part of [page.getByTestId("q-decide"), page.getByTestId("q-question")]) {
+      const box = (await part.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(edge);
+    }
+    expect(new URL(page.url()).searchParams.get("peek")).toBe(host);
+    await expect(drawer.getByTestId("peek-from")).toHaveText(new RegExp(`Ticket\\s*· opened from\\s*${drawerQ}`));
+    await expect(drawer.getByTestId("detail-from-question")).toContainText(`you are deciding ${drawerQ}`);
+    await expect(drawer.getByTestId("relations-panel")).toContainText(other);
+    // The panel stays visible to the drawer's left; nothing is dimmed.
+    await expect(page.getByTestId("qp-doc")).toBeVisible();
+    // A linkified id in the context swaps the drawer in place.
+    await page.getByTestId("q-context").locator("a.tid", { hasText: other }).click();
+    await expect(drawer.getByTestId("detail")).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.get("peek")).toBe(other);
+    await expect(drawer.getByTestId("peek-from")).toContainText(drawerQ!);
+    // Esc: the drawer first, focus back to the question; then the page's own.
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    expect(pathOf(page)).toBe(`/QPG/q/${drawerQ}`);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("questions-inbox")).toBeVisible();
+    // Back closes a drawer (it pushed one entry).
+    await page.goto(`${p.base}/QPG/q/${drawerQ}`);
+    await page.getByTestId("q-open-ticket").click();
+    await expect(drawer).toBeVisible();
+    await page.goBack();
+    await expect(drawer).toHaveCount(0);
+    expect(pathOf(page)).toBe(`/QPG/q/${drawerQ}`);
+    cli(["task", host, "question", "answer", drawerQ!, "--text", "done peeking"]);
   });
 });

@@ -437,4 +437,84 @@ describe("the question page (/:code/q/:qid)", () => {
     press("Escape");
     expect(location.pathname).toBe("/TCK/q");
   });
+
+  // --- the ticket drawer (TCK-srfk) ---
+
+  it("o opens the ticket drawer (?peek=), opened from the question; the panel stays; Esc returns, then leaves", async () => {
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    const before = history.length;
+    press("o");
+    expect(location.pathname + location.search).toBe("/TCK/q/q-one?peek=TCK-0001");
+    expect(history.length).toBe(before + 1);
+    const drawer = document.querySelector('[data-testid="peek"]')!;
+    expect(drawer).not.toBeNull();
+    expect(drawer.querySelector('[data-testid="peek-from"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Ticket · opened from q-one",
+    );
+    expect(doc()).not.toBeNull(); // the question stays under it
+    // Esc 1: the drawer, focus back on the panel's Open ticket.
+    expect(press("Escape").defaultPrevented).toBe(true);
+    expect(document.querySelector('[data-testid="peek"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("q-open-ticket");
+    expect(location.pathname).toBe("/TCK/q/q-one");
+    // Esc 2: the page's own — back to the inbox.
+    press("Escape");
+    expect(location.pathname).toBe("/TCK/q");
+  });
+
+  it("Open ticket and a linkified id open the drawer; another id swaps it in place", async () => {
+    rows[0]!.context = "Depends on TCK-0002 first.";
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    click('[data-testid="q-open-ticket"]');
+    expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0001");
+    const pushed = history.length;
+    const link = [...document.querySelectorAll<HTMLAnchorElement>('[data-testid="q-context"] a')].find(
+      (a) => a.textContent === "TCK-0002",
+    );
+    expect(link).toBeDefined();
+    link!.click();
+    flushSync();
+    expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0002");
+    expect(history.length).toBe(pushed); // a swap replaces
+    expect(document.querySelector('[data-testid="peek-from"]')?.textContent).toContain("q-one");
+    click('[data-testid="peek-close"]');
+    expect(document.querySelector('[data-testid="peek"]')).toBeNull();
+  });
+
+  it("keys inside the drawer are the drawer's: no choice, no walk", async () => {
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    press("o");
+    const inside = document.querySelector<HTMLElement>('[data-testid="peek-full"]')!;
+    for (const key of ["1", "j"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      inside.dispatchEvent(event);
+      flushSync();
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(document.querySelector('[data-testid="q-option"][aria-checked="true"]')).toBeNull();
+    expect(location.pathname).toBe("/TCK/q/q-one");
+  });
+
+  it("phone: the top row's Ticket opens the drawer; ✕ returns to the question", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: /48rem|coarse/.test(media),
+      media,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    click('[data-testid="q-top"] [data-testid="q-open-ticket"]');
+    expect(document.querySelector('[data-testid="peek"]')).not.toBeNull();
+    click('[data-testid="peek-close"]');
+    expect(document.querySelector('[data-testid="peek"]')).toBeNull();
+    expect(doc()).not.toBeNull();
+  });
 });

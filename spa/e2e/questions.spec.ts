@@ -136,15 +136,17 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(row).toHaveAttribute("data-qid", r("q-000005"));
     await expect(page.getByTestId("nav-questions-badge")).toHaveText("3", { timeout: 8000 });
 
-    // 3. The human selects the row and follows the panel's Open ticket
-    //    into the ticket's Questions tab.
+    // 3. The human selects the row, peeks at the ticket in the drawer
+    //    (TCK-srfk), then follows it to the full page's Questions tab.
     await row.click();
     await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", r("q-000005"));
     await page.getByTestId("q-open-ticket").click();
+    await expect(page.getByTestId("peek-from")).toContainText(r("opened from q-000005"));
+    await page.getByTestId("peek-full").click();
+    await expect(page).toHaveURL(new RegExp(`/QST/t/${r("QST-0003")}$`));
+    await page.getByTestId("tab-questions").click();
     await expect(page.getByTestId("questions-tab")).toBeVisible();
     const card = page.locator(r('[data-testid="question-card"][data-qid="q-000005"]'));
-    await expect(card).toHaveAttribute("data-focused", "true"); // the deep-link pulse
-    await expect(card).toHaveClass(/focus-pulse/);
 
     // 4. Decide in the web — a card, then Decide (TCK-paa6); the
     //    question flips to answered.
@@ -505,10 +507,32 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       .poll(() => cli(["task", r("QST-0002"), "question", "list", "--status", "open"]))
       .toContain("Keyboard first?");
 
-    // o opens the selected question's ticket (the deep-link focus pulse).
+    // o opens the selected question's ticket in the drawer (TCK-srfk);
+    // at 1440px the drawer pushes the panel: the question stays whole.
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.keyboard.press("o");
-    await expect(page.getByTestId("questions-tab")).toBeVisible();
-    expect(page.url()).toContain(r("/QST/t/QST-0002?tab=questions&focus="));
+    await expect(page.getByTestId("peek")).toBeVisible();
+    await nextFrames(page);
+    {
+      const drawer = (await page.getByTestId("peek").boundingBox())!;
+      const panel = page.getByTestId("inbox-panel");
+      for (const part of [panel.getByTestId("q-decide"), panel.getByTestId("q-question")]) {
+        const box = (await part.boundingBox())!;
+        expect(box.x + box.width).toBeLessThanOrEqual(drawer.x);
+      }
+    }
+    expect(new URL(page.url()).searchParams.get("peek")).toBe(r("QST-0002"));
+    await expect(page.getByTestId("peek-from")).toContainText("opened from");
+    await expect(page.getByTestId("inbox-panel").getByTestId("decision-panel")).toBeVisible(); // still beside it
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("peek")).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe("/QST/q"); // a second Esc would be the inbox's
+    // Back closes it too (opening pushed one entry).
+    await page.keyboard.press("o");
+    await expect(page.getByTestId("peek")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("peek")).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe("/QST/q");
 
     // The shortcut sheet documents the inbox keys.
     await page.goto(`${p.base}/QST/q`);

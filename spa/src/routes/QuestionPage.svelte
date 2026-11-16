@@ -23,6 +23,11 @@
   // - Keys (lib/inboxKeys.ts `pageKey`): the panel owns 1–9, Enter, a, c
   //   and a box's Esc; the page keeps j/→ k/← (walk), o (the ticket), u
   //   (undo) and Esc (back).
+  // - TCK-srfk: "Open ticket" (phone: "Ticket"), the ticket-line id, a
+  //   linkified id and `o` open the ticket in the peek drawer (`?peek=`,
+  //   lib/peek.svelte.ts), "opened from <qid>", full screen at ≤ 48rem.
+  //   Esc order: a panel box, then the drawer (focus back to its opener),
+  //   then back to the inbox. Keys typed inside the drawer stay its own.
   import { untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import {
@@ -58,8 +63,11 @@
   import DecisionPanel from "../components/DecisionPanel.svelte";
   import NothingToDecide from "../components/NothingToDecide.svelte";
   import UndoToast from "../components/UndoToast.svelte";
+  import PeekDrawer from "../components/PeekDrawer.svelte";
+  import { createPeek, inDrawer, openerFor } from "../lib/peek.svelte.ts";
+  import type { ProjectFeed } from "../events/feed.svelte.ts";
 
-  let { code, qid }: { code: string; qid: string } = $props();
+  let { code, qid, feed }: { code: string; qid: string; feed: ProjectFeed } = $props();
 
   const projectCode = untrack(() => code);
   const target = untrack(() => qid);
@@ -143,8 +151,11 @@
     router.go(inboxPath);
   }
 
-  function openTicket(): void {
-    if (row) router.go(detailFocusLink(projectCode, row.ticket, row.id));
+  // The ticket drawer (TCK-srfk): the panel stays live beside it.
+  const peek = createPeek({ restoreFocus: true });
+
+  function openTicket(ticket: string | undefined = row?.ticket): void {
+    if (ticket !== undefined) peek.show(ticket, openerFor());
   }
 
   // A touch screen or a phone-width window gets the sticky Decide bar.
@@ -303,9 +314,11 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || typingInto(event)) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.defaultPrevented) return;
     if (help.open || palette.open) return; // a modal owns the keyboard
+    if (peek.onEscape(event) || inDrawer(event)) return; // the drawer's keys
+    if (typingInto(event)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const action = pageKey(event.key, {
       prev: position.prev,
       next: position.next,
@@ -336,9 +349,9 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onpopstate={peek.onPopState} />
 
-<section class="page" data-testid="question-page" data-qid={target}>
+<section class="page" class:docked={peek.id !== null} data-testid="question-page" data-qid={target}>
   <nav class="nav" aria-label="Question navigation">
     <a class="back" href={inboxPath} data-testid="qp-back" onclick={back}>← Questions</a>
   </nav>
@@ -389,7 +402,7 @@
             onclick={(event) => {
               if (!isPlainClick(event)) return;
               event.preventDefault();
-              openTicket();
+              if (row) router.go(detailFocusLink(projectCode, row.ticket, row.id));
             }}>{row.ticket}</a
           >.
         </p>
@@ -401,13 +414,16 @@
         {assetUrls}
         actions={readOnly ? undefined : actions}
         {nav}
-        onopenticket={(ticket) => router.go(ticket === row?.ticket ? detailFocusLink(projectCode, ticket, target) : `/${projectCode}/t/${encodeURIComponent(ticket)}`)}
+        onopenticket={(ticket) => openTicket(ticket)}
         {ondecided}
         keys
         layout={coarse ? "phone" : "panel"}
         headingLevel={1}
       />
     </article>
+  {/if}
+  {#if peek.id !== null}
+    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} from={row?.id ?? target} docked />
   {/if}
   <UndoToast onundone={restored} />
 </section>
@@ -417,6 +433,14 @@
     margin: 0 auto;
     max-width: 760px;
     min-width: 0;
+  }
+  /* TCK-srfk: with the ticket drawer open (docked from 62.5rem, see
+     PeekDrawer), the page moves left and yields the drawer's width. */
+  @media (min-width: 62.5rem) {
+    .page.docked {
+      margin-left: 0;
+      margin-right: max(0px, calc(min(44rem, 50vw) - (100vw - 100%) / 2 + var(--tk-space-3)));
+    }
   }
   .nav {
     align-items: center;

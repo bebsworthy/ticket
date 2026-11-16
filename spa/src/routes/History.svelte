@@ -21,11 +21,12 @@
   //   recent throughput — solid to p50, faded to p85.
   import { untrack } from "svelte";
   import { DropdownMenu } from "bits-ui";
-  import Detail from "./Detail.svelte";
+  import PeekDrawer from "../components/PeekDrawer.svelte";
+  import { createPeek } from "../lib/peek.svelte.ts";
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { historyList } from "../api/history.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
-  import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import { isPlainClick } from "../lib/router.svelte.ts";
   import { absoluteStamp } from "../lib/questions.ts";
   import { statusColor, STATUS_ORDER } from "../lib/statusColor.ts";
   import {
@@ -78,11 +79,12 @@
 
   const filters = $state<HistoryFilters>(parseHistoryFilters(location.search));
   // The peeked ticket rides the URL beside the filters (the board's shape).
-  let peekId = $state<string | null>(new URLSearchParams(location.search).get("peek"));
+  const peek = createPeek({ url: (id) => historyUrl(id) });
+  const peekId = $derived(peek.id);
 
-  function historyUrl(): string {
+  function historyUrl(id: string | null = peek.id): string {
     const params = new URLSearchParams(historyFiltersSearch(filters));
-    if (peekId !== null) params.set("peek", peekId);
+    if (id !== null) params.set("peek", id);
     const search = params.toString();
     return `/${projectCode}/history${search ? `?${search}` : ""}`;
   }
@@ -91,43 +93,16 @@
     window.history.replaceState(null, "", historyUrl());
   }
 
-  // --- peek drawer (the board's TCK-0111 pattern) -----------------------------------
+  // --- peek drawer (the board's TCK-0111 pattern, lib/peek.svelte.ts) ------------
   // Opening from closed PUSHES (Back closes it); swapping REPLACES; both
   // ask the embedded detail's leave guard first.
-  let peekPushed = false;
 
   function showPeek(id: string): void {
-    if (peekId === id) return;
-    if (peekId !== null && !router.canLeave()) return;
-    const opening = peekId === null;
-    peekId = id;
-    if (opening) {
-      window.history.pushState(null, "", historyUrl());
-      peekPushed = true;
-    } else syncUrl();
-  }
-
-  function closePeek(): void {
-    if (peekId === null || !router.canLeave()) return;
-    peekId = null;
-    if (peekPushed) {
-      peekPushed = false;
-      window.history.back();
-    } else syncUrl();
-  }
-
-  function onPopState(): void {
-    peekPushed = false;
-    peekId = new URLSearchParams(location.search).get("peek");
-    syncUrl();
+    peek.show(id);
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.key !== "Escape" || peekId === null || event.defaultPrevented) return;
-    const el = event.target as Element | null;
-    if (el?.closest("input, textarea, select, [contenteditable]")) return;
-    event.preventDefault();
-    closePeek();
+    peek.onEscape(event);
   }
 
   function onRowClick(event: MouseEvent, id: string): void {
@@ -309,7 +284,7 @@
 
 </script>
 
-<svelte:window onpopstate={onPopState} onkeydown={onKeydown} />
+<svelte:window onpopstate={peek.onPopState} onkeydown={onKeydown} />
 
 <section class="history" data-testid="history">
   <header class="head">
@@ -622,31 +597,7 @@
 
   {#if peekId !== null}
     <!-- The board's peek drawer (TCK-0111), floating over the timeline. -->
-    <aside class="peek" data-testid="history-peek" aria-label={`Peek ${peekId}`}>
-      <div class="peek-bar">
-        <a
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          href={`/${projectCode}/t/${encodeURIComponent(peekId)}`}
-          data-testid="history-peek-full"
-          onclick={(event) => {
-            if (!isPlainClick(event)) return;
-            event.preventDefault();
-            if (peekId) router.go(`/${projectCode}/t/${encodeURIComponent(peekId)}`);
-          }}
-        >Open full page ↗</a>
-        <button
-          type="button"
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          data-testid="history-peek-close"
-          aria-label="Close peek"
-          title="Close (Esc)"
-          onclick={closePeek}
-        >✕</button>
-      </div>
-      {#key peekId}
-        <Detail code={projectCode} id={peekId} feed={projectFeed} embedded />
-      {/key}
-    </aside>
+    <PeekDrawer code={projectCode} id={peekId} feed={projectFeed} onclose={peek.close} testid="history-peek" />
   {/if}
 </section>
 
@@ -1038,30 +989,6 @@
     position: absolute;
     top: 0;
   }
-  /* The peek drawer — the board's TCK-0111 panel. */
-  .peek {
-    background: var(--tk-bg);
-    border-left: 1px solid var(--tk-border);
-    bottom: 0;
-    box-shadow: -8px 0 24px rgb(0 0 0 / 0.12);
-    overflow-y: auto;
-    padding: 0 var(--tk-space-5) var(--tk-space-5);
-    position: fixed;
-    right: 0;
-    top: 0;
-    width: min(44rem, 92vw);
-    z-index: 40;
-  }
-  .peek-bar {
-    background: var(--tk-bg);
-    display: flex;
-    gap: var(--tk-space-2);
-    justify-content: flex-end;
-    padding: var(--tk-space-3) 0;
-    position: sticky;
-    top: 0;
-    z-index: 1;
-  }
   .loading {
     display: flex;
     flex-direction: column;
@@ -1103,10 +1030,6 @@
     }
     .spacer {
       display: none;
-    }
-    .peek {
-      padding: 0 var(--tk-space-4) var(--tk-space-4);
-      width: 100vw;
     }
   }
 </style>

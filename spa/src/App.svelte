@@ -260,9 +260,9 @@
       {:else if route.name === "themes"}
         <Themes code={route.code} />
       {:else if route.name === "questions"}
-        <Questions code={route.code} />
+        <Questions code={route.code} {feed} />
       {:else if route.name === "question"}
-        <QuestionPage code={route.code} qid={route.qid} />
+        <QuestionPage code={route.code} qid={route.qid} {feed} />
       {:else if route.name === "history"}
         <History code={route.code} {feed} />
       {:else if route.name === "plan"}

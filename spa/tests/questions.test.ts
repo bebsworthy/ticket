@@ -294,6 +294,8 @@ const posts: Array<{ path: string; body: string }> = [];
 let approveShouldFailWith: string | null = null;
 // TCK-hg07: the ticket's assets (the show payload carries them).
 let detailAssets: AssetRow[] = [];
+// TCK-srfk: the banner hides on a soft-deleted ticket.
+let detailDeleted = false;
 
 function assetRow(id: string, filename: string, ticket = ID): AssetRow {
   return {
@@ -354,7 +356,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         open_comment_ids: [],
         comments: [],
         assets: detailAssets,
-        deleted: false,
+        deleted: detailDeleted,
       }),
     );
   }
@@ -467,6 +469,7 @@ beforeEach(() => {
   posts.length = 0;
   approveShouldFailWith = null;
   detailAssets = [];
+  detailDeleted = false;
   confirmState.count = 0;
   confirmState.next = true;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
@@ -800,6 +803,166 @@ describe("the Detail Questions tab", () => {
   });
 });
 
+// --- the ticket page's decide banner and side column (TCK-srfk) --------------------
+
+describe("the decide banner and side column (TCK-srfk)", () => {
+  const $ = (selector: string): HTMLElement | null => document.querySelector<HTMLElement>(selector);
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    flushSync();
+    return event;
+  };
+  const columnQid = (): string | null =>
+    $('[data-testid="decide-column"] [data-testid="decision-panel"]')?.getAttribute("data-qid") ?? null;
+
+  function secondOpen(): QuestionView {
+    return {
+      id: "q-000004",
+      date: "2026-08-24T13:00:00Z",
+      status: "open",
+      question: "Which shard first?",
+      suggestions: [
+        { text: "east", approved: false },
+        { text: "west", approved: false },
+      ],
+      answer: null,
+    };
+  }
+
+  async function decideOn(qid: string, card = 1): Promise<void> {
+    await waitFor(() => expect(columnQid()).toBe(qid));
+    ($(`[data-testid="decide-column"] [data-card="${card}"] [data-testid="q-option-title"]`) as HTMLElement).click();
+    flushSync();
+    ($('[data-testid="decide-column"] [data-testid="q-decide"]') as HTMLButtonElement).click();
+  }
+
+  afterEach(() => {
+    undo.dismiss();
+  });
+
+  it("the banner shows the To decide count and the first question (blocking first), with Decide", async () => {
+    world.open.push({ ...secondOpen(), blocking: true });
+    mountDetail();
+    await waitFor(() => expect($('[data-testid="decide-banner"]')).not.toBeNull());
+    expect($('[data-testid="decide-banner-count"]')?.textContent).toBe("2 open questions");
+    expect($('[data-testid="decide-banner-title"]')?.textContent?.trim()).toBe("Which shard first?");
+    const button = $('[data-testid="decide-open"]') as HTMLButtonElement;
+    expect(button.textContent).toBe("Decide");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    // It sits between the header and the tabs.
+    expect($('[data-testid="decide-banner"]')?.nextElementSibling?.getAttribute("data-testid")).toBe("editor-tabs");
+  });
+
+  it("no banner with only clarify-flagged questions, on a deleted ticket, or embedded", async () => {
+    world.open[0]!.clarify = { note: null, date: "2026-08-24T13:00:00Z" };
+    mountDetail();
+    await waitFor(() => expect($('[data-testid="open-questions-count"]')).not.toBeNull());
+    expect($('[data-testid="decide-banner"]')).toBeNull();
+    // With none to decide, the fact still switches to the tab.
+    $('[data-testid="open-questions-count"]')!.click();
+    flushSync();
+    expect($('[data-testid="questions-tab"]')).not.toBeNull();
+    teardown();
+    resetQueries();
+
+    world.open[0]!.clarify = null;
+    detailDeleted = true;
+    mountDetail();
+    await waitFor(() => expect($('[data-testid="detail-deleted"]')).not.toBeNull());
+    expect($('[data-testid="decide-banner"]')).toBeNull();
+    teardown();
+    resetQueries();
+
+    detailDeleted = false;
+    const harness = mountInto(Detail, { code: "QA", id: ID, feed: new ProjectFeed(), embedded: true });
+    teardown = harness.destroy;
+    await waitFor(() => expect($('[data-testid="open-questions-count"]')).not.toBeNull());
+    expect($('[data-testid="decide-banner"]')).toBeNull();
+  });
+
+  it("Decide pushes ?decide= and opens the column without the ticket line; the page narrows", async () => {
+    const target = mountDetail();
+    await waitFor(() => expect($('[data-testid="decide-open"]')).not.toBeNull());
+    const before = history.length;
+    $('[data-testid="decide-open"]')!.click();
+    flushSync();
+    expect(new URLSearchParams(location.search).get("decide")).toBe("q-000001");
+    expect(history.length).toBe(before + 1);
+    expect(columnQid()).toBe("q-000001");
+    expect($('[data-testid="decide-column"] [data-testid="q-ticket-line"]')).toBeNull();
+    expect($('[data-testid="decide-column"] [data-testid="q-nav-pos"]')?.textContent).toBe("1 of 1");
+    expect($('[data-testid="decide-column"] [data-testid="q-close"]')).not.toBeNull();
+    expect(target.querySelector(".decide-wrap")?.classList.contains("deciding")).toBe(true);
+    const button = $('[data-testid="decide-open"]') as HTMLButtonElement;
+    expect(button.textContent).toBe("Deciding ▸");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    // Nothing is dimmed: no backdrop anywhere.
+    expect(target.querySelector(".backdrop, [data-testid='backdrop']")).toBeNull();
+  });
+
+  it("?decide= deep-links; popstate without it closes the column", async () => {
+    mountDetail("?decide=q-000001");
+    await waitFor(() => expect(columnQid()).toBe("q-000001"));
+    history.replaceState(null, "", `/QA/t/${ID}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flushSync();
+    expect($('[data-testid="decide-column"]')).toBeNull();
+  });
+
+  it("the open-questions fact opens the column on the first question to decide", async () => {
+    mountDetail();
+    await waitFor(() => expect($('[data-testid="open-questions-count"]')).not.toBeNull());
+    $('[data-testid="open-questions-count"]')!.click();
+    flushSync();
+    expect(columnQid()).toBe("q-000001");
+  });
+
+  it("Esc closes the column first, and only then leaves for the board", async () => {
+    mountDetail("?decide=q-000001");
+    await waitFor(() => expect(columnQid()).toBe("q-000001"));
+    const first = press("Escape");
+    expect(first.defaultPrevented).toBe(true);
+    expect($('[data-testid="decide-column"]')).toBeNull();
+    expect(location.pathname).toBe(`/QA/t/${ID}`);
+    press("Escape");
+    expect(location.pathname).toBe("/QA");
+  });
+
+  it("a decision advances to this ticket's next question after 600 ms, then closes after the last; undo stays", async () => {
+    world.open.push(secondOpen());
+    mountDetail("?decide=q-000001");
+    await decideOn("q-000001");
+    await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(1));
+    await waitFor(() => expect($('[data-testid="undo-toast"]')?.textContent).toContain("on QA-0001"));
+    await waitFor(() => expect(columnQid()).toBe("q-000004"));
+    expect(new URLSearchParams(location.search).get("decide")).toBe("q-000004");
+    await decideOn("q-000004", 2);
+    await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/approve"))).toHaveLength(2));
+    await waitFor(() => expect($('[data-testid="decide-column"]')).toBeNull());
+    expect($('[data-testid="decide-banner"]')).toBeNull();
+    expect($('[data-testid="undo-toast"]')).not.toBeNull();
+  });
+
+  it("embedded from a question: the header names it instead of the banner", async () => {
+    const harness = mountInto(Detail, {
+      code: "QA",
+      id: ID,
+      feed: new ProjectFeed(),
+      embedded: true,
+      fromQuestion: "q-000001",
+    });
+    teardown = harness.destroy;
+    await waitFor(() => expect($('[data-testid="detail-from-question"]')).not.toBeNull());
+    expect($('[data-testid="detail-from-question"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "1 open question · you are deciding q-000001",
+    );
+    expect($('[data-testid="decide-banner"]')).toBeNull();
+    expect($('[data-testid="decide-open"]')).toBeNull();
+    expect($('[data-testid="undo-toast"]')).toBeNull();
+  });
+});
+
 // --- the inbox route over jsdom -----------------------------------------------------
 
 
@@ -865,6 +1028,37 @@ describe("the inbox route", () => {
       const rows = inboxRows.map((one) => structuredClone(one));
       return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
     }
+    // TCK-srfk: the drawer's embedded ticket.
+    const task = /^\/api\/tasks\/(TCK-\d+)(\/[a-z]+)?$/.exec(path);
+    if (task && method === "GET") {
+      const id = task[1]!;
+      const own = inboxRows.filter((one) => one.ticket === id);
+      if (task[2] === "/questions") {
+        const rows = own.filter((one) => one.status === (url.searchParams.get("status") ?? "open"));
+        return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
+      }
+      if (task[2] === "/desc" || task[2] === "/spec") {
+        return Promise.resolve(ok({ target: task[2].slice(1), hash: "h", content: `# ${id}\n` }));
+      }
+      if (task[2] === undefined) {
+        const open = own.filter((one) => one.status === "open");
+        return Promise.resolve(
+          ok({
+            ticket: { ...baseTicket(), id, title: own[0]?.ticket_title ?? id },
+            links: { blocks: [], blocked_by: [], related: [] },
+            open_comments: 0,
+            open_questions: open.length,
+            open_question_ids: open.map((one) => one.id),
+            open_comment_ids: [],
+            comments: [],
+            assets: [],
+            deleted: false,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ ok: false, error: { code: "not_found", message: "no", details: null } }, 404));
+    }
+    if (path === "/api/themes") return Promise.resolve(ok([]));
     sent.push({ method, path, body: String(init?.body ?? "") });
     const hit = /\/questions\/(q-[a-z]+)\/(approve|resolve)(?:\/\d+)?$/.exec(path);
     const target = hit ? inboxRows.find((one) => one.id === hit[1]) : undefined;
@@ -918,7 +1112,7 @@ describe("the inbox route", () => {
   };
 
   async function mountInbox(): Promise<HTMLElement> {
-    const harness = mountInto(Questions, { code: "TCK" });
+    const harness = mountInto(Questions, { code: "TCK", feed: new ProjectFeed() });
     teardown = harness.destroy;
     await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
     return harness.target;
@@ -957,7 +1151,7 @@ describe("the inbox route", () => {
     expect(location.search).toBe(""); // the default carries no params
   });
 
-  it("j/k move the panel (clamped) and nothing expands; a click selects; o opens the ticket", async () => {
+  it("j/k move the panel (clamped) and nothing expands; a click selects; o opens the ticket drawer", async () => {
     await mountInbox();
     press("j");
     expect(current()).toBe("q-a");
@@ -974,7 +1168,82 @@ describe("the inbox route", () => {
     expect(panelQid()).toBe("q-b");
     expect(location.search).toBe("");
     press("o");
-    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-b");
+    expect(location.pathname + location.search).toBe("/TCK/q?peek=TCK-0002");
+    expect($('[data-testid="peek"]')).not.toBeNull();
+  });
+
+  // --- the ticket drawer (TCK-srfk) ---
+
+  it("o, Open ticket and the ticket-line id open the drawer with opened-from; the panel stays mounted", async () => {
+    await mountInbox();
+    const before = history.length;
+    click($('[data-testid="q-open-ticket"]'));
+    expect(location.pathname + location.search).toBe("/TCK/q?peek=TCK-0002");
+    expect(history.length).toBe(before + 1); // one entry pushed
+    expect($('[data-testid="peek-from"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe("Ticket · opened from q-b");
+    expect(panelQid()).toBe("q-b"); // still live under the drawer
+    await waitFor(() => expect($('[data-testid="detail-from-question"]')).not.toBeNull());
+    expect($('[data-testid="detail-from-question"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "2 open questions · you are deciding q-b",
+    );
+    // No backdrop: nothing is dimmed.
+    expect($(".backdrop")).toBeNull();
+    // ✕ closes it.
+    click($('[data-testid="peek-close"]'));
+    expect($('[data-testid="peek"]')).toBeNull();
+    // The ticket-line id opens it too (on the selected question's ticket).
+    press("j");
+    click($('[data-testid="inbox-panel"] [data-testid="q-ticket-id"]'));
+    expect($('[data-testid="peek"]')).not.toBeNull();
+    expect($('[data-testid="peek-from"]')?.textContent).toContain("q-a");
+    expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0001");
+    expect(new URLSearchParams(location.search).get("q")).toBe("q-a"); // the inbox's own params stay
+  });
+
+  it("Esc closes the drawer and returns focus to the opener; a second Esc is the inbox's (a no-op)", async () => {
+    await mountInbox();
+    const opener = $('[data-testid="q-open-ticket"]')!;
+    opener.focus();
+    click(opener);
+    expect($('[data-testid="peek"]')).not.toBeNull();
+    // Focus wanders into the drawer.
+    $('[data-testid="peek-full"]')!.focus();
+    const first = press("Escape");
+    expect(first.defaultPrevented).toBe(true);
+    expect($('[data-testid="peek"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    const second = press("Escape");
+    expect(second.defaultPrevented).toBe(false);
+    expect(location.pathname).toBe("/TCK/q");
+  });
+
+  it("Back (popstate without ?peek=) closes the drawer", async () => {
+    await mountInbox();
+    press("o");
+    expect($('[data-testid="peek"]')).not.toBeNull();
+    history.replaceState(null, "", "/TCK/q");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flushSync();
+    expect($('[data-testid="peek"]')).toBeNull();
+  });
+
+  it("panel and inbox keys are suspended while focus is inside the drawer", async () => {
+    await mountInbox();
+    press("o");
+    const inside = $('[data-testid="peek-full"]')!;
+    const pressIn = (key: string): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      inside.dispatchEvent(event);
+      flushSync();
+      return event;
+    };
+    expect(pressIn("1").defaultPrevented).toBe(false); // no option chosen
+    expect($('[data-testid="inbox-panel"] [aria-checked="true"]')).toBeNull();
+    expect(pressIn("j").defaultPrevented).toBe(false); // the selection stays
+    expect(current()).toBe("q-b");
+    // From outside, the panel's keys still work.
+    press("1");
+    expect($('[data-testid="inbox-panel"] [data-card="1"]')?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("a decision strikes the row in place, offers undo, and advances after 600 ms", async () => {
@@ -1111,7 +1380,7 @@ describe("the inbox route", () => {
 
   it("an empty project shows Nothing to decide and the loop-teaching sentence verbatim", async () => {
     inboxRows = [];
-    const harness = mountInto(Questions, { code: "TCK" });
+    const harness = mountInto(Questions, { code: "TCK", feed: new ProjectFeed() });
     teardown = harness.destroy;
     await waitFor(() => expect($('[data-testid="inbox-empty"]')).not.toBeNull());
     expect($('[data-testid="nothing-to-decide"]')?.textContent).toContain("Nothing to decide in TCK");

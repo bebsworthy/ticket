@@ -53,7 +53,8 @@
   import { ConflictError, isStaleWrite } from "../api/envelope.ts";
   import type { ParentCounts, TaskListData, ThemeRow, Ticket, TicketRow } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed } from "../events/feed.svelte.ts";
-  import Detail from "./Detail.svelte";
+  import PeekDrawer from "../components/PeekDrawer.svelte";
+  import { createPeek } from "../lib/peek.svelte.ts";
   import {
     LIST_WINDOW,
     activeFilterCount,
@@ -89,7 +90,7 @@
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
-  import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import { router } from "../lib/router.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
@@ -107,12 +108,14 @@
   // state, not a view preference; there is nothing left to seed.
   const filters = $state(parseBoardFilters(location.search));
 
-  // TCK-0111: the peeked ticket rides the URL beside the filters.
-  let peekId = $state<string | null>(new URLSearchParams(location.search).get("peek"));
+  // TCK-0111: the peeked ticket rides the URL beside the filters
+  // (lib/peek.svelte.ts: open pushes, swap replaces, close steps back).
+  const peek = createPeek({ url: (id) => boardUrl(id) });
+  const peekId = $derived(peek.id);
 
-  function boardUrl(): string {
+  function boardUrl(id: string | null = peek.id): string {
     const params = new URLSearchParams(boardFiltersSearch(filters));
-    if (peekId !== null) params.set("peek", peekId);
+    if (id !== null) params.set("peek", id);
     const search = params.toString();
     return search ? `/${projectCode}?${search}` : `/${projectCode}`;
   }
@@ -778,32 +781,16 @@
   }
 
   // --- peek drawer (TCK-0111) ------------------------------------------------------------
-  // Opening from closed PUSHES (Back closes it); swapping the peeked
-  // ticket REPLACES. Both ask the embedded detail's leave guard first —
-  // a dirty description must never vanish under a j/k.
-
-  // True while the current history entry is the one this board pushed
-  // for the peek: closing then steps BACK over it (no dangling entry).
-  let peekPushed = false;
+  // lib/peek.svelte.ts owns the history rule; both moves ask the embedded
+  // detail's leave guard first — a dirty description must never vanish
+  // under a j/k.
 
   function showPeek(id: string): void {
-    if (peekId === id) return;
-    if (peekId !== null && !router.canLeave()) return;
-    const opening = peekId === null;
-    peekId = id;
-    if (opening) {
-      history.pushState(null, "", boardUrl());
-      peekPushed = true;
-    } else syncUrl();
+    peek.show(id);
   }
 
   function closePeek(): void {
-    if (peekId === null || !router.canLeave()) return;
-    peekId = null;
-    if (peekPushed) {
-      peekPushed = false;
-      history.back(); // lands on the pre-peek entry (same route: no remount)
-    } else syncUrl();
+    peek.close();
   }
 
   function onCardPeek(ticket: Ticket): void {
@@ -815,11 +802,9 @@
   // Back/forward between the peek entries: the router keeps the board
   // mounted (same route), so read the param here.
   function onPopState(): void {
-    peekPushed = false;
-    peekId = new URLSearchParams(location.search).get("peek");
-    // Filters are replaceState-only (never history entries): re-assert
-    // the live ones over whatever the older entry carried.
-    syncUrl();
+    // Filters are replaceState-only (never history entries): the peek
+    // re-asserts the live ones over whatever the older entry carried.
+    peek.onPopState();
   }
 
   // The peek follows the cursor (j/k/h/l, clicks).
@@ -1887,31 +1872,7 @@
   {#if peekId !== null}
     <!-- TCK-0111: the peek drawer — floating over the board (no backdrop:
          the board stays live under it, the cursor keeps driving it). -->
-    <aside class="peek" data-testid="peek" aria-label={`Peek ${peekId}`}>
-      <div class="peek-bar">
-        <a
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          href={`/${projectCode}/t/${encodeURIComponent(peekId)}`}
-          data-testid="peek-full"
-          onclick={(event) => {
-            if (!isPlainClick(event)) return;
-            event.preventDefault();
-            if (peekId) router.go(`/${projectCode}/t/${encodeURIComponent(peekId)}`);
-          }}
-        >Open full page ↗</a>
-        <button
-          type="button"
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          data-testid="peek-close"
-          aria-label="Close peek"
-          title="Close (Esc)"
-          onclick={closePeek}
-        >✕</button>
-      </div>
-      {#key peekId}
-        <Detail code={projectCode} id={peekId} {feed} embedded />
-      {/key}
-    </aside>
+    <PeekDrawer code={projectCode} id={peekId} {feed} onclose={closePeek} />
   {/if}
 </section>
 
@@ -1935,38 +1896,6 @@
     flex: none;
     height: 8px;
     width: 8px;
-  }
-  /* TCK-0111: the peek drawer — a fixed right-hand panel over the
-     board; full screen on phones. */
-  .peek {
-    background: var(--tk-bg);
-    border-left: 1px solid var(--tk-border);
-    bottom: 0;
-    box-shadow: -8px 0 24px rgb(0 0 0 / 0.12);
-    box-sizing: border-box;
-    overflow-y: auto;
-    padding: 0 var(--tk-space-5) var(--tk-space-5);
-    position: fixed;
-    right: 0;
-    top: 0;
-    width: min(44rem, 92vw);
-    z-index: 40;
-  }
-  .peek-bar {
-    background: var(--tk-bg);
-    display: flex;
-    gap: var(--tk-space-2);
-    justify-content: flex-end;
-    padding: var(--tk-space-3) 0;
-    position: sticky;
-    top: 0;
-    z-index: 1;
-  }
-  @media (max-width: 48rem) {
-    .peek {
-      padding: 0 var(--tk-space-4) var(--tk-space-4);
-      width: 100vw;
-    }
   }
   .board {
     /* B2 (TCK-0035): the open workspace fills the viewport under the

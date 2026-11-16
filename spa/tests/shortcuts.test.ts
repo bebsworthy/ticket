@@ -316,7 +316,9 @@ const drivers: Record<string, () => Promise<void>> = {
     await inbox();
     press("j");
     press("o");
-    expect(location.pathname).toBe("/TCK/t/TCK-0002");
+    // TCK-srfk: the ticket opens in the drawer over the inbox.
+    expect(location.pathname).toBe("/TCK/q");
+    expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0002");
   },
   "questions-undo": async () => {
     await inbox();
@@ -381,7 +383,9 @@ const drivers: Record<string, () => Promise<void>> = {
   "question-open": async () => {
     await questionPage();
     press("o");
-    expect(location.pathname).toBe("/TCK/t/TCK-0001");
+    // TCK-srfk: the ticket opens in the drawer over the page.
+    expect(location.pathname).toBe("/TCK/q/q-000001");
+    expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0001");
   },
   "question-escape": async () => {
     await questionPage();

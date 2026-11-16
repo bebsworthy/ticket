@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-srfk — Decide from the ticket page; peek at the ticket from a
+  question.** A ticket with questions to decide shows a banner above its
+  tabs; Decide opens the decision panel in a column beside the page,
+  which narrows, so the description stays readable. After a decision the
+  column moves to the ticket's next question and closes after the last;
+  Esc or Back closes it. On the inbox and the question page, "Open
+  ticket", the ticket id or `o` opens the ticket in the board's drawer
+  next to the question instead of leaving it, and Esc comes back to the
+  question (full screen on a phone).
 - **TCK-t8a2 — Questions inbox v3: a triage list beside one decision
   panel.** The inbox lists questions grouped by ticket (a ticket with a
   blocking question first), one line each with its age, a blocking marker

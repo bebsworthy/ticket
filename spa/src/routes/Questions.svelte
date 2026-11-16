@@ -21,6 +21,11 @@
   //   below, and the list alone at phone width (≤ 48rem), where a tap opens
   //   the question page.
   // - SSE refetches never move the selection; only a decision advances.
+  // - TCK-srfk: "Open ticket", the ticket-line id, a linkified id and `o`
+  //   open the ticket in the peek drawer (`?peek=`, lib/peek.svelte.ts)
+  //   over the panel's right side, nothing dimmed, "opened from <qid>".
+  //   Esc order: a panel box, then the drawer (focus back to its opener),
+  //   then the inbox's own. Keys typed inside the drawer stay the drawer's.
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import {
@@ -38,6 +43,9 @@
   import QuestionOutcome from "../components/QuestionOutcome.svelte";
   import UndoToast from "../components/UndoToast.svelte";
   import MarkdownView from "../components/MarkdownView.svelte";
+  import PeekDrawer from "../components/PeekDrawer.svelte";
+  import { createPeek, inDrawer, openerFor } from "../lib/peek.svelte.ts";
+  import type { ProjectFeed } from "../events/feed.svelte.ts";
   import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
   import { undo } from "../lib/undo.svelte.ts";
   import {
@@ -53,7 +61,7 @@
   import { statusColor } from "../lib/statusColor.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import { absoluteStamp, ageOf, detailFocusLink, questionPageLink, resolveFocusQid } from "../lib/questions.ts";
+  import { absoluteStamp, ageOf, questionPageLink, resolveFocusQid } from "../lib/questions.ts";
   import { inboxKey } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
@@ -62,7 +70,7 @@
   import type { QueryEntry } from "../state/queries.svelte.ts";
   import type { AssetRow, QuestionInboxData, QuestionInboxRow } from "../api/types.ts";
 
-  let { code }: { code: string } = $props();
+  let { code, feed }: { code: string; feed: ProjectFeed } = $props();
 
   const projectCode = untrack(() => code);
   const inbox = useQuery<QuestionInboxData>(
@@ -185,6 +193,7 @@
     if (tab === "waiting") params.set("tab", "waiting");
     if (tab === "waiting" && closedOnly) params.set("closed", "1");
     if (selectedId !== null && selectedId !== visible[0]?.id) params.set("q", selectedId);
+    if (peek.id !== null) params.set("peek", peek.id);
     if (!loaded || location.pathname !== `/${projectCode}/q`) return;
     const search = params.toString();
     const url = `${location.pathname}${search ? `?${search}` : ""}`;
@@ -249,13 +258,16 @@
     if (!list.some((row) => row.id === selectedId)) selectedId = list[0]?.id ?? null;
   }
 
+  // --- the ticket drawer (TCK-srfk) ------------------------------------------------------
+
+  const peek = createPeek({ restoreFocus: true });
+  /** The question the drawer was opened from (a cold `?peek=` load: the
+   * selected one). */
+  let peekFrom = $state<string | null>(null);
+
   function openTicket(ticket: string, from: string): void {
-    const row = rows.find((candidate) => candidate.id === from);
-    router.go(
-      row && row.ticket === ticket
-        ? detailFocusLink(projectCode, ticket, from)
-        : `/${projectCode}/t/${encodeURIComponent(ticket)}`,
-    );
+    if (peek.id === null) peekFrom = from;
+    peek.show(ticket, openerFor());
   }
 
   function groupLink(event: MouseEvent, ticket: string): void {
@@ -274,8 +286,9 @@
   function onInboxKeydown(event: KeyboardEvent): void {
     // The panel handled it (a choice, Decide, a box's Esc).
     if (event.defaultPrevented) return;
-    if (typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (help.open || palette.open) return; // a modal owns the keyboard
+    if (peek.onEscape(event) || inDrawer(event)) return; // the drawer's keys
+    if (typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "u") {
       if (undo.current === null) return;
       event.preventDefault();
@@ -421,9 +434,9 @@
   const showNothing = $derived(loaded && tab === "decide" && pending === 0 && !advancing);
 </script>
 
-<svelte:window onkeydown={onInboxKeydown} />
+<svelte:window onkeydown={onInboxKeydown} onpopstate={peek.onPopState} />
 
-<section class="inbox" data-testid="questions-inbox">
+<section class="inbox" class:docked={peek.id !== null} data-testid="questions-inbox">
   <div class="split" class:solo={showNothing || !loaded || rows.length === 0} data-testid="inbox-split">
     <nav class="list" aria-label="Questions">
       <div class="list-head">
@@ -639,6 +652,16 @@
       </div>
     {/if}
   </div>
+  {#if peek.id !== null}
+    <PeekDrawer
+      code={projectCode}
+      id={peek.id}
+      {feed}
+      onclose={peek.close}
+      from={peekFrom ?? selectedId ?? undefined}
+      docked
+    />
+  {/if}
   <UndoToast onundone={restored} />
 </section>
 
@@ -949,6 +972,21 @@
     width: 1px;
   }
   /* Under 900px: stacked, the list above the panel. */
+  /* TCK-srfk: with the ticket drawer open (docked from 62.5rem, see
+     PeekDrawer), the inbox yields the drawer's width — the drawer's
+     min(44rem, 50vw) minus the shell's own right gutter — and folds the
+     triage list away, so the whole question stays readable beside it. */
+  @media (min-width: 62.5rem) {
+    .inbox.docked {
+      margin-right: max(0px, calc(min(44rem, 50vw) - (100vw - 100%) / 2 + var(--tk-space-3)));
+    }
+    .docked .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .docked .list {
+      display: none;
+    }
+  }
   @media (max-width: 900px) {
     .split {
       grid-template-columns: minmax(0, 1fr);

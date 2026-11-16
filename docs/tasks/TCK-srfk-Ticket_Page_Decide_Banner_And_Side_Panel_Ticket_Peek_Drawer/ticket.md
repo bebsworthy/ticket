@@ -3,9 +3,9 @@ id: TCK-srfk
 
 title: 'Ticket page decide banner and side panel; ticket peek drawer from a question'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T20:52:19Z
+status: done
+closed: 2026-11-16T22:58:18Z
+status_changed: 2026-11-16T22:58:18Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-3q0b
 
-rank: 6488064
+rank:
 ---
 
 # Description

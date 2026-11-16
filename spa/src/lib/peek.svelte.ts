@@ -1,0 +1,138 @@
+// The peek drawer's URL and history model (TCK-0111, extracted by
+// TCK-srfk from the board's and the history timeline's inline copies).
+//
+// - The open id rides one URL param (`?peek=` by default; the ticket
+//   page's side column uses `?decide=`), read once at creation.
+// - Opening from closed PUSHES one history entry (Back closes it);
+//   swapping the shown id REPLACES it; closing steps BACK over this
+//   peek's own push (no dangling entry), else replaces.
+// - Every move asks `router.canLeave()` first (unless `guard: false`): a
+//   dirty embedded editor must never vanish under a swap or a close.
+// - `onPopState` re-reads the param (the router keeps a same-route view
+//   mounted) and re-asserts the host's live URL over the older entry.
+// - `onEscape` closes on a plain Esc: never from a typing target, an
+//   already-handled event, or under a floating menu (it owns its Esc).
+// - `restoreFocus` (the question surfaces): a close hands focus back to
+//   the control that opened the drawer.
+
+import { router } from "./router.svelte.ts";
+
+/** A Bits UI floating surface (a select, a picker) is open. */
+const FLOATING = "[data-bits-floating-content-wrapper]";
+
+/** The current URL with `param` set to `value` (or removed for null). */
+export function withParam(param: string, value: string | null): string {
+  const params = new URLSearchParams(location.search);
+  if (value === null) params.delete(param);
+  else params.set(param, value);
+  const search = params.toString();
+  return `${location.pathname}${search ? `?${search}` : ""}${location.hash}`;
+}
+
+/** The event came from inside a peek drawer (its keys are its own). */
+export function inDrawer(event: Event): boolean {
+  return !!(event.target as Element | null)?.closest?.(".peek");
+}
+
+/** The control a question surface's drawer returns focus to: the focused
+ * one, else (a keyboard `o` from the page) the panel's Open ticket. */
+export function openerFor(): HTMLElement | null {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) return active;
+  return document.querySelector<HTMLElement>('[data-testid="q-open-ticket"]');
+}
+
+export interface PeekOptions {
+  /** The URL param holding the open id. */
+  param?: string;
+  /** The host's full URL with `id` as the open one (null = closed);
+   * default: the current URL with only the param swapped. */
+  url?: (id: string | null) => string;
+  /** Hand focus back to the opener on close. */
+  restoreFocus?: boolean;
+  /** Ask `router.canLeave()` before a swap or a close (default true: the
+   * drawer holds an embedded editor). The ticket page's side column
+   * holds none, so its moves never prompt over the page's own drafts. */
+  guard?: boolean;
+}
+
+export interface Peek {
+  /** The open id, or null. */
+  readonly id: string | null;
+  /** Open `id` (push from closed, replace on a swap). `opener` is the
+   * control to refocus on close (default: the focused element). */
+  show(id: string, opener?: HTMLElement | null): void;
+  /** Close (back over our own push, else replace). */
+  close(): void;
+  /** The host's `popstate` handler. */
+  onPopState(): void;
+  /** The host's Esc: true when it closed the peek. */
+  onEscape(event: KeyboardEvent): boolean;
+}
+
+export function createPeek(options: PeekOptions = {}): Peek {
+  const param = options.param ?? "peek";
+  const url = options.url ?? ((id: string | null) => withParam(param, id));
+  const canLeave = (): boolean => options.guard === false || router.canLeave();
+  let id = $state<string | null>(new URLSearchParams(location.search).get(param));
+  // True while the current history entry is the one this peek pushed.
+  let pushed = false;
+  let opener: HTMLElement | null = null;
+
+  function refocus(): void {
+    const target = opener;
+    opener = null;
+    if (!options.restoreFocus || target === null || !target.isConnected) return;
+    target.focus({ preventScroll: true });
+  }
+
+  function close(): void {
+    if (id === null || !canLeave()) return;
+    id = null;
+    if (pushed) {
+      pushed = false;
+      history.back(); // lands on the pre-peek entry (same route: no remount)
+    } else {
+      history.replaceState(null, "", url(null));
+    }
+    refocus();
+  }
+
+  return {
+    get id() {
+      return id;
+    },
+    show(next: string, from?: HTMLElement | null): void {
+      if (id === next) return;
+      if (id !== null && !canLeave()) return;
+      const opening = id === null;
+      id = next;
+      if (opening) {
+        const active = document.activeElement;
+        opener = from ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+        history.pushState(null, "", url(next));
+        pushed = true;
+      } else {
+        history.replaceState(null, "", url(next));
+      }
+    },
+    close,
+    onPopState(): void {
+      pushed = false;
+      const was = id;
+      id = new URLSearchParams(location.search).get(param);
+      history.replaceState(null, "", url(id));
+      if (was !== null && id === null) refocus();
+    },
+    onEscape(event: KeyboardEvent): boolean {
+      if (event.key !== "Escape" || id === null || event.defaultPrevented) return false;
+      if (event.metaKey || event.ctrlKey || event.altKey) return false;
+      const el = event.target as Element | null;
+      if (el?.closest?.("input, textarea, select, [contenteditable]")) return false;
+      if (document.querySelector(FLOATING)) return false;
+      event.preventDefault();
+      close();
+      return true;
+    },
+  };
+}

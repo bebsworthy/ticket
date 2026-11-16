@@ -396,4 +396,42 @@ test.describe("mobile question page (spawned server, hermetic temp project)", ()
     await page.getByTestId("q-stickybar").getByTestId("q-nav-prev").tap();
     await expect(page.getByTestId("q-question")).toContainText("Which layout for the wide table?");
   });
+
+  test("TCK-srfk: at 390px the panel's Ticket opens the drawer full screen; ✕ returns to the question", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.goto(`${p.base}/MQP/q`);
+    const first = page.getByTestId("inbox-row").first();
+    const qid = await first.getAttribute("data-qid");
+    await first.tap();
+    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", qid!);
+    await page.getByTestId("q-top").getByTestId("q-open-ticket").tap();
+    const drawer = page.getByTestId("peek");
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByTestId("peek-from")).toContainText(`opened from ${qid}`);
+    await nextFrames(page);
+    const box = await drawer.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeLessThanOrEqual(0.5);
+    expect(Math.round(box!.width)).toBe(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await drawer.getByTestId("peek-close").tap();
+    await expect(drawer).toHaveCount(0);
+    await expect(page.getByTestId("question-page")).toHaveAttribute("data-qid", qid!);
+    expect(new URL(page.url()).searchParams.get("peek")).toBeNull();
+  });
+
+  test("TCK-srfk: at 800px the ticket page's side column stacks below the page", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.goto(`${p.base}/MQP/t/${r("MQP-0001")}`);
+    await expect(page.getByTestId("decide-banner")).toBeVisible();
+    await page.getByTestId("decide-open").click();
+    const column = page.getByTestId("decide-column");
+    await expect(column.getByTestId("decision-panel")).toBeVisible();
+    await nextFrames(page);
+    const main = await page.locator(".decide-page").boundingBox();
+    const col = await column.boundingBox();
+    expect(col!.y).toBeGreaterThanOrEqual(main!.y + main!.height - 1);
+    expect(Math.abs(col!.width - main!.width)).toBeLessThan(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  });
 });

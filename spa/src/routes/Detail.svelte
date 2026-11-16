@@ -24,6 +24,15 @@
   // a deleted banner with Restore and every pane read-only — one
   // `isDeleted` flag, so a refetch (SSE `deleted`/`restored`) flips the
   // page both ways. The server still accepts writes; this is a UI guard.
+  //
+  // TCK-srfk: with questions to decide, a banner above the tabs (`N open
+  // questions · <first> · Decide`) opens the DecisionPanel as a side
+  // column (`?decide=<qid>`, one history entry, Back or Esc closes it):
+  // the page narrows, nothing is dimmed, and under 900px the column
+  // stacks below. A decision offers undo and, after ADVANCE_MS, moves to
+  // this ticket's next question, closing after the last. Embedded in a
+  // question's drawer (`fromQuestion`), the header names the question
+  // instead: `N open questions · you are deciding <qid>`.
   import { tick, untrack } from "svelte";
   import {
     contentGet,
@@ -101,7 +110,12 @@
   import MarkdownView from "../components/MarkdownView.svelte";
   import DecisionPanel from "../components/DecisionPanel.svelte";
   import QuestionOutcome from "../components/QuestionOutcome.svelte";
-  import type { DecisionActions } from "../lib/decisionModel.ts";
+  import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
+  import UndoToast from "../components/UndoToast.svelte";
+  import { undo } from "../lib/undo.svelte.ts";
+  import { createPeek } from "../lib/peek.svelte.ts";
+  import { ADVANCE_MS, advanceTarget, inboxOrder, toDecide } from "../lib/questionWalk.ts";
+  import { displayQuestion } from "../lib/questionLegacy.ts";
   import {
     COMMENT_FILTERS,
     commentThreads,
@@ -118,6 +132,7 @@
     id,
     feed,
     embedded = false,
+    fromQuestion,
   }: {
     code: string;
     id: string;
@@ -125,6 +140,9 @@
     /** TCK-0111: rendered inside the board's peek drawer — single-column
      * layout, and Esc belongs to the board (it closes the peek). */
     embedded?: boolean;
+    /** TCK-srfk: embedded in a question's ticket drawer — the qid being
+     * decided, named in the header in place of the decide banner. */
+    fromQuestion?: string;
   } = $props();
 
   // Query keys capture the id and project ONCE (the shell remounts this
@@ -607,6 +625,16 @@
       void startEditing();
       return;
     }
+    // TCK-srfk: `u` = undo the last decision (the toast's key).
+    if (event.key === "u" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (embedded || undo.current === null || event.defaultPrevented || typingInto(event)) return;
+      if (palette.open || help.open) return;
+      event.preventDefault();
+      void undo.run().then((qid) => {
+        if (qid !== null) restoredDecision(qid);
+      });
+      return;
+    }
     // TCK-0048: esc (detail) — back to the board, per the `?` sheet. One
     // function on purpose (TCK-0069 rewraps these surfaces with Bits UI).
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -614,9 +642,15 @@
     if (event.defaultPrevented) return; // a focused surface consumed it (palette input, picker search, editor blur)
     if (typingInto(event)) return; // typing targets win (house rule, Board.svelte)
     if (palette.open || help.open) return; // the global overlays close themselves on their own Esc
-    if (saving) return; // never yank the route mid-PUT
     // detail-local floating surfaces keep v1 ownership of their own Esc — TCK-0069 rewraps these
     if (document.querySelector(FLOATING)) return;
+    // TCK-srfk: the side column closes first.
+    if (deciding) {
+      event.preventDefault();
+      closeDecide();
+      return;
+    }
+    if (saving) return; // never yank the route mid-PUT
     event.preventDefault();
     router.go(`/${projectCode}`); // the leave guard prompts when a pane is dirty
   }
@@ -883,6 +917,108 @@
     };
   }
 
+  // --- the decide banner and side column (TCK-srfk) -------------------------------------
+
+  // `?decide=<qid>`: opening pushes one entry (Back closes), moving
+  // between questions replaces it. No leave guard — the column holds no
+  // editor, so a move never prompts over this page's drafts.
+  const decide = createPeek({ param: "decide", guard: false });
+  const decidingId = $derived(embedded ? null : decide.id);
+
+  /** This ticket's To decide questions (open, not flagged), in the
+   * inbox's order: blocking first, then oldest. */
+  const toDecideRows = $derived(inboxOrder((qOpen.data?.rows ?? []).filter(toDecide)));
+  const allQuestions = $derived([
+    ...(qOpen.data?.rows ?? []),
+    ...(qAnswered.data?.rows ?? []),
+    ...(qResolved.data?.rows ?? []),
+  ]);
+
+  // The shown question, held across a refetch that moves it between the
+  // status lists (it must not blink out under its own decision).
+  let heldView: QuestionView | undefined;
+  const decidingView = $derived.by(() => {
+    if (decidingId === null) return undefined;
+    const found = allQuestions.find((row) => row.id === decidingId);
+    if (found) heldView = found;
+    return found ?? (heldView?.id === decidingId ? heldView : undefined);
+  });
+  const deciding = $derived(decidingView !== undefined && !isDeleted);
+  /** Embedded from a question's drawer, and the question is this ticket's. */
+  const fromQuestionShown = $derived(
+    embedded && fromQuestion !== undefined && allQuestions.some((row) => row.id === fromQuestion),
+  );
+  const decidePanelView = $derived(
+    decidingView ? { ...decidingView, ticket: ticketId, ticket_title: ticket?.title } : undefined,
+  );
+
+  let advanceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelAdvance(): void {
+    if (advanceTimer !== null) clearTimeout(advanceTimer);
+    advanceTimer = null;
+  }
+
+  $effect(() => cancelAdvance);
+
+  function openDecide(qid: string): void {
+    cancelAdvance();
+    decide.show(qid);
+  }
+
+  function closeDecide(): void {
+    cancelAdvance();
+    decide.close();
+  }
+
+  /** The banner's button: Decide opens on the first; Deciding ▸ closes. */
+  function toggleDecide(): void {
+    if (deciding) closeDecide();
+    else if (toDecideRows.length > 0) openDecide(toDecideRows[0]!.id);
+  }
+
+  const decideNav = $derived.by(() => {
+    const ids = toDecideRows.map((row) => row.id);
+    const at = decidingId === null ? -1 : ids.indexOf(decidingId);
+    const prev = at > 0 ? ids[at - 1]! : null;
+    const next = at === -1 ? (ids[0] ?? null) : (ids[at + 1] ?? null);
+    return {
+      pos: at === -1 ? null : `${at + 1} of ${ids.length}`,
+      prev: prev !== null ? () => openDecide(prev) : undefined,
+      next: next !== null ? () => openDecide(next) : undefined,
+    };
+  });
+
+  /** A decision landed: offer undo, then after ADVANCE_MS move to this
+   * ticket's next question to decide, or close after the last. */
+  function onDecided(record: DecisionRecord): void {
+    undo.offer(record);
+    refreshQuestions();
+    const snapshot = toDecideRows.map((row) => row.id);
+    cancelAdvance();
+    advanceTimer = setTimeout(() => {
+      advanceTimer = null;
+      if (decide.id !== record.qid) return; // moved meanwhile
+      const live = toDecideRows.map((row) => row.id).filter((qid) => qid !== record.qid);
+      const next = advanceTarget(snapshot, record.qid, live);
+      if (next !== null) decide.show(next);
+      else decide.close();
+    }, ADVANCE_MS);
+  }
+
+  /** An undo landed: show the restored question in the column again. */
+  function restoredDecision(qid: string): void {
+    if (embedded || !allQuestions.some((row) => row.id === qid)) return;
+    openDecide(qid);
+  }
+
+  /** The open-questions fact: the side column on the first question to
+   * decide; with none (all flagged), the Questions tab. */
+  function openQuestionsFact(): void {
+    if (!embedded && !isDeleted && toDecideRows.length > 0) openDecide(toDecideRows[0]!.id);
+    else switchTab("questions");
+  }
+
   /** TCK-6cbv: clear the free answer (the answer block's Clear). */
   async function clearAnswer(view: QuestionView): Promise<void> {
     if (busy[view.id] || isDeleted) return;
@@ -1062,6 +1198,9 @@
 
 <svelte:window
   onkeydown={onWindowKeydown}
+  onpopstate={() => {
+    if (!embedded) decide.onPopState();
+  }}
   onbeforeunload={onBeforeUnload}
   onpaste={pasteAttach}
 />
@@ -1103,6 +1242,8 @@
         </span>
       </div>
     {/if}
+    <div class="decide-wrap" class:deciding>
+    <div class="decide-page">
     <div class="grid">
       <div class="main">
         <header class="head">
@@ -1221,19 +1362,52 @@
                 {openComments} open comment{openComments === 1 ? "" : "s"}
               </button>
             {/if}
-            {#if show.data.open_questions > 0}
+            {#if show.data.open_questions > 0 && !fromQuestionShown}
+              <!-- TCK-srfk: in a question's drawer the from-question line
+                   below carries the count instead. -->
               <button
                 type="button"
                 class="fact"
                 data-testid="open-questions-count"
-                title="answer in the Questions tab"
-                onclick={() => switchTab("questions")}
+                title={!embedded && !isDeleted && toDecideRows.length > 0 ? "decide beside the page" : "answer in the Questions tab"}
+                onclick={openQuestionsFact}
               >
                 {show.data.open_questions} open question{show.data.open_questions === 1 ? "" : "s"}
               </button>
             {/if}
           </p>
         </header>
+
+        {#if fromQuestionShown}
+          <!-- TCK-srfk: opened from a question's drawer (mockup 1b). -->
+          <p class="decide-banner from" data-testid="detail-from-question">
+            <span class="txt"
+              ><b>{show.data.open_questions} open question{show.data.open_questions === 1 ? "" : "s"}</b> · you are
+              deciding <span class="mono">{fromQuestion}</span></span
+            >
+          </p>
+        {:else if !embedded && !isDeleted && toDecideRows.length > 0}
+          {@const first = toDecideRows[0]!}
+          <!-- TCK-srfk: the decide banner (mockup 5). -->
+          <p class="decide-banner" role="status" data-testid="decide-banner">
+            <span class="txt">
+              <b data-testid="decide-banner-count"
+                >{toDecideRows.length} open question{toDecideRows.length === 1 ? "" : "s"}</b
+              >
+              ·
+              <span data-testid="decide-banner-title"
+                ><MarkdownView source={displayQuestion(first).title} inline {assetUrls} /></span
+              >
+            </span>
+            <button
+              type="button"
+              class="tk-btn tk-btn-secondary tk-btn-sm"
+              data-testid="decide-open"
+              aria-pressed={deciding}
+              onclick={toggleDecide}>{deciding ? "Deciding ▸" : "Decide"}</button
+            >
+          </p>
+        {/if}
 
         <div class="tabs" data-testid="editor-tabs">
           <button
@@ -1865,6 +2039,27 @@
         </details>
       </aside>
     </div>
+    </div>
+    {#if deciding && decidePanelView}
+      <!-- TCK-srfk: the side column — the same panel as the inbox, no
+           backdrop; sticky, scrolling on its own. -->
+      <aside class="decide-col" data-testid="decide-column" aria-label={`Decide ${decidePanelView.id}`}>
+        <DecisionPanel
+          view={decidePanelView}
+          code={projectCode}
+          {assetUrls}
+          actions={questionActions(decidePanelView)}
+          ticketLine={false}
+          onclose={closeDecide}
+          nav={decideNav}
+          ondecided={onDecided}
+          keys
+          layout="panel"
+          disabled={busy[decidePanelView.id] === true}
+        />
+      </aside>
+    {/if}
+    </div>
   {:else}
     <!-- G5 (TCK-0036): bones while the ticket lands. -->
     <div class="loadinggrid" data-testid="detail-loading" role="status">
@@ -1883,6 +2078,9 @@
       <p class="toast" data-testid="editor-toast"><span class="toast-text">{entry.text}</span>{#each entry.actions as action (action.label)}<button type="button" data-testid={action.testid} onclick={() => { dismissToast(entry.id); action.run(); }}>{action.label}</button>{/each}</p>
     {/each}
   </div>
+  {#if !embedded}
+    <UndoToast onundone={restoredDecision} />
+  {/if}
 </section>
 
 <style>
@@ -1904,6 +2102,83 @@
     display: grid;
     gap: var(--tk-space-5);
     grid-template-columns: minmax(0, 1fr) 18rem;
+  }
+  /* TCK-srfk: the side column — the page narrows beside it (nothing
+     dimmed); under 900px it stacks below the page. */
+  .decide-wrap.deciding {
+    align-items: start;
+    display: grid;
+    gap: var(--tk-space-4);
+    grid-template-columns: minmax(0, 1fr) minmax(22rem, 30rem);
+  }
+  /* The narrowed page stacks its own sidebar when it runs short (the
+     ≤60rem rule, by the page's width instead of the viewport's). */
+  .deciding > .decide-page {
+    container-type: inline-size;
+    min-width: 0;
+  }
+  @container (max-width: 46rem) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .side {
+      border-left: none;
+      max-height: none;
+      overflow-y: visible;
+      padding-left: 0;
+      position: static;
+    }
+  }
+  .decide-col {
+    background: var(--tk-bg);
+    border-left: 1px solid var(--tk-border);
+    box-sizing: border-box;
+    max-height: 100vh;
+    max-height: 100dvh;
+    min-width: 0;
+    overflow-y: auto;
+    padding: var(--tk-space-3) var(--tk-space-2) var(--tk-space-4) var(--tk-space-4);
+    position: sticky;
+    top: 0;
+  }
+  @media (max-width: 900px) {
+    .decide-wrap.deciding {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .decide-col {
+      border-left: none;
+      border-top: 1px solid var(--tk-border);
+      max-height: none;
+      overflow-y: visible;
+      padding: var(--tk-space-4) 0 0;
+      position: static;
+    }
+  }
+  .decide-banner {
+    align-items: center;
+    background: color-mix(in srgb, var(--tk-status-doing) 10%, var(--tk-surface));
+    border: 1px solid color-mix(in srgb, var(--tk-status-doing) 55%, var(--tk-border));
+    border-radius: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--tk-space-3);
+    margin: 0 0 var(--tk-space-3);
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .decide-banner .txt {
+    flex: 1;
+    min-width: 12rem;
+  }
+  .decide-banner b {
+    color: var(--tk-status-doing-ink);
+  }
+  .decide-banner.from {
+    border-radius: 6px;
+    font-size: var(--tk-font-size-sm);
+    padding: var(--tk-space-1) var(--tk-space-3);
+  }
+  .decide-banner .mono {
+    font-family: var(--tk-font-mono);
   }
   @media (max-width: 60rem) {
     .grid {
