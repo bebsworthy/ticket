@@ -321,6 +321,9 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     QuestionCommand::Unclarify { qid } => {
                         ticket::questions::cmd_question_unclarify(&target.id, qid, ctx)
                     }
+                    QuestionCommand::Template => {
+                        ticket::questions::cmd_question_template(&target.id, ctx)
+                    }
                 },
                 // Asset commands (TCK-0086, SPEC §5.3).
                 Some(TaskIdCommand::Asset { command }) => match command {

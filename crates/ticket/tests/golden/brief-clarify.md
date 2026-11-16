@@ -21,7 +21,7 @@ Ship behind a flag?
 ## Reporting back
 
 - start: `ticket task TCK-m2x7 move doing`
-- ask: `ticket task TCK-m2x7 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
+- ask: `ticket task TCK-m2x7 question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
 - clarify requested: edit the question (`question edit <qid>`, same format as add) — the edit clears the flag
 - record: `ticket task TCK-m2x7 spec append` for plan notes
 - finish: `ticket task TCK-m2x7 move done`

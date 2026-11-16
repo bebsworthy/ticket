@@ -109,7 +109,7 @@ pub enum Commands {
     /// (SPEC §6): update · edit · move <status> · claim · unclaim ·
     /// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
-    /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit ·
+    /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
     /// link add|remove · links ·
     /// asset add|list|get|remove · brief
     #[command(alias = "t")]
@@ -518,7 +518,7 @@ pub enum TaskCommand {
 /// update · edit · move <status> · claim · unclaim · delete [--purge] ·
 /// restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
-/// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit ·
+/// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
 /// link add|remove · links ·
 /// asset add|list|get|remove · brief
 #[derive(Debug, Parser)]
@@ -814,7 +814,8 @@ pub enum QuestionCommand {
     /// in context and detail upload as ticket assets, relative to the
     /// current directory. Input whose first character is `{` is JSONL, one
     /// question object per line. Errors name the line (exit 1, nothing
-    /// written); a question without context warns.
+    /// written); a question without context warns. `question template`
+    /// prints the skeleton.
     Add,
     /// List questions
     List {
@@ -879,6 +880,8 @@ pub enum QuestionCommand {
         /// Question ID
         qid: String,
     },
+    /// Print the question format as a ready-to-paste `question add` heredoc for this ticket
+    Template,
 }
 
 /// `ticket task <ID> link …` subcommands (SPEC §4.4).

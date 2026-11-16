@@ -1243,3 +1243,15 @@ fn brief_with_a_clarify_request_is_pinned() {
     assert!(!plain.contains("clarify"), "{plain}");
     check_or_bless("brief-clarify.md", &rendered);
 }
+
+/// TCK-1fxx: the `question template` output — the quoted heredoc around
+/// the question format, for the given id (emitted raw; one trailing newline).
+#[test]
+fn question_template_golden() {
+    let rendered = render::question_template("PRJ-k3v9");
+    assert!(rendered.ends_with("EOF\n"));
+    check_or_bless(
+        "question-template.md",
+        rendered.strip_suffix('\n').unwrap_or(&rendered),
+    );
+}

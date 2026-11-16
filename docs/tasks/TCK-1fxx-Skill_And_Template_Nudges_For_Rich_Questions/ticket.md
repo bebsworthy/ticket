@@ -3,9 +3,9 @@ id: TCK-1fxx
 
 title: Skill and template nudges for rich questions
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:10Z
+status: done
+closed: 2026-11-16T18:09:56Z
+status_changed: 2026-11-16T18:09:56Z
 
 theme: agent-integration
 
@@ -19,7 +19,7 @@ related: [TCK-5kha]
 
 parent: TCK-1hys
 
-rank: 458752
+rank:
 ---
 
 # Description

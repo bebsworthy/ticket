@@ -703,6 +703,13 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "line 1: default needs suggestions",
         )
         .stdin(r#"{"question":"q","default":1}"#),
+        // TCK-1fxx: the read-only format printer resolves the ticket.
+        row(
+            "task <ID> question template",
+            &["task", "KITE-zzzz", "question", "template"],
+            "not-found",
+            "ticket KITE-zzzz not found in project KITE",
+        ),
         // links (folded from links_cli.rs `link_error_matrix`)
         row(
             "task <ID> link add",

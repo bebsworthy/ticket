@@ -190,7 +190,14 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// An unflagged question renders the exact earlier bytes; MD_FMT_VERSION
 /// moves to `14` with the new goldens (question-clarify.md,
 /// question-list-clarify.md, show-clarify.md, brief-clarify.md).
-pub const MD_FMT_VERSION: u32 = 14;
+/// TCK-1fxx **adds a command and changes help and the brief footer**:
+/// `question template` joins the CLI tree and prints the question format
+/// (help-tree.txt: the `question` page, the `task` long help lists, and a
+/// closing sentence on `question add`'s long help); the brief's `ask:`
+/// footer line teaches the markdown form instead of JSONL. MD_FMT_VERSION
+/// moves to `15` with the new golden (question-template.md) and the
+/// re-pinned brief goldens.
+pub const MD_FMT_VERSION: u32 = 15;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -1314,12 +1321,41 @@ pub fn task_brief(
     blocks.push(format!(
         "## Reporting back\n\n\
          - start: `ticket task {} move doing`\n\
-         - ask: `ticket task {} question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer{clarify}\n\
+         - ask: `ticket task {} question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer{clarify}\n\
          - record: `ticket task {} spec append` for plan notes\n\
          - finish: `ticket task {} move done`",
         ticket.id, ticket.id, ticket.id, ticket.id
     ));
     blocks.join("\n\n")
+}
+
+/// The `question template` body (TCK-1fxx): the markdown `question add`
+/// format with every front-matter key commented, a context paragraph and
+/// two options. It must parse warning-free (a test pipes it into `add`).
+pub const QUESTION_TEMPLATE_BODY: &str = "\
+---
+default: 1      # optional: the option you take if nobody answers
+blocking: true  # optional: you will not proceed on this point without an answer
+multiple: false # optional: true when the human may approve several options
+---
+# One-line question, ending in \"?\"
+
+Why you ask, what you found (file:line, numbers, links), what is at stake.
+A ```mermaid block or an image (./shot.png uploads) when it explains faster.
+
+## First option (recommended)
+What choosing it means: effect, cost, risk, what changes for the user.
+Prose, a list or a table, whichever explains it.
+
+## Second option
+…
+";
+
+/// The `question template` output (TCK-1fxx): the ready-to-paste quoted
+/// heredoc `ticket task <ID> question add <<'EOF'` … `EOF` around
+/// [`QUESTION_TEMPLATE_BODY`], ending in a newline (emitted raw).
+pub fn question_template(id: &str) -> String {
+    format!("ticket task {id} question add <<'EOF'\n{QUESTION_TEMPLATE_BODY}EOF\n")
 }
 
 /// The brief's `## Parent` section (TCK-0116): `<ID> · <title> · status:

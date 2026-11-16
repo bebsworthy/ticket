@@ -55,7 +55,7 @@ pub const SKILL_MD: &str = include_str!("SKILL.md");
 /// Opening delimiter of the managed usage block (spec-verbatim), carrying
 /// the block version. Replacement matches a begin marker of **any** version
 /// so a version bump swaps the block in place.
-pub const BLOCK_BEGIN: &str = "<!-- ticket:skill:begin (v1) -->";
+pub const BLOCK_BEGIN: &str = "<!-- ticket:skill:begin (v2) -->";
 /// Closing delimiter of the managed usage block (spec-verbatim).
 pub const BLOCK_END: &str = "<!-- ticket:skill:end -->";
 /// Pattern prefix shared by begin markers of every version.
@@ -71,8 +71,9 @@ const BLOCK_INNER: &str = "\
 This project uses `ticket` (CLI). Track work there, not in chat:
 `ticket task <ID>` to read · `ticket task new <title>` to create ·
 `ticket task <ID> update` (stdin JSON) to change · ask humans via
-`ticket task <ID> question add` (JSONL stdin). Markdown by default, `--json` if
-you must parse. Full help: `ticket --help` and every subcommand.";
+`ticket task <ID> question add` (a markdown heredoc on stdin; `question
+template` shows the form). Markdown by default, `--json` if you must parse.
+Full help: `ticket --help` and every subcommand.";
 
 /// The full managed block as it appears in an instruction file
 /// (delimiter, body, delimiter — ending in exactly one newline).

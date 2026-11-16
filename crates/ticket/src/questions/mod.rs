@@ -178,7 +178,36 @@ pub fn cmd_question_unclarify(
     unclarify_with(&mut resolved, id, qid)
 }
 
+/// `question template` (TCK-1fxx; read-only env wrapper).
+pub fn cmd_question_template(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let resolved = resolve(ctx)?;
+    template_with(&resolved, id)
+}
+
 // --- cores (everything injected; the form tests drive) ---------------------------
+
+/// The `question template` core (TCK-1fxx): resolve the id to its
+/// canonical form (`NotFound` on an unknown ticket) and print the
+/// ready-to-paste `question add` heredoc raw. Read-only: no lock, no
+/// import pass, no write. `--json` carries `{ticket, template}`, the
+/// template being the heredoc body without the command and `EOF` lines.
+pub fn template_with(resolved: &ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let id = resolved.store.resolve_ticket_id(id)?;
+    let ticket = require_ticket(resolved, &id)?;
+    Ok(Output::raw(
+        render::question_template(&ticket.id),
+        json!({
+            "ticket": ticket.id,
+            "template": render::QUESTION_TEMPLATE_BODY,
+        }),
+    ))
+}
+
+/// The hint `question add` prints once when its input drew any
+/// input-quality warning (TCK-1fxx; stderr in both modes, exit-neutral).
+fn template_hint(id: &str) -> String {
+    format!("`ticket task {id} question template` prints the question format")
+}
 
 /// The `question add` core (TCK-vhsa: markdown or JSONL, local images).
 /// Order (SPEC §10 — a failing add writes nothing, files included):
@@ -203,6 +232,9 @@ pub fn add_with(
         lines,
         mut warnings,
     } = prepare(stdin)?;
+    // TCK-1fxx: the parse's warnings are all input-quality ones (image
+    // warnings join below); any of them earns one pointer at the format.
+    let quality_warned = !warnings.is_empty();
     // Every read happens BEFORE the lock; any failure writes nothing.
     let input = read_images(id, &batch, &lines, &files, &mut warnings)?;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
@@ -265,6 +297,9 @@ pub fn add_with(
         .with_warnings(drift_warnings(&reports))
         .with_notes(crate::task::import_notes(&reports));
     out.advisories = warnings;
+    if quality_warned {
+        out = out.with_hint(template_hint(id));
+    }
     Ok(out)
 }
 

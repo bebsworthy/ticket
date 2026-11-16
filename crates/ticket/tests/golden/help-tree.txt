@@ -98,7 +98,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -141,7 +141,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -491,6 +491,7 @@ Commands:
   resolve    Mark a question resolved (agent confirms it acted on the answer)
   reopen     Reopen a resolved question to change its decision (clears approvals)
   edit       Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
+  template   Print the question format as a ready-to-paste `question add` heredoc for this ticket
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -500,7 +501,7 @@ Options:
 ===== ticket task <ID> question add --help =====
 Add questions from stdin (markdown, or JSONL)
 
-Send markdown as a quoted heredoc (`<<'EOF'`): `# <question>` starts a question (one line), the text until the first `## ` is its context, each `## <title>` is an option and the text below it is the option's detail (free markdown; `###` and deeper are content, and so is everything inside a ``` or ~~~ fence). A trailing ` (recommended)` on a `## ` line marks the recommended option (`\(recommended)` keeps the text). Optional front matter (`---` lines) sets `default: N`, `blocking: true` and `multiple: true`, for a call with one `# `; several `# ` add several questions. Local images (`![alt](./x.png)`) in context and detail upload as ticket assets, relative to the current directory. Input whose first character is `{` is JSONL, one question object per line. Errors name the line (exit 1, nothing written); a question without context warns.
+Send markdown as a quoted heredoc (`<<'EOF'`): `# <question>` starts a question (one line), the text until the first `## ` is its context, each `## <title>` is an option and the text below it is the option's detail (free markdown; `###` and deeper are content, and so is everything inside a ``` or ~~~ fence). A trailing ` (recommended)` on a `## ` line marks the recommended option (`\(recommended)` keeps the text). Optional front matter (`---` lines) sets `default: N`, `blocking: true` and `multiple: true`, for a call with one `# `; several `# ` add several questions. Local images (`![alt](./x.png)`) in context and detail upload as ticket assets, relative to the current directory. Input whose first character is `{` is JSONL, one question object per line. Errors name the line (exit 1, nothing written); a question without context warns. `question template` prints the skeleton.
 
 Usage: ticket task <ID> question add [OPTIONS]
 
@@ -642,6 +643,16 @@ Usage: ticket task <ID> question edit [OPTIONS] <QID>
 
 Arguments:
   <QID>  Question ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question template --help =====
+Print the question format as a ready-to-paste `question add` heredoc for this ticket
+
+Usage: ticket task <ID> question template [OPTIONS]
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown

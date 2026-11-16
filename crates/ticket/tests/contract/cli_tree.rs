@@ -418,6 +418,13 @@ fn task_id_question_commands_parse() {
             command: QuestionCommand::Reopen { ref qid }
         }) if qid == "q-000045"
     ));
+    // TCK-1fxx: the read-only format printer.
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "question", "template"]).command,
+        Some(TaskIdCommand::Question {
+            command: QuestionCommand::Template
+        })
+    ));
 }
 
 #[test]

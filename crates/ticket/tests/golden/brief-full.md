@@ -65,6 +65,6 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 ## Reporting back
 
 - start: `ticket task TCK-pca9 move doing`
-- ask: `ticket task TCK-pca9 question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer
+- ask: `ticket task TCK-pca9 question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
 - record: `ticket task TCK-pca9 spec append` for plan notes
 - finish: `ticket task TCK-pca9 move done`

@@ -171,6 +171,25 @@ fn block_text_is_spec_verbatim() {
     // The exact managed block (delimiters + body), pinned byte-for-byte.
     let (text, _) = apply_block("").unwrap();
     let expected = "\
+<!-- ticket:skill:begin (v2) -->
+## Ticket — task tracker
+
+This project uses `ticket` (CLI). Track work there, not in chat:
+`ticket task <ID>` to read · `ticket task new <title>` to create ·
+`ticket task <ID> update` (stdin JSON) to change · ask humans via
+`ticket task <ID> question add` (a markdown heredoc on stdin; `question
+template` shows the form). Markdown by default, `--json` if you must parse.
+Full help: `ticket --help` and every subcommand.
+<!-- ticket:skill:end -->
+";
+    assert_eq!(text, expected);
+}
+
+/// TCK-1fxx: an installed v1 block (the JSONL-era text) is replaced by v2
+/// in place; the bytes around it survive exactly.
+#[test]
+fn v1_block_is_replaced_by_v2_in_place() {
+    let v1 = "\
 <!-- ticket:skill:begin (v1) -->
 ## Ticket — task tracker
 
@@ -181,7 +200,15 @@ This project uses `ticket` (CLI). Track work there, not in chat:
 you must parse. Full help: `ticket --help` and every subcommand.
 <!-- ticket:skill:end -->
 ";
-    assert_eq!(text, expected);
+    let before = "# Project notes\n\nkeep me  \n\n";
+    let after = "\n## Mine\n\ntrailing bytes, no newline";
+    let (new, action) = apply_block(&format!("{before}{v1}{after}")).unwrap();
+    assert_eq!(action, BlockAction::Replaced);
+    let (block, _) = apply_block("").unwrap();
+    assert_eq!(new, format!("{before}{block}{after}"));
+    assert!(new.contains("<!-- ticket:skill:begin (v2) -->"));
+    assert!(!new.contains("(v1)"));
+    assert!(!new.contains("JSONL stdin"));
 }
 
 // --- detection, prompting, defaults ---------------------------------------------------

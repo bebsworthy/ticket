@@ -62,7 +62,18 @@ never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
 ```sh
 ticket next --claim                  # first unblocked, unassigned todo → yours, doing
 ticket task PRJ-k3v9 brief           # paste-ready briefing: meta, desc, spec, questions, links
-ticket task PRJ-k3v9 question add <<< '{"question":"A or B?","suggestions":[{"text":"A"},{"text":"B"}]}'
+ticket task PRJ-k3v9 question template   # prints the question format: a heredoc ready to fill in
+ticket task PRJ-k3v9 question add <<'EOF'
+# Cache per write, or debounce 500 ms?
+
+Sync of 400 tickets takes 9.4 s; the cache rebuild per write is why.
+
+## Debounce (recommended)
+Sync back to 2.1 s; search can be ≤ 500 ms stale.
+
+## Per write
+Always fresh; sync stays slow.
+EOF
 ticket task PRJ-k3v9 question list --status answered   # the human answered in the UI
 ticket task PRJ-k3v9 question resolve q-7k2m9xq        # acted on it — loop closed
 ticket task PRJ-k3v9 move done

@@ -379,3 +379,131 @@ fn question_edit_takes_markdown_and_uploads_its_images() {
     );
     assert_eq!(s.asset_files(), ["s.png"]);
 }
+
+/// TCK-1fxx: `question template` prints the ready-to-paste heredoc for the
+/// canonical id (raw, byte-exact), exits 1 `not-found` on an unknown
+/// ticket, writes nothing, and its body pipes into `question add` cleanly.
+#[test]
+fn question_template_prints_the_heredoc_and_round_trips_into_add() {
+    let s = Setup::new();
+    let out = s
+        .world
+        .cli(&s.work)
+        .run(["task", &s.id, "question", "template"]);
+    out.ok();
+    assert_eq!(out.stdout, ticket::render::question_template(&s.id));
+    assert!(
+        out.stdout
+            .starts_with(&format!("ticket task {} question add <<'EOF'\n---\n", s.id)),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.ends_with("\n…\nEOF\n"), "{}", out.stdout);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+
+    // A lowercase id resolves to the canonical one.
+    let lower = s
+        .world
+        .cli(&s.work)
+        .run(["task", &s.id.to_lowercase(), "question", "template"]);
+    lower.ok();
+    assert_eq!(lower.stdout, out.stdout);
+
+    let json = s
+        .world
+        .cli(&s.work)
+        .run(["task", &s.id, "question", "template", "--json"]);
+    json.ok();
+    let data = &json.json()["data"];
+    assert_eq!(data["ticket"], s.id.as_str());
+    let body = data["template"].as_str().expect("template");
+    assert_eq!(body, ticket::render::QUESTION_TEMPLATE_BODY);
+    assert_eq!(
+        out.stdout,
+        format!("ticket task {} question add <<'EOF'\n{body}EOF\n", s.id)
+    );
+
+    let missing = s
+        .world
+        .cli(&s.work)
+        .run(["task", "KITE-zzzz", "question", "template", "--json"]);
+    assert_eq!(missing.code, 1, "{}", missing.stdout);
+    assert_eq!(missing.json()["error"]["code"], "not-found");
+
+    // The body is a valid, warning-free question.
+    let added = s.add(body);
+    added.ok();
+    assert!(added.stderr.is_empty(), "{}", added.stderr);
+    let data = &added.json()["data"];
+    assert_eq!(data["added"], 1);
+    assert!(data.get("warnings").is_none(), "{data}");
+    let row = &data["rows"][0];
+    assert_eq!(row["blocking"], true, "{row}");
+    assert_eq!(row["default"], 1, "{row}");
+}
+
+/// TCK-1fxx: an input-quality warning earns exactly one `hint:` naming
+/// `question template` — stderr in both modes, never in the JSON, exit 0;
+/// a clean add prints no hint.
+#[test]
+fn question_add_warnings_point_at_the_template_once() {
+    let s = Setup::new();
+    let hint = format!(
+        "hint: `ticket task {} question template` prints the question format",
+        s.id
+    );
+    let bare = "# Use A or B?\n## A\n## B\n";
+    let md = s
+        .world
+        .cli(&s.work)
+        .stdin(bare)
+        .run(["task", &s.id, "question", "add"]);
+    md.ok();
+    assert_eq!(md.stderr.matches("warning: ").count(), 2, "{}", md.stderr);
+    assert_eq!(md.stderr.matches("hint: ").count(), 1, "{}", md.stderr);
+    assert!(md.stderr.contains(&hint), "{}", md.stderr);
+    assert!(!md.stdout.contains("hint"), "{}", md.stdout);
+
+    let json = s.add(bare);
+    json.ok();
+    let warnings = json.json()["data"]["warnings"]
+        .as_array()
+        .expect("data.warnings")
+        .len();
+    assert_eq!(warnings, 2);
+    assert!(!json.stdout.contains("hint"), "{}", json.stdout);
+    assert_eq!(json.stderr.trim_end(), hint, "{}", json.stderr);
+
+    // Several warned questions in one call still hint once.
+    let two = s.add("# One?\n# Two?\n");
+    two.ok();
+    assert_eq!(two.stderr.matches("hint: ").count(), 1, "{}", two.stderr);
+
+    let clean = s.add("# Ship?\n\nwhy\n\n## Yes\nship it\n## No\nwait\n");
+    clean.ok();
+    assert!(clean.stderr.is_empty(), "{}", clean.stderr);
+}
+
+/// TCK-1fxx: the SKILL.md "good" worked example (the 4-backtick fence of
+/// `## Asking the human`) is accepted by `question add` with no warnings.
+#[test]
+fn skill_md_good_example_adds_without_warnings() {
+    let skill = ticket::skill::SKILL_MD;
+    let (_, section) = skill
+        .split_once("## Asking the human")
+        .expect("the Asking the human section");
+    let (_, fenced) = section.split_once("````sh\n").expect("the good example");
+    let (example, _) = fenced.split_once("\n````").expect("closing fence");
+    let (command, rest) = example.split_once('\n').expect("command line");
+    assert_eq!(command, "ticket task PRJ-k3v9 question add <<'EOF'");
+    let body = rest.strip_suffix("EOF").expect("heredoc terminator");
+    assert!(body.contains("```mermaid"), "{body}");
+
+    let s = Setup::new();
+    let out = s.add(body);
+    out.ok();
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+    let data = &out.json()["data"];
+    assert!(data.get("warnings").is_none(), "{data}");
+    assert_eq!(data["added"], 1);
+}

@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-1fxx — Skill and template nudges for rich questions.**
+  `ticket task <ID> question template` prints a ready-to-paste
+  `question add` heredoc for the ticket (front matter keys commented, a
+  context paragraph, two options; `--json`: `{ticket, template}`), and a
+  `question add` that draws an input-quality warning (no context, no
+  option detail, …) adds one `hint:` pointing at it. The skill gains an
+  **Asking the human** section — the question-writing standard, a bad
+  and a good worked example, when to set `blocking` and `multiple`,
+  editing and answering a clarify flag — and leads with the markdown
+  heredoc (JSONL is still accepted). The managed AGENTS.md/CLAUDE.md
+  block moves to v2 and the `brief` footer names the markdown form
+  instead of JSONL. **Re-run `ticket skill install`** to pick up the new
+  skill and block (this repo's own AGENTS.md block updates the same
+  way). SPEC 0.9.24, markdown format 15.
 - **TCK-6cbv — Clarify flag and changing a decision before resolve.**
   The human can hand an open question back to the agent:
   `ticket task <ID> question clarify <qid> [--note TEXT]` flags it

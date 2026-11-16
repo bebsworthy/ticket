@@ -59,6 +59,7 @@ ticket task <ID> question unclarify
 ticket task <ID> question resolve
 ticket task <ID> question reopen
 ticket task <ID> question edit
+ticket task <ID> question template
 ticket task <ID> link add
 ticket task <ID> link remove
 ticket task <ID> links
@@ -100,12 +101,14 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
   add `"expect_revision":"<revision>"` (from the `--json` view you read) to
   refuse the write with exit 1 if the ticket changed since
 - `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
-- `ticket task <ID> question add` with one JSON object per line, e.g.
-  `{"question":"Use A or B?","suggestions":[{"text":"A"},{"text":"B"}]}`
-  (`suggestions` is optional; each one is an object with a `text` field);
-  optional keys: `context` (markdown: why you ask), per suggestion `detail`
-  (markdown) and `recommended: true` (at most one), `default` (1-based:
-  what you do if nobody answers), `blocking`, `multiple`
+- `ticket task <ID> question add` with a markdown quoted heredoc
+  (`<<'EOF'` … `EOF`): `# question`, the context below it, one `## option`
+  per choice with its detail below, optional `---` front matter
+  (`default`, `blocking`, `multiple`). `ticket task <ID> question template`
+  prints it ready to paste; see **Asking the human** for what goes in it.
+  JSONL is also accepted (first char `{`), one object per line: keys
+  `question`, `context`, `suggestions[].text`/`detail`/`recommended`,
+  `default`, `blocking`, `multiple`
 
 ## Data model in brief
 
@@ -159,7 +162,8 @@ Exit codes:
    for handing it to a sub-agent.
 2. **Create → analyze → ask.** `ticket task new <title>`, put the what/why in
    `desc set` and the plan in `spec set`, then batch your questions for the
-   human in one `ticket task <ID> question add` call.
+   human in one `ticket task <ID> question add` call (how to write them:
+   **Asking the human** below).
 3. **Never poll.** Questions are answered asynchronously by the human. Do
    not spin on `question list`; continue other work or end your turn.
 4. **Read answers with `question list`.** `ticket task <ID>` only counts the
@@ -170,15 +174,8 @@ Exit codes:
    the old answer standing as the decision of record:
    `ticket task <ID> question reopen <qid>` (clears approvals), record the
    new decision with `question answer`/`approve`, act on it, then resolve
-   again. To reword an open or answered question (more context, clearer
-   options), pipe the whole question again, in the `add` format, into
-   `ticket task <ID> question edit <qid>` — same id, the discussion stays
-   in one place; changed options clear the human's approvals. When the
-   human asks for more context, the question shows `clarify` (with their
-   note) in `question list`, `ticket task <ID>` and `brief`, and
-   `ticket next` names every flagged question first (`clarify requested:
-   …`): answer it with `question edit` — the edit clears the flag
-   (`question unclarify <qid>` when the context is already there). Until
+   again. To reword a question, or when the human flags one for
+   clarification, edit it in place (**Asking the human** below). Until
    you resolve, the human may change their decision (switch or withdraw
    an approval, clear the answer): always act on the latest one.
 5. **Handle review comments.** Humans comment on spans of the description or
@@ -206,6 +203,113 @@ Exit codes:
 10. Removing a ticket: `ticket task <ID> delete` is a soft delete that
     `restore` undoes. Never `--purge` — it destroys the ticket and its
     comments, questions and links for good; leave that to a human.
+
+## Asking the human
+
+Questions carry the human's decisions, asynchronously. The human decides
+from the question alone: no chat scrollback, no code open.
+`ticket task <ID> question template` prints the format, ready to paste.
+
+**The standard.** The `#` line is one decidable question. The context
+(the text up to the first `##`) says why you ask now, what you found
+(file:line, measurements, links) and what breaks or costs what. Each
+option (`## title`) says in its body what choosing it means: the
+effect, the cost, the risk. A table, pros/cons bullets or a diagram are
+fine when they explain faster; nothing parses them. Mark at most one
+option `(recommended)` and say why in its body. Set `default` when you
+will go ahead with an option if nobody answers. One concern per
+question, and batch related ones in one call (several `#` in one
+heredoc; front matter only applies to a call with one `#`, so a question
+that sets `default`, `blocking` or `multiple` goes in its own call, or
+batch as JSONL). `question add` warns about a missing context or option detail:
+fix the question, don't ignore the warning.
+
+**Worked example.** Bad — it prints two warnings, and the human has to
+come back and ask what A and B even are:
+
+```text
+# Use A or B?
+## A
+## B
+```
+
+Good:
+
+````sh
+ticket task PRJ-k3v9 question add <<'EOF'
+---
+default: 1
+---
+# Invalidate the search cache on every write, or on a 500 ms debounce?
+
+Every write clears the search cache (`search.rs:212`). A `ticket sync`
+of a 400-ticket clone does ~180 writes/s, so the cache is rebuilt ~180
+times a second and the sync takes 9.4 s instead of 2.1 s. The web UI
+learns about writes over SSE:
+
+```mermaid
+sequenceDiagram
+    CLI->>Store: write
+    Store->>Index: reindex
+    Index-->>SPA: SSE change
+```
+
+## Debounce by 500 ms (recommended)
+Writes inside one 500 ms window share a rebuild, so the sync is back to
+~2.1 s. A search in that window can miss the newest write; the SSE
+event still arrives and the UI refreshes once the window closes. I
+recommend it: nobody searches mid-sync, and the slow sync hurts daily.
+
+| | sync of 400 tickets | search freshness |
+| --- | --- | --- |
+| every write | 9.4 s | always fresh |
+| debounce | 2.1 s | up to 500 ms stale |
+
+## Invalidate on every write
+Keeps today's behaviour: search is never stale, nothing else changes,
+and large syncs stay slow (growing linearly with the ticket count).
+EOF
+````
+
+**When to set `blocking`.** `blocking` is a marker only. Set
+`blocking: true` only when you will not proceed on this point without
+an answer: an irreversible or costly choice (schema or public contract,
+deleting data, spending money), or a product call you have no basis to
+make. Then continue with other work, or end your turn; never poll.
+Otherwise leave it off, set `default`, proceed with the default, note
+in the spec that the answer may change it, and act on the answer when
+it comes. `blocking` is shown to the human (inbox, `question list`,
+`ticket task <ID>`) but does not stop `ticket next` handing out the
+ticket.
+
+**When to set `multiple`.** Set `multiple: true` only when the options
+are not alternatives — the human may sensibly take several at once
+("which of these cleanups should I do?", "which platforms must the
+release cover?"). Then each option must stand alone, approve adds
+instead of replacing, and you act on every approved option. Leave it
+off for a choice between alternatives (the default): approve then
+replaces, so the human can change their mind. Never use `multiple` to
+mean "A plus part of C" — that is a free answer. A multiple question
+needs at least two options; `default` and `(recommended)` still name a
+single option.
+
+**Editing, and answering a clarify flag.** When the human asks for more
+context, the question shows `clarify` (with their note) in
+`question list`, `ticket task <ID>` and `brief`, and `ticket next`
+names every flagged question first (`clarify requested: …`): the
+question was not decidable. Rewrite it in place — pipe the whole
+question, in the `add` markdown form with exactly one `#`, into
+`ticket task <ID> question edit <qid>`. Address the note in the context
+or option bodies, keep the qid, and never re-ask it as a new question
+or answer it in chat. The edit clears the flag
+(`question unclarify <qid>` when the context is already there). Editing
+also works on an answered question, but changing its options (or
+`multiple`) clears the human's approvals and the question is open
+again — do that only to fix a real mistake or answer a clarify, and say
+in the context what changed.
+
+**Images**: reference local files (`![alt](./shot.png)`) and they
+upload as ticket assets; don't paste base64.
 
 ## Parallelize the backlog (orchestrating N implementers)
 
