@@ -101,9 +101,13 @@ pub enum Op {
     QuestionAnswer {
         text: String,
     },
-    /// 1-based, the CLI spelling.
+    /// 1-based, the CLI spelling. TCK-6cbv: `replace` (written `true`,
+    /// absent otherwise) clears every approval before setting this one —
+    /// the single-choice approve; without it the approve adds (a
+    /// `multiple` question, and every line written before TCK-6cbv).
     QuestionApprove {
         suggestion: i64,
+        replace: bool,
     },
     /// `basis`: the eid of the last decision event the writer folded.
     QuestionResolve {
@@ -114,6 +118,20 @@ pub enum Op {
     QuestionEdit {
         body: QuestionBody,
     },
+    /// TCK-6cbv: the human asks the agent for more context on an open
+    /// question (`note` omitted when none). Not a decision.
+    QuestionClarify {
+        note: Option<String>,
+    },
+    /// TCK-6cbv: withdraw the clarify flag.
+    QuestionUnclarify,
+    /// TCK-6cbv: withdraw approval `suggestion` (1-based), or every
+    /// approval when absent. A decision.
+    QuestionUnapprove {
+        suggestion: Option<i64>,
+    },
+    /// TCK-6cbv: clear the free answer. A decision.
+    QuestionUnanswer,
 }
 
 /// One option of a question (TCK-97av): the title (`text`, the frozen
@@ -204,6 +222,10 @@ impl Op {
             Op::QuestionResolve { .. } => "question.resolve",
             Op::QuestionReopen => "question.reopen",
             Op::QuestionEdit { .. } => "question.edit",
+            Op::QuestionClarify { .. } => "question.clarify",
+            Op::QuestionUnclarify => "question.unclarify",
+            Op::QuestionUnapprove { .. } => "question.unapprove",
+            Op::QuestionUnanswer => "question.unanswer",
         }
     }
 
@@ -255,9 +277,33 @@ impl Op {
             }
             // TCK-sydn: the add's body keys, in the add's order, no `was`.
             Op::QuestionEdit { body } => push_body(&mut push, body),
-            Op::QuestionApprove { suggestion } => push("suggestion", suggestion.to_string()),
+            Op::QuestionApprove {
+                suggestion,
+                replace,
+            } => {
+                push("suggestion", suggestion.to_string());
+                // TCK-6cbv: `replace` after `suggestion`, only when true.
+                if *replace {
+                    push("replace", "true".to_string());
+                }
+            }
             Op::QuestionResolve { basis } => push("basis", json_string(basis)),
-            Op::CommentClose | Op::CommentReopen | Op::CommentRemove | Op::QuestionReopen => {}
+            Op::QuestionClarify { note } => {
+                if let Some(note) = note {
+                    push("note", json_string(note));
+                }
+            }
+            Op::QuestionUnapprove { suggestion } => {
+                if let Some(suggestion) = suggestion {
+                    push("suggestion", suggestion.to_string());
+                }
+            }
+            Op::CommentClose
+            | Op::CommentReopen
+            | Op::CommentRemove
+            | Op::QuestionReopen
+            | Op::QuestionUnclarify
+            | Op::QuestionUnanswer => {}
         }
         out
     }
@@ -652,16 +698,21 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
             }
         }
         "question.approve" => {
-            allowed.push("suggestion");
-            let suggestion = match map.get("suggestion") {
-                Some(serde_json::Value::Number(number)) => number
-                    .as_i64()
-                    .filter(|n| *n >= 1)
-                    .ok_or_else(|| "\"suggestion\" is not a 1-based number".to_string())?,
-                Some(_) => return Err("\"suggestion\" is not a 1-based number".to_string()),
+            allowed.extend(["suggestion", "replace"]);
+            let suggestion = match suggestion_number(&map)? {
+                Some(suggestion) => suggestion,
                 None => return Err("missing \"suggestion\"".to_string()),
             };
-            Op::QuestionApprove { suggestion }
+            // TCK-6cbv: one spelling — `true` when present.
+            let replace = match map.get("replace") {
+                None => false,
+                Some(serde_json::Value::Bool(true)) => true,
+                Some(_) => return Err("\"replace\" must be true when present".to_string()),
+            };
+            Op::QuestionApprove {
+                suggestion,
+                replace,
+            }
         }
         "question.resolve" => {
             allowed.push("basis");
@@ -684,6 +735,27 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
                 body: parse_question_body(&map)?,
             }
         }
+        "question.clarify" => {
+            allowed.push("note");
+            // TCK-6cbv: a note is non-empty text (none = the key omitted).
+            let note = match map.get("note") {
+                None => None,
+                Some(serde_json::Value::String(note)) if !note.is_empty() => Some(note.clone()),
+                Some(serde_json::Value::String(_)) => {
+                    return Err("\"note\" is empty (omit it instead)".to_string())
+                }
+                Some(_) => return Err("\"note\" is not a string".to_string()),
+            };
+            Op::QuestionClarify { note }
+        }
+        "question.unclarify" => Op::QuestionUnclarify,
+        "question.unapprove" => {
+            allowed.push("suggestion");
+            Op::QuestionUnapprove {
+                suggestion: suggestion_number(&map)?,
+            }
+        }
+        "question.unanswer" => Op::QuestionUnanswer,
         other => {
             return Err(format!(
                 "unknown op {other:?} (written by a newer ticket? — upgrade ticket)"
@@ -721,6 +793,22 @@ pub fn parse_line(line: &str) -> Result<Event, String> {
         ));
     }
     Ok(event)
+}
+
+/// The 1-based `suggestion` key of `question.approve` / (TCK-6cbv)
+/// `question.unapprove`; `None` when absent.
+fn suggestion_number(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<i64>, String> {
+    match map.get("suggestion") {
+        None => Ok(None),
+        Some(serde_json::Value::Number(number)) => number
+            .as_i64()
+            .filter(|n| *n >= 1)
+            .map(Some)
+            .ok_or_else(|| "\"suggestion\" is not a 1-based number".to_string()),
+        Some(_) => Err("\"suggestion\" is not a 1-based number".to_string()),
+    }
 }
 
 /// The TCK-97av question body of a `question.add` (and TCK-sydn
@@ -891,10 +979,21 @@ pub struct FoldQuestion {
     /// TCK-sydn: the latest effective `question.edit` (`at`, `by`).
     pub edited_at: Option<String>,
     pub edited_by: Option<String>,
-    /// The eid of the last decision event (add/answer/approve/reopen, and
-    /// an edit that cleared approvals) — the `basis` a resolve written now
-    /// carries.
+    /// TCK-6cbv: the standing clarify request, if any.
+    pub clarify: Option<FoldClarify>,
+    /// The eid of the last decision event (add/answer/approve/reopen,
+    /// unapprove/unanswer, and an edit that cleared approvals) — the
+    /// `basis` a resolve written now carries.
     pub last_decision: String,
+}
+
+/// A question's clarify flag (TCK-6cbv): the request's note, actor and
+/// stamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldClarify {
+    pub note: Option<String>,
+    pub by: Option<String>,
+    pub at: String,
 }
 
 /// What [`fold`] produced for one ticket's log.
@@ -1019,6 +1118,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     revised_by: None,
                     edited_at: None,
                     edited_by: None,
+                    clarify: None,
                     last_decision: event.eid.clone(),
                 });
             }
@@ -1026,7 +1126,11 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
             | Op::QuestionApprove { .. }
             | Op::QuestionResolve { .. }
             | Op::QuestionReopen
-            | Op::QuestionEdit { .. } => {
+            | Op::QuestionEdit { .. }
+            | Op::QuestionClarify { .. }
+            | Op::QuestionUnclarify
+            | Op::QuestionUnapprove { .. }
+            | Op::QuestionUnanswer => {
                 let Some((index, _)) = questions.get(&event.id) else {
                     continue;
                 };
@@ -1045,15 +1149,31 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                         question.answer_date = Some(event.at.clone());
                         question.status = "answered".to_string();
                         question.last_decision = event.eid.clone();
+                        // TCK-6cbv: the human decided — nothing waits on
+                        // the agent.
+                        question.clarify = None;
                     }
-                    Op::QuestionApprove { suggestion } => {
+                    Op::QuestionApprove {
+                        suggestion,
+                        replace,
+                    } => {
                         let index = usize::try_from(*suggestion - 1).ok();
-                        let Some(slot) = index.and_then(|i| question.suggestions.get_mut(i)) else {
+                        if index.and_then(|i| question.suggestions.get(i)).is_none() {
                             continue; // out of range: no effect
-                        };
-                        // TCK-97av: additive on every question — `multiple`
-                        // changes no verb yet (TCK-6cbv).
-                        slot.approved = true;
+                        }
+                        // TCK-6cbv: the line records the writer's intent —
+                        // `replace` (single-choice) clears every slot first;
+                        // without it the approve adds (a `multiple`
+                        // question, every older line). The fold never
+                        // consults `multiple`.
+                        for (i, slot) in question.suggestions.iter_mut().enumerate() {
+                            if Some(i) == index {
+                                slot.approved = true;
+                            } else if *replace {
+                                slot.approved = false;
+                            }
+                        }
+                        question.clarify = None;
                         if question.status == "resolved" {
                             question.revised_at = Some(event.at.clone());
                             question.revised_by = event.by.clone();
@@ -1070,6 +1190,51 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                             continue;
                         }
                         apply_edit(question, body, event);
+                        // TCK-6cbv: the agent answered the clarify request.
+                        question.clarify = None;
+                    }
+                    Op::QuestionClarify { note } => {
+                        // TCK-6cbv: only an open question waits on context;
+                        // after a decision the request is moot (a no-op).
+                        if question.status == "open" {
+                            question.clarify = Some(FoldClarify {
+                                note: note.clone(),
+                                by: event.by.clone(),
+                                at: event.at.clone(),
+                            });
+                        }
+                    }
+                    Op::QuestionUnclarify => question.clarify = None,
+                    Op::QuestionUnapprove { suggestion } => {
+                        let cleared = match suggestion {
+                            Some(n) => match usize::try_from(*n - 1)
+                                .ok()
+                                .and_then(|i| question.suggestions.get_mut(i))
+                            {
+                                Some(slot) if slot.approved => {
+                                    slot.approved = false;
+                                    true
+                                }
+                                _ => false,
+                            },
+                            None => {
+                                let any = question.suggestions.iter().any(|slot| slot.approved);
+                                for slot in &mut question.suggestions {
+                                    slot.approved = false;
+                                }
+                                any
+                            }
+                        };
+                        if cleared {
+                            withdraw_decision(question, event);
+                        }
+                    }
+                    Op::QuestionUnanswer => {
+                        if question.answer_text.is_some() {
+                            question.answer_text = None;
+                            question.answer_date = None;
+                            withdraw_decision(question, event);
+                        }
                     }
                     Op::QuestionResolve { basis } => {
                         if question.status != "answered" {
@@ -1107,6 +1272,28 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
         }
     }
     Ok(state)
+}
+
+/// After an effective `question.unapprove` / `question.unanswer`
+/// (TCK-6cbv): the status is recomputed (`answered` while an approval or
+/// the answer text remains, else `open`) and the event is the last
+/// decision. On a resolved question it is the concurrent-reversal rule of
+/// `answer`/`approve`: applied, `revised` stamped, the resolve undone.
+fn withdraw_decision(question: &mut FoldQuestion, event: &Event) {
+    if question.status == "resolved" {
+        question.revised_at = Some(event.at.clone());
+        question.revised_by = event.by.clone();
+    }
+    let decided =
+        question.answer_text.is_some() || question.suggestions.iter().any(|slot| slot.approved);
+    if decided {
+        question.status = "answered".to_string();
+        question.answered_by = event.by.clone();
+    } else {
+        question.status = "open".to_string();
+        question.answered_by = None;
+    }
+    question.last_decision = event.eid.clone();
 }
 
 /// The `question.edit` fold on an open or answered question (TCK-sydn):
@@ -1347,6 +1534,7 @@ fn question_drafts(question: &LegacyQuestion, drafts: &mut Vec<Draft>) {
                     &last,
                     Op::QuestionApprove {
                         suggestion: *suggestion,
+                        replace: false,
                     },
                 );
             }
@@ -1378,7 +1566,14 @@ fn question_drafts(question: &LegacyQuestion, drafts: &mut Vec<Draft>) {
                     push(drafts, &last, Op::QuestionAnswer { text: text.clone() });
                 }
                 (None, _) if !question.suggestions.is_empty() => {
-                    push(drafts, &last, Op::QuestionApprove { suggestion: 1 });
+                    push(
+                        drafts,
+                        &last,
+                        Op::QuestionApprove {
+                            suggestion: 1,
+                            replace: false,
+                        },
+                    );
                 }
                 (None, _) => {}
             }
@@ -1401,6 +1596,7 @@ fn question_drafts(question: &LegacyQuestion, drafts: &mut Vec<Draft>) {
                     &last,
                     Op::QuestionApprove {
                         suggestion: *suggestion,
+                        replace: false,
                     },
                 );
             }
@@ -1614,7 +1810,14 @@ mod tests {
     #[test]
     fn approve_and_concurrent_reopen() {
         let add = add_question(T0, 0, "q-qqqqqqq");
-        let approve1 = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let approve1 = q(
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+            T1,
+            0,
+        );
         let resolve = q(
             Op::QuestionResolve {
                 basis: approve1.eid.clone(),
@@ -1623,7 +1826,14 @@ mod tests {
             1,
         );
         let reopen = q(Op::QuestionReopen, T2, 0);
-        let approve2 = q(Op::QuestionApprove { suggestion: 2 }, T2, 0);
+        let approve2 = q(
+            Op::QuestionApprove {
+                suggestion: 2,
+                replace: false,
+            },
+            T2,
+            0,
+        );
         let state = fold(&[
             add.clone(),
             approve1.clone(),
@@ -1966,9 +2176,23 @@ mod tests {
             Some("Simple.\n\n| a | b |")
         );
         assert_eq!(question.suggestions[1].detail, None);
-        // Approve stays additive on a multiple question (TCK-6cbv changes it).
-        let one = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
-        let two = q(Op::QuestionApprove { suggestion: 2 }, T1, 1);
+        // TCK-6cbv: approve adds on a multiple question (no `replace`).
+        let one = q(
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+            T1,
+            0,
+        );
+        let two = q(
+            Op::QuestionApprove {
+                suggestion: 2,
+                replace: false,
+            },
+            T1,
+            1,
+        );
         let state = fold(&[event, one, two]).unwrap();
         let question = state.question("q-qqqqqqq").unwrap();
         assert!(question.suggestions.iter().all(|s| s.approved));
@@ -2184,7 +2408,14 @@ mod tests {
     #[test]
     fn unchanged_options_keep_approvals_and_status() {
         let add = add_question(T0, 0, "q-qqqqqqq");
-        let approve = q(Op::QuestionApprove { suggestion: 2 }, T1, 0);
+        let approve = q(
+            Op::QuestionApprove {
+                suggestion: 2,
+                replace: false,
+            },
+            T1,
+            0,
+        );
         // Only the question line, context, recommended, default, blocking.
         let body = QuestionBody {
             text: "Which one, really?".into(),
@@ -2204,7 +2435,14 @@ mod tests {
     #[test]
     fn changed_options_or_a_multiple_flip_clear_approvals() {
         let add = add_question(T0, 0, "q-qqqqqqq");
-        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let approve = q(
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+            T1,
+            0,
+        );
         let renamed = QuestionBody::plain("Which?".into(), vec!["a2".into(), "b".into()]);
         let detailed = QuestionBody {
             suggestions: vec![
@@ -2252,7 +2490,14 @@ mod tests {
     #[test]
     fn an_edit_after_resolve_is_stale_and_a_later_resolve_needs_the_edit() {
         let add = add_question(T0, 0, "q-qqqqqqq");
-        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let approve = q(
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+            T1,
+            0,
+        );
         let resolve = q(
             Op::QuestionResolve {
                 basis: approve.eid.clone(),
@@ -2293,7 +2538,14 @@ mod tests {
     #[test]
     fn edit_and_approve_from_two_clones_fold_the_same_in_any_order() {
         let add = add_question(T0, 0, "q-qqqqqqq");
-        let approve = q(Op::QuestionApprove { suggestion: 1 }, T1, 0);
+        let approve = q(
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+            T1,
+            0,
+        );
         let change = edit(
             QuestionBody::plain("Which?".into(), vec!["x".into(), "y".into()]),
             T1,
@@ -2309,5 +2561,433 @@ mod tests {
         let state = fold(&[edit(which(), T1, 0)]).unwrap();
         assert!(state.questions.is_empty());
         assert!(state.stale_edits.is_empty());
+    }
+
+    // --- clarify and decision changes (TCK-6cbv) -------------------------------------
+
+    fn approve(n: i64, replace: bool, at: &str, k: i64) -> Event {
+        q(
+            Op::QuestionApprove {
+                suggestion: n,
+                replace,
+            },
+            at,
+            k,
+        )
+    }
+
+    /// A three-option question (`multiple` as given).
+    fn add_three(multiple: bool) -> Event {
+        Event::new(
+            T0,
+            0,
+            "q-qqqqqqq",
+            Some("agent".into()),
+            Op::QuestionAdd {
+                body: QuestionBody {
+                    multiple,
+                    ..QuestionBody::plain("Which?".into(), vec!["a".into(), "b".into(), "c".into()])
+                },
+                was: None,
+            },
+        )
+    }
+
+    #[test]
+    fn new_ops_round_trip_as_v2_lines_with_their_keys() {
+        let cases = [
+            (
+                Op::QuestionApprove {
+                    suggestion: 2,
+                    replace: true,
+                },
+                ",\"suggestion\":2,\"replace\":true}",
+            ),
+            (
+                Op::QuestionApprove {
+                    suggestion: 2,
+                    replace: false,
+                },
+                ",\"suggestion\":2}",
+            ),
+            (
+                Op::QuestionClarify {
+                    note: Some("why\nthis?".into()),
+                },
+                ",\"note\":\"why\\nthis?\"}",
+            ),
+            (Op::QuestionClarify { note: None }, ",\"by\":\"Ada\"}"),
+            (Op::QuestionUnclarify, ",\"by\":\"Ada\"}"),
+            (
+                Op::QuestionUnapprove {
+                    suggestion: Some(3),
+                },
+                ",\"suggestion\":3}",
+            ),
+            (
+                Op::QuestionUnapprove { suggestion: None },
+                ",\"by\":\"Ada\"}",
+            ),
+            (Op::QuestionUnanswer, ",\"by\":\"Ada\"}"),
+        ];
+        for (op, tail) in cases {
+            let event = Event::new(T1, 0, "q-qqqqqqq", Some("Ada".into()), op.clone());
+            let line = event.line();
+            assert!(line.starts_with("{\"v\":2,"), "{line}");
+            assert!(
+                line.contains(&format!("\"op\":\"{}\"", op.name())),
+                "{line}"
+            );
+            assert!(line.trim_end().ends_with(tail), "{line} vs {tail}");
+            let parsed = parse_line(line.trim_end()).unwrap();
+            assert_eq!(parsed, event);
+            assert_eq!(
+                Event::new(T1, 0, "q-qqqqqqq", Some("Ada".into()), op).eid,
+                event.eid,
+                "stable eid"
+            );
+        }
+    }
+
+    #[test]
+    fn new_op_keys_have_one_spelling() {
+        let line = |op: Op| {
+            Event::new(T1, 0, "q-qqqqqqq", None, op)
+                .line()
+                .trim_end()
+                .to_string()
+        };
+        let approve = line(Op::QuestionApprove {
+            suggestion: 1,
+            replace: true,
+        });
+        // A tampered line fails the eid check after the key checks pass,
+        // so assert on the key error itself.
+        for (bad, needle) in [
+            (
+                approve.replacen("\"replace\":true", "\"replace\":false", 1),
+                "\"replace\" must be true",
+            ),
+            (
+                line(Op::QuestionClarify {
+                    note: Some("x".into()),
+                })
+                .replacen("\"note\":\"x\"", "\"note\":\"\"", 1),
+                "\"note\" is empty",
+            ),
+            (
+                line(Op::QuestionUnapprove {
+                    suggestion: Some(1),
+                })
+                .replacen("\"suggestion\":1", "\"suggestion\":0", 1),
+                "1-based",
+            ),
+            (
+                line(Op::QuestionUnanswer).replacen("}", ",\"text\":\"x\"}", 1),
+                "unknown key \"text\"",
+            ),
+            (
+                line(Op::QuestionUnclarify).replacen("}", ",\"note\":\"x\"}", 1),
+                "unknown key \"note\"",
+            ),
+        ] {
+            let err = parse_line(&bad).unwrap_err();
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn replace_switches_and_additive_adds() {
+        let single = fold(&[
+            add_three(false),
+            approve(1, true, T1, 0),
+            approve(2, true, T2, 0),
+        ])
+        .unwrap();
+        assert_eq!(approvals(&single), [false, true, false]);
+        let multiple = fold(&[
+            add_three(true),
+            approve(1, false, T1, 0),
+            approve(3, false, T2, 0),
+        ])
+        .unwrap();
+        assert_eq!(approvals(&multiple), [true, false, true]);
+    }
+
+    #[test]
+    fn a_legacy_log_with_two_v1_approvals_still_folds_to_two() {
+        let add = Event::with_version(
+            1,
+            T0,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionAdd {
+                body: QuestionBody::plain("Which?".into(), vec!["a".into(), "b".into()]),
+                was: None,
+            },
+        );
+        let one = Event::with_version(
+            1,
+            T1,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionApprove {
+                suggestion: 1,
+                replace: false,
+            },
+        );
+        let two = Event::with_version(
+            1,
+            T2,
+            0,
+            "q-qqqqqqq",
+            None,
+            Op::QuestionApprove {
+                suggestion: 2,
+                replace: false,
+            },
+        );
+        for event in [&one, &two] {
+            let line = event.line();
+            assert!(!line.contains("replace"), "{line}");
+            assert_eq!(&parse_line(line.trim_end()).unwrap(), event);
+        }
+        let state = fold(&[add, one, two]).unwrap();
+        assert_eq!(approvals(&state), [true, true]);
+        assert_eq!(state.question("q-qqqqqqq").unwrap().status, "answered");
+    }
+
+    #[test]
+    fn unapprove_one_or_all_recomputes_the_status() {
+        let base = [
+            add_three(true),
+            approve(1, false, T1, 0),
+            approve(3, false, T1, 1),
+        ];
+        let one = q(
+            Op::QuestionUnapprove {
+                suggestion: Some(1),
+            },
+            T2,
+            0,
+        );
+        let mut events = base.to_vec();
+        events.push(one.clone());
+        let state = fold(&events).unwrap();
+        assert_eq!(approvals(&state), [false, false, true]);
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(question.last_decision, one.eid);
+        let all = q(Op::QuestionUnapprove { suggestion: None }, T3, 0);
+        events.push(all.clone());
+        let state = fold(&events).unwrap();
+        assert_eq!(approvals(&state), [false, false, false]);
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "open");
+        assert_eq!(question.answered_by, None);
+        assert_eq!(question.last_decision, all.eid);
+        // Nothing left to withdraw: a no-op, the decision unmoved.
+        events.push(q(
+            Op::QuestionUnapprove {
+                suggestion: Some(3),
+            },
+            T3,
+            1,
+        ));
+        assert_eq!(
+            fold(&events)
+                .unwrap()
+                .question("q-qqqqqqq")
+                .unwrap()
+                .last_decision,
+            all.eid
+        );
+    }
+
+    #[test]
+    fn unanswer_clears_the_answer_and_keeps_an_approval() {
+        let answer = q(
+            Op::QuestionAnswer {
+                text: "free".into(),
+            },
+            T1,
+            0,
+        );
+        let unanswer = q(Op::QuestionUnanswer, T2, 0);
+        let state = fold(&[
+            add_question(T0, 0, "q-qqqqqqq"),
+            answer.clone(),
+            unanswer.clone(),
+        ])
+        .unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "open");
+        assert_eq!(question.answer_text, None);
+        assert_eq!(question.answer_date, None);
+        assert_eq!(question.last_decision, unanswer.eid);
+        let state = fold(&[
+            add_question(T0, 0, "q-qqqqqqq"),
+            answer,
+            approve(2, true, T1, 1),
+            unanswer,
+        ])
+        .unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(approvals(&state), [false, true]);
+    }
+
+    #[test]
+    fn a_resolve_after_a_change_holds_and_one_that_missed_it_is_stale() {
+        let add = add_three(true);
+        let one = approve(1, false, T1, 0);
+        let three = approve(3, false, T1, 1);
+        let unapprove = q(
+            Op::QuestionUnapprove {
+                suggestion: Some(1),
+            },
+            T2,
+            0,
+        );
+        // Resolved after seeing the unapprove: it holds.
+        let seen = q(
+            Op::QuestionResolve {
+                basis: unapprove.eid.clone(),
+            },
+            T3,
+            0,
+        );
+        let state = fold(&[
+            add.clone(),
+            one.clone(),
+            three.clone(),
+            unapprove.clone(),
+            seen,
+        ])
+        .unwrap();
+        assert_eq!(state.question("q-qqqqqqq").unwrap().status, "resolved");
+        assert!(state.stale_resolves.is_empty());
+        // Another clone resolved on `three` and missed the unapprove,
+        // which sorts before its resolve: stale.
+        let missed = q(
+            Op::QuestionResolve {
+                basis: three.eid.clone(),
+            },
+            T3,
+            0,
+        );
+        let state = fold(&[
+            add.clone(),
+            one.clone(),
+            three.clone(),
+            unapprove.clone(),
+            missed.clone(),
+        ])
+        .unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(
+            state.stale_resolves,
+            [("q-qqqqqqq".to_string(), missed.eid.clone())]
+        );
+        // The other order: the resolve lands first, the unapprove is the
+        // concurrent reversal — applied, `revised` stamped.
+        let early = q(
+            Op::QuestionResolve {
+                basis: three.eid.clone(),
+            },
+            T1,
+            2,
+        );
+        let state = fold(&[add, one, three, early, unapprove.clone()]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "answered");
+        assert_eq!(question.revised_at.as_deref(), Some(T2));
+        assert_eq!(approvals(&state), [false, false, true]);
+    }
+
+    #[test]
+    fn clarify_flags_an_open_question_and_every_decision_or_edit_clears_it() {
+        let add = add_question(T0, 0, "q-qqqqqqq");
+        let flag = Event::new(
+            T1,
+            0,
+            "q-qqqqqqq",
+            Some("Ada".into()),
+            Op::QuestionClarify {
+                note: Some("why?".into()),
+            },
+        );
+        let state = fold(&[add.clone(), flag.clone()]).unwrap();
+        let question = state.question("q-qqqqqqq").unwrap();
+        assert_eq!(question.status, "open");
+        assert_eq!(question.last_decision, add.eid, "not a decision");
+        assert_eq!(
+            question.clarify,
+            Some(FoldClarify {
+                note: Some("why?".into()),
+                by: Some("Ada".into()),
+                at: T1.into(),
+            })
+        );
+        // A second clarify replaces it.
+        let again = q(Op::QuestionClarify { note: None }, T2, 0);
+        let state = fold(&[add.clone(), flag.clone(), again]).unwrap();
+        let clarify = state
+            .question("q-qqqqqqq")
+            .unwrap()
+            .clarify
+            .clone()
+            .unwrap();
+        assert_eq!((clarify.note, clarify.at.as_str()), (None, T2));
+        for clear in [
+            q(Op::QuestionUnclarify, T2, 0),
+            q(Op::QuestionAnswer { text: "x".into() }, T2, 0),
+            approve(1, true, T2, 0),
+            edit(
+                QuestionBody::plain("Which, given X?".into(), vec!["a".into(), "b".into()]),
+                T2,
+                0,
+            ),
+        ] {
+            let state = fold(&[add.clone(), flag.clone(), clear.clone()]).unwrap();
+            assert_eq!(
+                state.question("q-qqqqqqq").unwrap().clarify,
+                None,
+                "{:?}",
+                clear.op
+            );
+        }
+        // On an answered question a clarify is a no-op.
+        let state = fold(&[
+            add,
+            q(Op::QuestionAnswer { text: "x".into() }, T1, 1),
+            q(Op::QuestionClarify { note: None }, T2, 0),
+        ])
+        .unwrap();
+        assert_eq!(state.question("q-qqqqqqq").unwrap().clarify, None);
+    }
+
+    #[test]
+    fn clarify_and_unapprove_from_two_clones_fold_the_same_in_any_order() {
+        let events = [
+            add_three(false),
+            approve(2, true, T1, 0),
+            q(Op::QuestionUnapprove { suggestion: None }, T2, 0),
+            q(
+                Op::QuestionClarify {
+                    note: Some("?".into()),
+                },
+                T2,
+                1,
+            ),
+            approve(3, true, T2, 2),
+        ];
+        let forward = fold(&events).unwrap();
+        let mut reversed = events.to_vec();
+        reversed.reverse();
+        assert_eq!(forward, fold(&reversed).unwrap());
     }
 }

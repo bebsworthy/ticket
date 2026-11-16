@@ -8,8 +8,8 @@
 //  tab collapses it (SSE). Agents ask, humans answer, agents act.
 //
 // Supporting coverage: inbox aggregation across 3 tickets with mixed
-// statuses + the nav "Q N" badge; the deep-link focus pulse; multi-approve
-// (DIFFERENT suggestions) incl. the same-suggestion re-approve guard
+// statuses + the nav "Q N" badge; the deep-link focus pulse; the
+// single-choice switch (TCK-6cbv) incl. the same-suggestion re-approve guard
 // surfaced from the REAL server (against a deliberately stale tab — the
 // race the guard exists for); answer-overwrite confirm; the guarded
 // force-resolve; and two-tab web↔web liveness.
@@ -203,7 +203,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("resolved-chip").filter({ hasText: r("q-000003") })).toBeVisible();
   });
 
-  test("re-approve guard surfaced from the real server; a DIFFERENT suggestion stays legal", async ({
+  test("re-approve guard surfaced from the real server; a DIFFERENT suggestion switches", async ({
     page,
   }) => {
     // Approve suggestion 1 server-side first (CLI), then hand the tab a
@@ -251,14 +251,14 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(card.getByTestId("question-error")).toContainText("already approved", {
       timeout: 8000,
     });
-    await expect(card.getByTestId("question-error")).toContainText("multi-select is legal");
+    await expect(card.getByTestId("question-error")).toContainText("single choice");
 
-    // A DIFFERENT suggestion is legal — it goes through the real route.
+    // A DIFFERENT suggestion switches (TCK-6cbv: single choice replaces).
     await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
     await expect(card.getByTestId("question-error")).toHaveCount(0, { timeout: 8000 });
     const answered = cli(["task", r("QST-0002"), "question", "list", "--status", "answered"]);
     expect(answered).toContain(r("q-000004"));
-    expect(answered).toContain("2 (2 approved)");
+    expect(answered).toContain("2 (1 approved)");
     await page.unroute(r("**/api/projects/*/tasks/QST-0002/questions*"));
   });
 
@@ -344,9 +344,13 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
       await card.getByTestId("question-expand").click();
       await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
 
-      // …and tab 2 sees TWO approved rows without any reload.
-      await expect(card2.getByTestId("suggestion-approved")).toHaveCount(2, { timeout: 8000 });
-      await expect(card2.getByTestId("question-suggestion-approve")).toHaveCount(0);
+      // …and tab 2 sees the approval SWITCH (single choice, TCK-6cbv)
+      // without any reload.
+      await expect(
+        card2.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]'),
+      ).toBeVisible({ timeout: 8000 });
+      await expect(card2.getByTestId("suggestion-approved")).toHaveCount(1);
+      await expect(card2.locator('[data-testid="question-suggestion-approve"][data-idx="0"]')).toBeVisible();
     } finally {
       await context2.close();
     }
@@ -559,5 +563,91 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     expect(reopened.startsWith(`## ${r("q-000003")} · answered · revised `)).toBe(true);
     await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
     await expect(card.getByTestId("question-answer")).toContainText("skip it after all");
+  });
+
+  // --- TCK-6cbv: changing a decision before resolve, and the clarify flag ----------
+
+  /** A fresh host ticket with one question; returns [ticket, qid]. */
+  function hostWithQuestion(title: string, question: string): [string, string] {
+    const ticket = cli(["task", "new", title]).split("\n")[0]!.trim();
+    const out = cli(["task", ticket, "question", "add"], { input: question, json: true });
+    const qid = JSON.parse(out).data.rows[0].id as string;
+    return [ticket, qid];
+  }
+
+  test("TCK-6cbv: single choice — another Approve switches, Undo withdraws, Clear empties the answer", async ({
+    page,
+  }) => {
+    const [ticket, qid] = hostWithQuestion(
+      "Switch host",
+      '{"question":"Which cache?","suggestions":[{"text":"lru"},{"text":"lfu"}]}',
+    );
+    await page.goto(`${p.base}/QST/t/${ticket}?tab=questions`);
+    const card = page.locator(`[data-testid="question-card"][data-qid="${qid}"]`);
+    await card.locator('[data-testid="question-suggestion-approve"][data-idx="0"]').click();
+    await expect(card).toHaveAttribute("data-status", "answered", { timeout: 8000 });
+    await card.locator('[data-testid="question-suggestion-approve"][data-idx="1"]').click();
+    await expect(
+      card.locator('[data-testid="question-suggestion"][data-idx="1"] [data-testid="suggestion-approved"]'),
+    ).toBeVisible({ timeout: 8000 });
+    await expect(card.getByTestId("suggestion-approved")).toHaveCount(1);
+    expect(cli(["task", ticket, "question", "list", "--status", "answered"])).toContain("2 (1 approved)");
+
+    await card.locator('[data-testid="question-suggestion-undo"][data-idx="1"]').click();
+    await expect(card).toHaveAttribute("data-status", "open", { timeout: 8000 });
+    await expect(card.getByTestId("suggestion-approved")).toHaveCount(0);
+
+    // A free answer (CLI) can be cleared from the web: open again.
+    cli(["task", ticket, "question", "answer", qid, "--text", "neither, for now"]);
+    await expect(card).toHaveAttribute("data-status", "answered", { timeout: 15_000 });
+    // The card stays expanded (the Undo above expanded it).
+    await card.getByTestId("question-answer-clear").click();
+    await expect(card).toHaveAttribute("data-status", "open", { timeout: 8000 });
+    await expect(card.getByTestId("question-answer")).toHaveCount(0);
+  });
+
+  test("TCK-6cbv: multiple choice — each option toggles under the pick-any hint", async ({ page }) => {
+    const [ticket, qid] = hostWithQuestion(
+      "Toggle host",
+      '{"question":"Which regions?","suggestions":[{"text":"eu"},{"text":"us"},{"text":"ap"}],"multiple":true}',
+    );
+    await page.goto(`${p.base}/QST/t/${ticket}?tab=questions`);
+    const card = page.locator(`[data-testid="question-card"][data-qid="${qid}"]`);
+    await expect(card.getByTestId("question-multiple-hint")).toHaveText("Multiple choice — pick any");
+    await card.locator('[data-testid="question-suggestion-approve"][data-idx="0"]').click();
+    await expect(card).toHaveAttribute("data-status", "answered", { timeout: 8000 });
+    await card.locator('[data-testid="question-suggestion-approve"][data-idx="2"]').click();
+    await expect(card.getByTestId("suggestion-approved")).toHaveCount(2, { timeout: 8000 });
+    await card.locator('[data-testid="question-suggestion-undo"][data-idx="0"]').click();
+    await expect(card.getByTestId("suggestion-approved")).toHaveCount(1, { timeout: 8000 });
+    await expect(
+      card.locator('[data-testid="question-suggestion"][data-idx="2"] [data-testid="suggestion-approved"]'),
+    ).toBeVisible();
+  });
+
+  test("TCK-6cbv: Need more context from the inbox — waiting on agent until the agent edits (SSE)", async ({
+    page,
+  }) => {
+    const [ticket, qid] = hostWithQuestion(
+      "Clarify host",
+      '{"question":"Ship the beta?","suggestions":[{"text":"yes"},{"text":"no"}]}',
+    );
+    await page.goto(`${p.base}/QST/q`);
+    const row = page.locator(`[data-testid="inbox-row"][data-qid="${qid}"]`);
+    await expect(row).toBeVisible({ timeout: 8000 });
+    await row.getByTestId("question-clarify-open").click();
+    await row.getByTestId("question-clarify-text").fill("Which beta — web or CLI?");
+    await row.getByTestId("question-clarify-send").click();
+    await expect(row.getByTestId("inbox-waiting-marker")).toBeVisible({ timeout: 8000 });
+    await expect(row.getByTestId("question-clarify-note")).toContainText("Which beta — web or CLI?");
+    expect(cli(["task", ticket, "question", "list"])).toContain("**clarify** · Ship the beta?");
+    expect(cli(["task", ticket])).toContain(`${qid} clarify`);
+
+    // The agent answers by editing; the marker leaves live.
+    cli(["task", ticket, "question", "edit", qid], {
+      input: '{"question":"Ship the web beta on Friday?","suggestions":[{"text":"yes"},{"text":"no"}]}',
+    });
+    await expect(row.getByTestId("inbox-waiting-marker")).toHaveCount(0, { timeout: 15_000 });
+    await expect(row.getByTestId("inbox-question-text")).toContainText("Ship the web beta on Friday?");
   });
 });

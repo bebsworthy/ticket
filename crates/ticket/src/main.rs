@@ -304,6 +304,23 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     QuestionCommand::Edit { qid } => {
                         ticket::questions::cmd_question_edit(&target.id, qid, ctx)
                     }
+                    QuestionCommand::Unapprove { qid, suggestion } => {
+                        ticket::questions::cmd_question_unapprove(&target.id, qid, *suggestion, ctx)
+                    }
+                    QuestionCommand::Unanswer { qid } => {
+                        ticket::questions::cmd_question_unanswer(&target.id, qid, ctx)
+                    }
+                    QuestionCommand::Clarify { qid, note } => {
+                        ticket::questions::cmd_question_clarify(
+                            &target.id,
+                            qid,
+                            note.as_deref(),
+                            ctx,
+                        )
+                    }
+                    QuestionCommand::Unclarify { qid } => {
+                        ticket::questions::cmd_question_unclarify(&target.id, qid, ctx)
+                    }
                 },
                 // Asset commands (TCK-0086, SPEC §5.3).
                 Some(TaskIdCommand::Asset { command }) => match command {

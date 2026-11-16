@@ -239,6 +239,13 @@ export interface QuestionView {
   /** TCK-0106: the last reopen date — the decision changed after it was
    * resolved; null (or absent on an older server) when never reopened. */
   revised?: string | null;
+  /** TCK-97av: the human may approve several options (TCK-6cbv: approve
+   * adds); otherwise approving another option switches. */
+  multiple?: boolean;
+  /** TCK-sydn: the last in-place edit date, null until edited. */
+  edited?: string | null;
+  /** TCK-6cbv: the standing "need more context" request, or null. */
+  clarify?: { note: string | null; by?: string | null; date: string } | null;
   /** TCK-0131: the legacy sequential id (`q-000045`) a migrated question
    * carried — absent for questions created since. */
   was?: string;

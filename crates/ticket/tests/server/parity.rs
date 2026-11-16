@@ -372,6 +372,79 @@ fn cli_and_api_produce_identical_worlds() {
         "/api/projects/TCK/tasks/TCK-0001/questions/q-000001",
         Some(edited),
     );
+    // TCK-6cbv: the decision changes and the clarify flag — unanswer
+    // (open again), clarify with a note, two approvals on the now-multiple
+    // question (the second adds; the first cleared the flag), unapprove all.
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "question", "unanswer", "q-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "DELETE",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer",
+        None,
+    );
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        [
+            "task",
+            "TCK-0001",
+            "question",
+            "clarify",
+            "q-000001",
+            "--note",
+            "Why later?",
+        ],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/clarify",
+        Some(r#"{"note":"Why later?"}"#),
+    );
+    for n in ["1", "3"] {
+        cli_expect(
+            &cli.world,
+            &cli.root,
+            [
+                "task",
+                "TCK-0001",
+                "question",
+                "approve",
+                "q-000001",
+                "--suggestion",
+                n,
+            ],
+            None,
+            0,
+        );
+        expect_ok(
+            port,
+            "POST",
+            "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve",
+            Some(&format!("{{\"suggestion\":{n}}}")),
+        );
+    }
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "question", "unapprove", "q-000001"],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "DELETE",
+        "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/approve",
+        None,
+    );
 
     // link
     cli_expect(

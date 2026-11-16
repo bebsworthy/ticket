@@ -589,6 +589,41 @@ B: $BCOM"
     [ "$AQ" = "$BQ" ] || die "question lists differ:
 A: $AQ
 B: $BQ"
+    # TCK-6cbv: bob withdraws his answer and asks for more context in B;
+    # A's `next` names the request, A answers it by editing, B sees the
+    # flag cleared.
+    step "two clones: bob asks for context in B, A answers by editing"
+    cd "$CB" || die "cannot enter $CB"
+    out=$(t 0 run_as bob TB task "$CX" question unanswer "$CQ")
+    assert_in "$out" "## $CQ · open"
+    out=$(t 0 run_as bob TB task "$CX" question clarify "$CQ" --note "Which window?")
+    assert_in "$out" "> **Clarify** ("
+    assert_in "$out" "by bob): Which window?"
+    G add -A
+    G commit -q -m "b: clarify"
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TA sync)
+    assert_in "$out" "conflicts: 0"
+    out=$(t 0 TA next)
+    assert_in "$out" "clarify requested: $CX $CQ"
+    out=$(printf '{"question":"Ship it before the five o'"'"'clock window?","context":"The release window closes at 17:00 CET."}\n' \
+        | t 0 TA task "$CX" question edit "$CQ")
+    case "$out" in *"Clarify"*) die "the edit left the clarify flag: $out" ;; esac
+    G add -A
+    G commit -q -m "a: answer the clarify request"
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    t 0 TB sync >/dev/null
+    out=$(t 0 TB --json task "$CX" question list)
+    assert_in "$out" '"clarify":null'
+    assert_in "$out" "five o'clock window"
+    grep -q '"op":"question.clarify"' "$CB/docs/tasks/$CX-Shared_one/discussion.jsonl" \
+        || die "the clarify request left the log"
     step "two clones: a ticket born in B reaches A"
     CZ=$(t 0 TB task new "Born in B" | head -1)
     t 0 TB sync >/dev/null

@@ -98,7 +98,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -141,7 +141,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit · link add|remove · links · asset add|list|get|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -480,13 +480,17 @@ Agent↔human question loop (SPEC §4.3)
 Usage: ticket task <ID> question [OPTIONS] <COMMAND>
 
 Commands:
-  add      Add questions from stdin (markdown, or JSONL)
-  list     List questions
-  answer   Answer a question with free-form text
-  approve  Approve suggestion N (marks the question answered)
-  resolve  Mark a question resolved (agent confirms it acted on the answer)
-  reopen   Reopen a resolved question to change its decision (clears approvals)
-  edit     Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
+  add        Add questions from stdin (markdown, or JSONL)
+  list       List questions
+  answer     Answer a question with free-form text
+  approve    Approve suggestion N (replaces the earlier approval; adds to it on a multiple-choice question; marks the question answered)
+  unapprove  Withdraw approval N, or every approval; the question is open again when nothing remains
+  unanswer   Clear the free answer; the question is open again when nothing remains
+  clarify    Ask the agent for more context on an open question (it stays open; an edit clears the flag)
+  unclarify  Withdraw a clarify request
+  resolve    Mark a question resolved (agent confirms it acted on the answer)
+  reopen     Reopen a resolved question to change its decision (clears approvals)
+  edit       Edit an unresolved question in place (whole question from stdin, the add format; changed options clear approvals)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -538,7 +542,7 @@ Options:
   -h, --help            Print help
 
 ===== ticket task <ID> question approve --help =====
-Approve suggestion N (marks the question answered)
+Approve suggestion N (replaces the earlier approval; adds to it on a multiple-choice question; marks the question answered)
 
 Usage: ticket task <ID> question approve [OPTIONS] --suggestion <N> <QID>
 
@@ -547,6 +551,60 @@ Arguments:
 
 Options:
       --suggestion <N>  Index of the suggestion to approve (1-based)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question unapprove --help =====
+Withdraw approval N, or every approval; the question is open again when nothing remains
+
+Usage: ticket task <ID> question unapprove [OPTIONS] <QID> [N]
+
+Arguments:
+  <QID>  Question ID
+  [N]    Index of the approval to withdraw (1-based; default: every approval)
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question unanswer --help =====
+Clear the free answer; the question is open again when nothing remains
+
+Usage: ticket task <ID> question unanswer [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question clarify --help =====
+Ask the agent for more context on an open question (it stays open; an edit clears the flag)
+
+Usage: ticket task <ID> question clarify [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
+      --note <TEXT>     What is missing (optional)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> question unclarify --help =====
+Withdraw a clarify request
+
+Usage: ticket task <ID> question unclarify [OPTIONS] <QID>
+
+Arguments:
+  <QID>  Question ID
+
+Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help

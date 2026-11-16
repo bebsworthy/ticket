@@ -52,6 +52,10 @@ ticket task <ID> question add
 ticket task <ID> question list
 ticket task <ID> question answer
 ticket task <ID> question approve
+ticket task <ID> question unapprove
+ticket task <ID> question unanswer
+ticket task <ID> question clarify
+ticket task <ID> question unclarify
 ticket task <ID> question resolve
 ticket task <ID> question reopen
 ticket task <ID> question edit
@@ -169,8 +173,14 @@ Exit codes:
    again. To reword an open or answered question (more context, clearer
    options), pipe the whole question again, in the `add` format, into
    `ticket task <ID> question edit <qid>` — same id, the discussion stays
-   in one place; changed options clear the human's approvals. Answer a
-   clarify request with `question edit`.
+   in one place; changed options clear the human's approvals. When the
+   human asks for more context, the question shows `clarify` (with their
+   note) in `question list`, `ticket task <ID>` and `brief`, and
+   `ticket next` names every flagged question first (`clarify requested:
+   …`): answer it with `question edit` — the edit clears the flag
+   (`question unclarify <qid>` when the context is already there). Until
+   you resolve, the human may change their decision (switch or withdraw
+   an approval, clear the answer): always act on the latest one.
 5. **Handle review comments.** Humans comment on spans of the description or
    spec (mostly from the web UI); `ticket task <ID>` shows the open count.
    Read them with `ticket task <ID> comment list --status open`, address

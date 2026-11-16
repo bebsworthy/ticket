@@ -467,6 +467,17 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ALTER TABLE questions ADD COLUMN edited_by TEXT;",
             post_fn: None,
         },
+        Migration {
+            // TCK-6cbv: the fold of `question.clarify` — the standing
+            // request for more context (stamp, note, actor). Not indexed
+            // (a request, not content). No backfill: no clarify event
+            // exists before this level.
+            version: 21,
+            sql: "ALTER TABLE questions ADD COLUMN clarify_at TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN clarify_note TEXT;\n\
+                  ALTER TABLE questions ADD COLUMN clarify_by TEXT;",
+            post_fn: None,
+        },
     ]
 }
 
@@ -990,7 +1001,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 20);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 21);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

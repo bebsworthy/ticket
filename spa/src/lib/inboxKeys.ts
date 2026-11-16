@@ -11,8 +11,9 @@
 //   o          open the focused question's ticket.
 //   Escape     drop the pick first, then the focus.
 //
-// Why digits only pick: approving is irreversible (v1 has no un-approve),
-// and a lone digit is the easiest key in the world to hit by accident —
+// Why digits only pick: an approve reaches the agent at once (TCK-6cbv's
+// Undo withdraws it, but the agent may already be acting on it), and a
+// lone digit is the easiest key in the world to hit by accident —
 // so the commit is a deliberate second key (Enter), the keyboard twin of
 // TCK-0042's select-then-submit. The mouse path is one click on the
 // row's own labelled Approve button (the TCK-0099 detail pattern): a

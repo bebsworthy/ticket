@@ -373,6 +373,9 @@ fn reopened_question_block_is_pinned() {
             multiple: false,
             edited_at: None,
             edited_by: None,
+            clarify_at: None,
+            clarify_note: None,
+            clarify_by: None,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
@@ -422,6 +425,9 @@ fn edited_question_block_is_pinned() {
             multiple: false,
             edited_at: Some("2026-08-23T08:30:00Z".into()),
             edited_by: Some("agent".into()),
+            clarify_at: None,
+            clarify_note: None,
+            clarify_by: None,
         },
         suggestions: ["Build it", "Defer it"]
             .iter()
@@ -814,6 +820,9 @@ fn question_block_with_actors_is_pinned() {
             multiple: false,
             edited_at: None,
             edited_by: None,
+            clarify_at: None,
+            clarify_note: None,
+            clarify_by: None,
         },
         suggestions: vec![Suggestion {
             question: "q-m2x7k3a".into(),
@@ -985,6 +994,9 @@ fn rich_view(
             multiple: false,
             edited_at: None,
             edited_by: None,
+            clarify_at: None,
+            clarify_note: None,
+            clarify_by: None,
         },
         suggestions: options
             .iter()
@@ -1111,4 +1123,123 @@ fn show_with_a_blocking_question_is_pinned() {
         rendered.contains("open questions: 2 (q-k3v9m2a blocking, q-p4n8x2b) · open comments: 0")
     );
     check_or_bless("show-blocking.md", &rendered);
+}
+
+// --- TCK-6cbv: the clarify flag (MD_FMT_VERSION 14) --------------------------------
+
+/// An open question flagged for clarification, with a two-line note.
+fn clarify_view(id: &str, text: &str, note: Option<&str>) -> ticket::store::QuestionView {
+    let mut view = rich_view(
+        id,
+        "open",
+        text,
+        &[("Redis", None, false), ("Postgres", None, false)],
+    );
+    view.question.asked_by = Some("agent-auth".into());
+    view.question.clarify_at = Some("2026-08-23T08:30:00Z".into());
+    view.question.clarify_note = note.map(str::to_string);
+    view.question.clarify_by = Some("Ada".into());
+    view
+}
+
+/// The block: ` · clarify` right after ` · blocking`, and the request
+/// quoted after the options (a multi-line note line by line).
+#[test]
+fn clarify_question_block_is_pinned() {
+    let mut view = clarify_view(
+        "q-m2x7k3a",
+        "Which session store?",
+        Some("Why not both?\nAnd what does each cost?"),
+    );
+    view.question.blocking = true;
+    let rendered = render::question_block(&view);
+    assert!(rendered.starts_with("## q-m2x7k3a · open · blocking · clarify · by agent-auth\n"));
+    assert!(rendered.ends_with(
+        "> **Clarify** (2026-08-23 08:30 · by Ada): Why not both?\n> And what does each cost?"
+    ));
+    let bare = render::question_block(&clarify_view("q-m2x7k3a", "Which session store?", None));
+    assert!(bare.ends_with("- [ ] Postgres\n\n> **Clarify** (2026-08-23 08:30 · by Ada)"));
+    check_or_bless("question-clarify.md", &rendered);
+}
+
+/// The list: `**clarify** · ` after the blocking prefix, the note
+/// (truncated) after the question.
+#[test]
+fn clarify_question_list_is_pinned() {
+    let mut both = clarify_view(
+        "q-k3v9m2a",
+        "Ship behind a flag?",
+        Some("Which flag system — the old one is being retired next quarter, right?"),
+    );
+    both.question.blocking = true;
+    let bare = clarify_view("q-p4n8x2b", "Name the flag?", None);
+    let plain = rich_view("q-w7c5d1e", "open", "Anything else?", &[]);
+    let rendered = format!(
+        "{}\n\n{}",
+        render::question_list_heading("TCK-m2x7", "open"),
+        render::question_list_table(&[both, bare, plain])
+    );
+    assert!(rendered.contains(
+        "| **blocking** · **clarify** · Ship behind a flag? — clarify: Which flag system — the old one is being…"
+    ));
+    assert!(rendered.contains("| **clarify** · Name the flag? | 2 (0 approved) |"));
+    check_or_bless("question-list-clarify.md", &rendered);
+}
+
+/// The counts line marks a flagged open question `q-… clarify`.
+#[test]
+fn show_with_a_clarify_request_is_pinned() {
+    let mut ticket = actor_ticket();
+    ticket.assignee = None;
+    let counts = ticket::store::TicketCounts {
+        open_questions: 2,
+        open_question_ids: vec!["q-k3v9m2a".into(), "q-p4n8x2b".into()],
+        open_blocking_question_ids: vec!["q-k3v9m2a".into()],
+        open_clarify_question_ids: vec!["q-k3v9m2a".into(), "q-p4n8x2b".into()],
+        ..Default::default()
+    };
+    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[]);
+    assert!(rendered.contains(
+        "open questions: 2 (q-k3v9m2a blocking clarify, q-p4n8x2b clarify) · open comments: 0"
+    ));
+    check_or_bless("show-clarify.md", &rendered);
+}
+
+/// The brief inherits the block and its footer names the clarify duty —
+/// only while a flagged question exists.
+#[test]
+fn brief_with_a_clarify_request_is_pinned() {
+    let mut ticket = actor_ticket();
+    ticket.assignee = None;
+    let open = [clarify_view(
+        "q-k3v9m2a",
+        "Ship behind a flag?",
+        Some("Which flag system?"),
+    )];
+    let rendered = render::task_brief(
+        &ticket,
+        &Default::default(),
+        &open,
+        &[],
+        &[],
+        &[],
+        "docs/tasks/TCK-m2x7-Claimed_work",
+        None,
+    );
+    let duty = "- clarify requested: edit the question (`question edit <qid>`, same format as add) — the edit clears the flag";
+    assert!(rendered.contains(duty), "{rendered}");
+    let mut unflagged = open[0].clone();
+    unflagged.question.clarify_at = None;
+    let plain = render::task_brief(
+        &ticket,
+        &Default::default(),
+        &[unflagged],
+        &[],
+        &[],
+        &[],
+        "docs/tasks/TCK-m2x7-Claimed_work",
+        None,
+    );
+    assert!(!plain.contains("clarify"), "{plain}");
+    check_or_bless("brief-clarify.md", &rendered);
 }

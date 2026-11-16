@@ -1065,8 +1065,20 @@ pub fn plan_clear_with(resolved: &ResolvedProject) -> Result<Output, TicketError
 /// is blocked by an open ticket or assigned to another actor. It never
 /// skips ahead inside the stream. `claim` claims the current ticket
 /// (TCK-0137 — strict: a lost claim is exit 1, and no later ticket is
-/// tried).
+/// tried). TCK-6cbv: the project's clarify requests lead the notes, as
+/// on `ticket next`.
 pub fn next_stream_with(
+    resolved: &mut ResolvedProject,
+    stream: &str,
+    brief: bool,
+    claim: bool,
+) -> Result<Output, TicketError> {
+    let out = next_stream_pick(resolved, stream, brief, claim)?;
+    Ok(crate::task::order::Clarify::scan(resolved)?.attach(out))
+}
+
+/// [`next_stream_with`] without the clarify notes.
+fn next_stream_pick(
     resolved: &mut ResolvedProject,
     stream: &str,
     brief: bool,

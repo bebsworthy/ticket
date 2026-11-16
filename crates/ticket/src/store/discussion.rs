@@ -516,6 +516,8 @@ struct QuestionCache {
     /// TCK-sydn: edited_at, edited_by.
     edited_at: Option<String>,
     edited_by: Option<String>,
+    /// TCK-6cbv: clarify_at, clarify_note, clarify_by.
+    clarify: [Option<String>; 3],
 }
 
 impl QuestionCache {
@@ -541,6 +543,14 @@ impl QuestionCache {
             multiple: question.multiple,
             edited_at: question.edited_at.clone(),
             edited_by: question.edited_by.clone(),
+            clarify: match &question.clarify {
+                Some(clarify) => [
+                    Some(clarify.at.clone()),
+                    clarify.note.clone(),
+                    clarify.by.clone(),
+                ],
+                None => [None, None, None],
+            },
         }
     }
 }
@@ -554,7 +564,8 @@ fn apply_question(
         .query_row(
             "SELECT date, created_n, status, question, answer_date, answer_text, revised_at, \
              asked_by, answered_by, resolved_by, revised_by, context, recommended_option, \
-             default_option, blocking, multiple, edited_at, edited_by \
+             default_option, blocking, multiple, edited_at, edited_by, clarify_at, \
+             clarify_note, clarify_by \
              FROM questions WHERE id = ?1 AND ticket = ?2",
             params![question.id, ticket.id],
             |row| {
@@ -574,6 +585,7 @@ fn apply_question(
                     multiple: row.get::<_, i64>(15)? != 0,
                     edited_at: row.get(16)?,
                     edited_by: row.get(17)?,
+                    clarify: [row.get(18)?, row.get(19)?, row.get(20)?],
                 })
             },
         )
@@ -602,7 +614,10 @@ fn apply_question(
         i64::from(want.blocking),
         i64::from(want.multiple),
         want.edited_at,
-        want.edited_by
+        want.edited_by,
+        want.clarify[0],
+        want.clarify[1],
+        want.clarify[2]
     ];
     let mut reindex = match existing {
         Some(row) => {
@@ -612,8 +627,8 @@ fn apply_question(
                      answer_date = ?7, answer_text = ?8, revised_at = ?9, asked_by = ?10, \
                      answered_by = ?11, resolved_by = ?12, revised_by = ?13, context = ?14, \
                      recommended_option = ?15, default_option = ?16, blocking = ?17, \
-                     multiple = ?18, edited_at = ?19, edited_by = ?20 \
-                     WHERE id = ?1 AND ticket = ?2",
+                     multiple = ?18, edited_at = ?19, edited_by = ?20, clarify_at = ?21, \
+                     clarify_note = ?22, clarify_by = ?23 WHERE id = ?1 AND ticket = ?2",
                     values,
                 )?;
             }
@@ -626,9 +641,9 @@ fn apply_question(
                 "INSERT INTO questions (id, ticket, date, created_n, status, question, \
                  answer_date, answer_text, revised_at, asked_by, answered_by, resolved_by, \
                  revised_by, context, recommended_option, default_option, blocking, multiple, \
-                 edited_at, edited_by) \
+                 edited_at, edited_by, clarify_at, clarify_note, clarify_by) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                 ?17, ?18, ?19, ?20)",
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 values,
             )?;
             true

@@ -235,7 +235,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
         vec![false, true]
     );
 
-    // Multi-select: approving ANOTHER suggestion is legal.
+    // TCK-6cbv: single choice — approving ANOTHER suggestion switches.
     let view = resolved
         .store
         .approve_suggestion(&r("TCK-0001"), &r("q-000001"), 1)
@@ -245,7 +245,7 @@ fn approve_answer_resolve_walk_the_lifecycle() {
             .iter()
             .map(|s| s.approved)
             .collect::<Vec<_>>(),
-        vec![true, true]
+        vec![true, false]
     );
 
     // Answer overwrites the single slot and refreshes its date.

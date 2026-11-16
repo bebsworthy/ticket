@@ -139,11 +139,19 @@ fn project_router() -> axum::Router<AppState> {
         )
         .route(
             "/tasks/{id}/questions/{qid}/approve",
-            axum::routing::post(question_approve),
+            axum::routing::post(question_approve).delete(question_unapprove_all),
+        )
+        .route(
+            "/tasks/{id}/questions/{qid}/approve/{n}",
+            axum::routing::delete(question_unapprove_one),
         )
         .route(
             "/tasks/{id}/questions/{qid}/answer",
-            axum::routing::post(question_answer),
+            axum::routing::post(question_answer).delete(question_unanswer),
+        )
+        .route(
+            "/tasks/{id}/questions/{qid}/clarify",
+            axum::routing::post(question_clarify).delete(question_unclarify),
         )
         .route(
             "/tasks/{id}/questions/{qid}/resolve",
@@ -1514,6 +1522,127 @@ async fn question_approve(
 #[serde(deny_unknown_fields)]
 struct ApproveBody {
     suggestion: usize,
+}
+
+/// `DELETE …/questions/{qid}/approve` (TCK-6cbv) — no body: withdraw
+/// every approval (`question unapprove <qid>`).
+async fn question_unapprove_all(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(project, move |resolved| {
+        questions::unapprove_with(resolved, &id, &qid, None)
+    })
+    .await
+}
+
+/// `DELETE …/questions/{qid}/approve/{n}` (TCK-6cbv) — no body: withdraw
+/// approval N (1-based, `question unapprove <qid> N`).
+async fn question_unapprove_one(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid, n)): axum::extract::Path<(String, String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    let suggestion = match n.parse::<usize>() {
+        Ok(n) => n,
+        Err(_) => {
+            return error_response(TicketError::new(
+                ErrorKind::Invalid,
+                format!("{n:?} is not an option number (1-based)"),
+            ))
+        }
+    };
+    respond_with(project, move |resolved| {
+        questions::unapprove_with(resolved, &id, &qid, Some(suggestion))
+    })
+    .await
+}
+
+/// `DELETE …/questions/{qid}/answer` (TCK-6cbv) — no body: clear the free
+/// answer (`question unanswer <qid>`).
+async fn question_unanswer(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(project, move |resolved| {
+        questions::unanswer_with(resolved, &id, &qid)
+    })
+    .await
+}
+
+/// `POST …/questions/{qid}/clarify {note?}` (TCK-6cbv) — an empty body or
+/// `{}` asks without a note.
+async fn question_clarify(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let note = if require_empty_body(&bytes).is_ok() {
+        None
+    } else {
+        match strict_json::<ClarifyBody>(&bytes, "the clarify body") {
+            Ok(body) => body.note,
+            Err(err) => return error_response(err),
+        }
+    };
+    respond_with(project, move |resolved| {
+        questions::clarify_with(resolved, &id, &qid, note.as_deref())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClarifyBody {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `DELETE …/questions/{qid}/clarify` (TCK-6cbv) — no body: withdraw the
+/// clarify flag (`question unclarify <qid>`).
+async fn question_unclarify(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, qid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = require_empty_body(&bytes) {
+        return error_response(err);
+    }
+    respond_with(project, move |resolved| {
+        questions::unclarify_with(resolved, &id, &qid)
+    })
+    .await
 }
 
 /// `POST …/questions/{qid}/answer {text}`.

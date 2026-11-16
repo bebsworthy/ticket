@@ -294,6 +294,7 @@ pub fn next_with(
             Entry::Eligible(id) => id.clone(),
         };
         let out = view(resolved, &id, brief)?;
+        let clarify = Clarify::scan(resolved)?;
         let data = json!({
             "id": id,
             "status": status.as_str(),
@@ -302,9 +303,10 @@ pub fn next_with(
         });
         let mut next = Output::new(out.markdown, data).with_notes(seen.notes);
         next.raw = out.raw;
-        return Ok(next);
+        return Ok(clarify.attach(next));
     }
-    Ok(column.nothing(status, seen))
+    let clarify = Clarify::scan(resolved)?;
+    Ok(clarify.attach(column.nothing(status, seen)))
 }
 
 /// `ticket next --claim` (TCK-0137): [`next_with`]'s pick, claimed for the
@@ -363,10 +365,11 @@ pub fn next_claim_with(
             .with_notes(notes)
             .with_warnings(claimed.warnings);
         next.raw = out.raw;
-        return Ok(next);
+        return Ok(Clarify::scan(resolved)?.attach(next));
     }
     if lost == 0 {
-        return Ok(column.nothing(status, seen));
+        let clarify = Clarify::scan(resolved)?;
+        return Ok(clarify.attach(column.nothing(status, seen)));
     }
     Err(TicketError::new(
         ErrorKind::Conflict,
@@ -377,6 +380,61 @@ pub fn next_claim_with(
         ),
     )
     .with_details(json!({ "status": status.as_str(), "skipped": seen.skipped })))
+}
+
+/// Most clarify requests `next` lists by name (TCK-6cbv); the rest are
+/// counted in one `… and N more` line.
+const CLARIFY_NOTE_CAP: usize = 5;
+
+/// The project's standing clarify requests (TCK-6cbv): flagged open
+/// questions block a human, so `next` (and `--claim`, `--stream`) names
+/// them first — one notes-channel line each before the pick's own notes,
+/// capped at [`CLARIFY_NOTE_CAP`], and `data.clarify: [{ticket, qid}]`
+/// (every one; the key only when there is one).
+pub(crate) struct Clarify {
+    requests: Vec<(String, String)>,
+}
+
+impl Clarify {
+    pub(crate) fn scan(resolved: &ResolvedProject) -> Result<Clarify, TicketError> {
+        Ok(Clarify {
+            requests: resolved.store.clarify_requests()?,
+        })
+    }
+
+    /// `out` with the clarify lines prepended to its notes and
+    /// `data.clarify` set — unchanged when nothing is flagged.
+    pub(crate) fn attach(self, mut out: Output) -> Output {
+        if self.requests.is_empty() {
+            return out;
+        }
+        let mut notes: Vec<String> = self
+            .requests
+            .iter()
+            .take(CLARIFY_NOTE_CAP)
+            .map(|(ticket, qid)| {
+                format!("clarify requested: {ticket} {qid} — edit it (question edit)")
+            })
+            .collect();
+        if self.requests.len() > CLARIFY_NOTE_CAP {
+            notes.push(format!(
+                "… and {} more (see the Questions inbox in `ticket serve`)",
+                self.requests.len() - CLARIFY_NOTE_CAP
+            ));
+        }
+        notes.append(&mut out.notes);
+        out.notes = notes;
+        if let serde_json::Value::Object(map) = &mut out.data {
+            map.insert(
+                "clarify".into(),
+                self.requests
+                    .iter()
+                    .map(|(ticket, qid)| json!({ "ticket": ticket, "qid": qid }))
+                    .collect(),
+            );
+        }
+        out
+    }
 }
 
 /// The pick's render: the show view or the agent briefing.

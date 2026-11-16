@@ -447,3 +447,103 @@ fn question_edit_route_and_its_errors() {
     assert_eq!(error_code(&reply), "not-found");
     assert_eq!(common::api::dump_db_raw(&server.root), before);
 }
+
+/// TCK-6cbv: the decision-change and clarify routes — `POST/DELETE
+/// …/clarify`, `DELETE …/approve[/{n}]`, `DELETE …/answer` — answer the
+/// question's JSON view; refusals map to 422 and write nothing.
+#[test]
+fn decision_change_and_clarify_routes() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Decisions");
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(
+            r#"{"question":"Regions?","suggestions":[{"text":"eu"},{"text":"us"},{"text":"ap"}],"multiple":true}"#,
+        ),
+    );
+    let base = r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001");
+    let flagged = ok(
+        port,
+        "POST",
+        &format!("{base}/clarify"),
+        Some(r#"{"note":"Why ap?"}"#),
+    );
+    assert_eq!(flagged["clarify"]["note"], json!("Why ap?"));
+    assert_eq!(flagged["status"], json!("open"));
+    let bare = ok(port, "POST", &format!("{base}/clarify"), None);
+    assert_eq!(bare["clarify"]["note"], json!(null), "no body: no note");
+    let cleared = ok(port, "DELETE", &format!("{base}/clarify"), None);
+    assert_eq!(cleared["clarify"], json!(null));
+    for n in [1, 3] {
+        ok(
+            port,
+            "POST",
+            &format!("{base}/approve"),
+            Some(&format!("{{\"suggestion\":{n}}}")),
+        );
+    }
+    let one = ok(port, "DELETE", &format!("{base}/approve/1"), None);
+    let approved: Vec<bool> = one["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["approved"].as_bool().unwrap())
+        .collect();
+    assert_eq!(approved, [false, false, true]);
+    assert_eq!(one["status"], json!("answered"));
+
+    let before = common::api::dump_db_raw(&server.root);
+    for (method, path, body, needle) in [
+        (
+            "DELETE",
+            format!("{base}/approve/2"),
+            None,
+            "is not approved",
+        ),
+        (
+            "DELETE",
+            format!("{base}/approve/x"),
+            None,
+            "not an option number",
+        ),
+        (
+            "DELETE",
+            format!("{base}/answer"),
+            None,
+            "has no answer to clear",
+        ),
+        (
+            "DELETE",
+            format!("{base}/clarify"),
+            None,
+            "has no clarify request",
+        ),
+        (
+            "POST",
+            format!("{base}/clarify"),
+            Some(r#"{"note":"x"}"#),
+            "is answered — clarify asks before a decision",
+        ),
+        (
+            "POST",
+            format!("{base}/clarify"),
+            Some(r#"{"bogus":1}"#),
+            "unknown field",
+        ),
+        (
+            "DELETE",
+            format!("{base}/approve"),
+            Some(r#"{"x":1}"#),
+            "takes no body",
+        ),
+    ] {
+        let (code_seen, reply) = status(port, method, &path, body);
+        assert_eq!(code_seen, 422, "{method} {path}: {reply}");
+        assert_eq!(error_code(&reply), "invalid", "{reply}");
+        assert!(reply.to_string().contains(needle), "{needle}: {reply}");
+    }
+    assert_eq!(common::api::dump_db_raw(&server.root), before);
+}

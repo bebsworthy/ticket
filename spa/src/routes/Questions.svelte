@@ -22,7 +22,16 @@
   //   — an approve is irreversible), Enter/o open the ticket, Esc unwinds.
   // - Each row shows its ticket's status and theme.
   import { tick, untrack } from "svelte";
-  import { questionAnswer, questionApprove, questionResolve, questionsInbox } from "../api/questions.ts";
+  import {
+    questionAnswer,
+    questionApprove,
+    questionClarify,
+    questionResolve,
+    questionUnanswer,
+    questionUnapprove,
+    questionUnclarify,
+    questionsInbox,
+  } from "../api/questions.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
@@ -32,6 +41,7 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import MarkdownView from "../components/MarkdownView.svelte";
+  import ClarifyAction from "../components/ClarifyAction.svelte";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import type { QueryEntry } from "../state/queries.svelte.ts";
   import type { AssetRow } from "../api/types.ts";
@@ -264,6 +274,24 @@
     }
   }
 
+  /** TCK-6cbv: one decision-change or clarify write (unapprove, unanswer,
+   * clarify, unclarify); resolves true when it landed. */
+  async function change(row: QuestionInboxRow, write: () => Promise<unknown>): Promise<boolean> {
+    if (busy[row.id]) return false;
+    busy = { ...busy, [row.id]: true };
+    errors = { ...errors, [row.id]: "" };
+    try {
+      await write();
+      refresh();
+      return true;
+    } catch (cause) {
+      noteError(row, cause);
+      return false;
+    } finally {
+      busy = { ...busy, [row.id]: false };
+    }
+  }
+
   async function answer(row: QuestionInboxRow): Promise<void> {
     if (busy[row.id]) return;
     const text = drafts[row.id] ?? "";
@@ -419,6 +447,10 @@
             {#if row.ticket_deleted}
               <span class="deleted-chip" data-testid="inbox-deleted-chip">deleted</span>
             {/if}
+            {#if row.clarify}
+              <!-- TCK-6cbv: handed back to the agent for more context. -->
+              <span class="waiting" data-testid="inbox-waiting-marker" title={absoluteStamp(row.clarify.date)}>Waiting on agent</span>
+            {/if}
             <span class="status" data-status={row.status}>{row.status}</span>
             <span class="age" title={absoluteStamp(row.date)}>{ageOf(row.date)}</span>
           </header>
@@ -427,6 +459,9 @@
             <p class="excerpt" data-testid="inbox-excerpt">{row.question}</p>
           {:else}
             <div class="qtext" data-testid="inbox-question-text"><MarkdownView source={row.question} inline assetUrls={assetMaps.get(row.ticket)} /></div>
+            {#if row.multiple}
+              <p class="qhint" data-testid="inbox-multiple-hint">Multiple choice — pick any</p>
+            {/if}
             {#if row.suggestions.length > 0}
               <!-- TCK-0100: the TCK-0099 detail pattern — each approvable
                    row carries its own Approve; the text itself is inert.
@@ -448,7 +483,19 @@
                     <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline assetUrls={assetMaps.get(row.ticket)} /></span>
                     {#if suggestion.approved}
                       <span class="tag">approved</span>
-                    {:else if row.status === "open"}
+                      <!-- TCK-6cbv: withdraw this approval. -->
+                      <button
+                        type="button"
+                        class="tk-btn tk-btn-ghost tk-btn-sm"
+                        data-testid="inbox-suggestion-undo"
+                        data-idx={index}
+                        aria-label={`undo approval ${index + 1}`}
+                        disabled={busy[row.id] === true}
+                        onclick={() => void change(row, () => questionUnapprove(row.ticket, row.id, index + 1))}
+                      >
+                        Undo
+                      </button>
+                    {:else}
                       {#if picked}
                         <span class="pickhint" data-testid="inbox-pick-hint">↵ to approve · esc to cancel</span>
                       {/if}
@@ -482,9 +529,25 @@
                   Answer
                 </button>
               </div>
+              <ClarifyAction
+                clarify={row.clarify ?? null}
+                disabled={busy[row.id] === true}
+                onask={(note) => change(row, () => questionClarify(row.ticket, row.id, note))}
+                onwithdraw={() => void change(row, () => questionUnclarify(row.ticket, row.id))}
+              />
             {:else if row.answer}
               <blockquote class="answer">
                 <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
+                <!-- TCK-6cbv: clear the free answer. -->
+                <button
+                  type="button"
+                  class="tk-btn tk-btn-ghost tk-btn-sm"
+                  data-testid="inbox-answer-clear"
+                  disabled={busy[row.id] === true}
+                  onclick={() => void change(row, () => questionUnanswer(row.ticket, row.id))}
+                >
+                  Clear
+                </button>
               </blockquote>
               <div class="resolve">
                 <button type="button" class="tk-btn tk-btn-secondary" disabled={busy[row.id] === true} onclick={() => void resolve(row)}>
@@ -630,6 +693,18 @@
   }
   .status[data-status="answered"] {
     color: var(--tk-status-done);
+  }
+  .waiting {
+    border: 1px solid var(--tk-status-doing);
+    border-radius: 999px;
+    color: var(--tk-status-doing-ink);
+    font-size: var(--tk-font-size-xs, 11px);
+    padding: 0 var(--tk-space-2);
+  }
+  .qhint {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-1) 0 0;
   }
   .deleted-chip {
     border: 1px solid var(--tk-danger);

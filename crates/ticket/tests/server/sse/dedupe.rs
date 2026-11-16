@@ -95,6 +95,32 @@ fn api_child_mutations_stay_single_events() {
     assert_eq!(data["kind"], "edited");
     assert_eq!(data["id"], r("q-000001"));
     assert_quiet(&mut client, &server, &sentinel);
+    // TCK-6cbv: unanswer, clarify, unclarify — one frame each, no twin.
+    let base = r("/api/projects/TCK/tasks/TCK-0001/questions/q-000001");
+    for (method, path, body, kind) in [
+        ("DELETE", format!("{base}/answer"), json!({}), "unanswered"),
+        (
+            "POST",
+            format!("{base}/clarify"),
+            json!({ "note": "why?" }),
+            "clarified",
+        ),
+        (
+            "DELETE",
+            format!("{base}/clarify"),
+            json!({}),
+            "unclarified",
+        ),
+    ] {
+        api(&server, method, &path, body);
+        let frame = client
+            .next_named("question", EXPECT)
+            .unwrap_or_else(|| panic!("direct question {kind} event"));
+        let data = frame.data_json();
+        assert_eq!(data["kind"], kind);
+        assert_eq!(data["id"], r("q-000001"));
+        assert_quiet(&mut client, &server, &sentinel);
+    }
 }
 
 /// TCK-0025's Run 2 finding (the first-flip swallow): an insert batch
@@ -176,6 +202,35 @@ fn first_question_flip_after_insert_batch_is_announced() {
     );
     expect_child_event(&mut client, "question", "edited", &r("TCK-0001"));
     assert_quiet(&mut client, &server, &sentinel);
+
+    // TCK-6cbv: each CLI decision change and clarify announces its kind
+    // (the watcher's approved-position, answer and clarify prints) — a
+    // single-choice switch included.
+    cli(
+        &server,
+        &["task", &r("TCK-0001"), "question", "add"],
+        Some(r#"{"question":"which?","suggestions":[{"text":"a"},{"text":"b"}]}"#),
+    );
+    let frame = client.next_named("question", EXPECT).expect("created");
+    assert_eq!(frame.data_json()["kind"], "created");
+    let t = r("TCK-0001");
+    let steps: [(&[&str], &str); 7] = [
+        (&["clarify", "q-000003", "--note", "why?"], "clarified"),
+        (&["unclarify", "q-000003"], "unclarified"),
+        (&["approve", "q-000003", "--suggestion", "1"], "approved"),
+        (&["approve", "q-000003", "--suggestion", "2"], "approved"),
+        (&["unapprove", "q-000003"], "unapproved"),
+        (&["answer", "q-000003", "--text", "neither"], "answered"),
+        (&["unanswer", "q-000003"], "unanswered"),
+    ];
+    for (args, kind) in steps {
+        let mut argv = vec!["task", t.as_str(), "question"];
+        let real: Vec<String> = args.iter().map(|arg| r(arg)).collect();
+        argv.extend(real.iter().map(String::as_str));
+        cli(&server, &argv, None);
+        expect_child_event(&mut client, "question", kind, &t);
+        assert_quiet(&mut client, &server, &sentinel);
+    }
 }
 
 /// The comments twin of the first-flip probe: `comment add` ×2 from

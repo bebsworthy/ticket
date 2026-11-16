@@ -338,7 +338,7 @@ impl Change {
     }
 
     /// A question event (`created|answered|approved|resolved|reopened|
-    /// edited`).
+    /// edited`, TCK-6cbv `clarified|unclarified|unapproved|unanswered`).
     pub fn question(kind: &'static str, id: &str, ticket: &str) -> Self {
         Change {
             ty: ChangeType::Question,
@@ -1523,7 +1523,11 @@ impl CommentPrint {
 /// suggestion count, the answer-text mass, and (TCK-0106) the reopen
 /// mass — the sum of `revised_at` epoch seconds, which every reopen moves
 /// (each stamp is strictly later than the last) — and (TCK-sydn) the edit
-/// mass, the sum of `edited_at` epoch seconds, likewise.
+/// mass, the sum of `edited_at` epoch seconds, likewise. TCK-6cbv adds
+/// the approved-position mass (the sum of approved option numbers — a
+/// single-choice switch keeps the count and moves it), the answer count
+/// (an unanswer drops it), and the clarify count and mass (the sum of
+/// `clarify_at` epoch seconds — a replaced request moves it).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct QuestionPrint {
     count: i64,
@@ -1534,6 +1538,10 @@ struct QuestionPrint {
     answer_len: i64,
     revised: i64,
     edited: i64,
+    approved_mass: i64,
+    answers: i64,
+    flagged: i64,
+    clarify: i64,
 }
 
 impl QuestionPrint {
@@ -1552,19 +1560,32 @@ impl QuestionPrint {
     /// resolved drop is credited back before the answer arithmetic. An
     /// edit (TCK-sydn, the edit mass moved) announces `edited`; the
     /// approvals and answered count it may clear only fall, which no
-    /// other kind reads as an op. Ranked approved, resolved, reopened,
-    /// answered, edited for a stable announcement order.
+    /// other kind reads as an op. TCK-6cbv: a single-choice switch keeps
+    /// the approved count and moves the position mass (`approved`); a
+    /// fall in approvals no edit or reopen explains is `unapproved`; a
+    /// fall in answers is `unanswered` (its text-mass change is not an
+    /// answer); a new or replaced clarify request is `clarified`, and a
+    /// flag that fell with no decision or edit beside it `unclarified`.
+    /// Ranked approved, unapproved, resolved, reopened, answered,
+    /// unanswered, edited, clarified, unclarified for a stable
+    /// announcement order.
     fn delta_kinds(&self, old: &Self) -> Vec<&'static str> {
         let mut kinds = Vec::new();
         let approvals = self.approved.saturating_sub(old.approved);
         let resolutions = self.resolved.saturating_sub(old.resolved);
-        if approvals > 0 {
+        let reopened = self.revised != old.revised;
+        let edited = self.edited != old.edited;
+        if approvals > 0
+            || (self.approved == old.approved && self.approved_mass != old.approved_mass)
+        {
             kinds.push("approved");
+        }
+        if self.approved < old.approved && !edited && !reopened {
+            kinds.push("unapproved");
         }
         if resolutions > 0 {
             kinds.push("resolved");
         }
-        let reopened = self.revised != old.revised;
         if reopened {
             kinds.push("reopened");
         }
@@ -1572,11 +1593,26 @@ impl QuestionPrint {
         if reopened {
             answers -= old.resolved.saturating_sub(self.resolved);
         }
-        if answers > 0 || self.answer_len != old.answer_len {
+        let unanswered = self.answers < old.answers;
+        if answers > 0 || (self.answer_len != old.answer_len && !unanswered) {
             kinds.push("answered");
         }
-        if self.edited != old.edited {
+        if unanswered {
+            kinds.push("unanswered");
+        }
+        if edited {
             kinds.push("edited");
+        }
+        if self.flagged > old.flagged
+            || (self.flagged == old.flagged && self.clarify != old.clarify)
+        {
+            kinds.push("clarified");
+        }
+        let decided = kinds
+            .iter()
+            .any(|kind| matches!(*kind, "approved" | "answered" | "edited"));
+        if self.flagged < old.flagged && !decided {
+            kinds.push("unclarified");
         }
         kinds
     }
@@ -1603,6 +1639,10 @@ impl QuestionPrint {
         self.answer_len += other.answer_len;
         self.revised += other.revised;
         self.edited += other.edited;
+        self.approved_mass += other.approved_mass;
+        self.answers += other.answers;
+        self.flagged += other.flagged;
+        self.clarify += other.clarify;
     }
 }
 
@@ -2017,7 +2057,10 @@ fn scan_question_prints(
          COALESCE(SUM(status = 'answered'), 0), COALESCE(SUM(status = 'resolved'), 0), \
          COALESCE(SUM(LENGTH(COALESCE(answer_text, ''))), 0), \
          COALESCE(SUM(CAST(strftime('%s', revised_at) AS INTEGER)), 0), \
-         COALESCE(SUM(CAST(strftime('%s', edited_at) AS INTEGER)), 0) \
+         COALESCE(SUM(CAST(strftime('%s', edited_at) AS INTEGER)), 0), \
+         COALESCE(SUM(answer_text IS NOT NULL), 0), \
+         COALESCE(SUM(clarify_at IS NOT NULL), 0), \
+         COALESCE(SUM(CAST(strftime('%s', clarify_at) AS INTEGER)), 0) \
          FROM questions WHERE rowid > ?1 AND rowid <= ?2 GROUP BY ticket",
     ) else {
         return prints;
@@ -2034,6 +2077,10 @@ fn scan_question_prints(
                 answer_len: row.get(5)?,
                 revised: row.get(6)?,
                 edited: row.get(7)?,
+                approved_mass: 0,
+                answers: row.get(8)?,
+                flagged: row.get(9)?,
+                clarify: row.get(10)?,
             },
         ))
     }) else {
@@ -2086,20 +2133,26 @@ fn merge_approved_counts(
     before: i64,
 ) {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT q.ticket, COUNT(*) FROM suggestions s \
+        "SELECT q.ticket, COUNT(*), SUM(s.idx + 1) FROM suggestions s \
          JOIN questions q ON q.id = s.question \
          WHERE s.approved = 1 AND q.rowid > ?1 AND q.rowid <= ?2 GROUP BY q.ticket",
     ) else {
         return;
     };
     let Ok(rows) = stmt.query_map([after, before], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
     }) else {
         return;
     };
-    for (ticket, approved) in rows.flatten() {
+    for (ticket, approved, mass) in rows.flatten() {
         if let Some(print) = prints.get_mut(&ticket) {
             print.approved = approved;
+            // TCK-6cbv: the positions, so a switch is visible.
+            print.approved_mass = mass;
         }
     }
 }
@@ -2604,6 +2657,61 @@ mod tests {
             ..answered
         };
         assert_eq!(cleared.delta_kinds(&answered), vec!["edited"]);
+    }
+
+    /// TCK-6cbv: each decision change and clarify op reads as its own
+    /// kind; a decision that cleared the flag is not also `unclarified`.
+    #[test]
+    fn decision_change_and_clarify_deltas() {
+        let open = QuestionPrint {
+            count: 1,
+            max_rowid: 1,
+            ..QuestionPrint::default()
+        };
+        let one = QuestionPrint {
+            answered: 1,
+            approved: 1,
+            approved_mass: 1,
+            ..open
+        };
+        let switched = QuestionPrint {
+            approved_mass: 2,
+            ..one
+        };
+        assert_eq!(switched.delta_kinds(&one), vec!["approved"]);
+        assert_eq!(open.delta_kinds(&one), vec!["unapproved"]);
+        let answered = QuestionPrint {
+            answered: 1,
+            answers: 1,
+            answer_len: 5,
+            ..open
+        };
+        assert_eq!(answered.delta_kinds(&open), vec!["answered"]);
+        assert_eq!(open.delta_kinds(&answered), vec!["unanswered"]);
+        let flagged = QuestionPrint {
+            flagged: 1,
+            clarify: 1_700_000_000,
+            ..open
+        };
+        assert_eq!(flagged.delta_kinds(&open), vec!["clarified"]);
+        let replaced = QuestionPrint {
+            clarify: 1_700_000_100,
+            ..flagged
+        };
+        assert_eq!(replaced.delta_kinds(&flagged), vec!["clarified"]);
+        assert_eq!(open.delta_kinds(&flagged), vec!["unclarified"]);
+        let decided = QuestionPrint {
+            answered: 1,
+            approved: 1,
+            approved_mass: 1,
+            ..open
+        };
+        assert_eq!(decided.delta_kinds(&flagged), vec!["approved"]);
+        let edited = QuestionPrint {
+            edited: 1_700_000_200,
+            ..open
+        };
+        assert_eq!(edited.delta_kinds(&flagged), vec!["edited"]);
     }
 
     #[test]

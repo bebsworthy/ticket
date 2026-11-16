@@ -3,9 +3,9 @@ id: TCK-6cbv
 
 title: 'Clarify flag — the human asks the agent for more context'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:10Z
+status: done
+closed: 2026-11-16T17:59:49Z
+status_changed: 2026-11-16T17:59:49Z
 
 theme: comments-questions
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-1hys
 
-rank: 393216
+rank:
 ---
 
 # Description

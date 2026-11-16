@@ -109,7 +109,8 @@ pub enum Commands {
     /// (SPEC §6): update · edit · move <status> · claim · unclaim ·
     /// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
-    /// question add|list|answer|approve|resolve|reopen|edit · link add|remove · links ·
+    /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit ·
+    /// link add|remove · links ·
     /// asset add|list|get|remove · brief
     #[command(alias = "t")]
     Task {
@@ -517,7 +518,8 @@ pub enum TaskCommand {
 /// update · edit · move <status> · claim · unclaim · delete [--purge] ·
 /// restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
-/// question add|list|answer|approve|resolve|reopen|edit · link add|remove · links ·
+/// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit ·
+/// link add|remove · links ·
 /// asset add|list|get|remove · brief
 #[derive(Debug, Parser)]
 #[command(
@@ -828,13 +830,39 @@ pub enum QuestionCommand {
         #[arg(long, value_name = "TEXT")]
         text: String,
     },
-    /// Approve suggestion N (marks the question answered)
+    /// Approve suggestion N (replaces the earlier approval; adds to it on a multiple-choice question; marks the question answered)
     Approve {
         /// Question ID
         qid: String,
         /// Index of the suggestion to approve (1-based)
         #[arg(long, value_name = "N")]
         suggestion: usize,
+    },
+    /// Withdraw approval N, or every approval; the question is open again when nothing remains
+    Unapprove {
+        /// Question ID
+        qid: String,
+        /// Index of the approval to withdraw (1-based; default: every approval)
+        #[arg(value_name = "N")]
+        suggestion: Option<usize>,
+    },
+    /// Clear the free answer; the question is open again when nothing remains
+    Unanswer {
+        /// Question ID
+        qid: String,
+    },
+    /// Ask the agent for more context on an open question (it stays open; an edit clears the flag)
+    Clarify {
+        /// Question ID
+        qid: String,
+        /// What is missing (optional)
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Withdraw a clarify request
+    Unclarify {
+        /// Question ID
+        qid: String,
     },
     /// Mark a question resolved (agent confirms it acted on the answer)
     Resolve {

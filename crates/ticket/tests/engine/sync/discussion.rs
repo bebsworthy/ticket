@@ -1097,3 +1097,85 @@ fn an_edit_that_meets_a_resolve_is_a_sync_note() {
     common::assert_fts_consistent(&c.a.store);
     common::assert_fts_consistent(&c.b.store);
 }
+
+// --- clarify and decision changes (TCK-6cbv) ----------------------------------------
+
+#[test]
+fn a_clarify_travels_and_the_other_clones_edit_clears_it() {
+    let mut c = shared_clones("alpha\n", true);
+    let qid = question_id(&c.a, &c.id);
+    // B (the human) asks for more context.
+    ticket::questions::clarify_with(&mut c.b, &c.id, &qid, Some("Which hill?")).expect("clarify");
+    commit_all(&c.b_path, "b: clarify");
+    assert!(!pull(&c.a_path), "union merge, no git conflict");
+    let out = sync_with(&c.a, false, false, false).expect("a imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let on_a = question_views(&mut c.a, &c.id);
+    let row = on_a.iter().find(|row| row["id"] == qid.as_str()).unwrap();
+    assert_eq!(row["clarify"]["note"], "Which hill?");
+    assert_eq!(row["status"], "open");
+    // A (the agent) answers by editing; B imports: the flag is gone on
+    // both, the log keeps the request.
+    next_second();
+    ticket::questions::edit_with(
+        &mut c.a,
+        &c.id,
+        &qid,
+        &edit_body("Which way, given the north hill?", &["left", "right"]),
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("edit");
+    commit_all(&c.a_path, "a: edit");
+    assert!(!pull(&c.b_path));
+    sync_with(&c.b, false, false, false).expect("b imports");
+    let on_b = question_views(&mut c.b, &c.id);
+    assert_eq!(on_b, question_views(&mut c.a, &c.id), "the same view");
+    let row = on_b.iter().find(|row| row["id"] == qid.as_str()).unwrap();
+    assert_eq!(row["clarify"], serde_json::Value::Null);
+    assert_eq!(row["question"], "Which way, given the north hill?");
+    assert!(read_log(&c.b_path, &c.rel_dir).contains("\"op\":\"question.clarify\""));
+}
+
+#[test]
+fn a_resolve_that_missed_an_unapprove_is_a_sync_note() {
+    let mut c = shared_clones("alpha\n", true);
+    let qid = question_id(&c.a, &c.id);
+    // Both clones see an answer and an approval.
+    ticket::questions::answer_with(&mut c.a, &c.id, &qid, "left, mostly").expect("answer");
+    ticket::questions::approve_with(&mut c.a, &c.id, &qid, 1).expect("approve");
+    commit_all(&c.a_path, "a: decide");
+    assert!(!pull(&c.b_path));
+    sync_with(&c.b, false, false, false).expect("b imports");
+    // B withdraws the approval; A, not having seen it, resolves later.
+    next_second();
+    ticket::questions::unapprove_with(&mut c.b, &c.id, &qid, None).expect("unapprove");
+    commit_all(&c.b_path, "b: unapprove");
+    next_second();
+    ticket::questions::resolve_with(&mut c.a, &c.id, &qid).expect("resolve");
+    commit_all(&c.a_path, "a: resolve");
+
+    assert!(!pull(&c.a_path));
+    let out = sync_with(&c.a, false, false, false).expect("a imports");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    let notes = out.data["notes"].as_array().expect("notes").clone();
+    assert!(
+        notes.iter().any(|n| {
+            let n = n.as_str().unwrap();
+            n.contains(&qid) && n.contains("resolve")
+        }),
+        "{notes:?}"
+    );
+    let view =
+        &c.a.store
+            .list_questions(&c.id, &QuestionFilter::default())
+            .unwrap()[0];
+    assert_eq!(
+        view.question.status, "answered",
+        "the stale resolve is ignored"
+    );
+    assert!(view.suggestions.iter().all(|s| !s.approved));
+    commit_all(&c.a_path, "a: merge");
+    assert!(!pull(&c.b_path));
+    sync_with(&c.b, false, false, false).expect("b imports");
+    assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+}

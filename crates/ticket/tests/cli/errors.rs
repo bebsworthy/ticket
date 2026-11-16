@@ -673,6 +673,11 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
         row("task <ID> question approve", &["task", t, "question", "approve", "--suggestion", "1", "q-999"], "not-found", no_question.as_str()),
         row("task <ID> question resolve", &["task", t, "question", "resolve", "q-999"], "not-found", no_question.as_str()),
         row("task <ID> question reopen", &["task", t, "question", "reopen", "q-999"], "not-found", no_question.as_str()),
+        // TCK-6cbv: the decision changes and the clarify flag.
+        row("task <ID> question unapprove", &["task", t, "question", "unapprove", "q-999", "1"], "not-found", no_question.as_str()),
+        row("task <ID> question unanswer", &["task", t, "question", "unanswer", "q-999"], "not-found", no_question.as_str()),
+        row("task <ID> question clarify", &["task", t, "question", "clarify", "q-999", "--note", "why?"], "not-found", no_question.as_str()),
+        row("task <ID> question unclarify", &["task", t, "question", "unclarify", "q-999"], "not-found", no_question.as_str()),
         // TCK-sydn: `question edit` — parse first (exactly one question,
         // the add's validation), then the question lookup.
         row("task <ID> question edit", &["task", t, "question", "edit", "q-999"], "not-found", no_question.as_str())

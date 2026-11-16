@@ -195,6 +195,9 @@ pub struct TicketCounts {
     /// TCK-97av: the blocking ones among `open_question_ids` (the counts
     /// line marks them `q-… blocking`).
     pub open_blocking_question_ids: Vec<String>,
+    /// TCK-6cbv: the flagged ones among `open_question_ids` (the counts
+    /// line marks them `q-… clarify`).
+    pub open_clarify_question_ids: Vec<String>,
     /// Ids of the open, non-deleted comments (JSON payload only — the
     /// markdown counts line carries a bare comment count).
     pub open_comment_ids: Vec<String>,
@@ -935,6 +938,10 @@ impl Store {
             open_blocking_question_ids: ids(
                 "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' \
                  AND blocking = 1 ORDER BY date, created_n, id",
+            )?,
+            open_clarify_question_ids: ids(
+                "SELECT id FROM questions WHERE ticket = ?1 AND status = 'open' \
+                 AND clarify_at IS NOT NULL ORDER BY date, created_n, id",
             )?,
             open_comment_ids: ids(
                 "SELECT id FROM comments WHERE ticket = ?1 AND status = 'open' \

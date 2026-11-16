@@ -140,6 +140,44 @@ pub fn cmd_question_reopen(id: &str, qid: &str, ctx: &CliContext) -> Result<Outp
     reopen_with(&mut resolved, id, qid)
 }
 
+/// `question unapprove <qid> [N]` (env wrapper; TCK-6cbv; N is 1-based).
+pub fn cmd_question_unapprove(
+    id: &str,
+    qid: &str,
+    suggestion: Option<usize>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    unapprove_with(&mut resolved, id, qid, suggestion)
+}
+
+/// `question unanswer <qid>` (env wrapper; TCK-6cbv).
+pub fn cmd_question_unanswer(id: &str, qid: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    unanswer_with(&mut resolved, id, qid)
+}
+
+/// `question clarify <qid> [--note TEXT]` (env wrapper; TCK-6cbv).
+pub fn cmd_question_clarify(
+    id: &str,
+    qid: &str,
+    note: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    clarify_with(&mut resolved, id, qid, note)
+}
+
+/// `question unclarify <qid>` (env wrapper; TCK-6cbv).
+pub fn cmd_question_unclarify(
+    id: &str,
+    qid: &str,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    unclarify_with(&mut resolved, id, qid)
+}
+
 // --- cores (everything injected; the form tests drive) ---------------------------
 
 /// The `question add` core (TCK-vhsa: markdown or JSONL, local images).
@@ -763,6 +801,88 @@ pub fn reopen_with(
     Ok(mutation_output(updated, &reports))
 }
 
+/// `question unapprove` core (TCK-6cbv): withdraw approval N (1-based) or
+/// every approval; prints the updated question block.
+pub fn unapprove_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+    suggestion: Option<usize>,
+) -> Result<Output, TicketError> {
+    single_op(resolved, id, "unapproved", |store, id| {
+        store.unapprove_suggestion(id, qid, suggestion)
+    })
+}
+
+/// `question unanswer` core (TCK-6cbv): clear the free answer; prints the
+/// updated question block.
+pub fn unanswer_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+) -> Result<Output, TicketError> {
+    single_op(resolved, id, "unanswered", |store, id| {
+        store.unanswer_question(id, qid)
+    })
+}
+
+/// `question clarify` core (TCK-6cbv): flag an open question as needing
+/// more context. The note is normalized like an answer (the trailing
+/// newline dropped; whitespace-only is no note). Prints the updated
+/// question block.
+pub fn clarify_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+    note: Option<&str>,
+) -> Result<Output, TicketError> {
+    let note = note
+        .filter(|note| !note.trim().is_empty())
+        .map(|note| note.trim_end_matches(['\n', '\r']));
+    single_op(resolved, id, "clarified", |store, id| {
+        store.clarify_question(id, qid, note)
+    })
+}
+
+/// `question unclarify` core (TCK-6cbv): withdraw the clarify flag; prints
+/// the updated question block.
+pub fn unclarify_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    qid: &str,
+) -> Result<Output, TicketError> {
+    single_op(resolved, id, "unclarified", |store, id| {
+        store.unclarify_question(id, qid)
+    })
+}
+
+/// The shape every single-event question core shares (TCK-6cbv): resolve
+/// the ticket id, take the mirror lock, stamp the actor, run the import
+/// pass, write through `op`, regenerate the file side, announce `kind`,
+/// and print the updated block.
+fn single_op(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    kind: &'static str,
+    op: impl FnOnce(&crate::store::Store, &str) -> Result<QuestionView, TicketError>,
+) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    // TCK-0136: the cross-process mirror lock.
+    let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-0137: the event records its actor (`by`).
+    resolved.stamp_actor()?;
+    let pre = mirror::import_pass(resolved, id)?;
+    let updated = op(&resolved.store, id)?;
+    let reports = file_side(resolved, id, pre)?;
+    events::emit(
+        resolved,
+        events::Change::question(kind, &updated.question.id, &updated.question.ticket),
+    );
+    Ok(mutation_output(updated, &reports))
+}
+
 /// The shared mutation output: the updated question object as a markdown
 /// block ([`render::question_block`]) plus the SPEC §4.3 JSON view, with
 /// the questions.md regeneration warnings riding the needs-attention
@@ -1102,7 +1222,8 @@ pub(crate) fn batch_line_error(number: usize, message: &str) -> TicketError {
 /// `suggestions` as `{text, detail, recommended, approved}` objects,
 /// `answer` as `{date, text}` or `null`, `revised` the last reopen date or
 /// `null` (TCK-0106, additive), `edited` the last edit date or `null`
-/// (TCK-sydn, additive). TCK-97av's keys (`context`, `default`,
+/// (TCK-sydn, additive), `clarify` `{note, by, date}` or `null` (TCK-6cbv,
+/// always present). TCK-97av's keys (`context`, `default`,
 /// `blocking`, `multiple`, the option `detail`/`recommended`) are always
 /// present — null/false on a question without them.
 pub fn question_json(view: &QuestionView) -> Value {
@@ -1133,6 +1254,15 @@ pub fn question_json(view: &QuestionView) -> Value {
         },
         "revised": view.question.revised_at,
         "edited": view.question.edited_at,
+        // TCK-6cbv: the standing clarify request, or null.
+        "clarify": match &view.question.clarify_at {
+            Some(date) => json!({
+                "note": view.question.clarify_note,
+                "by": view.question.clarify_by,
+                "date": date,
+            }),
+            None => Value::Null,
+        },
     });
     // TCK-0131: a backfilled question names its legacy id (the SPA's
     // `focus=` deep links written before the migration resolve through it).

@@ -5,6 +5,29 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-6cbv — Clarify flag and changing a decision before resolve.**
+  The human can hand an open question back to the agent:
+  `ticket task <ID> question clarify <qid> [--note TEXT]` flags it
+  ("need more context") without answering it — `question list`, the
+  question block, `ticket task <ID>`, `brief` and `ticket next` (a
+  `clarify requested` note per flagged question, `data.clarify`) show it,
+  and the agent answers with `question edit`, which clears the flag (as
+  do `answer`, `approve` and `question unclarify`). Until the agent
+  resolves, the human can change their decision in place: **`approve`
+  now replaces the earlier approval on single-choice questions** (every
+  existing question — mark a question `multiple` to keep multi-select,
+  where `approve` still adds), `question unapprove <qid> [N]` withdraws
+  one or every approval and `question unanswer <qid>` clears the free
+  answer (the question is open again when nothing remains; a resolve
+  that missed the change is stale). The JSON view gains `clarify`; new
+  log ops `question.clarify`/`unclarify`/`unapprove`/`unanswer` and the
+  `replace` key on `question.approve`; API routes `POST|DELETE
+  …/questions/{qid}/clarify`, `DELETE …/approve[/{n}]`, `DELETE
+  …/answer`; SSE kinds `clarified`, `unclarified`, `unapproved`,
+  `unanswered`. The web UI's Q&A panel and inbox get "Need more
+  context", a "waiting on agent" marker, switch/undo of an approval and
+  clearing the answer. SPEC 0.9.23, storage schema 21, markdown format
+  14.
 - **TCK-sydn — Question editing: reword a question in place.**
   `ticket task <ID> question edit <qid>` takes one question on stdin in
   the `question add` formats (markdown or JSONL, local images included)

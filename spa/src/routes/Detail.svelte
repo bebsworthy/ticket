@@ -37,8 +37,12 @@
   import {
     questionAnswer,
     questionApprove,
+    questionClarify,
     questionReopen,
     questionResolve,
+    questionUnanswer,
+    questionUnapprove,
+    questionUnclarify,
     questionsList,
   } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
@@ -66,6 +70,7 @@
     ageOf,
     groupQuestions,
     isApprovable,
+    isUndoable,
     parseQuestionsParams,
     resolveFocusQid,
     shouldConfirmAnswerOverwrite,
@@ -95,6 +100,7 @@
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import MarkdownView from "../components/MarkdownView.svelte";
+  import ClarifyAction from "../components/ClarifyAction.svelte";
   import {
     COMMENT_FILTERS,
     commentThreads,
@@ -871,6 +877,26 @@
     }
   }
 
+  /** TCK-6cbv: one decision-change or clarify write (unapprove, unanswer,
+   * clarify, unclarify) — the shared busy/error/refresh shape. Resolves
+   * true when the write landed. */
+  async function questionWrite(view: QuestionView, write: () => Promise<unknown>): Promise<boolean> {
+    if (busy[view.id] || isDeleted) return false;
+    busy[view.id] = true;
+    errors[view.id] = "";
+    try {
+      await write();
+      expanded[view.id] = true;
+      refreshQuestions();
+      return true;
+    } catch (error) {
+      noteError(view, error);
+      return false;
+    } finally {
+      busy[view.id] = false;
+    }
+  }
+
   async function submitAnswer(view: QuestionView): Promise<void> {
     if (busy[view.id] || isDeleted) return;
     const text = answerDraft(view);
@@ -1561,6 +1587,12 @@
                        timestamp riding the tooltip (the house rule). -->
                   <span class="qdate" title={absoluteStamp(view.date)}>{ageOf(view.date)}</span>
                 {/if}
+                {#if view.clarify}
+                  <!-- TCK-6cbv: handed back to the agent for more context. -->
+                  <span class="qwaiting" data-testid="question-waiting-marker" title={absoluteStamp(view.clarify.date)}
+                    >Waiting on agent</span
+                  >
+                {/if}
                 {#if view.revised}
                   <!-- TCK-0106: the decision changed after it was resolved. -->
                   <span class="qrevised" data-testid="question-revised" title={absoluteStamp(view.revised)}
@@ -1574,6 +1606,10 @@
                      markdown (`code`, **bold**, links) through the tracked
                      renderer — by-construction DOM, no raw-HTML injection. -->
                 <div class="qtext" data-testid="question-text"><MarkdownView source={view.question} inline {assetUrls} /></div>
+
+                {#if view.multiple && view.status !== "resolved"}
+                  <p class="qhint" data-testid="question-multiple-hint">Multiple choice — pick any</p>
+                {/if}
 
                 {#if view.suggestions.length > 0}
                   <!-- TCK-0099: one click per row — the row's own Approve
@@ -1591,6 +1627,22 @@
                         <span class="stext" data-testid="question-suggestion-text"><MarkdownView source={suggestion.text} inline {assetUrls} /></span>
                         {#if suggestion.approved}
                           <span class="tag" data-testid="suggestion-approved">approved</span>
+                          {#if isUndoable(view, index) && !isDeleted}
+                            <!-- TCK-6cbv: withdraw this approval. -->
+                            <button
+                              type="button"
+                              class="tk-btn tk-btn-ghost tk-btn-sm"
+                              data-testid="question-suggestion-undo"
+                              data-qid={view.id}
+                              data-idx={index}
+                              aria-label={`undo approval ${index + 1}`}
+                              disabled={busy[view.id] === true}
+                              onclick={() =>
+                                void questionWrite(view, () => questionUnapprove(ticketId, view.id, index + 1))}
+                            >
+                              Undo
+                            </button>
+                          {/if}
                         {:else if isApprovable(view, index) && !isDeleted}
                           <button
                             type="button"
@@ -1637,7 +1689,29 @@
                   <blockquote class="answer" data-testid="question-answer">
                     <strong>Answer</strong> (<span title={absoluteStamp(view.answer.date)}>{ageOf(view.answer.date)}</span>):
                     {view.answer.text}
+                    {#if view.status !== "resolved" && !isDeleted}
+                      <!-- TCK-6cbv: clear the free answer. -->
+                      <button
+                        type="button"
+                        class="tk-btn tk-btn-ghost tk-btn-sm"
+                        data-testid="question-answer-clear"
+                        data-qid={view.id}
+                        disabled={busy[view.id] === true}
+                        onclick={() => void questionWrite(view, () => questionUnanswer(ticketId, view.id))}
+                      >
+                        Clear
+                      </button>
+                    {/if}
                   </blockquote>
+                {/if}
+
+                {#if view.status === "open" && !isDeleted}
+                  <ClarifyAction
+                    clarify={view.clarify ?? null}
+                    disabled={busy[view.id] === true}
+                    onask={(note) => questionWrite(view, () => questionClarify(ticketId, view.id, note))}
+                    onwithdraw={() => void questionWrite(view, () => questionUnclarify(ticketId, view.id))}
+                  />
                 {/if}
 
                 {#if view.status === "answered" && !isDeleted}
@@ -2579,6 +2653,18 @@
   .chip-action:disabled {
     cursor: default;
     opacity: 0.6;
+  }
+  .qwaiting {
+    border: 1px solid var(--tk-status-doing);
+    border-radius: var(--tk-radius);
+    color: var(--tk-status-doing-ink);
+    font-size: var(--tk-font-size-sm);
+    padding: 0 var(--tk-space-1);
+  }
+  .qhint {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-1) 0 0;
   }
   .qrevised {
     color: var(--tk-text-muted);

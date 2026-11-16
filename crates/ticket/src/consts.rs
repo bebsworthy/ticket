@@ -34,9 +34,11 @@
 /// question columns: `questions.context`, `recommended_option`,
 /// `default_option`, `blocking`, `multiple`, `suggestions.detail`); `20`
 /// since TCK-sydn (`questions.edited_at`, `edited_by` — the question edit);
+/// `21` since TCK-6cbv (`questions.clarify_at`, `clarify_note`,
+/// `clarify_by` — the clarify flag);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 20;
+pub const STORAGE_SCHEMA_VERSION: u32 = 21;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

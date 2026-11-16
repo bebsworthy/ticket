@@ -430,6 +430,12 @@ pub struct Question {
     /// (`question edit`) and by whom; `None` until the first edit.
     pub edited_at: Option<String>,
     pub edited_by: Option<String>,
+    /// TCK-6cbv (schema 21): the clarify flag — when the human asked the
+    /// agent for more context, the optional note, and who asked; all
+    /// `None` while no request stands (`clarify_at` is the flag).
+    pub clarify_at: Option<String>,
+    pub clarify_note: Option<String>,
+    pub clarify_by: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1

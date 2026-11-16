@@ -179,7 +179,18 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// ` · edited <YYYY-MM-DD HH:MM>` after ` · revised …`. A never-edited
 /// question renders the exact earlier bytes; MD_FMT_VERSION moves to `13`
 /// with the new golden (question-edited.md).
-pub const MD_FMT_VERSION: u32 = 13;
+/// TCK-6cbv **adds commands and segments**: `question unapprove`,
+/// `unanswer`, `clarify` and `unclarify` join the CLI tree and `approve`'s
+/// help changes (help-tree.txt: the `question` page and the `task` long
+/// help lists); a question flagged for clarification gains ` · clarify` in
+/// its block heading (after ` · blocking`) and a closing `> **Clarify**
+/// (<YYYY-MM-DD HH:MM> · by <by>): <note>` quote, its `question list` cell
+/// a `**clarify** · ` prefix and ` — clarify: <note>`, the show counts
+/// line `q-… clarify`, and the brief's footer a `clarify requested` line.
+/// An unflagged question renders the exact earlier bytes; MD_FMT_VERSION
+/// moves to `14` with the new goldens (question-clarify.md,
+/// question-list-clarify.md, show-clarify.md, brief-clarify.md).
+pub const MD_FMT_VERSION: u32 = 14;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -203,6 +214,10 @@ const COMMENT_PREVIEW_WIDTH: usize = 50;
 /// TCK-0015 spec's "first 60 chars" — a wider column than comments', per
 /// that spec's own sketch).
 const QUESTION_PREVIEW_WIDTH: usize = 60;
+
+/// Width of the clarify note's preview in the `question list` cell
+/// (TCK-6cbv).
+const CLARIFY_NOTE_PREVIEW_WIDTH: usize = 40;
 
 /// One `ticket search` result row (TCK-0016): the id, the (display-
 /// truncated) title, and the pre-formatted `source: snippet` best-hit cell
@@ -274,16 +289,20 @@ pub fn ticket_show(
         meta.push_str(&format!("\n{line}"));
     }
     let questions = if counts.open_questions > 0 {
-        // TCK-97av: a blocking question reads `q-… blocking`.
+        // TCK-97av: a blocking question reads `q-… blocking`; TCK-6cbv: a
+        // flagged one `q-… clarify` (`q-… blocking clarify` when both).
         let ids: Vec<String> = counts
             .open_question_ids
             .iter()
             .map(|id| {
+                let mut entry = id.clone();
                 if counts.open_blocking_question_ids.contains(id) {
-                    format!("{id} blocking")
-                } else {
-                    id.clone()
+                    entry.push_str(" blocking");
                 }
+                if counts.open_clarify_question_ids.contains(id) {
+                    entry.push_str(" clarify");
+                }
+                entry
             })
             .collect();
         format!("{} ({})", counts.open_questions, ids.join(", "))
@@ -569,6 +588,9 @@ pub fn question_list_heading(id: &str, status: &str) -> String {
 /// The Suggestions hint is `N (M approved)`; a suggestion-less question
 /// renders a bare `0`. TCK-97av: a blocking question's Question cell starts
 /// `**blocking** · `, and the hint gains ` · multiple` and ` · default N`.
+/// TCK-6cbv: a flagged question's cell gains `**clarify** · ` (after the
+/// blocking prefix) and, with a note, ` — clarify: <note>` (truncated)
+/// after the question preview.
 pub fn question_list_table(questions: &[QuestionView]) -> String {
     let mut table = String::from("| ID | Question | Suggestions |\n|---|---|---|");
     for view in questions {
@@ -582,13 +604,28 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
                     .count()
             ),
         };
-        // TCK-97av: the blocking prefix (TCK-6cbv's marker shares the
-        // slot) and the multiple / default hints.
-        let prefix = if view.question.blocking {
-            "**blocking** · "
-        } else {
-            ""
-        };
+        // TCK-97av: the blocking prefix, then (TCK-6cbv) the clarify
+        // marker; and the multiple / default hints.
+        let mut prefix = String::new();
+        if view.question.blocking {
+            prefix.push_str("**blocking** · ");
+        }
+        if view.question.clarify_at.is_some() {
+            prefix.push_str("**clarify** · ");
+        }
+        // TCK-6cbv: the clarify note, truncated, after the question.
+        let note = view
+            .question
+            .clarify_note
+            .as_deref()
+            .filter(|_| view.question.clarify_at.is_some())
+            .map(|note| {
+                format!(
+                    " — clarify: {}",
+                    cell(&preview_at(note, CLARIFY_NOTE_PREVIEW_WIDTH))
+                )
+            })
+            .unwrap_or_default();
         let mut hint = hint;
         if view.question.multiple {
             hint.push_str(" · multiple");
@@ -597,7 +634,7 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
             hint.push_str(&format!(" · default {default}"));
         }
         table.push_str(&format!(
-            "\n| {} | {prefix}{} | {} |",
+            "\n| {} | {prefix}{}{note} | {} |",
             view.question.id,
             cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH)),
             hint
@@ -634,7 +671,11 @@ pub fn question_list_table(questions: &[QuestionView]) -> String {
 /// ` *(recommended · default if unanswered)*`), and an option's detail
 /// continues its list item. TCK-sydn (additive): an edited question's
 /// heading gains ` · edited <YYYY-MM-DD HH:MM>` after ` · revised …` and
-/// before ` · by …`. The `questions.md` renderer emits this
+/// before ` · by …`. TCK-6cbv (additive): a flagged question's heading
+/// gains ` · clarify` right after ` · blocking`, and the block ends with
+/// `> **Clarify** (<YYYY-MM-DD HH:MM> · by <by>): <note>` (`: <note>`
+/// omitted when none; a multi-line note quoted line by line). The
+/// `questions.md` renderer emits this
 /// block per open/answered question and collapses resolved ones to an id
 /// list.
 pub fn question_block(view: &QuestionView) -> String {
@@ -695,6 +736,23 @@ pub fn question_block(view: &QuestionView) -> String {
         body.push_str("\n\n");
         body.push_str(&quote);
     }
+    // TCK-6cbv: the standing clarify request, quoted like the answer.
+    if let Some(date) = &question.clarify_at {
+        let mut quote = format!(
+            "> **Clarify** ({}{})",
+            header_datetime(date),
+            by_segment(question.clarify_by.as_deref()),
+        );
+        if let Some(note) = &question.clarify_note {
+            let mut lines = note.split('\n');
+            quote.push_str(&format!(": {}", lines.next().unwrap_or_default()));
+            for line in lines {
+                quote.push_str(&format!("\n> {line}"));
+            }
+        }
+        body.push_str("\n\n");
+        body.push_str(&quote);
+    }
     let revised = question
         .revised_at
         .as_deref()
@@ -715,8 +773,13 @@ pub fn question_block(view: &QuestionView) -> String {
     } else {
         ""
     };
+    let clarify = if question.clarify_at.is_some() {
+        " · clarify"
+    } else {
+        ""
+    };
     format!(
-        "## {} · {}{blocking}{multiple}{revised}{edited}{}\n\n{body}",
+        "## {} · {}{blocking}{clarify}{multiple}{revised}{edited}{}\n\n{body}",
         question.id,
         question.status,
         by_segment(question.asked_by.as_deref())
@@ -1242,10 +1305,16 @@ pub fn task_brief(
             .join("\n\n");
         blocks.push(format!("## Open comments\n\n{body}"));
     }
+    // TCK-6cbv: a clarify request is the agent's to answer — by editing.
+    let clarify = if open.iter().any(|view| view.question.clarify_at.is_some()) {
+        "\n- clarify requested: edit the question (`question edit <qid>`, same format as add) — the edit clears the flag"
+    } else {
+        ""
+    };
     blocks.push(format!(
         "## Reporting back\n\n\
          - start: `ticket task {} move doing`\n\
-         - ask: `ticket task {} question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer\n\
+         - ask: `ticket task {} question add` (JSONL on stdin); `question resolve <qid>` after acting on an answer{clarify}\n\
          - record: `ticket task {} spec append` for plan notes\n\
          - finish: `ticket task {} move done`",
         ticket.id, ticket.id, ticket.id, ticket.id

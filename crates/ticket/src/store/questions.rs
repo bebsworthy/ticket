@@ -34,7 +34,11 @@
 //! soft-delete of their own (the schema has no `deleted_at` on questions).
 //! `resolve` is final for `answer`/`approve`; `reopen` (TCK-0106) is the one
 //! way back, stamping `revised_at` and clearing every approval. `edit`
-//! (TCK-sydn) rewords an open or answered question in place.
+//! (TCK-sydn) rewords an open or answered question in place. TCK-6cbv:
+//! until resolve the decision changes in place (`approve` replaces on a
+//! single-choice question, `unapprove`, `unanswer`), and `clarify` /
+//! `unclarify` flag an open question for the agent — single-event ops
+//! sharing [`Store::question_op`]'s transaction shape.
 
 use std::collections::HashMap;
 
@@ -308,7 +312,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
                 )?;
@@ -321,7 +325,7 @@ impl Store {
                 let mut stmt = conn.prepare(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
                      FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
                 )?;
@@ -366,7 +370,7 @@ impl Store {
                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
                     q.asked_by, q.answered_by, q.resolved_by, q.revised_by, \
                     q.context, q.recommended_option, q.default_option, q.blocking, q.multiple, \
-                    q.edited_at, q.edited_by \
+                    q.edited_at, q.edited_by, q.clarify_at, q.clarify_note, q.clarify_by \
                     FROM questions q JOIN tickets t ON t.id = q.ticket";
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
@@ -412,27 +416,36 @@ impl Store {
             .collect())
     }
 
-    /// `question approve <qid> --suggestion N`: set `approved=1` on the
-    /// N-th suggestion (1-based, the CLI spelling) and move the question to
-    /// `answered`. A second approval on ANOTHER suggestion is legal
-    /// (multi-select); re-approving the same one is Invalid (idempotent-error
-    /// semantics, the restore rule). Bumps the ticket's `modified_at` only.
+    /// TCK-6cbv: every standing clarify request in the project — `(ticket,
+    /// question id)` of the open, flagged questions of live tickets, oldest
+    /// request first (`next` lists them as the agent's first job).
+    pub fn clarify_requests(&self) -> Result<Vec<(String, String)>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT q.ticket, q.id FROM questions q JOIN tickets t ON t.id = q.ticket \
+             WHERE q.status = 'open' AND q.clarify_at IS NOT NULL AND t.deleted_at IS NULL \
+             ORDER BY q.clarify_at, q.ticket, q.id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// `question approve <qid> --suggestion N`: approve the N-th
+    /// suggestion (1-based, the CLI spelling) and move the question to
+    /// `answered`. TCK-6cbv: on a single-choice question (`multiple`
+    /// false) the approval REPLACES the earlier one (`replace: true` on the
+    /// line); on a `multiple` question it adds. Re-approving what is
+    /// already the decision is Invalid (idempotent-error semantics, the
+    /// restore rule). Clears the clarify flag (the fold). Bumps the
+    /// ticket's `modified_at` only.
     pub fn approve_suggestion(
         &self,
         ticket_id: &str,
         qid: &str,
         suggestion: usize,
     ) -> Result<QuestionView, TicketError> {
-        let conn = &self.conn;
-        conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = (|| {
-            let ticket = require_ticket(conn, ticket_id)?;
-            if ticket.deleted_at.is_some() {
-                return Err(deleted_mutation_error(ticket_id, &ticket));
-            }
-            backfill_ticket_tx(conn, ticket_id)?;
-            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
-            let view = require_question(conn, ticket_id, qid)?;
+        self.question_op(ticket_id, qid, |qid, view| {
             if view.question.status == "resolved" {
                 return Err(resolved_terminal_error(qid, "approve a suggestion of"));
             }
@@ -446,42 +459,203 @@ impl Store {
                     ),
                 ));
             }
-            if suggestion < 1 || suggestion > len {
-                return Err(TicketError::new(
-                    ErrorKind::Invalid,
-                    format!(
-                        "--suggestion {suggestion}: out of range — question {qid} has {len} \
-                         suggestion{} (valid: 1..={len})",
-                        if len == 1 { "" } else { "s" }
-                    ),
-                )
-                .with_details(serde_json::json!({
-                    "suggestion": suggestion,
-                    "valid": [1, len],
-                })));
-            }
+            check_range(qid, suggestion, len)?;
             let picked = &view.suggestions[suggestion - 1];
-            if picked.approved {
+            let replace = !view.question.multiple;
+            if replace {
+                // Single choice: already the one approval.
+                if view
+                    .suggestions
+                    .iter()
+                    .all(|s| s.approved == (s.idx == picked.idx))
+                {
+                    return Err(TicketError::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "option {suggestion} of question {qid} is already approved \
+                             (single choice — approving another option switches to it)"
+                        ),
+                    ));
+                }
+            } else if picked.approved {
                 return Err(TicketError::new(
                     ErrorKind::Invalid,
                     format!(
-                        "suggestion {suggestion} of question {qid} is already approved \
-                         (multi-select is legal — pick another, 1..={len})"
+                        "option {suggestion} of question {qid} is already approved (multiple \
+                         choice — `question unapprove {qid} {suggestion}` removes it)"
                     ),
                 ));
             }
-            let suggestion = picked.idx + 1;
-            append_local_tx(
-                conn,
-                &ticket,
-                qid,
-                "",
-                self.actor().as_deref(),
-                Op::QuestionApprove { suggestion },
-            )?;
+            Ok((
+                String::new(),
+                Op::QuestionApprove {
+                    suggestion: picked.idx + 1,
+                    replace,
+                },
+            ))
+        })
+    }
+
+    /// `question unapprove <qid> [N]` (TCK-6cbv): withdraw approval N, or
+    /// every approval when `None`; the status is recomputed by the fold
+    /// (`answered` while an approval or the answer remains, else `open`)
+    /// and the unapprove is the new last decision. `resolved` → Invalid
+    /// (reopen first — the TCK-0106 rule stays the one way out); N out of
+    /// range, N not approved, or nothing approved → Invalid. Bumps the
+    /// ticket's `modified_at` only.
+    pub fn unapprove_suggestion(
+        &self,
+        ticket_id: &str,
+        qid: &str,
+        suggestion: Option<usize>,
+    ) -> Result<QuestionView, TicketError> {
+        self.question_op(ticket_id, qid, |qid, view| {
+            if view.question.status == "resolved" {
+                return Err(resolved_terminal_error(qid, "unapprove"));
+            }
+            let suggestion = match suggestion {
+                Some(n) => {
+                    check_range(qid, n, view.suggestions.len())?;
+                    if !view.suggestions[n - 1].approved {
+                        return Err(TicketError::new(
+                            ErrorKind::Invalid,
+                            format!("option {n} of question {qid} is not approved"),
+                        ));
+                    }
+                    Some(view.suggestions[n - 1].idx + 1)
+                }
+                None => {
+                    if !view.suggestions.iter().any(|s| s.approved) {
+                        return Err(TicketError::new(
+                            ErrorKind::Invalid,
+                            format!("question {qid} has nothing to unapprove"),
+                        ));
+                    }
+                    None
+                }
+            };
+            Ok((String::new(), Op::QuestionUnapprove { suggestion }))
+        })
+    }
+
+    /// `question unanswer <qid>` (TCK-6cbv): clear the free answer (text
+    /// and date); the status is recomputed like
+    /// [`Store::unapprove_suggestion`]'s. `resolved` → Invalid (reopen
+    /// first); no answer → Invalid. Bumps the ticket's `modified_at` only;
+    /// the fold apply re-indexes (the answer text leaves the index).
+    pub fn unanswer_question(
+        &self,
+        ticket_id: &str,
+        qid: &str,
+    ) -> Result<QuestionView, TicketError> {
+        self.question_op(ticket_id, qid, |qid, view| {
+            if view.question.status == "resolved" {
+                return Err(resolved_terminal_error(qid, "unanswer"));
+            }
+            if view.question.answer_text.is_none() {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("question {qid} has no answer to clear"),
+                ));
+            }
+            Ok((String::new(), Op::QuestionUnanswer))
+        })
+    }
+
+    /// `question clarify <qid> [--note TEXT]` (TCK-6cbv): flag an OPEN
+    /// question as needing more context (the note already normalized by
+    /// the caller: `None` = no note). A flagged question with the same note
+    /// → Invalid (already flagged); a different note replaces it. Not a
+    /// decision: the status stays `open`. The stamp is strictly after every
+    /// date the question carries. Bumps the ticket's `modified_at` only.
+    pub fn clarify_question(
+        &self,
+        ticket_id: &str,
+        qid: &str,
+        note: Option<&str>,
+    ) -> Result<QuestionView, TicketError> {
+        self.question_op(ticket_id, qid, |qid, view| {
+            let question = &view.question;
+            match question.status.as_str() {
+                "open" => {}
+                "answered" => {
+                    return Err(TicketError::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "question {qid} is answered — clarify asks before a decision; \
+                             unapprove/unanswer first (`question unapprove {qid}`, \
+                             `question unanswer {qid}`)"
+                        ),
+                    ))
+                }
+                _ => {
+                    return Err(TicketError::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "question {qid} is resolved — clarify asks before a decision; \
+                             reopen it first (`question reopen {qid}`)"
+                        ),
+                    ))
+                }
+            }
+            if question.clarify_at.is_some() && question.clarify_note.as_deref() == note {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("question {qid} is already flagged for clarification"),
+                ));
+            }
+            Ok((
+                monotonic_after(latest_question_date(view), &now_utc()),
+                Op::QuestionClarify {
+                    note: note.map(str::to_string),
+                },
+            ))
+        })
+    }
+
+    /// `question unclarify <qid>` (TCK-6cbv): withdraw the clarify flag —
+    /// anyone may (the agent too: "the context is already there"). An
+    /// unflagged question → Invalid. Bumps the ticket's `modified_at` only.
+    pub fn unclarify_question(
+        &self,
+        ticket_id: &str,
+        qid: &str,
+    ) -> Result<QuestionView, TicketError> {
+        self.question_op(ticket_id, qid, |qid, view| {
+            if view.question.clarify_at.is_none() {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("question {qid} has no clarify request"),
+                ));
+            }
+            Ok((String::new(), Op::QuestionUnclarify))
+        })
+    }
+
+    /// One single-event question op (TCK-6cbv) in ONE `BEGIN IMMEDIATE`:
+    /// the live ticket, the backfill, the question (legacy ids resolve),
+    /// then `decide` — the op's guards — returns the event's date floor
+    /// (`""` = none) and op, which is appended; the ticket's `modified_at`
+    /// bumps and the updated view is returned. A refusal writes nothing.
+    fn question_op(
+        &self,
+        ticket_id: &str,
+        qid: &str,
+        decide: impl FnOnce(&str, &QuestionView) -> Result<(String, Op), TicketError>,
+    ) -> Result<QuestionView, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let ticket = require_ticket(conn, ticket_id)?;
+            if ticket.deleted_at.is_some() {
+                return Err(deleted_mutation_error(ticket_id, &ticket));
+            }
+            backfill_ticket_tx(conn, ticket_id)?;
+            let qid = &resolve_id_tx(conn, ticket_id, qid, "questions")?;
+            let view = require_question(conn, ticket_id, qid)?;
+            let (floor, op) = decide(qid, &view)?;
+            append_local_tx(conn, &ticket, qid, &floor, self.actor().as_deref(), op)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
-            // TCK-0016: approve only flips flags/status — no searchable text
-            // changes (the option texts in the index stay), so no reindex.
             require_question(conn, ticket_id, qid)
         })();
         self.finish_tx(result)
@@ -637,14 +811,16 @@ impl Store {
 }
 
 /// The latest date a question carries — its creation, answer, last
-/// reopen or (TCK-sydn) last edit — the anchor the next answer/reopen/edit
-/// date must strictly follow.
+/// reopen, (TCK-sydn) last edit or (TCK-6cbv) standing clarify request —
+/// the anchor the next answer/reopen/edit/clarify date must strictly
+/// follow.
 fn latest_question_date(view: &QuestionView) -> &str {
     let question = &view.question;
     [
         question.answer_date.as_deref(),
         question.revised_at.as_deref(),
         question.edited_at.as_deref(),
+        question.clarify_at.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -683,7 +859,7 @@ fn require_question(
         .query_row(
             "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
-                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, \
+                     context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
                      (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
              FROM questions WHERE ticket = ?1 AND id = ?2",
             params![ticket_id, qid],
@@ -764,6 +940,9 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         multiple: row.get::<_, i64>("multiple")? != 0,
         edited_at: row.get("edited_at")?,
         edited_by: row.get("edited_by")?,
+        clarify_at: row.get("clarify_at")?,
+        clarify_note: row.get("clarify_note")?,
+        clarify_by: row.get("clarify_by")?,
     })
 }
 
@@ -798,6 +977,25 @@ fn map_suggestion(row: &Row<'_>) -> rusqlite::Result<Suggestion> {
         detail: row.get("detail")?,
         approved: row.get::<_, i64>("approved")? != 0,
     })
+}
+
+/// `--suggestion N` / `unapprove N` outside `1..=len` (1-based).
+fn check_range(qid: &str, suggestion: usize, len: usize) -> Result<(), TicketError> {
+    if suggestion >= 1 && suggestion <= len {
+        return Ok(());
+    }
+    Err(TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "--suggestion {suggestion}: out of range — question {qid} has {len} \
+             suggestion{} (valid: 1..={len})",
+            if len == 1 { "" } else { "s" }
+        ),
+    )
+    .with_details(serde_json::json!({
+        "suggestion": suggestion,
+        "valid": [1, len],
+    })))
 }
 
 /// "Cannot touch a resolved question" — `answer`/`approve` refuse it;

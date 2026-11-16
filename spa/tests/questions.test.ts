@@ -23,6 +23,7 @@ import {
   groupQuestions,
   inboxExcerpt,
   isApprovable,
+  isUndoable,
   openQuestionCount,
   parseQuestionsParams,
   resolveFocusQid,
@@ -120,6 +121,17 @@ describe("isApprovable (the guard matrix mirrored client-side)", () => {
     expect(isApprovable(view({ status: "resolved", suggestions }), 0)).toBe(false);
     expect(isApprovable(view({ status: "answered", suggestions }), 1)).toBe(false);
     expect(isApprovable(view({ status: "open", suggestions: [] }), 3)).toBe(false);
+  });
+});
+
+describe("isUndoable (TCK-6cbv: withdraw an approval before resolve)", () => {
+  const suggestions = [{ text: "A", approved: false }, { text: "B", approved: true }];
+
+  it("offers Undo on approved rows of unresolved questions only", () => {
+    expect(isUndoable(view({ status: "answered", suggestions }), 1)).toBe(true);
+    expect(isUndoable(view({ status: "answered", suggestions }), 0)).toBe(false);
+    expect(isUndoable(view({ status: "resolved", suggestions }), 1)).toBe(false);
+    expect(isUndoable(view({ status: "open", suggestions: [] }), 0)).toBe(false);
   });
 });
 

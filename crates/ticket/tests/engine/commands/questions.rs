@@ -16,8 +16,8 @@ use ticket::error::{ErrorKind, TicketError};
 use ticket::model::TicketStatus;
 use ticket::project::resolution::ResolvedProject;
 use ticket::questions::{
-    add_with, answer_with, approve_with, edit_with, list_project_with, list_with, reopen_with,
-    resolve_with,
+    add_with, answer_with, approve_with, clarify_with, edit_with, list_project_with, list_with,
+    reopen_with, resolve_with, unanswer_with, unapprove_with, unclarify_with,
 };
 use ticket::task::{new_with, show_with};
 
@@ -823,7 +823,7 @@ fn a_rich_question_round_trips_through_every_view() {
     // The plain payload is exactly the pre-TCK-97av shape.
     assert!(lines[1].ends_with(",\"by\":null,\"text\":\"Plain one?\",\"suggestions\":[\"yes\"]}"));
 
-    // Approve stays additive on a multiple question (TCK-6cbv changes it).
+    // TCK-6cbv: approve adds on a multiple question (no `replace`).
     approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 1).unwrap();
     let out = approve_with(&mut resolved, &r("TCK-0001"), &r("q-000001"), 3).unwrap();
     let approved: Vec<Value> = out.data["suggestions"]
@@ -1157,5 +1157,339 @@ fn edit_to_fewer_options_drops_their_rows_and_search_words() {
     assert_eq!(hits("platypus"), 1, "the new context word");
     assert_eq!(hits("numbat"), 0, "the dropped option");
     assert_eq!(hits("quokka"), 1);
+    sb.assert_fts_consistent();
+}
+
+// --- clarify and decision changes (TCK-6cbv) ----------------------------------------
+
+/// A single-choice and a multiple-choice question, three options each.
+const CHOICES: &str = "{\"question\":\"Which store?\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"},{\"text\":\"C\"}]}\n\
+     {\"question\":\"Which regions?\",\"suggestions\":[{\"text\":\"eu\"},{\"text\":\"us\"},{\"text\":\"ap\"}],\"multiple\":true}\n";
+
+fn approved(out: &Output) -> Vec<bool> {
+    out.data["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["approved"].as_bool().unwrap())
+        .collect()
+}
+
+#[test]
+fn single_choice_approve_switches_and_writes_replace() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, CHOICES).unwrap();
+    let t = r("TCK-0001");
+    let q1 = r("q-000001");
+    approve_with(&mut resolved, &t, &q1, 1).unwrap();
+    let out = approve_with(&mut resolved, &t, &q1, 2).unwrap();
+    assert_eq!(approved(&out), [false, true, false]);
+    assert_eq!(out.data["status"], "answered");
+    let err = approve_with(&mut resolved, &t, &q1, 2).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(err.message.contains("already approved"), "{}", err.message);
+    let lines = log_lines(&resolved);
+    let approves: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("question.approve"))
+        .collect();
+    assert_eq!(approves.len(), 2);
+    assert!(approves
+        .iter()
+        .all(|line| line.contains(",\"replace\":true}")));
+    // unapprove (no N) → open again.
+    let out = unapprove_with(&mut resolved, &t, &q1, None).unwrap();
+    assert_eq!(out.data["status"], "open");
+    assert_eq!(approved(&out), [false, false, false]);
+    assert!(
+        out.markdown.starts_with(&r("## q-000001 · open\n")),
+        "{}",
+        out.markdown
+    );
+}
+
+#[test]
+fn multiple_choice_approve_adds_and_unapprove_removes_one_pick() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, CHOICES).unwrap();
+    let t = r("TCK-0001");
+    let q2 = r("q-000002");
+    approve_with(&mut resolved, &t, &q2, 1).unwrap();
+    let out = approve_with(&mut resolved, &t, &q2, 3).unwrap();
+    assert_eq!(approved(&out), [true, false, true]);
+    let err = approve_with(&mut resolved, &t, &q2, 3).unwrap_err();
+    assert!(
+        err.message.contains("already approved") && err.message.contains("unapprove"),
+        "{}",
+        err.message
+    );
+    assert!(log_lines(&resolved)
+        .iter()
+        .filter(|line| line.contains("question.approve"))
+        .all(|line| !line.contains("replace")));
+    let out = unapprove_with(&mut resolved, &t, &q2, Some(1)).unwrap();
+    assert_eq!(approved(&out), [false, false, true]);
+    assert_eq!(out.data["status"], "answered");
+    let out = unapprove_with(&mut resolved, &t, &q2, None).unwrap();
+    assert_eq!(out.data["status"], "open");
+    assert!(log_lines(&resolved)
+        .iter()
+        .any(|line| line.contains("\"op\":\"question.unapprove\"")
+            && line.contains("\"suggestion\":1}")));
+}
+
+#[test]
+fn answer_then_unanswer_is_open_and_a_later_resolve_holds() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, CHOICES).unwrap();
+    let t = r("TCK-0001");
+    let q1 = r("q-000001");
+    answer_with(&mut resolved, &t, &q1, "Neither.").unwrap();
+    let out = unanswer_with(&mut resolved, &t, &q1).unwrap();
+    assert_eq!(out.data["status"], "open");
+    assert_eq!(out.data["answer"], Value::Null);
+    // A change, then a resolve that saw it: resolved, not stale.
+    approve_with(&mut resolved, &t, &q1, 1).unwrap();
+    answer_with(&mut resolved, &t, &q1, "A, small.").unwrap();
+    unanswer_with(&mut resolved, &t, &q1).unwrap();
+    let out = resolve_with(&mut resolved, &t, &q1).unwrap();
+    assert_eq!(out.data["status"], "resolved");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+#[test]
+fn clarify_shows_everywhere_and_an_edit_clears_it() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    let dir = mirror_dir(&resolved, &r("TCK-0001"));
+    add(&mut resolved, MIX).unwrap();
+    let t = r("TCK-0001");
+    let q1 = r("q-000001");
+    let out = clarify_with(&mut resolved, &t, &q1, Some("Why A at all?\n")).unwrap();
+    assert!(
+        out.markdown
+            .starts_with(&r("## q-000001 · open · clarify\n")),
+        "{}",
+        out.markdown
+    );
+    assert!(out.markdown.contains("> **Clarify** ("), "{}", out.markdown);
+    assert!(
+        out.markdown.ends_with("): Why A at all?"),
+        "{}",
+        out.markdown
+    );
+    assert_eq!(out.data["status"], "open");
+    assert_eq!(out.data["clarify"]["note"], "Why A at all?");
+    assert_eq!(
+        out.data["clarify"]["by"],
+        Value::Null,
+        "no actor in-process"
+    );
+    assert!(out.data["clarify"]["date"].is_string());
+    // question list, inbox JSON, questions.md, show, brief, next.
+    let listed = list_with(&mut resolved, &t, None).unwrap();
+    assert!(
+        listed
+            .markdown
+            .contains("| **clarify** · You want A or B? — clarify: Why A at all? |"),
+        "{}",
+        listed.markdown
+    );
+    assert_eq!(listed.data["rows"][0]["clarify"], out.data["clarify"]);
+    assert_eq!(listed.data["rows"][1]["clarify"], Value::Null);
+    let inbox = list_project_with(&mut resolved, &[]).unwrap();
+    assert_eq!(inbox.data["rows"][0]["clarify"], out.data["clarify"]);
+    let md = std::fs::read_to_string(dir.join("questions.md")).unwrap();
+    assert!(md.contains(&r("## q-000001 · open · clarify")), "{md}");
+    let show = show_with(&mut resolved, &t).unwrap();
+    assert!(
+        show.markdown
+            .contains(&r("open questions: 2 (q-000001 clarify, q-000002)")),
+        "{}",
+        show.markdown
+    );
+    let brief = ticket::brief::brief_with(&mut resolved, &t).unwrap();
+    assert!(
+        brief
+            .markdown
+            .contains("- clarify requested: edit the question"),
+        "{}",
+        brief.markdown
+    );
+    let next = ticket::task::order::next_with(&mut resolved, TicketStatus::Todo, false).unwrap();
+    assert_eq!(
+        next.notes,
+        [r(
+            "clarify requested: TCK-0001 q-000001 — edit it (question edit)"
+        )]
+    );
+    assert_eq!(next.data["clarify"], json!([{ "ticket": t, "qid": q1 }]));
+    // The same note again: already flagged; another note replaces it.
+    let err = clarify_with(&mut resolved, &t, &q1, Some("Why A at all?")).unwrap_err();
+    assert!(err.message.contains("already flagged"), "{}", err.message);
+    let out = clarify_with(&mut resolved, &t, &q1, Some("  ")).unwrap();
+    assert_eq!(
+        out.data["clarify"]["note"],
+        Value::Null,
+        "whitespace is no note"
+    );
+    // The agent edits: the flag clears, the log keeps the request.
+    let out = edit_with(
+        &mut resolved,
+        &t,
+        &q1,
+        "{\"question\":\"You want A or B, given C?\",\"suggestions\":[{\"text\":\"A\"},{\"text\":\"B\"}]}",
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .unwrap();
+    assert_eq!(out.data["clarify"], Value::Null);
+    assert!(!out.markdown.contains("Clarify"), "{}", out.markdown);
+    assert!(log_lines(&resolved)
+        .iter()
+        .any(|line| line.contains("\"op\":\"question.clarify\"")
+            && line.contains("\"note\":\"Why A at all?\"")));
+    let next = ticket::task::order::next_with(&mut resolved, TicketStatus::Todo, false).unwrap();
+    assert!(next.notes.is_empty(), "{:?}", next.notes);
+    assert!(next.data.get("clarify").is_none());
+}
+
+#[test]
+fn decisions_and_unclarify_clear_the_flag() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, CHOICES).unwrap();
+    let t = r("TCK-0001");
+    let q1 = r("q-000001");
+    clarify_with(&mut resolved, &t, &q1, None).unwrap();
+    let out = approve_with(&mut resolved, &t, &q1, 1).unwrap();
+    assert_eq!(out.data["clarify"], Value::Null);
+    unapprove_with(&mut resolved, &t, &q1, None).unwrap();
+    clarify_with(&mut resolved, &t, &q1, None).unwrap();
+    let out = answer_with(&mut resolved, &t, &q1, "C").unwrap();
+    assert_eq!(out.data["clarify"], Value::Null);
+    unanswer_with(&mut resolved, &t, &q1).unwrap();
+    let out = clarify_with(&mut resolved, &t, &q1, None).unwrap();
+    let quote = out.markdown.rsplit("\n\n").next().unwrap();
+    assert!(
+        quote.starts_with("> **Clarify** (") && quote.ends_with(')'),
+        "the stamp without a note: {}",
+        out.markdown
+    );
+    let out = unclarify_with(&mut resolved, &t, &q1).unwrap();
+    assert_eq!(out.data["clarify"], Value::Null);
+    assert_eq!(out.data["status"], "open");
+}
+
+#[test]
+fn next_caps_the_clarify_lines_at_five() {
+    let (_sb, mut resolved) = with_ticket("Questions");
+    let batch: String = (1..=7)
+        .map(|n| format!("{{\"question\":\"Q{n}?\"}}\n"))
+        .collect();
+    add(&mut resolved, &batch).unwrap();
+    for n in 1..=7 {
+        clarify_with(
+            &mut resolved,
+            &r("TCK-0001"),
+            &r(&format!("q-00000{n}")),
+            None,
+        )
+        .unwrap();
+    }
+    let next = ticket::task::order::next_with(&mut resolved, TicketStatus::Todo, false).unwrap();
+    assert_eq!(next.notes.len(), 6, "{:?}", next.notes);
+    assert_eq!(
+        next.notes[5],
+        "… and 2 more (see the Questions inbox in `ticket serve`)"
+    );
+    assert_eq!(next.data["clarify"].as_array().unwrap().len(), 7);
+}
+
+#[test]
+fn decision_change_and_clarify_refusals_write_nothing() {
+    let (sb, mut resolved) = with_ticket("Questions");
+    let dir = mirror_dir(&resolved, &r("TCK-0001"));
+    add(&mut resolved, CHOICES).unwrap();
+    add(
+        &mut resolved,
+        "{\"question\":\"Done?\",\"suggestions\":[{\"text\":\"y\"}]}\n",
+    )
+    .unwrap();
+    let t = r("TCK-0001");
+    let (q1, q2, q3) = (r("q-000001"), r("q-000002"), r("q-000003"));
+    approve_with(&mut resolved, &t, &q2, 1).unwrap();
+    approve_with(&mut resolved, &t, &q3, 1).unwrap();
+    resolve_question(&mut resolved, &q3);
+    let before = common::api::dump_db_raw(sb.root());
+    let log = std::fs::read_to_string(dir.join("discussion.jsonl")).unwrap();
+    let refusals: Vec<(TicketError, &str)> = vec![
+        (
+            unapprove_with(&mut resolved, &t, &q1, None).unwrap_err(),
+            "has nothing to unapprove",
+        ),
+        (
+            unapprove_with(&mut resolved, &t, &q2, Some(2)).unwrap_err(),
+            "option 2 of question",
+        ),
+        (
+            unapprove_with(&mut resolved, &t, &q2, Some(4)).unwrap_err(),
+            "out of range",
+        ),
+        (
+            unapprove_with(&mut resolved, &t, &q3, None).unwrap_err(),
+            "is resolved — reopen it first",
+        ),
+        (
+            unanswer_with(&mut resolved, &t, &q1).unwrap_err(),
+            "has no answer to clear",
+        ),
+        (
+            unanswer_with(&mut resolved, &t, &q3).unwrap_err(),
+            "is resolved — reopen it first",
+        ),
+        (
+            clarify_with(&mut resolved, &t, &q2, None).unwrap_err(),
+            "is answered — clarify asks before a decision; unapprove/unanswer first",
+        ),
+        (
+            clarify_with(&mut resolved, &t, &q3, None).unwrap_err(),
+            "is resolved — clarify asks before a decision",
+        ),
+        (
+            unclarify_with(&mut resolved, &t, &q1).unwrap_err(),
+            "has no clarify request",
+        ),
+    ];
+    for (err, needle) in refusals {
+        assert_eq!(err.kind, ErrorKind::Invalid, "{}", err.message);
+        assert!(err.message.contains(needle), "{} vs {needle}", err.message);
+    }
+    assert_eq!(common::api::dump_db_raw(sb.root()), before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("discussion.jsonl")).unwrap(),
+        log
+    );
+}
+
+#[test]
+fn a_clarify_note_is_not_indexed() {
+    let (sb, mut resolved) = with_ticket("Questions");
+    add(&mut resolved, MIX).unwrap();
+    clarify_with(
+        &mut resolved,
+        &r("TCK-0001"),
+        &r("q-000001"),
+        Some("what about zebrafish?"),
+    )
+    .unwrap();
+    let hits = ticket::search::search_with(
+        &resolved,
+        "zebrafish",
+        ticket::search::SearchScope::Questions,
+    )
+    .unwrap();
+    assert_eq!(
+        hits.data.as_array().unwrap().len(),
+        0,
+        "a request, not content"
+    );
     sb.assert_fts_consistent();
 }

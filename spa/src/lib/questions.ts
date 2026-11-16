@@ -64,12 +64,21 @@ export function groupQuestions(rows: QuestionView[]): QuestionGroups {
 }
 
 /** Whether suggestion `index` (0-based) shows an [Approve] action: never on
- * a resolved question (reopen it first — TCK-0106), never on an already-approved row
- * (re-approving the SAME suggestion is the Invalid guard — multi-approve
- * means DIFFERENT suggestions), never for an out-of-range index. */
+ * a resolved question (reopen it first — TCK-0106), never on an
+ * already-approved row (it offers Undo instead — re-approving is the
+ * Invalid guard), never for an out-of-range index. TCK-6cbv: on a
+ * single-choice question approving another option SWITCHES the approval;
+ * on a `multiple` one it adds. */
 export function isApprovable(view: QuestionView, index: number): boolean {
   const suggestion = view.suggestions[index];
   return view.status !== "resolved" && suggestion !== undefined && !suggestion.approved;
+}
+
+/** TCK-6cbv: whether approved suggestion `index` offers Undo (withdraw
+ * that approval) — any approved row of an unresolved question. */
+export function isUndoable(view: QuestionView, index: number): boolean {
+  const suggestion = view.suggestions[index];
+  return view.status !== "resolved" && suggestion !== undefined && suggestion.approved;
 }
 
 /** The nav badge's open count ("Q N") from the inbox's open-status rows. */
