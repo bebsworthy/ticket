@@ -5,6 +5,20 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-4wqq — Asset media types: detect, store, serve and reference by kind.**
+  Assets now get their real type: SVG, HTML, markdown, mermaid (`.mmd`),
+  JSON and text are detected from the file name and bytes (binary
+  signatures still win), so `.html` no longer lands as
+  `application/octet-stream`. Every asset says what kind it is (`kind`:
+  image, svg, html, markdown, mermaid, json, pdf, text or other) and
+  carries its markdown `reference` — a link for non-images, with spaces
+  and parentheses in the file name encoded. `asset add`, the `## Assets`
+  section and the `asset list` table show the kind. The byte route serves
+  each kind with its own headers: HTML, SVG and text display in the
+  browser inside a CSP sandbox (no scripts, no remote loads), PDF inline,
+  anything else as a download; `?download=1` always downloads. **Run
+  `ticket sync` once after upgrading** to correct the types of existing
+  assets (no `modified_at` change). SPEC 0.9.27.
 - **TCK-payc — Asset sync no longer deletes a live file when a removed asset shares its name.**
   Adding a file, removing it and adding a file with the same name again
   used to make the next `ticket sync` delete the new file (the removed

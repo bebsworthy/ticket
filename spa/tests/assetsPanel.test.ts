@@ -20,9 +20,11 @@ function asset(overrides: Partial<AssetRow> = {}): AssetRow {
     ticket: ID,
     filename: "shot.png",
     mime: "image/png",
+    kind: "image",
     size: 1234,
     sha256: "ab".repeat(32),
     caption: "the bug",
+    reference: "![the bug](assets/shot.png)",
     created_at: "2026-09-09T00:00:00Z",
     deleted_at: null,
     ...overrides,
@@ -79,7 +81,14 @@ describe("AssetsPanel", () => {
   });
 
   it("renders non-inline mimes as download rows, not thumbnails", () => {
-    const host = mount([asset({ mime: "application/octet-stream", filename: "dump.bin" })]);
+    const host = mount([
+      asset({
+        mime: "application/octet-stream",
+        kind: "other",
+        filename: "dump.bin",
+        reference: "[the bug](assets/dump.bin)",
+      }),
+    ]);
     expect(host.querySelector("li img")).toBeNull();
     const link = host.querySelector<HTMLAnchorElement>("li a.file");
     expect(link?.getAttribute("href")).toBe(`/api/projects/ASM/tasks/${ID}/assets/a-000001`);
@@ -95,6 +104,25 @@ describe("AssetsPanel", () => {
     button?.click();
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("![the bug](assets/shot.png)"));
     await vi.waitFor(() => expect(toasts[0]).toContain("![the bug](assets/shot.png)"));
+  });
+
+  it("copy-markdown writes the server's link reference for a non-image (TCK-4wqq)", async () => {
+    const writeText = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const host = mount([
+      asset({
+        filename: "my mock.html",
+        mime: "text/html",
+        kind: "html",
+        caption: null,
+        reference: "[my mock.html](assets/my%20mock.html)",
+      }),
+    ]);
+    expect(host.querySelector("li img")).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="asset-copy-a-000001"]')?.click();
+    await vi.waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("[my mock.html](assets/my%20mock.html)"),
+    );
   });
 
   it("removal is a two-step confirm and DELETEs the asset", async () => {
@@ -165,7 +193,17 @@ describe("AssetsPanel", () => {
     });
     const mounted = mountInto(AssetsPanel, {
       id: ID,
-      assets: [asset(), asset({ id: "a-000002", filename: "log.txt", mime: "text/plain", caption: null })],
+      assets: [
+        asset(),
+        asset({
+          id: "a-000002",
+          filename: "log.txt",
+          mime: "text/plain",
+          kind: "text",
+          caption: null,
+          reference: "[log.txt](assets/log.txt)",
+        }),
+      ],
       onToast: (text: string) => toasts.push(text),
       readonly: true,
     });

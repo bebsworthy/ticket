@@ -15,8 +15,9 @@ use std::io::Cursor;
 use std::path::Path;
 
 use common::Fixture;
-use ticket::assets::{add_with, list_with, remove_with, sniff_mime};
+use ticket::assets::{add_with, asset_reference, detect_mime, list_with, remove_with};
 use ticket::mirror;
+use ticket::model::AssetKind;
 use ticket::task::show_with;
 
 const PNG_BYTES: &[u8] = &[
@@ -147,19 +148,336 @@ fn add_rejects_over_cap_and_empty_input() {
 }
 
 #[test]
-fn add_sniffs_mime_and_sanitizes_names() {
+fn detect_mime_magic_beats_extension_beats_sniff() {
     // Pure-function checks — no fixture world needed.
-    assert_eq!(sniff_mime(PNG_BYTES), "image/png");
-    assert_eq!(sniff_mime(b"GIF89a-rest"), "image/gif");
-    assert_eq!(sniff_mime(b"%PDF-1.7 rest"), "application/pdf");
-    assert_eq!(sniff_mime(b"RIFF1234WEBPVP8 "), "image/webp");
-    assert_eq!(sniff_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+    let other = "application/octet-stream";
+    // 1. Binary magic wins whatever the name says.
+    assert_eq!(detect_mime("x.png", PNG_BYTES), "image/png");
+    assert_eq!(detect_mime("shot.html", PNG_BYTES), "image/png");
+    assert_eq!(detect_mime("x", b"GIF89a-rest"), "image/gif");
+    assert_eq!(detect_mime("x.txt", b"%PDF-1.7 rest"), "application/pdf");
+    assert_eq!(detect_mime("x.bin", b"RIFF1234WEBPVP8 "), "image/webp");
     assert_eq!(
-        sniff_mime(b"<svg onload=alert(1)>"),
-        "application/octet-stream"
+        detect_mime("x.svg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+        "image/jpeg"
     );
-    assert_eq!(sniff_mime(b"just text"), "application/octet-stream");
+    // 2. Not text → other: invalid UTF-8, a NUL, gzip behind `.svg`, and a
+    //    binary-format name whose magic failed.
+    assert_eq!(detect_mime("x.bin", &[0x00, 0x01, 0xFE, 0xFF]), other);
+    assert_eq!(detect_mime("x.svg", &[0x1F, 0x8B, 0x08, 0x00, 0xFF]), other);
+    assert_eq!(detect_mime("x.txt", b"text\0with a nul"), other);
+    assert_eq!(detect_mime("x.html", &[b'<', 0xC3, 0x28]), other);
+    assert_eq!(detect_mime("x.png", b"not really a png"), other);
+    assert_eq!(detect_mime("x.PDF", b"plain words"), other);
+    // 3. Text with a known extension decides (ASCII case-insensitive, last
+    //    extension); a sniff never overrides it.
+    assert_eq!(detect_mime("x.svg", b"<svg/>"), "image/svg+xml");
+    assert_eq!(detect_mime("x.HTML", b"hi"), "text/html");
+    assert_eq!(detect_mime("x.htm", b"hi"), "text/html");
+    assert_eq!(
+        detect_mime("notes.md", b"<!doctype html><p>"),
+        "text/markdown"
+    );
+    assert_eq!(detect_mime("x.markdown", b"# hi"), "text/markdown");
+    assert_eq!(detect_mime("flow.mmd", b"graph TD"), "text/vnd.mermaid");
+    assert_eq!(detect_mime("flow.mermaid", b"graph TD"), "text/vnd.mermaid");
+    assert_eq!(detect_mime("data.json", b"{ not json"), "application/json");
+    for ext in [
+        "txt", "text", "log", "csv", "tsv", "yaml", "yml", "toml", "ini", "xml", "diff", "patch",
+    ] {
+        assert_eq!(
+            detect_mime(&format!("x.{ext}"), b"<svg>"),
+            "text/plain",
+            "{ext}"
+        );
+    }
+    assert_eq!(detect_mime("archive.tar.json", b"[]"), "application/json");
+    // A BOM is allowed and skipped.
+    assert_eq!(detect_mime("x.svg", b"\xEF\xBB\xBF<svg/>"), "image/svg+xml");
+    // 4. Unknown extension: the content sniff (BOM, then leading whitespace).
+    assert_eq!(
+        detect_mime("attachment.bin", b"<!doctype html><p>"),
+        "text/html"
+    );
+    assert_eq!(
+        detect_mime("page", b"\xEF\xBB\xBF \n\t<!DOCTYPE HTML>"),
+        "text/html"
+    );
+    assert_eq!(detect_mime("page", b"<HTML lang=en>"), "text/html");
+    assert_eq!(detect_mime("pic", b"  <svg xmlns='x'/>"), "image/svg+xml");
+    assert_eq!(
+        detect_mime("pic", b"<?xml version=\"1.0\"?>\n<svg/>"),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        detect_mime("doc", b"<?xml version=\"1.0\"?><note/>"),
+        "text/plain"
+    );
+    assert_eq!(detect_mime("main.rs", b"fn main() {}"), "text/plain");
+    assert_eq!(
+        detect_mime("data", b"{\"a\": 1}"),
+        "text/plain",
+        "JSON is never sniffed"
+    );
+    // The sniff window is 1 KiB after the whitespace: `<svg` past it misses.
+    let mut late = b"<?xml version=\"1.0\"?>".to_vec();
+    late.extend(std::iter::repeat_n(b' ', 1024));
+    late.extend_from_slice(b"<svg/>");
+    assert_eq!(detect_mime("pic", &late), "text/plain");
+    let mut padded = vec![b' '; 4096];
+    padded.extend_from_slice(b"<svg/>");
+    assert_eq!(
+        detect_mime("pic", &padded),
+        "image/svg+xml",
+        "leading whitespace is skipped"
+    );
+    // Kinds of the stored mimes; unknown mimes are other.
+    let kind = |name: &str, bytes: &[u8]| AssetKind::from_mime(detect_mime(name, bytes));
+    assert_eq!(kind("x.png", PNG_BYTES), AssetKind::Image);
+    assert_eq!(kind("x.svg", b"<svg/>"), AssetKind::Svg);
+    assert_eq!(kind("x.html", b"hi"), AssetKind::Html);
+    assert_eq!(kind("x.md", b"hi"), AssetKind::Markdown);
+    assert_eq!(kind("x.mmd", b"hi"), AssetKind::Mermaid);
+    assert_eq!(kind("x.json", b"{}"), AssetKind::Json);
+    assert_eq!(kind("x.pdf", b"%PDF-1.7"), AssetKind::Pdf);
+    assert_eq!(kind("x.txt", b"hi"), AssetKind::Text);
+    assert_eq!(kind("x.bin", &[0xFF, 0x00]), AssetKind::Other);
+    assert_eq!(AssetKind::from_mime("image/avif"), AssetKind::Other);
+    assert!(AssetKind::Svg.embeds_as_image() && !AssetKind::Html.embeds_as_image());
+    assert!(AssetKind::Json.is_text() && !AssetKind::Pdf.is_text() && !AssetKind::Image.is_text());
+}
 
+/// The shared byte-parity fixture (TCK-4wqq): TCK-xfx1's vitest reads the
+/// same file, so the CLI and the SPA emit identical references.
+#[test]
+fn asset_reference_matches_the_shared_fixture() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../spa/tests/fixtures/asset-refs.json"
+    ))
+    .expect("fixture parses");
+    assert!(rows.len() >= 10);
+    for row in rows {
+        let kind: String = row["kind"].as_str().expect("kind").to_string();
+        let mime = match kind.as_str() {
+            "image" => "image/png",
+            "svg" => "image/svg+xml",
+            "html" => "text/html",
+            "markdown" => "text/markdown",
+            "mermaid" => "text/vnd.mermaid",
+            "json" => "application/json",
+            "pdf" => "application/pdf",
+            "text" => "text/plain",
+            _ => "application/octet-stream",
+        };
+        let asset = ticket::model::Asset {
+            id: "a-000001".to_string(),
+            ticket: "TCK-0001".to_string(),
+            filename: row["filename"].as_str().expect("filename").to_string(),
+            mime: mime.to_string(),
+            kind: AssetKind::from_mime(mime),
+            size: 1,
+            sha256: String::new(),
+            caption: row["caption"].as_str().map(str::to_string),
+            reference: String::new(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            deleted_at: None,
+        };
+        assert_eq!(asset.kind.as_str(), kind, "fixture kind {kind} round-trips");
+        assert_eq!(
+            asset_reference(&asset),
+            row["reference"].as_str().expect("reference"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn add_detects_types_and_prints_the_kind_reference() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0005");
+    let cases: &[(&str, &[u8], &str, &str)] = &[
+        ("x.png", PNG_BYTES, "image/png", "image"),
+        (
+            "x.svg",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            "image/svg+xml",
+            "svg",
+        ),
+        ("x.html", b"<!doctype html><p>hi", "text/html", "html"),
+        ("x.md", b"# hi", "text/markdown", "markdown"),
+        ("x.mmd", b"graph TD; a-->b", "text/vnd.mermaid", "mermaid"),
+        ("x.json", b"{\"a\":1}", "application/json", "json"),
+        ("x.pdf", b"%PDF-1.7 body", "application/pdf", "pdf"),
+        ("x.txt", b"plain", "text/plain", "text"),
+        (
+            "x.bin",
+            &[0x00, 0xFF, 0x10],
+            "application/octet-stream",
+            "other",
+        ),
+        ("shot.html", PNG_BYTES, "image/png", "image"),
+        (
+            "bad.svg",
+            &[0x1F, 0x8B, 0x08, 0xFF],
+            "application/octet-stream",
+            "other",
+        ),
+        (
+            "attachment.bin",
+            b"<!doctype html><title>t</title>",
+            "text/html",
+            "html",
+        ),
+    ];
+    for (name, bytes, mime, kind) in cases {
+        let out = add_with(&mut resolved, &id, Cursor::new(*bytes), name, None).expect("add");
+        assert_eq!(out.data["asset"]["mime"], *mime, "{name}");
+        assert_eq!(out.data["asset"]["kind"], *kind, "{name}");
+        assert_eq!(
+            out.data["asset"]["reference"], out.data["reference"],
+            "{name}"
+        );
+        assert!(
+            out.markdown
+                .contains(&format!(" · {name} · {kind} · {mime} · ")),
+            "{}",
+            out.markdown
+        );
+    }
+    let out = add_with(
+        &mut resolved,
+        &id,
+        Cursor::new(b"<p>m".as_slice()),
+        "mock.html",
+        None,
+    )
+    .expect("add");
+    assert!(
+        out.markdown
+            .contains("reference: [mock.html](assets/mock.html)"),
+        "{}",
+        out.markdown
+    );
+    let out = add_with(
+        &mut resolved,
+        &id,
+        Cursor::new(PNG_BYTES),
+        "my shot (2).png",
+        None,
+    )
+    .expect("add");
+    assert!(
+        out.markdown
+            .contains("reference: ![my shot (2).png](assets/my%20shot%20%282%29.png)"),
+        "{}",
+        out.markdown
+    );
+    // `asset list --json` carries kind + reference on every row.
+    let listed = list_with(&resolved, &id).expect("list");
+    for row in listed.data["assets"].as_array().expect("rows") {
+        assert!(
+            row["kind"].is_string() && row["reference"].is_string(),
+            "{row}"
+        );
+    }
+    assert!(listed
+        .markdown
+        .contains("| ID | File | Kind | Type | Size | Caption |"));
+    assert!(
+        listed.markdown.contains("| mock.html | html | text/html |"),
+        "{}",
+        listed.markdown
+    );
+}
+
+/// TCK-4wqq: a clean row whose stored mime predates detection heals on
+/// `ticket sync` — the type refresh, a note, and no `modified_at` bump.
+#[test]
+fn sync_type_refresh_heals_a_stale_mime_without_a_bump() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    regenerate_all(&fx, &resolved);
+    let id = fx.ids.real("TCK-0005");
+    add_with(
+        &mut resolved,
+        &id,
+        Cursor::new(b"<!doctype html>".as_slice()),
+        "mock.html",
+        None,
+    )
+    .expect("add");
+    let asset_id = first_asset_id(&resolved, &id);
+    // An older binary stored it as octet-stream.
+    resolved
+        .store
+        .refresh_asset_mime(&asset_id, "application/octet-stream")
+        .expect("age the row");
+    let before = resolved.store.get_ticket(&id).expect("ticket").unwrap();
+    let stale = resolved.store.get_asset(&id, &asset_id).expect("asset");
+    assert_eq!(stale.kind, AssetKind::Other);
+    assert_eq!(stale.reference, "[mock.html](assets/mock.html)");
+
+    let out = ticket::sync::sync_with(&resolved, false, false, false).expect("sync");
+    assert!(!out.needs_attention_code(), "{}", out.markdown);
+    let note = format!("asset {asset_id} type: application/octet-stream → text/html");
+    assert!(out.markdown.contains(&note), "{}", out.markdown);
+    let healed = resolved.store.get_asset(&id, &asset_id).expect("asset");
+    assert_eq!(healed.mime, "text/html");
+    assert_eq!(healed.kind, AssetKind::Html);
+    let after = resolved.store.get_ticket(&id).expect("ticket").unwrap();
+    assert_eq!(
+        after.modified_at, before.modified_at,
+        "the refresh is bookkeeping"
+    );
+    assert_eq!(after.revision, before.revision);
+
+    // Idempotent: the next pass has nothing to refresh.
+    let out = ticket::sync::sync_with(&resolved, false, false, false).expect("sync");
+    assert!(!out.markdown.contains("type:"), "{}", out.markdown);
+    common::assert_fts_consistent(&fx.resolved().store);
+}
+
+/// The same refresh through a mutation's pre-write pass (the import note
+/// rides the command's notes).
+#[test]
+fn mutation_pass_type_refresh_reports_a_note() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0005");
+    add_with(
+        &mut resolved,
+        &id,
+        Cursor::new(b"graph TD".as_slice()),
+        "flow.mmd",
+        None,
+    )
+    .expect("add");
+    let asset_id = first_asset_id(&resolved, &id);
+    resolved
+        .store
+        .refresh_asset_mime(&asset_id, "application/octet-stream")
+        .expect("age the row");
+    let report = mirror::assets::reconcile_ticket(&resolved, &id).expect("reconcile");
+    assert!(report.imported.is_empty());
+    assert_eq!(
+        report.notes,
+        vec![format!(
+            "asset {asset_id} type: application/octet-stream → text/vnd.mermaid"
+        )]
+    );
+    assert_eq!(
+        resolved
+            .store
+            .get_asset(&id, &asset_id)
+            .expect("asset")
+            .mime,
+        "text/vnd.mermaid"
+    );
+}
+
+#[test]
+fn add_sanitizes_names() {
     // Path traversal, control characters, dotfiles, over-long names.
     let sanitized = |raw: &str| ticket::assets::sanitize_asset_filename(raw);
     assert_eq!(sanitized("../../etc/passwd").as_deref(), Some("passwd"));
@@ -232,7 +550,7 @@ fn list_get_and_remove_round_trip() {
     assert!(
         listed
             .markdown
-            .contains("| a-000001 | shot.png | image/png |"),
+            .contains("| a-000001 | shot.png | image | image/png |"),
         "{}",
         listed.markdown
     );
@@ -642,9 +960,11 @@ fn live_first_by_name_prefers_live_then_latest_tombstone() {
         ticket: "TCK-0001".to_string(),
         filename: filename.to_string(),
         mime: "text/plain".to_string(),
+        kind: ticket::model::AssetKind::Text,
         size: 1,
         sha256: String::new(),
         caption: None,
+        reference: String::new(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
         deleted_at: deleted_at.map(str::to_string),
     };
@@ -750,7 +1070,7 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
     assert!(out.markdown.contains("## Assets"), "{}", out.markdown);
     assert!(out
         .markdown
-        .contains("- a-000001 · shot.png · image/png · 20 B · sha "));
+        .contains("- a-000001 · shot.png · image · image/png · 20 B · sha "));
     assert!(out.markdown.contains("\n  Safari overflow"));
     assert!(out.data["assets"].is_array());
 

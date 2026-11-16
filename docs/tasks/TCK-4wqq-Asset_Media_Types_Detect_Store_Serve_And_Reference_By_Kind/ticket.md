@@ -3,9 +3,9 @@ id: TCK-4wqq
 
 title: 'Asset media types — detect, store, serve and reference by kind'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-16T21:13:32Z
+status_changed: 2026-11-16T21:13:32Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 5767168
+rank:
 ---
 
 # Description

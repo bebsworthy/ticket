@@ -93,7 +93,7 @@ pub fn cmd_asset_add(
     }
 }
 
-/// The add core: read (capped) → sniff → sanitize → file-first write →
+/// The add core: read (capped) → sanitize → detect → file-first write →
 /// row insert. See the module docs for the ordering contract.
 pub fn add_with(
     resolved: &mut ResolvedProject,
@@ -137,7 +137,6 @@ pub fn add_with(
              point at a real file (or pipe bytes) instead",
         ));
     }
-    let mime = sniff_mime(&bytes);
     let filename = sanitize_asset_filename(raw_name).ok_or_else(|| {
         TicketError::new(
             ErrorKind::Invalid,
@@ -147,6 +146,10 @@ pub fn add_with(
             ),
         )
     })?;
+    // TCK-4wqq: the name is a detection input (the extension decides a text
+    // asset's kind; it never overrides binary magic). The `-2` dedupe below
+    // keeps the extension, so the detected type holds for the final name.
+    let mime = detect_mime(&filename, &bytes);
 
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
@@ -242,14 +245,12 @@ pub fn add_with(
     events::emit(resolved, events::Change::asset("created", &asset.id, id));
 
     let rel_path = format!("{assets_dir}/{filename}");
-    let reference = format!(
-        "![{}]({ASSET_DIR}/{filename})",
-        asset.caption.as_deref().unwrap_or(filename.as_str())
-    );
+    let reference = asset.reference.clone();
     let markdown = format!(
-        "asset {} · {} · {} · {} · sha {}\n  → {rel_path}\n  reference: {reference}",
+        "asset {} · {} · {} · {} · {} · sha {}\n  → {rel_path}\n  reference: {reference}",
         asset.id,
         asset.filename,
+        asset.kind,
         asset.mime,
         human_size(asset.size),
         &asset.sha256[..8.min(asset.sha256.len())],
@@ -276,7 +277,7 @@ pub fn cmd_asset_list(id: &str, ctx: &CliContext) -> Result<Output, TicketError>
     list_with(&resolved, id)
 }
 
-/// The list core: the `asset list` table (id, file, type, size, caption).
+/// The list core: the `asset list` table (id, file, kind, type, size, caption).
 pub fn list_with(resolved: &ResolvedProject, id: &str) -> Result<Output, TicketError> {
     // TCK-0128: a legacy id resolves through its alias; the canonical
     // id is what every write and render below sees.
@@ -451,27 +452,142 @@ pub fn remove_with(
 
 // --- shared helpers ------------------------------------------------------------------
 
-/// Magic-byte mime sniffing (SPEC §5.3: never a client-claimed type).
-/// Raster images plus PDF — the inline allowlist's inputs; everything else
-/// (SVG explicitly included: scriptable, so it must never render inline)
-/// is `application/octet-stream` and travels attachment-only.
-pub fn sniff_mime(bytes: &[u8]) -> &'static str {
+/// Detect an asset's stored mime from its bytes and its filename (TCK-4wqq,
+/// SPEC §4.6). Never a client-claimed type header. Precedence: **binary
+/// magic > extension > content sniff**:
+///
+/// 1. png/jpeg/gif/webp/pdf signatures win whatever the name says;
+/// 2. bytes that are not text (valid UTF-8 after an optional BOM, no NUL)
+///    are `application/octet-stream` — and so is text behind a name that
+///    claims a binary format (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.pdf`)
+///    whose magic failed;
+/// 3. text with a known last extension (ASCII case-insensitive) takes that
+///    extension's kind;
+/// 4. any other text sniffs the first 1 KiB (after the BOM and leading
+///    whitespace) for SVG or HTML, else `text/plain`. JSON is never sniffed.
+pub fn detect_mime(filename: &str, bytes: &[u8]) -> &'static str {
+    if let Some(mime) = magic_mime(bytes) {
+        return mime;
+    }
+    const OTHER: &str = "application/octet-stream";
+    let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    if body.contains(&0) || std::str::from_utf8(body).is_err() {
+        return OTHER;
+    }
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf" => OTHER,
+        "svg" => "image/svg+xml",
+        "html" | "htm" => "text/html",
+        "md" | "markdown" => "text/markdown",
+        "mmd" | "mermaid" => "text/vnd.mermaid",
+        "json" => "application/json",
+        "txt" | "text" | "log" | "csv" | "tsv" | "yaml" | "yml" | "toml" | "ini" | "xml"
+        | "diff" | "patch" => "text/plain",
+        _ => sniff_text(body),
+    }
+}
+
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+/// The binary signatures detection trusts over any name.
+fn magic_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return "image/png";
+        return Some("image/png");
     }
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return "image/jpeg";
+        return Some("image/jpeg");
     }
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return "image/gif";
+        return Some("image/gif");
     }
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return "image/webp";
+        return Some("image/webp");
     }
     if bytes.starts_with(b"%PDF-") {
-        return "application/pdf";
+        return Some("application/pdf");
     }
-    "application/octet-stream"
+    None
+}
+
+/// The content sniff for text with no known extension: the first 1 KiB
+/// after leading whitespace (the BOM is already stripped).
+fn sniff_text(body: &[u8]) -> &'static str {
+    const WINDOW: usize = 1024;
+    let start = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(body.len());
+    let window = &body[start..body.len().min(start + WINDOW)];
+    let contains = |needle: &[u8]| window.windows(needle.len()).any(|part| part == needle);
+    if window.starts_with(b"<svg") || (window.starts_with(b"<?xml") && contains(b"<svg")) {
+        return "image/svg+xml";
+    }
+    let lower = window.to_ascii_lowercase();
+    if lower.starts_with(b"<!doctype html") || lower.starts_with(b"<html") {
+        return "text/html";
+    }
+    "text/plain"
+}
+
+/// The in-document markdown reference for an asset (TCK-4wqq, SPEC §4.6) —
+/// the one core the CLI, the API's `reference` field and the SPA's copy
+/// all read. The label is the caption (the filename when there is none),
+/// newlines collapsed to spaces and `\` `[` `]` backslash-escaped. The
+/// destination is `assets/<file>` with exactly space `(` `)` `<` `>` `%`
+/// `#` `?` percent-encoded (uppercase hex; everything else, non-ASCII
+/// included, stays literal). Images and SVG use image syntax
+/// (`![label](dest)`), every other kind a link (`[label](dest)`). The
+/// shared fixture `spa/tests/fixtures/asset-refs.json` pins the bytes.
+pub fn asset_reference(asset: &crate::model::Asset) -> String {
+    let label_source = asset
+        .caption
+        .as_deref()
+        .filter(|caption| !caption.trim().is_empty())
+        .unwrap_or(asset.filename.as_str());
+    let mut label = String::with_capacity(label_source.len());
+    let mut chars = label_source.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                label.push(' ');
+            }
+            '\n' => label.push(' '),
+            '\\' | '[' | ']' => {
+                label.push('\\');
+                label.push(ch);
+            }
+            other => label.push(other),
+        }
+    }
+    let mut dest = String::with_capacity(ASSET_DIR.len() + 1 + asset.filename.len());
+    dest.push_str(ASSET_DIR);
+    dest.push('/');
+    for ch in asset.filename.chars() {
+        match ch {
+            ' ' => dest.push_str("%20"),
+            '(' => dest.push_str("%28"),
+            ')' => dest.push_str("%29"),
+            '<' => dest.push_str("%3C"),
+            '>' => dest.push_str("%3E"),
+            '%' => dest.push_str("%25"),
+            '#' => dest.push_str("%23"),
+            '?' => dest.push_str("%3F"),
+            other => dest.push(other),
+        }
+    }
+    let bang = if asset.kind.embeds_as_image() {
+        "!"
+    } else {
+        ""
+    };
+    format!("{bang}[{label}]({dest})")
 }
 
 /// Sanitize a caller-supplied asset name into a safe mirror filename:

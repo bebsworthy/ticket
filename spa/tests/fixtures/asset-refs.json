@@ -1,0 +1,20 @@
+[
+  { "filename": "shot.png", "caption": null, "kind": "image", "reference": "![shot.png](assets/shot.png)" },
+  { "filename": "shot.png", "caption": "the bug", "kind": "image", "reference": "![the bug](assets/shot.png)" },
+  { "filename": "diagram.svg", "caption": null, "kind": "svg", "reference": "![diagram.svg](assets/diagram.svg)" },
+  { "filename": "mock.html", "caption": null, "kind": "html", "reference": "[mock.html](assets/mock.html)" },
+  { "filename": "notes.md", "caption": "Design notes", "kind": "markdown", "reference": "[Design notes](assets/notes.md)" },
+  { "filename": "flow.mmd", "caption": null, "kind": "mermaid", "reference": "[flow.mmd](assets/flow.mmd)" },
+  { "filename": "data.json", "caption": null, "kind": "json", "reference": "[data.json](assets/data.json)" },
+  { "filename": "spec.pdf", "caption": null, "kind": "pdf", "reference": "[spec.pdf](assets/spec.pdf)" },
+  { "filename": "log.txt", "caption": null, "kind": "text", "reference": "[log.txt](assets/log.txt)" },
+  { "filename": "dump.bin", "caption": null, "kind": "other", "reference": "[dump.bin](assets/dump.bin)" },
+  { "filename": "my shot (2).png", "caption": null, "kind": "image", "reference": "![my shot (2).png](assets/my%20shot%20%282%29.png)" },
+  { "filename": "a<b>c%d#e?f.html", "caption": null, "kind": "html", "reference": "[a<b>c%d#e?f.html](assets/a%3Cb%3Ec%25d%23e%3Ff.html)" },
+  { "filename": "x.png", "caption": "a [bracketed] \\ label", "kind": "image", "reference": "![a \\[bracketed\\] \\\\ label](assets/x.png)" },
+  { "filename": "[x].txt", "caption": null, "kind": "text", "reference": "[\\[x\\].txt](assets/[x].txt)" },
+  { "filename": "x.png", "caption": "line one\nline two\r\nline three\rfour", "kind": "image", "reference": "![line one line two line three four](assets/x.png)" },
+  { "filename": "x.md", "caption": "", "kind": "markdown", "reference": "[x.md](assets/x.md)" },
+  { "filename": "café über.svg", "caption": "日本語", "kind": "svg", "reference": "![日本語](assets/café%20über.svg)" },
+  { "filename": "a+b&c=d,e;f'g.txt", "caption": null, "kind": "text", "reference": "[a+b&c=d,e;f'g.txt](assets/a+b&c=d,e;f'g.txt)" }
+]

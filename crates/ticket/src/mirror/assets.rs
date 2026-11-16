@@ -5,7 +5,8 @@
 //!
 //! - **clean** (file hash == row `sha256`) → record `mirror_state` if the
 //!   row is missing or stale (the crash-window heal — the bytes landed,
-//!   the record never did);
+//!   the record never did), and refresh the row's mime when detection now
+//!   disagrees with it (TCK-4wqq's type refresh — a note, no bump);
 //! - **byte drift** (file present, hash differs) → **the file wins**:
 //!   re-import sha/size/mime into the live row (filename and caption are
 //!   kept — the edits touch disjoint fields) and re-record. A single byte
@@ -20,7 +21,7 @@
 //!   removal — the regenerate direction), a genuine existential CONFLICT
 //!   when the file was hand-replaced after the removal (`--keep-file`
 //!   re-registers the new bytes, `--keep-db` archives and stays removed);
-//! - **orphans** (disk files with no row at all) → ADOPTED: sniff, hash,
+//! - **orphans** (disk files with no row at all) → ADOPTED: detect, hash,
 //!   register. This is what makes a fresh clone self-sufficient and what
 //!   heals `asset add`'s file-before-row crash window.
 //!
@@ -30,7 +31,7 @@
 
 use std::collections::HashSet;
 
-use crate::assets::{sniff_mime, ASSET_DIR};
+use crate::assets::{detect_mime, ASSET_DIR};
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::mirror::import::{ConflictRecord, ImportNote};
@@ -117,8 +118,18 @@ pub fn reconcile_one(
                         &hash,
                         &ticket.revision,
                     )?;
+                    // TCK-4wqq type refresh: a clean row whose stored mime
+                    // the detector now disagrees with (written before it
+                    // knew the type) heals — bookkeeping, nothing bumps.
+                    let mime = detect_mime(&row.filename, &bytes);
+                    if mime != row.mime {
+                        resolved.store.refresh_asset_mime(&row.id, mime)?;
+                        report
+                            .notes
+                            .push(format!("asset {} type: {} → {mime}", row.id, row.mime));
+                    }
                 } else {
-                    let mime = sniff_mime(&bytes);
+                    let mime = detect_mime(&row.filename, &bytes);
                     resolved.store.reconcile_asset(
                         id,
                         Some(&row.id),
@@ -220,7 +231,7 @@ pub fn reconcile_one(
             )
         })?;
         let hash = file_hash(&bytes);
-        let mime = sniff_mime(&bytes);
+        let mime = detect_mime(&name, &bytes);
         resolved
             .store
             .reconcile_asset(id, None, &name, mime, bytes.len() as i64, &hash)?;

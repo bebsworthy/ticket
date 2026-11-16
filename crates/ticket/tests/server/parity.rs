@@ -840,7 +840,7 @@ fn cli_and_api_produce_identical_worlds() {
 }
 
 #[test]
-fn asset_byte_route_serves_allowlist_headers_and_etag() {
+fn asset_byte_route_serves_per_kind_headers_and_etag() {
     let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let port = api.port;
     expect_ok(
@@ -893,29 +893,198 @@ fn asset_byte_route_serves_allowlist_headers_and_etag() {
     );
     assert_eq!(reply.status, 304);
 
-    // SVG uploads sniff to octet-stream and serve attachment-only — never
-    // inline, never image/svg+xml (SPEC §5.3).
-    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
-    let reply = request_bytes(
-        port,
-        "POST",
-        "/api/projects/TCK/tasks/TCK-0001/assets?filename=evil.svg",
-        &[],
-        Some(svg),
-    );
-    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    // TCK-4wqq: one upload-and-GET per kind, every header asserted. The
+    // policy strings are byte-exact (TCK-97s7 relies on them).
+    const DOCUMENT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
+    const INERT: &str = "sandbox; default-src 'none'";
+    const PDF: &str = "frame-ancestors 'self'";
+    assert_eq!(ticket::server::ASSET_CSP_DOCUMENT, DOCUMENT);
+    assert_eq!(ticket::server::ASSET_CSP_INERT, INERT);
+    assert_eq!(ticket::server::ASSET_CSP_PDF, PDF);
+    let assert_common = |reply: &Reply| {
+        assert_eq!(reply.header("x-content-type-options"), "nosniff");
+        assert_eq!(reply.header("cache-control"), "no-store");
+        assert_eq!(reply.header("referrer-policy"), "no-referrer");
+        assert_eq!(reply.header("cross-origin-resource-policy"), "same-origin");
+        assert!(reply.header("etag").starts_with('"'));
+    };
+    // The PNG above: image, stored mime, inline, inert.
     let reply = request(
         port,
         "GET",
-        "/api/projects/TCK/tasks/TCK-0001/assets/a-000002",
+        "/api/projects/TCK/tasks/TCK-0001/assets/a-000001",
         &[],
         None,
     );
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("content-type"), "application/octet-stream");
-    assert!(reply
-        .header("content-disposition")
-        .starts_with("attachment"));
+    assert_common(&reply);
+    assert_eq!(reply.header("content-security-policy"), INERT);
+    assert_eq!(
+        reply.header("content-disposition"),
+        "inline; filename=\"shot.png\"; filename*=UTF-8''shot.png"
+    );
+
+    // (filename, bytes, kind, content-type, disposition, CSP)
+    type KindCase<'a> = (&'a str, &'a [u8], &'a str, &'a str, &'a str, &'a str);
+    let cases: &[KindCase] = &[
+        (
+            "evil.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+            "svg",
+            "image/svg+xml",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "mock.html",
+            b"<!doctype html><script>alert(1)</script>",
+            "html",
+            "text/html; charset=utf-8",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "notes.md",
+            b"# notes",
+            "markdown",
+            "text/plain; charset=utf-8",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "flow.mmd",
+            b"graph TD",
+            "mermaid",
+            "text/plain; charset=utf-8",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "data.json",
+            b"{\"a\":1}",
+            "json",
+            "text/plain; charset=utf-8",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "log.txt",
+            b"plain",
+            "text",
+            "text/plain; charset=utf-8",
+            "inline",
+            DOCUMENT,
+        ),
+        (
+            "spec.pdf",
+            b"%PDF-1.7 body",
+            "pdf",
+            "application/pdf",
+            "inline",
+            PDF,
+        ),
+        (
+            "dump.bin",
+            &[0x00, 0xFF, 0x01],
+            "other",
+            "application/octet-stream",
+            "attachment",
+            INERT,
+        ),
+    ];
+    for (name, bytes, kind, content_type, disposition, csp) in cases {
+        let reply = request_bytes(
+            port,
+            "POST",
+            &format!("/api/projects/TCK/tasks/TCK-0001/assets?filename={name}"),
+            &[],
+            Some(bytes),
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        let body = reply.json();
+        let asset = &body["data"]["asset"];
+        assert_eq!(asset["kind"], *kind, "{name}");
+        assert_eq!(asset["reference"], body["data"]["reference"], "{name}");
+        let aid = asset["id"].as_str().expect("id").to_string();
+        let path = format!("/api/projects/TCK/tasks/TCK-0001/assets/{aid}");
+        let reply = request(port, "GET", &path, &[], None);
+        assert_eq!(reply.status, 200, "{name}");
+        assert_common(&reply);
+        assert_eq!(reply.header("content-type"), *content_type, "{name}");
+        assert_eq!(reply.header("content-security-policy"), *csp, "{name}");
+        assert_eq!(
+            reply.header("content-disposition"),
+            format!("{disposition}; filename=\"{name}\"; filename*=UTF-8''{name}"),
+            "{name}"
+        );
+        assert_eq!(reply.body, *bytes, "{name}");
+        // `?download=1` forces attachment for any kind.
+        let reply = request(port, "GET", &format!("{path}?download=1"), &[], None);
+        assert_eq!(reply.status, 200, "{name}");
+        assert!(
+            reply
+                .header("content-disposition")
+                .starts_with("attachment; "),
+            "{name}: {}",
+            reply.header("content-disposition")
+        );
+        assert_eq!(reply.header("content-type"), *content_type, "{name}");
+    }
+    // HTML served directly runs no script: a sandbox without allow-scripts.
+    assert!(DOCUMENT.starts_with("sandbox;") && !DOCUMENT.contains("allow-"));
+
+    // The list route and the task payload carry kind + reference.
+    let reply = request(
+        port,
+        "GET",
+        "/api/projects/TCK/tasks/TCK-0001/assets",
+        &[],
+        None,
+    );
+    let body = reply.json();
+    let rows = body["data"]["assets"].as_array().expect("rows");
+    assert_eq!(rows.len(), 9);
+    let html = rows
+        .iter()
+        .find(|row| row["filename"] == "mock.html")
+        .expect("html row");
+    assert_eq!(html["kind"], "html");
+    assert_eq!(html["reference"], "[mock.html](assets/mock.html)");
+    let reply = request(port, "GET", "/api/projects/TCK/tasks/TCK-0001", &[], None);
+    let body = reply.json();
+    let svg = body["data"]["assets"]
+        .as_array()
+        .expect("task payload assets")
+        .iter()
+        .find(|row| row["filename"] == "evil.svg")
+        .expect("svg row")
+        .clone();
+    assert_eq!(svg["kind"], "svg");
+    assert_eq!(svg["reference"], "![evil.svg](assets/evil.svg)");
+
+    // A non-ASCII name: ASCII fallback plus the exact RFC 8187 form.
+    let reply = request_bytes(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0001/assets?filename=caf%C3%A9%20%22q%22.txt",
+        &[],
+        Some(b"hi"),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    let aid = reply.json()["data"]["asset"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let reply = request(
+        port,
+        "GET",
+        &format!("/api/projects/TCK/tasks/TCK-0001/assets/{aid}"),
+        &[],
+        None,
+    );
+    assert_eq!(
+        reply.header("content-disposition"),
+        "inline; filename=\"caf_ q.txt\"; filename*=UTF-8''caf%C3%A9%20%22q%22.txt"
+    );
 
     // Empty body: 422 with the house envelope (the CLI's piping-mistake
     // message — the same read path, no half-read-body RST race that an

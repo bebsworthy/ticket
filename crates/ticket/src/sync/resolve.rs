@@ -291,7 +291,7 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
             )
         })?;
         let sha256 = crate::hashes::file_hash(&bytes);
-        let mime = crate::assets::sniff_mime(&bytes);
+        let mime = crate::assets::detect_mime(&filename, &bytes);
         let ticket = resolved.store.get_ticket(&id)?.ok_or_else(|| {
             TicketError::new(
                 ErrorKind::NotFound,

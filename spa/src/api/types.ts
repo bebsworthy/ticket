@@ -425,6 +425,19 @@ export interface HealthData {
 
 // --- assets (TCK-0086/0087) ------------------------------------------------------------
 
+/** What kind of thing an asset is (TCK-4wqq), derived server-side from its
+ * detected mime — the wire names of the Rust `AssetKind`. */
+export type AssetKind =
+  | "image"
+  | "svg"
+  | "html"
+  | "markdown"
+  | "mermaid"
+  | "json"
+  | "pdf"
+  | "text"
+  | "other";
+
 /** `assets` row of the task payload / asset routes (metadata only — bytes
  * live in the mirror file and stream through the byte route). */
 export interface AssetRow {
@@ -432,9 +445,15 @@ export interface AssetRow {
   ticket: string;
   filename: string;
   mime: string;
+  /** TCK-4wqq: derived from `mime` by the server; the client never sniffs. */
+  kind: AssetKind;
   size: number;
   sha256: string;
   caption: string | null;
+  /** TCK-4wqq: the in-document markdown reference (`![…](assets/…)` for
+   * images and SVG, `[…](assets/…)` otherwise) — the server is its single
+   * source; read it through `lib/assetRefs.ts`. */
+  reference: string;
   created_at: string;
   deleted_at: string | null;
 }

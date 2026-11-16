@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::assets::{dedupe_asset_filename, human_size, sanitize_asset_filename, sniff_mime};
+use crate::assets::{dedupe_asset_filename, detect_mime, human_size, sanitize_asset_filename};
 use crate::consts::ASSET_MAX_BYTES;
 use crate::error::TicketError;
 use crate::hashes::file_hash;
@@ -374,10 +374,10 @@ pub(crate) fn read_all(refs: &[ImageRef], cwd: &Path) -> Result<ReadImages, Tick
             .unwrap_or_default();
         let name = sanitize_asset_filename(&raw_name)
             .ok_or_else(|| fail("the file name sanitizes to nothing — rename the file"))?;
-        let mime = sniff_mime(&bytes);
-        if !mime.starts_with("image/") {
+        let mime = detect_mime(&name, &bytes);
+        if !crate::model::AssetKind::from_mime(mime).embeds_as_image() {
             warnings.push(format!(
-                "warning: line {}: image {} is not a raster image ({mime}) — it uploads as an \
+                "warning: line {}: image {} is not an image ({mime}) — it uploads as an \
                  attachment and will not display inline",
                 reference.line, reference.raw
             ));
@@ -401,7 +401,7 @@ pub(crate) fn read_all(refs: &[ImageRef], cwd: &Path) -> Result<ReadImages, Tick
 }
 
 /// [`read_all`]'s result: the distinct images, each reference's image
-/// index (`None` when not local), and the non-raster warnings.
+/// index (`None` when not local), and the non-image warnings.
 #[derive(Debug, Default)]
 pub(crate) struct ReadImages {
     pub images: Vec<LocalImage>,

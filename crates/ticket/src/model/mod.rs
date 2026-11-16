@@ -482,19 +482,101 @@ pub struct Asset {
     /// [`crate::consts::ASSET_FILENAME_MAX_BYTES`] bytes) — unique among the
     /// ticket's live assets, and the last path segment of the mirror file.
     pub filename: String,
-    /// Sniffed from magic bytes at add/import time (`image/png`,
-    /// `application/octet-stream`, …) — never a client-claimed value.
+    /// Detected at add/import time from the bytes and the filename
+    /// ([`crate::assets::detect_mime`], TCK-4wqq): one canonical mime per
+    /// [`AssetKind`], never a client-claimed type header. The stored truth
+    /// `kind` derives from.
     pub mime: String,
+    /// Derived from `mime` by the row mapper ([`AssetKind::from_mime`]) —
+    /// never stored.
+    pub kind: AssetKind,
     /// Byte size of the mirror file.
     pub size: i64,
     /// Full 64-hex sha256 of the file bytes ([`crate::hashes::file_hash`]).
     pub sha256: String,
-    /// Optional alt/caption text (searchable, and the markdown alt text).
+    /// Optional alt/caption text (searchable, and the reference's label).
     pub caption: Option<String>,
+    /// The in-document markdown reference ([`crate::assets::asset_reference`]):
+    /// `![label](assets/<file>)` for images and SVG, `[label](assets/<file>)`
+    /// otherwise. Computed by the row mapper — never stored.
+    pub reference: String,
     /// Canonical UTC timestamp of the add.
     pub created_at: String,
     /// Soft-delete tombstone (`asset remove`).
     pub deleted_at: Option<String>,
+}
+
+/// What kind of thing an asset is (TCK-4wqq, SPEC §4.6), derived from its
+/// stored mime. The serde names are a wire contract:
+/// `image svg html markdown mermaid json pdf text other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssetKind {
+    Image,
+    Svg,
+    Html,
+    Markdown,
+    Mermaid,
+    Json,
+    Pdf,
+    Text,
+    Other,
+}
+
+impl AssetKind {
+    /// Total: an unknown mime (one a newer binary wrote, say) is `Other`.
+    pub fn from_mime(mime: &str) -> AssetKind {
+        match mime {
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" => AssetKind::Image,
+            "image/svg+xml" => AssetKind::Svg,
+            "text/html" => AssetKind::Html,
+            "text/markdown" => AssetKind::Markdown,
+            "text/vnd.mermaid" => AssetKind::Mermaid,
+            "application/json" => AssetKind::Json,
+            "application/pdf" => AssetKind::Pdf,
+            "text/plain" => AssetKind::Text,
+            _ => AssetKind::Other,
+        }
+    }
+
+    /// The wire name (the serde spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssetKind::Image => "image",
+            AssetKind::Svg => "svg",
+            AssetKind::Html => "html",
+            AssetKind::Markdown => "markdown",
+            AssetKind::Mermaid => "mermaid",
+            AssetKind::Json => "json",
+            AssetKind::Pdf => "pdf",
+            AssetKind::Text => "text",
+            AssetKind::Other => "other",
+        }
+    }
+
+    /// The one "text asset" predicate: UTF-8 content a human can edit.
+    pub fn is_text(self) -> bool {
+        matches!(
+            self,
+            AssetKind::Svg
+                | AssetKind::Html
+                | AssetKind::Markdown
+                | AssetKind::Mermaid
+                | AssetKind::Json
+                | AssetKind::Text
+        )
+    }
+
+    /// Embeds with image syntax (`![…](…)`): raster images and SVG.
+    pub fn embeds_as_image(self) -> bool {
+        matches!(self, AssetKind::Image | AssetKind::Svg)
+    }
+}
+
+impl std::fmt::Display for AssetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// A mirror-file state row (SPEC §5.2.1 / schema v1 `mirror_state`): the

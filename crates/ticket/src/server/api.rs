@@ -42,7 +42,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -50,7 +50,7 @@ use serde_json::{json, Value};
 use crate::assets as asset_core;
 use crate::envelope::{self, Output};
 use crate::error::{ErrorKind, TicketError};
-use crate::model::TicketStatus;
+use crate::model::{AssetKind, TicketStatus};
 use crate::project::commands as project_commands;
 use crate::project::registry::Registry;
 use crate::project::resolution::ResolvedProject;
@@ -1905,7 +1905,7 @@ async fn assets_list(
 /// `POST /api/projects/{code}/tasks/{id}/assets?filename=<name>` — the body IS the bytes
 /// (no multipart; the raw-body pattern). `filename` is required (the API
 /// has no source path to derive one from — it is `--name`'s twin) and
-/// `caption` optional; both ride the same sanitization/sniffing the CLI
+/// `caption` optional; both ride the same sanitization/type detection the CLI
 /// core applies. `MAX_BODY` is the 16 MiB cap, matching the CLI's — parity
 /// by construction. Oversize answers 422 (`Invalid`), the house envelope.
 async fn asset_upload(
@@ -1948,30 +1948,118 @@ async fn asset_upload(
     .await
 }
 
-/// Inline-eligible mimes (SPEC §5.3): raster images plus PDF. Everything
-/// else — SVG explicitly — downloads as `application/octet-stream`
-/// (scriptable content must never render in the browser origin).
-fn inline_eligible(mime: &str) -> bool {
-    matches!(
-        mime,
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
-    )
+/// The CSP for every renderable document kind — SVG, HTML and the
+/// text-like kinds (TCK-4wqq, SPEC §7): `sandbox` without `allow-scripts`
+/// or `allow-same-origin` (scripts never run; the document has an opaque
+/// origin, even opened directly in a tab), no remote loads, inline styles
+/// and `data:` images/fonts only, framable by the SPA alone. Byte-exact:
+/// TCK-97s7 and the tests assert it.
+pub const ASSET_CSP_DOCUMENT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; \
+                                      img-src data:; font-src data:; frame-ancestors 'self'";
+/// The CSP for raster images and `other` (nothing in them should load or
+/// run anything).
+pub const ASSET_CSP_INERT: &str = "sandbox; default-src 'none'";
+/// The CSP for PDF: framable by the SPA, no `sandbox` (Chromium refuses to
+/// render a PDF in a sandboxed document).
+pub const ASSET_CSP_PDF: &str = "frame-ancestors 'self'";
+
+/// The byte route's per-kind response headers (TCK-4wqq, SPEC §7) — the one
+/// place they are decided (TCK-33rh's by-name route calls it unchanged).
+/// `Content-Type`, `Content-Disposition` and `Content-Security-Policy` per
+/// kind, plus the headers every 200 carries (`nosniff`, `no-store`,
+/// `no-referrer`, same-origin CORP). The caller adds the `ETag`.
+/// `download` forces `attachment` for any kind (`?download=1`).
+pub fn asset_response_headers(
+    kind: AssetKind,
+    mime: &str,
+    filename: &str,
+    download: bool,
+) -> HeaderMap {
+    let (content_type, inline, csp) = match kind {
+        // `from_mime` maps only the four raster mimes to Image, so the
+        // stored value is a known-safe type.
+        AssetKind::Image => (mime, true, ASSET_CSP_INERT),
+        AssetKind::Svg => ("image/svg+xml", true, ASSET_CSP_DOCUMENT),
+        AssetKind::Html => ("text/html; charset=utf-8", true, ASSET_CSP_DOCUMENT),
+        AssetKind::Markdown | AssetKind::Mermaid | AssetKind::Json | AssetKind::Text => {
+            ("text/plain; charset=utf-8", true, ASSET_CSP_DOCUMENT)
+        }
+        AssetKind::Pdf => ("application/pdf", true, ASSET_CSP_PDF),
+        AssetKind::Other => ("application/octet-stream", false, ASSET_CSP_INERT),
+    };
+    let disposition = format!(
+        "{}; {}",
+        if inline && !download {
+            "inline"
+        } else {
+            "attachment"
+        },
+        disposition_filename(filename)
+    );
+    let mut headers = HeaderMap::new();
+    let mut set = |name: header::HeaderName, value: &str| {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            headers.insert(name, value);
+        }
+    };
+    set(header::CONTENT_TYPE, content_type);
+    set(header::CONTENT_DISPOSITION, &disposition);
+    set(header::CONTENT_SECURITY_POLICY, csp);
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::CACHE_CONTROL, "no-store");
+    set(header::REFERRER_POLICY, "no-referrer");
+    set(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
+    headers
+}
+
+/// The disposition's filename parameters: a quote-stripped ASCII
+/// `filename="…"` (non-ASCII and control characters become `_`), then the
+/// exact name as RFC 8187 `filename*=UTF-8''<pct-encoded>`.
+fn disposition_filename(filename: &str) -> String {
+    let ascii: String = filename
+        .chars()
+        .filter(|ch| *ch != '"')
+        .map(|ch| {
+            if ch.is_ascii() && !ch.is_ascii_control() {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(filename.len());
+    for byte in filename.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// `GET /api/projects/{code}/tasks/{id}/assets/{aid}` — the bytes, streamed from the
 /// mirror file after the row's sha256 verifies them. `ETag: <sha256>` with
-/// `If-None-Match` → 304; `X-Content-Type-Options: nosniff`; the sniffed
-/// mime inline for the allowlist, everything else
-/// `application/octet-stream` + `Content-Disposition: attachment`.
+/// `If-None-Match` → 304; the per-kind type, disposition and CSP from
+/// [`asset_response_headers`]; `?download=1` forces `attachment`.
 /// NOT the envelope — a raw-byte channel (the `desc get` philosophy).
 async fn asset_bytes(
     ProjectPath(project): ProjectPath,
     headers: HeaderMap,
+    uri: Uri,
     axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
 ) -> Response {
+    let download = match parse_query(&uri).and_then(|query| query.one("download")) {
+        Ok(value) => value.as_deref() == Some("1"),
+        Err(err) => return error_response(err),
+    };
     #[derive(Debug)]
     struct AssetBytes {
         bytes: Vec<u8>,
+        kind: AssetKind,
         mime: String,
         filename: String,
         sha256: String,
@@ -2009,6 +2097,7 @@ async fn asset_bytes(
         }
         Ok(AssetBytes {
             bytes,
+            kind: asset.kind,
             mime: asset.mime,
             filename: asset.filename,
             sha256: asset.sha256,
@@ -2035,31 +2124,12 @@ async fn asset_bytes(
         )
             .into_response();
     }
-    let disposition = if inline_eligible(&asset.mime) {
-        format!("inline; filename=\"{}\"", asset.filename.replace('"', ""))
-    } else {
-        format!(
-            "attachment; filename=\"{}\"",
-            asset.filename.replace('"', "")
-        )
-    };
-    let mime = if inline_eligible(&asset.mime) {
-        asset.mime.clone()
-    } else {
-        "application/octet-stream".to_string()
-    };
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, mime.as_str()),
-            (header::CONTENT_DISPOSITION, disposition.as_str()),
-            (header::ETAG, etag.as_str()),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        asset.bytes,
-    )
-        .into_response()
+    let mut response_headers =
+        asset_response_headers(asset.kind, &asset.mime, &asset.filename, download);
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response_headers.insert(header::ETAG, value);
+    }
+    (StatusCode::OK, response_headers, asset.bytes).into_response()
 }
 
 /// `PATCH /api/projects/{code}/tasks/{id}/assets/{aid}` — the caption only; strict JSON

@@ -921,7 +921,7 @@ pub enum AssetCommand {
         /// Stored filename (default: the source basename; sanitized)
         #[arg(long, value_name = "FILE")]
         name: Option<String>,
-        /// Alt/caption text (searchable; the markdown alt text)
+        /// Alt/caption text (searchable; the reference's label)
         #[arg(long, value_name = "TEXT")]
         caption: Option<String>,
     },

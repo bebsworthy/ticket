@@ -25,6 +25,9 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
       ),
     );
 
+    // TCK-4wqq: an HTML artifact — detected by name, referenced as a link.
+    writeFileSync(join(p.dir, "mock.html"), "<!doctype html><p>mock</p>\n");
+
     // TCK-nmah: a second registered project, not the one serve boots in.
     const other = join(p.world, "other");
     mkdirSync(other, { recursive: true });
@@ -146,5 +149,27 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     // The mirror file is really gone (the CLI's truth is the file system).
     const assets = await (await fetch(r(`${p.base}/api/projects/AST/tasks/AST-0001/assets`))).json();
     expect(assets.data.assets).toHaveLength(1); // the pasted one remains
+  });
+
+  test("an HTML asset copies link syntax, not image syntax (TCK-4wqq)", async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(r(`${p.base}/AST/t/AST-0001`));
+    await expect(page.getByTestId("detail-sidebar")).toBeVisible();
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: p.base });
+
+    await page.setInputFiles('[data-testid="asset-add-input"]', join(p.dir, "mock.html"));
+    await expect(page.getByTestId("asset-a-000003")).toBeVisible();
+    // Not a raster image: no thumbnail, a download row.
+    await expect(page.getByTestId("asset-a-000003").locator("img")).toHaveCount(0);
+    await page.getByTestId("asset-copy-a-000003").click();
+    const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboard).toBe("[mock.html](assets/mock.html)");
+
+    const assets = await (await fetch(r(`${p.base}/api/projects/AST/tasks/AST-0001/assets`))).json();
+    const row = assets.data.assets.find((asset: { filename: string }) => asset.filename === "mock.html");
+    expect(row.kind).toBe("html");
+    expect(row.mime).toBe("text/html");
+    await context.close();
   });
 });

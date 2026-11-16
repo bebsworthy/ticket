@@ -28,7 +28,7 @@
 use rusqlite::{params, Connection, Row};
 
 use crate::error::{ErrorKind, TicketError};
-use crate::model::Asset;
+use crate::model::{Asset, AssetKind};
 
 use super::comments::bump_modified_at;
 use super::tickets::{deleted_mutation_error, require_ticket};
@@ -41,7 +41,7 @@ pub fn format_asset_id(num: i64) -> String {
 }
 
 /// Input for [`Store::add_asset`]: everything the caller validated (the
-/// command layer sanitizes/sniffs; this layer trusts the shapes the schema
+/// command layer sanitizes/detects the type; this layer trusts the shapes the schema
 /// enforces).
 #[derive(Debug, Clone)]
 pub struct NewAsset {
@@ -248,6 +248,19 @@ impl Store {
         self.finish_tx(result)
     }
 
+    /// The reconcile's type refresh (TCK-4wqq): a clean row whose detected
+    /// mime differs from the stored one (a row written before detection
+    /// knew its type, or by an older detector) takes the detected value.
+    /// Bookkeeping — `modified_at` untouched, nothing reindexed (mime is
+    /// not in the FTS index).
+    pub fn refresh_asset_mime(&self, asset_id: &str, mime: &str) -> Result<(), TicketError> {
+        self.conn.execute(
+            "UPDATE assets SET mime = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            params![mime, asset_id],
+        )?;
+        Ok(())
+    }
+
     /// The reconcile's restore arm (`--keep-file` on an existential
     /// conflict): clear a tombstoned row's `deleted_at` and import the
     /// file's current bytes in one transaction (the human said the file
@@ -406,16 +419,23 @@ fn asset_row_where(
 
 /// Map an `assets` row onto [`Asset`] (column names are looked up, so the
 /// mapping fails loudly if the SELECT and the struct drift apart).
+/// `kind` and `reference` are derived here (TCK-4wqq), so every reader and
+/// serializer carries them.
 fn map_asset(row: &Row<'_>) -> rusqlite::Result<Asset> {
-    Ok(Asset {
+    let mime: String = row.get("mime")?;
+    let mut asset = Asset {
         id: row.get("id")?,
         ticket: row.get("ticket")?,
         filename: row.get("filename")?,
-        mime: row.get("mime")?,
+        kind: AssetKind::from_mime(&mime),
+        mime,
         size: row.get("size")?,
         sha256: row.get("sha256")?,
         caption: row.get("caption")?,
+        reference: String::new(),
         created_at: row.get("created_at")?,
         deleted_at: row.get("deleted_at")?,
-    })
+    };
+    asset.reference = crate::assets::asset_reference(&asset);
+    Ok(asset)
 }

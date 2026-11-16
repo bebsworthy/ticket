@@ -143,6 +143,38 @@ fn show_with_assets_is_pinned_additively() {
     check_or_bless("show-assets.md", &out.markdown);
 }
 
+/// TCK-4wqq: the `asset list` table with its `Kind` column, one row per
+/// kind family (a raster image, an HTML page, a text file and an opaque
+/// binary). Deterministic: no clock-read column.
+#[test]
+fn asset_list_table_is_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 1, 2, 3, 4,
+    ];
+    let id = fx.ids.real("TCK-0005");
+    let adds: &[(&[u8], &str, Option<&str>)] = &[
+        (png, "my shot (2).png", Some("Safari overflow")),
+        (b"<!doctype html><p>mock", "mockup.html", None),
+        (b"line one\nline two\n", "notes.txt", Some("Build log")),
+        (&[0x00, 0xFF, 0x7F, 0x00], "dump.bin", None),
+    ];
+    for (bytes, name, caption) in adds {
+        ticket::assets::add_with(
+            &mut resolved,
+            &id,
+            std::io::Cursor::new(*bytes),
+            name,
+            *caption,
+        )
+        .expect("add");
+    }
+    let out = ticket::assets::list_with(&resolved, &id).expect("list");
+    check_or_bless("asset-list.md", &out.markdown);
+}
+
 /// TCK-vhsa: `question add` with local images — the inserted table, one
 /// `image <source> → assets/<file> (<asset>[, already attached])` line per
 /// image, then the summary line. `old.png` matches an attached asset by

@@ -220,14 +220,14 @@ assert_in "$out" "conflicts: 0"
 step "asset add + reference"
 printf '\211PNG\r\n\032\nfake-png-bytes' > "$WORK/shot.png"
 out=$(t 0 "$BIN" task "$ID" asset add "$WORK/shot.png" --caption "Loop test shot")
-assert_in "$out" "asset a-000001 · shot.png · image/png"
+assert_in "$out" "asset a-000001 · shot.png · image · image/png"
 assert_in "$out" "reference: ![Loop test shot](assets/shot.png)"
 step "asset flows through show / list / search"
 out=$(t 0 "$BIN" task "$ID")
 assert_in "$out" "## Assets"
-assert_in "$out" "- a-000001 · shot.png · image/png"
+assert_in "$out" "- a-000001 · shot.png · image · image/png"
 out=$(t 0 "$BIN" task "$ID" asset list)
-assert_in "$out" "| a-000001 | shot.png | image/png |"
+assert_in "$out" "| a-000001 | shot.png | image | image/png |"
 out=$(t 0 "$BIN" search "loop shot" --scope assets)
 assert_in "$out" "$ID"
 step "asset byte drift: the file wins, caption stays"
@@ -237,6 +237,13 @@ assert_in "$out" "imported:"
 assert_in "$out" "assets/shot.png · bytes changed"
 out=$(t 0 "$BIN" sync)
 assert_in "$out" "conflicts: 0"
+step "asset types: detected by name, a link reference for non-images"
+printf '<!doctype html><p>mock' > "$WORK/mock.html"
+out=$(t 0 "$BIN" task "$ID" asset add "$WORK/mock.html")
+assert_in "$out" "asset a-000002 · mock.html · html · text/html ·"
+assert_in "$out" "reference: [mock.html](assets/mock.html)"
+out=$(t 0 "$BIN" task "$ID" asset remove a-000002)
+assert_in "$out" "asset a-000002 removed"
 step "asset remove leaves no trace (and refuses a bogus id)"
 t 1 "$BIN" task "$ID" asset remove a-009999 >/dev/null
 out=$(t 0 "$BIN" task "$ID" asset remove a-000001)

@@ -1261,6 +1261,8 @@ fn run_imports_and_adoptions(
         changed |= !asset_report.imported.is_empty() || !asset_report.written.is_empty();
         imported.extend(asset_report.imported);
         conflicts.extend(asset_report.conflicts);
+        // TCK-4wqq: the type refresh reports on the notes channel.
+        notes.extend(asset_report.notes);
     }
 
     // Adoption scan over the extra directories (id matches no ticket row):

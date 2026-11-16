@@ -1,9 +1,10 @@
 <script lang="ts">
   // AssetsPanel (TCK-0088) — the Detail sidebar's asset grid: thumbnails
-  // for the inline-eligible mimes, icon rows for everything else; upload
+  // for raster images, icon rows for everything else; upload
   // via button or drag-and-drop (paste rides the Detail pane, so it works
-  // while the editor has focus); per-asset copy-markdown (the canonical
-  // relative reference — `![caption](assets/<file>)` — which the markdown
+  // while the editor has focus); per-asset copy-markdown (the server's
+  // canonical relative reference, TCK-4wqq — `![caption](assets/<file>)`
+  // for images, a link otherwise — which the markdown
   // renderer rewrites to the byte route), inline caption edit, and delete
   // with confirm. The lightbox is the shared hand-rolled Lightbox
   // (TCK-hg07 extracted it for markdown images too).
@@ -24,6 +25,7 @@
   } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
   import { ApiError } from "../api/envelope.ts";
+  import { assetReference } from "../lib/assetRefs.ts";
   import Lightbox from "./Lightbox.svelte";
 
   let {
@@ -41,15 +43,6 @@
     readonly?: boolean;
   } = $props();
 
-  /** The inline-allowlist mimes (SPEC §5.3 — mirrors the server's gate). */
-  const INLINE = new Set([
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "application/pdf",
-  ]);
-
   let uploading = $state(false);
   let dropTarget = $state(false);
   let captionFor: string | null = $state(null);
@@ -66,11 +59,8 @@
     return `${(kib / 1024).toFixed(1)} MiB`;
   }
 
-  const isImage = (asset: AssetRow): boolean => asset.mime.startsWith("image/") && INLINE.has(asset.mime);
-
-  /** The canonical in-document reference (renders on GitHub AND in-SPA). */
-  const reference = (asset: AssetRow): string =>
-    `![${asset.caption ?? asset.filename}](assets/${asset.filename})`;
+  /** Raster images get a thumbnail (TCK-4wqq: the server's `kind`). */
+  const isImage = (asset: AssetRow): boolean => asset.kind === "image";
 
   async function upload(files: FileList | File[]): Promise<void> {
     if (readonly) return;
@@ -96,8 +86,8 @@
 
   async function copyMarkdown(asset: AssetRow): Promise<void> {
     try {
-      await navigator.clipboard.writeText(reference(asset));
-      onToast(`copied: ${reference(asset)}`);
+      await navigator.clipboard.writeText(assetReference(asset));
+      onToast(`copied: ${assetReference(asset)}`);
     } catch {
       onToast("clipboard denied — select the reference text manually");
     }

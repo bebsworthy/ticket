@@ -197,7 +197,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// footer line teaches the markdown form instead of JSONL. MD_FMT_VERSION
 /// moves to `15` with the new golden (question-template.md) and the
 /// re-pinned brief goldens.
-pub const MD_FMT_VERSION: u32 = 15;
+/// TCK-4wqq **changes asset output and help text**: the `## Assets` show
+/// line and the `asset add` summary gain the asset's kind before its mime,
+/// the `asset list` table a `Kind` column, `asset add`'s reference is a
+/// link for non-images (destinations percent-encoded), and `--caption`'s
+/// help changes (help-tree.txt). MD_FMT_VERSION moves to `16` with the new
+/// golden (asset-list.md) and the re-pinned show-assets.md.
+pub const MD_FMT_VERSION: u32 = 16;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -356,7 +362,7 @@ pub fn ticket_show(
 }
 
 /// The `## Assets` section (TCK-0086): one line per live asset, id-
-/// ascending — id, filename, mime, human size, sha8 — with the caption on
+/// ascending — id, filename, kind (TCK-4wqq), mime, human size, sha8 — with the caption on
 /// a continuation line when one exists. Omitted entirely when the ticket
 /// has no live assets (asset-free tickets render the exact pre-TCK-0086
 /// bytes).
@@ -364,9 +370,10 @@ pub fn assets_section(assets: &[Asset]) -> String {
     let mut section = String::from("## Assets");
     for asset in assets {
         section.push_str(&format!(
-            "\n\n- {} · {} · {} · {} · sha {}",
+            "\n\n- {} · {} · {} · {} · {} · sha {}",
             asset.id,
             asset.filename,
+            asset.kind,
             asset.mime,
             crate::assets::human_size(asset.size),
             prefix(&asset.sha256, 8),
@@ -381,21 +388,23 @@ pub fn assets_section(assets: &[Asset]) -> String {
 /// The `asset list` table (TCK-0086):
 ///
 /// ```text
-/// | ID | File | Type | Size | Caption |
-/// |---|---|---|---|---|
-/// | a-000012 | shot.png | image/png | 412.3 KiB | Safari overflow |
+/// | ID | File | Kind | Type | Size | Caption |
+/// |---|---|---|---|---|---|
+/// | a-000012 | shot.png | image | image/png | 412.3 KiB | Safari overflow |
 /// ```
 ///
 /// Captions truncate at the comment preview width (the shared rule);
 /// caption-less rows render `-` (the list-table convention — unlike the
 /// show section, which drops the line entirely).
 pub fn asset_list_table(assets: &[Asset]) -> String {
-    let mut table = String::from("| ID | File | Type | Size | Caption |\n|---|---|---|---|---|");
+    let mut table =
+        String::from("| ID | File | Kind | Type | Size | Caption |\n|---|---|---|---|---|---|");
     for asset in assets {
         table.push_str(&format!(
-            "\n| {} | {} | {} | {} | {} |",
+            "\n| {} | {} | {} | {} | {} | {} |",
             asset.id,
             cell(&asset.filename),
+            asset.kind,
             asset.mime,
             crate::assets::human_size(asset.size),
             asset

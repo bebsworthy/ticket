@@ -727,7 +727,7 @@ Arguments:
 
 Options:
       --name <FILE>     Stored filename (default: the source basename; sanitized)
-      --caption <TEXT>  Alt/caption text (searchable; the markdown alt text)
+      --caption <TEXT>  Alt/caption text (searchable; the reference's label)
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help
