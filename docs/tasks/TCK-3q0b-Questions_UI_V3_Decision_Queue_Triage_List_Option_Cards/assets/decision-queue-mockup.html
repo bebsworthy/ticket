@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decision queue — mockup v2</title>
+<style>
+:root{--tk-bg:#f7f7f5;--tk-surface:#fff;--tk-text:#1f2328;--tk-text-muted:#59636e;--tk-border:#d8dee4;--tk-accent:#0969da;--tk-on-accent:#fff;--tk-danger:#cf222e;--tk-shadow-pop:0 12px 32px rgb(31 35 40/18%);--tk-status-idea:#6e7781;--tk-status-backlog:#57606a;--tk-status-todo:#0969da;--tk-status-doing:#bf8700;--tk-status-done:#1a7f37;--tk-status-canceled:#cf222e;--tk-status-doing-ink:#975200;--tk-radius:6px;--tk-font:ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;--tk-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;color-scheme:light}
+[data-theme=dark]{color-scheme:dark;--tk-bg:#12161c;--tk-surface:#1a2027;--tk-text:#e6ebf1;--tk-text-muted:#97a1ac;--tk-border:#333c46;--tk-accent:#539bf5;--tk-on-accent:#12161c;--tk-danger:#f47067;--tk-shadow-pop:0 12px 32px rgb(0 0 0/55%);--tk-status-idea:#768390;--tk-status-backlog:#8b949e;--tk-status-todo:#539bf5;--tk-status-doing:#d4a72c;--tk-status-done:#57ab5a;--tk-status-canceled:#f47067;--tk-status-doing-ink:#d4a72c}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--tk-bg:#12161c;--tk-surface:#1a2027;--tk-text:#e6ebf1;--tk-text-muted:#97a1ac;--tk-border:#333c46;--tk-accent:#539bf5;--tk-on-accent:#12161c;--tk-danger:#f47067;--tk-shadow-pop:0 12px 32px rgb(0 0 0/55%);--tk-status-idea:#768390;--tk-status-backlog:#8b949e;--tk-status-todo:#539bf5;--tk-status-doing:#d4a72c;--tk-status-done:#57ab5a;--tk-status-canceled:#f47067;--tk-status-doing-ink:#d4a72c}}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--tk-bg);color:var(--tk-text);font:14px/1.45 var(--tk-font)}
+button,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--tk-accent);outline-offset:1px}
+.doc{max-width:1240px;margin:0 auto;padding:24px 16px 80px}
+.doc>h1{font-size:20px;margin:0 0 4px}
+.lede{color:var(--tk-text-muted);max-width:860px;margin:0 0 6px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--tk-text-muted)}
+.switch{position:fixed;top:12px;right:16px;z-index:20;display:flex;border:1px solid var(--tk-border);border-radius:var(--tk-radius);overflow:hidden;background:var(--tk-surface)}
+.switch button{border:0;background:none;padding:4px 10px;cursor:pointer;font-size:12px}
+.switch button[aria-pressed=true]{background:var(--tk-accent);color:var(--tk-on-accent)}
+section.state{margin-top:36px}
+section.state>h2{font-size:16px;margin:0 0 2px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+section.state>p{color:var(--tk-text-muted);margin:0 0 10px;max-width:920px;font-size:13px}
+.src{font-size:11px;font-weight:600;border-radius:999px;padding:0 8px;line-height:18px;border:1px solid}
+.src.real{color:var(--tk-status-done);border-color:color-mix(in srgb,var(--tk-status-done) 55%,transparent)}
+.src.ill{color:var(--tk-status-doing-ink);border-color:color-mix(in srgb,var(--tk-status-doing) 60%,transparent)}
+.src.cli{color:var(--tk-accent);border-color:color-mix(in srgb,var(--tk-accent) 55%,transparent)}
+.frame{border:1px solid var(--tk-border);border-radius:10px;background:var(--tk-bg);overflow:hidden;position:relative}
+.topbar{display:flex;align-items:center;gap:14px;padding:8px 14px;border-bottom:1px solid var(--tk-border);font-size:12px;color:var(--tk-text-muted);flex-wrap:wrap}
+.topbar b{color:var(--tk-text)}
+.topbar .proj{border:1px solid var(--tk-border);border-radius:var(--tk-radius);padding:2px 8px;color:var(--tk-text)}
+.badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--tk-status-doing);color:#12161c;font-size:11px;text-align:center;font-weight:600}
+kbd{font:11px var(--tk-mono);border:1px solid var(--tk-border);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--tk-text-muted);background:var(--tk-surface)}
+.mono{font-family:var(--tk-mono)}
+.muted{color:var(--tk-text-muted)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+a.tid{white-space:nowrap;color:var(--tk-accent);text-decoration:none;font-family:var(--tk-mono);font-size:.92em}
+a.tid:hover{text-decoration:underline}
+code{font-family:var(--tk-mono);font-size:.9em;background:color-mix(in srgb,var(--tk-text) 8%,transparent);padding:0 3px;border-radius:3px}
+
+/* split view */
+.split{display:grid;grid-template-columns:minmax(300px,370px) 1fr;min-height:620px}
+.list{border-right:1px solid var(--tk-border);background:var(--tk-surface);display:flex;flex-direction:column;min-width:0}
+.list-head{padding:12px 14px 8px;border-bottom:1px solid var(--tk-border)}
+.list-head h3{margin:0 0 8px;font-size:16px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap}
+.tabs button{border:1px solid var(--tk-border);background:none;border-radius:999px;padding:1px 10px;font-size:12px;cursor:pointer}
+.tabs button[aria-selected=true]{border-color:var(--tk-accent);color:var(--tk-accent);font-weight:600}
+.list ul{list-style:none;margin:0;padding:0}
+.group{padding:10px 14px 2px;font-size:12px;color:var(--tk-text-muted);display:flex;gap:6px;align-items:baseline;min-width:0}
+.group .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row{display:block;width:100%;text-align:left;border:0;border-left:3px solid transparent;background:none;padding:8px 14px 8px 11px;cursor:pointer}
+.row:hover{background:color-mix(in srgb,var(--tk-accent) 6%,transparent)}
+.row[aria-current=true]{border-left-color:var(--tk-accent);background:color-mix(in srgb,var(--tk-accent) 11%,transparent)}
+.row .q{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:600}
+.row .meta{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--tk-text-muted);margin-top:3px;min-width:0}
+.row .rec{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.row.done .q{font-weight:400;color:var(--tk-text-muted);text-decoration:line-through}
+.blk{color:var(--tk-danger);font-weight:600}
+.list-foot{margin-top:auto;padding:10px 14px;border-top:1px solid var(--tk-border);font-size:11px;color:var(--tk-text-muted);display:flex;gap:10px;flex-wrap:wrap}
+
+/* decision panel */
+.panel{padding:18px 24px 24px;min-width:0;background:var(--tk-bg)}
+.pnav{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--tk-text-muted);margin-bottom:10px;gap:8px;flex-wrap:wrap}
+.pnav .btns{display:flex;gap:4px;align-items:center}
+.ghost{border:1px solid var(--tk-border);background:var(--tk-surface);border-radius:var(--tk-radius);padding:2px 8px;cursor:pointer;font-size:12px}
+.tline{display:flex;gap:6px;align-items:baseline;font-size:12.5px;color:var(--tk-text-muted);margin:0 0 2px;min-width:0}
+.tline .tt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.qtitle{font-size:20px;line-height:1.3;margin:2px 0 6px;font-weight:650}
+.asked{font-size:12px;color:var(--tk-text-muted);display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.revised{color:var(--tk-status-doing-ink);font-weight:600}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:20px;align-items:start}
+.ctx{background:var(--tk-surface);border:1px solid var(--tk-border);border-radius:8px;padding:12px 14px;margin-bottom:14px}
+.ctx h4,.card h4{margin:0 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--tk-text-muted)}
+.ctx p{margin:0 0 8px}.ctx p:last-child{margin:0}
+.ctx ul{margin:0 0 8px;padding-left:20px}
+.ctx figure{margin:8px 0;border:1px solid var(--tk-border);border-radius:6px;padding:8px;background:var(--tk-bg)}
+.ctx figcaption{font-size:11px;color:var(--tk-text-muted);margin-top:4px}
+.ctx .shot{height:90px;border-radius:4px;background:repeating-linear-gradient(45deg,color-mix(in srgb,var(--tk-text) 6%,transparent) 0 8px,transparent 8px 16px);display:grid;place-items:center;font-size:11px;color:var(--tk-text-muted)}
+.splitnote{font-size:11.5px;color:var(--tk-text-muted);margin-top:6px}
+.thin{border-style:dashed;display:flex;gap:12px;align-items:flex-start}
+.thin .ico{flex:none;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--tk-status-doing) 20%,transparent);color:var(--tk-status-doing-ink);font-weight:700}
+.thin b{display:block;margin-bottom:2px}
+.linkbtn{border:0;background:none;color:var(--tk-accent);padding:0;cursor:pointer;font-size:13px}
+.linkbtn kbd{margin-left:3px}
+.opts{display:grid;gap:8px;margin:0 0 8px}
+.opt{display:grid;grid-template-columns:22px 1fr;gap:10px;text-align:left;width:100%;border:1px solid var(--tk-border);background:var(--tk-surface);border-radius:8px;padding:10px 12px;cursor:pointer}
+.opt:hover{border-color:color-mix(in srgb,var(--tk-accent) 55%,var(--tk-border))}
+.opt[aria-checked=true]{border-color:var(--tk-accent);box-shadow:0 0 0 1px var(--tk-accent);background:color-mix(in srgb,var(--tk-accent) 7%,var(--tk-surface))}
+.opt .n{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--tk-border);display:grid;place-items:center;font-size:11px;font-family:var(--tk-mono);color:var(--tk-text-muted)}
+.opt.multi .n{border-radius:5px}
+.opt[aria-checked=true] .n{background:var(--tk-accent);border-color:var(--tk-accent);color:var(--tk-on-accent)}
+.opt .h{font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.opt .d{color:var(--tk-text-muted);font-size:13px;margin-top:3px;display:block}
+.opt .d ul{margin:4px 0 0;padding-left:18px}
+.recb,.defb{font-size:11px;font-weight:600;border-radius:999px;padding:0 7px;line-height:18px;border:1px solid}
+.recb{color:var(--tk-status-done);border-color:color-mix(in srgb,var(--tk-status-done) 55%,transparent)}
+.defb{color:var(--tk-text-muted);border-color:var(--tk-border);font-weight:500}
+.hint{font-size:11.5px;color:var(--tk-text-muted);margin:0 0 12px}
+.decide{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding-top:4px}
+.primary{border:1px solid var(--tk-accent);background:var(--tk-accent);color:var(--tk-on-accent);border-radius:var(--tk-radius);padding:7px 14px;font-weight:600;cursor:pointer}
+.primary[disabled]{background:transparent;color:var(--tk-text-muted);border:1px dashed var(--tk-border);cursor:default}
+.primary kbd{background:none;border-color:currentColor;color:inherit;opacity:.8}
+.secondary{display:flex;gap:14px;font-size:13px;flex-wrap:wrap}
+.aside{display:grid;gap:12px}
+.card{background:var(--tk-surface);border:1px solid var(--tk-border);border-radius:8px;padding:10px 12px}
+.affects{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.affects li{display:grid;grid-template-columns:10px 1fr;gap:1px 8px;font-size:12px}
+.affects .dot{margin-top:5px}
+.affects .ti{grid-column:2;color:var(--tk-text);font-size:12.5px}
+.affects .why{grid-column:2;color:var(--tk-text-muted);font-size:11.5px}
+details.desc summary{cursor:pointer;font-size:12px;color:var(--tk-text-muted)}
+details.desc p{font-size:13px;margin:8px 0 0}
+.status{border-radius:8px;padding:10px 12px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid}
+.status.ok{border-color:color-mix(in srgb,var(--tk-status-done) 60%,var(--tk-border));background:color-mix(in srgb,var(--tk-status-done) 9%,var(--tk-surface))}
+.status.ok b{color:var(--tk-status-done)}
+.status.wait{border-color:color-mix(in srgb,var(--tk-accent) 50%,var(--tk-border));background:color-mix(in srgb,var(--tk-accent) 8%,var(--tk-surface))}
+.status.wait b{color:var(--tk-accent)}
+.status .note{flex-basis:100%;font-size:13px;border-left:3px solid var(--tk-border);padding-left:8px}
+.box{margin:10px 0 12px}
+.box label{display:block;font-size:12px;color:var(--tk-text-muted);margin-bottom:4px}
+.box textarea{width:100%;min-height:68px;border:1px solid var(--tk-border);border-radius:var(--tk-radius);background:var(--tk-surface);padding:8px}
+.box .row2{display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap}
+.toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:var(--tk-text);color:var(--tk-bg);border-radius:8px;padding:8px 10px 8px 14px;display:flex;gap:12px;align-items:center;box-shadow:var(--tk-shadow-pop);font-size:13px;white-space:nowrap;overflow:hidden;max-width:calc(100% - 24px)}
+.toast[hidden]{display:none}
+.toast button{border:1px solid color-mix(in srgb,var(--tk-bg) 40%,transparent);background:none;color:var(--tk-bg);border-radius:4px;padding:1px 8px;cursor:pointer}
+.toast .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--tk-accent);width:100%;transform-origin:left;animation:drain 8s linear forwards}
+@keyframes drain{to{transform:scaleX(0)}}
+
+.main{max-width:780px}
+.peek{position:absolute;top:37px;right:0;bottom:0;width:min(520px,100%);background:var(--tk-surface);border-left:1px solid var(--tk-border);box-shadow:var(--tk-shadow-pop);overflow:auto;padding:14px 18px;z-index:5}
+.peek[hidden]{display:none}
+.peek .phead{flex-wrap:wrap}.peek .ghost{white-space:nowrap}
+.peek .phead{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--tk-text-muted);margin-bottom:6px}
+.peek h3{font-size:18px;margin:0 0 8px;line-height:1.3}
+.peek .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--tk-text-muted);margin-bottom:10px;align-items:center}
+.peek .qmark{border:1px solid color-mix(in srgb,var(--tk-status-doing) 55%,var(--tk-border));background:color-mix(in srgb,var(--tk-status-doing) 10%,transparent);border-radius:6px;padding:6px 10px;font-size:12.5px;margin-bottom:10px}
+.peek .qmark b{color:var(--tk-status-doing-ink)}
+.peek .links{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px;font-size:12.5px}
+.peek .links li{display:flex;gap:6px;align-items:baseline;min-width:0}
+.peek .links .k{color:var(--tk-text-muted);width:56px;flex:none;font-size:11.5px}
+.peek .links .lt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.peek h4{margin:14px 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--tk-text-muted)}
+.phone{position:relative}
+.phone .peek{top:0}
+/* ticket page */
+.tpage{display:grid;grid-template-columns:1fr 420px;min-height:520px}
+.tmain{padding:16px 20px;min-width:0}
+.crumb{font-size:12px;color:var(--tk-text-muted);font-family:var(--tk-mono)}
+.ttitle{font-size:20px;font-weight:650;margin:4px 0 10px}
+.banner{display:flex;gap:12px;align-items:center;border:1px solid color-mix(in srgb,var(--tk-status-doing) 55%,var(--tk-border));background:color-mix(in srgb,var(--tk-status-doing) 10%,var(--tk-surface));border-radius:8px;padding:9px 12px;margin-bottom:12px;flex-wrap:wrap}
+.banner .txt{flex:1;min-width:200px}
+.banner .txt b{color:var(--tk-status-doing-ink)}
+.ttabs{display:flex;gap:14px;border-bottom:1px solid var(--tk-border);font-size:13px;margin-bottom:12px}
+.ttabs span{padding:4px 0}.ttabs .on{border-bottom:2px solid var(--tk-accent);font-weight:600}
+.sidepanel{border-left:1px solid var(--tk-border);background:var(--tk-bg);min-width:0}
+.sidepanel .panel{padding:14px 16px}
+.sidepanel .cols{grid-template-columns:1fr}
+
+/* waiting tab */
+.outcome{display:grid;gap:4px;padding:10px 14px;border-bottom:1px solid var(--tk-border)}
+.outcome:last-child{border-bottom:0}
+.outcome .ans{border-left:3px solid var(--tk-status-done);padding:2px 0 2px 10px;margin-top:4px}
+.outcome .ans.clar{border-left-color:var(--tk-accent)}
+.warnrow{background:color-mix(in srgb,var(--tk-status-doing) 8%,transparent)}
+.pill-warn{color:var(--tk-status-doing-ink);font-weight:600}
+.filterchip{border:1px dashed color-mix(in srgb,var(--tk-status-doing) 60%,var(--tk-border));color:var(--tk-status-doing-ink);background:none;border-radius:999px;padding:0 8px;font-size:12px;cursor:pointer}
+.confirm{margin-top:6px;border:1px solid var(--tk-border);background:var(--tk-surface);border-radius:6px;padding:8px 10px;font-size:12.5px}
+
+/* empty */
+.empty{display:grid;place-items:center;text-align:center;padding:48px 16px;gap:6px}
+.empty .big{font-size:28px}
+
+/* phone */
+.phone{width:390px;max-width:100%;border:1px solid var(--tk-border);border-radius:22px;overflow:hidden;background:var(--tk-bg);display:flex;flex-direction:column}
+.phone .panel{padding:12px 14px 16px}
+.phone .cols{grid-template-columns:1fr}
+.phone .qtitle{font-size:18px}
+.stickybar{position:sticky;bottom:0;background:var(--tk-surface);border-top:1px solid var(--tk-border);padding:10px 14px;display:flex;gap:10px;align-items:center}
+.stickybar .primary{flex:1}
+
+@media (max-width:900px){.split{grid-template-columns:1fr}.list{border-right:0;border-bottom:1px solid var(--tk-border)}.cols{grid-template-columns:1fr}.tpage{grid-template-columns:1fr}.sidepanel{border-left:0;border-top:1px solid var(--tk-border)}}
+</style>
+</head>
+<body>
+<div class="switch" role="group" aria-label="Theme"><button data-t="light">Light</button><button data-t="dark">Dark</button></div>
+<div class="doc">
+<h1>Questions as a decision queue: proposed (mockup v2)</h1>
+<p class="lede">Each section is tagged with where its content comes from. Click rows and options, press Decide, or use the keys <kbd>j</kbd> <kbd>k</kbd> <kbd>1</kbd>–<kbd>9</kbd> <kbd>↵</kbd> <kbd>a</kbd> <kbd>c</kbd> <kbd>u</kbd> <kbd>esc</kbd>. The keys act on the last panel you clicked.</p>
+<div class="legend"><span><span class="src real">BRL data</span> your real questions and tickets, read from the API on 2026-11-16</span><span><span class="src ill">Illustrative</span> made-up content showing a state BRL has no example of</span><span><span class="src cli">Needs CLI change</span> data the product doesn't record yet</span></div>
+
+<section class="state">
+<h2>1 · Inbox: triage list + decision panel <span class="src real">BRL data</span></h2>
+<p>The list is grouped by ticket. Each row shows the question, its age, and "→ recommended option" when there is one. None of the three questions is blocking, so none shows the red blocking marker. Nothing is pre-selected: the Recommended badge informs your choice but doesn't make it, and Decide stays inactive until you pick. On an option card, <kbd>↵</kbd> or <kbd>space</kbd> selects it and the arrow keys move between options. <kbd>↵</kbd> decides only once something is selected and focus is not on a card. Under 900px the list and the panel stack.</p>
+<div class="frame" id="inbox">
+ <div class="topbar"><span class="proj">BRL · 258 ▾</span><span>Board</span><span>Themes</span><b>Questions <span class="badge" id="qcount">3</span></b><span>History</span><span>Plan</span></div>
+ <div class="split">
+  <nav class="list" aria-label="Questions">
+   <div class="list-head"><h3>Questions</h3>
+    <div class="tabs" role="tablist"><button role="tab" aria-selected="true">To decide <span id="tcount">3</span></button><button role="tab" aria-selected="false">Waiting on agent 1</button></div>
+   </div>
+   <ul id="rows"><li class="group"><a class="tid" href="#">BRL-rhw3</a><span class="t">Compile legacy client combat evidence and closeout projection out of the shared crate's client role</span></li><li><button class="row" data-q="0" aria-current="true"><span class="q">Should the legacy direct-UDP combat-profile evidence path be retired?</span><span class="meta">23h<span class="rec">no recommendation</span></span></button></li><li class="group"><a class="tid" href="#">BRL-tkmh</a><span class="t">Let each brawler choose its fighter character model</span></li><li><button class="row" data-q="1" aria-current="false"><span class="q">Where should a brawler's character choice live?</span><span class="meta">23h<span class="rec">→ Saved profile field</span></span></button></li><li><button class="row" data-q="2" aria-current="false"><span class="q">Per-brawler character models need a second production character, and there is only Riff. Where should it come from?</span><span class="meta">23h<span class="rec">no recommendation</span></span></button></li></ul>
+   <div class="list-foot"><span><kbd>j</kbd><kbd>k</kbd> move</span><span><kbd>1</kbd>–<kbd>9</kbd> choose</span><span><kbd>↵</kbd> decide</span><span><kbd>a</kbd> answer / note</span><span><kbd>c</kbd> ask for context</span><span><kbd>o</kbd> open ticket</span><span><kbd>u</kbd> undo</span></div>
+  </nav>
+  <div class="panel" id="p-inbox"><div><div class="pnav"><span class="mono">q-kzvs6r0</span><span class="btns"><button class="ghost" data-prev="" aria-label="Previous question">‹</button>1 of 3<button class="ghost" data-next="" aria-label="Next question">›</button><button class="ghost" data-peek="" title="Open ticket in the drawer">Open ticket <kbd>o</kbd></button></span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">BRL-rhw3</a><span class="tt">Compile legacy client combat evidence and closeout projection out of the shared crate's client role</span></div><div class="qtitle">Should the legacy direct-UDP combat-profile evidence path be retired?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="ctx"><h4>Context</h4><p>Routed evidence now covers normal play. Retiring it closes <a class="tid" href="#">BRL-rhw3</a> by deletion and makes <a class="tid" href="#">BRL-5fk5</a> (preset 3 lob checkpoint) obsolete. Keeping it means moving that code behind <code>brawler-client/automation</code> and then fixing 5fk5.</p><div class="splitnote">The original question was one paragraph, so everything after its first sentence is shown here as context.</div></div><div class="opts" role="radiogroup" aria-label="Options"><button class="opt" role="radio" aria-checked="false" data-k="0" tabindex="0"><span class="n">1</span><span><span class="h">Retire it</span><span class="d">Delete the legacy path; cancel BRL-5fk5.</span></span></button><button class="opt" role="radio" aria-checked="false" data-k="1" tabindex="-1"><span class="n">2</span><span><span class="h">Keep it</span><span class="d">Move behind automation, then fix BRL-5fk5.</span></span></button></div>
+   <div class="decide"><button class="primary" data-decide="" disabled="">Choose an option </button><span class="secondary"><button class="linkbtn" data-a="">Answer in my own words<kbd>a</kbd></button><button class="linkbtn" data-c="">Ask for more context<kbd>c</kbd></button></span></div></div></div></div>
+ </div>
+ <aside class="peek" id="peek" hidden="" aria-label="Ticket"></aside>
+ <div class="toast" id="toast" hidden=""><span id="toastmsg"></span><button id="undo">Undo <kbd style="background:none;border-color:currentColor;color:inherit">u</kbd></button><span class="bar" id="bar"></span></div>
+</div>
+</section>
+
+<section class="state">
+<h2>1b · The ticket drawer, opened from a question <span class="src real">BRL data</span></h2>
+<p>The ticket is one click away, not on screen all the time: "Open ticket", the ticket id, or <kbd>o</kbd> opens the existing ticket drawer over the right side of the panel, with nothing dimmed. The question stays where it was, and Esc closes the drawer back to it. The drawer is the board's peek drawer; it adds only an "opened from" note.</p>
+<div class="frame" style="min-height:560px">
+ <div class="topbar"><span class="proj">BRL · 258 ▾</span><span>Board</span><span>Themes</span><b>Questions <span class="badge">3</span></b><span>History</span><span>Plan</span></div>
+ <div class="panel" id="p-peekdemo" style="padding-right:560px"><div class="pnav"><span class="mono">q-kzvs6r0</span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">BRL-rhw3</a><span class="tt">Compile legacy client combat evidence and closeout projection out of the shared crate's client role</span></div><div class="qtitle">Should the legacy direct-UDP combat-profile evidence path be retired?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="ctx"><h4>Context</h4><p>Routed evidence now covers normal play. Retiring it closes <a class="tid" href="#">BRL-rhw3</a> by deletion and makes <a class="tid" href="#">BRL-5fk5</a> (preset 3 lob checkpoint) obsolete. Keeping it means moving that code behind <code>brawler-client/automation</code> and then fixing 5fk5.</p><div class="splitnote">The original question was one paragraph, so everything after its first sentence is shown here as context.</div></div><div class="opts" role="radiogroup" aria-label="Options"><button class="opt" role="radio" aria-checked="false" data-k="0" tabindex="0"><span class="n">1</span><span><span class="h">Retire it</span><span class="d">Delete the legacy path; cancel BRL-5fk5.</span></span></button><button class="opt" role="radio" aria-checked="false" data-k="1" tabindex="-1"><span class="n">2</span><span><span class="h">Keep it</span><span class="d">Move behind automation, then fix BRL-5fk5.</span></span></button></div>
+   <div class="decide"><button class="primary" data-decide="" disabled="">Choose an option </button><span class="secondary"><button class="linkbtn" data-a="">Answer in my own words<kbd>a</kbd></button><button class="linkbtn" data-c="">Ask for more context<kbd>c</kbd></button></span></div></div></div>
+ <aside class="peek" id="peek-demo" aria-label="Ticket"><div class="phead"><span>Ticket <span class="muted">· opened from q-kzvs6r0</span></span><span class="btns" style="display:flex;gap:4px"><button class="ghost">Open full page ↗</button><button class="ghost" data-closepeek="">Close <kbd>esc</kbd></button></span></div>
+ <div class="meta"><a class="tid" href="#">BRL-rhw3</a><span><span class="dot" style="background:var(--tk-status-backlog)"></span> backlog</span><span>theme quality</span></div>
+ <h3>Compile legacy client combat evidence and closeout projection out of the shared crate's client role</h3>
+ <div class="qmark"><b>1 open question</b> · you are deciding q-kzvs6r0</div>
+ <div class="ttabs"><span class="on">Description</span><span>Spec</span><span>Comments</span><span>Questions 1</span></div>
+ <p style="margin:0">The shared <code>brawler</code> crate's <code>client</code> role no longer compiles the legacy direct-UDP client combat evidence (<code>ClientCombatEvidencePlugin</code>, <code>ClientCombatObservation</code>, the ready-file report) or the client closeout projection, rather than relying on the player binary's linker dead-stripping.</p>
+ <h4>Links</h4><ul class="links"><li><span class="k">parent</span><span class="dot" style="background:var(--tk-status-doing)"></span><a class="tid" href="#">BRL-q5c4</a><span class="lt">PewPew Blitz improvement plan from the 2026-10-23 review</span></li><li><span class="k">blocks</span><span class="dot" style="background:var(--tk-status-backlog)"></span><a class="tid" href="#">BRL-5fk5</a><span class="lt">Fix legacy direct-UDP combat-profile preset 3 (lob) client checkpoint timeout</span></li><li><span class="k">related</span><span class="dot" style="background:var(--tk-status-done)"></span><a class="tid" href="#">BRL-3p70</a><span class="lt">Finish excluding inert automation data and legacy evidence observers from the player client</span></li></ul></aside>
+</div>
+</section>
+
+<section class="state">
+<h2>2 · After deciding, or after asking for context <span class="src real">BRL data</span></h2>
+<p>Top: decided with an optional note, waiting for the agent; "Change" reopens the options until the agent resolves the question. Bottom: you asked for more context, which sets the clarify flag. Your note shows, the question stays out of "To decide", and it returns there when the agent revises it.</p>
+<div class="frame"><div>
+ <div class="panel" id="p-decided" style="border-bottom:1px solid var(--tk-border)"><div class="pnav"><span class="mono">q-m6n2sj1</span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">BRL-tkmh</a><span class="tt">Let each brawler choose its fighter character model</span></div><div class="qtitle">Where should a brawler's character choice live?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="status ok"><b>✓ Decided:</b> Saved profile field <span class="muted">· by you, just now · waiting for the agent</span><span style="flex:1"></span><button class="ghost" data-change="">Change</button><div class="note">Keep it out of the fingerprint, and default existing brawlers to Riff.</div></div></div></div>
+ <div class="panel" id="p-clarify"><div class="pnav"><span class="mono">q-kzvs6r0</span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">BRL-rhw3</a><span class="tt">Compile legacy client combat evidence and closeout projection out of the shared crate's client role</span></div><div class="qtitle">Should the legacy direct-UDP combat-profile evidence path be retired?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="status wait"><b>Asked for more context</b> <span class="muted">· just now · waiting for the agent to revise the question</span><span style="flex:1"></span><button class="ghost" data-unclar="">Withdraw</button><div class="note">What does keeping it cost? How much of BRL-5fk5 is left, and does anything besides presets 1–3 use the legacy path?</div></div><div class="ctx"><h4>Context</h4><p>Routed evidence now covers normal play. Retiring it closes <a class="tid" href="#">BRL-rhw3</a> by deletion and makes <a class="tid" href="#">BRL-5fk5</a> (preset 3 lob checkpoint) obsolete. Keeping it means moving that code behind <code>brawler-client/automation</code> and then fixing 5fk5.</p><div class="splitnote">The original question was one paragraph, so everything after its first sentence is shown here as context.</div></div></div></div>
+</div></div>
+</section>
+
+<section class="state">
+<h2>3 · A rich question: the main case the redesign is for <span class="src ill">Illustrative</span></h2>
+<p>This is TCK-33rh's real open question q-j0hg19s, written the way the markdown template intends. It has context with a list, a diagram (drawn here as inline SVG, as mermaid would render), an image, option details, a recommended option and a default. An "edited after you saw it" marker appears because the agent revised it. Selecting an option shows "Add a note (optional)", so a choice and a free-text note can go together.</p>
+<div class="frame"><div class="panel" id="p-rich" style="max-width:1000px"><div class="pnav"><span class="mono">q-j0hg19s</span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">TCK-33rh</a><span class="tt">Asset editing — replace bytes, caption, rename, versions and stable references</span></div><div class="qtitle">Where should asset metadata (ids, captions, versions) travel between clones?</div><div class="asked"><span>asked by Boyd · 2h ago</span><span class="revised">● edited 20 min ago, after you saw it</span></div><div class="main"><div class="ctx"><h4>Context</h4><p>Today the asset id and caption live only in the local database. A fresh clone re-adopts the files, renumbers the ids and <b>drops every caption</b>. Three places could carry them:</p>
+ <ul><li>a new per-ticket <code>assets.jsonl</code>, union-merged like <code>discussion.jsonl</code>;</li><li>new ops inside <code>discussion.jsonl</code>;</li><li>nowhere: stay local, as today.</li></ul>
+ <figure><svg viewBox="0 0 520 70" width="100%" role="img" aria-label="Clone A writes assets.jsonl, git merges it, clone B replays it"><g font-size="12" fill="currentColor" font-family="system-ui, -apple-system, Helvetica, Arial, sans-serif"><rect x="4" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"></rect><text x="64" y="40" text-anchor="middle">clone A</text><rect x="200" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"></rect><text x="260" y="40" text-anchor="middle">assets.jsonl</text><rect x="396" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"></rect><text x="456" y="40" text-anchor="middle">clone B</text><path d="M124 35h72M320 35h72" stroke="currentColor" opacity=".6"></path><text x="160" y="28" text-anchor="middle" font-size="10" opacity=".7">append</text><text x="356" y="28" text-anchor="middle" font-size="10" opacity=".7">git merge</text></g></svg><figcaption>Diagram from a mermaid fence in the context</figcaption></figure>
+ <figure><div class="shot">assets/caption-lost.png · screenshot of a fresh clone with every caption empty</div><figcaption>Image asset embedded in the context</figcaption></figure></div><div class="opts" role="radiogroup" aria-label="Options"><button class="opt" role="radio" aria-checked="false" data-k="0" tabindex="0"><span class="n">1</span><span><span class="h">A separate assets.jsonl per ticket<span class="recb">Recommended</span></span><span class="d"><ul><li>Older binaries ignore an unknown file, so no conflict on downgrade.</li><li>One more mirror file per ticket that has assets.</li></ul></span></span></button><button class="opt" role="radio" aria-checked="false" data-k="1" tabindex="-1"><span class="n">2</span><span><span class="h">Ops inside discussion.jsonl</span><span class="d"><ul><li>No new file.</li><li>An older binary treats the unknown op as a conflict on the whole log.</li></ul></span></span></button><button class="opt" role="radio" aria-checked="false" data-k="2" tabindex="-1"><span class="n">3</span><span><span class="h">Stay local<span class="defb">Default if unanswered</span></span><span class="d"><ul><li>No work.</li><li>Captions and ids never survive a clone.</li></ul></span></span></button></div><p class="hint">If nobody answers, the agent proceeds with option 3.</p>
+   <div class="decide"><button class="primary" data-decide="" disabled="">Choose an option </button><span class="secondary"><button class="linkbtn" data-a="">Answer in my own words<kbd>a</kbd></button><button class="linkbtn" data-c="">Ask for more context<kbd>c</kbd></button></span></div></div></div></div>
+</section>
+
+<section class="state">
+<h2>4 · A question with several answers <span class="src ill">Illustrative</span></h2>
+<p>When <code>multiple: true</code>, the options show checkboxes and Decide counts your choices. Without a default, nothing happens if nobody answers.</p>
+<div class="frame"><div class="panel" id="p-multi" style="max-width:820px"><div class="pnav"><span class="mono">q-x7kd2pa</span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">TCK-97s7</a><span class="tt">Asset viewer — preview by type</span></div><div class="qtitle">Which asset kinds should preview inline in the ticket page?</div><div class="asked"><span>asked by Boyd · 1d ago</span></div><div class="main"><div class="ctx"><h4>Context</h4><p>Every kind opens in the viewer. This only decides which ones also show inline, where they take vertical space.</p></div><div class="opts" role="group" aria-label="Options"><button class="opt multi" role="checkbox" aria-checked="false" data-k="0" tabindex="0"><span class="n"></span><span><span class="h">Images and SVG<span class="recb">Recommended</span></span><span class="d">Thumbnails, click to enlarge.</span></span></button><button class="opt multi" role="checkbox" aria-checked="false" data-k="1" tabindex="-1"><span class="n"></span><span><span class="h">Mermaid diagrams<span class="recb">Recommended</span></span><span class="d">Rendered at column width.</span></span></button><button class="opt multi" role="checkbox" aria-checked="false" data-k="2" tabindex="-1"><span class="n"></span><span><span class="h">HTML</span><span class="d">A sandboxed preview card, 240px tall.</span></span></button><button class="opt multi" role="checkbox" aria-checked="false" data-k="3" tabindex="-1"><span class="n"></span><span><span class="h">Markdown and text</span><span class="d">The first 12 lines, then “Show all”.</span></span></button></div><p class="hint">No default: the agent waits for you.</p>
+   <div class="decide"><button class="primary" data-decide="" disabled="">Choose one or more </button><span class="secondary"><button class="linkbtn" data-a="">Answer in my own words<kbd>a</kbd></button><button class="linkbtn" data-c="">Ask for more context<kbd>c</kbd></button></span></div></div></div></div>
+</section>
+
+<section class="state">
+<h2>5 · Ticket page: a banner, and the panel to the side <span class="src real">BRL data</span></h2>
+<p>The banner sits above the tabs. "Decide" opens the same panel as a side column with nothing dimmed: the page narrows, so the description stays readable next to the question. Esc closes it. Under 900px the panel stacks below the page.</p>
+<div class="frame">
+ <div class="topbar"><span class="proj">BRL · 258 ▾</span><b>Board</b><span>Themes</span><span>Questions <span class="badge">3</span></span><span>History</span><span>Plan</span></div>
+ <div class="tpage">
+  <div class="tmain">
+   <div class="crumb">BRL / backlog / BRL-rhw3</div>
+   <div class="ttitle">Compile legacy client combat evidence and closeout projection out of the shared crate's client role</div>
+   <div class="banner"><span class="txt"><b>1 open question</b> · Should the legacy direct-UDP combat-profile evidence path be retired?</span><button class="ghost" aria-pressed="true">Deciding ▸</button></div>
+   <div class="ttabs"><span class="on">Description</span><span>Spec</span><span>Comments</span><span>Questions 1</span></div>
+   <p>The shared <code>brawler</code> crate's <code>client</code> role no longer compiles the legacy direct-UDP client combat evidence (<code>ClientCombatEvidencePlugin</code>, <code>ClientCombatObservation</code>, the ready-file report) or the client closeout projection, rather than relying on the player binary's linker dead-stripping.</p>
+   <p class="muted" style="font-size:12px">Links: parent BRL-q5c4 · blocks BRL-5fk5 · related BRL-3p70</p>
+  </div>
+  <aside class="sidepanel"><div class="panel" id="p-side"><div class="pnav"><span class="mono">q-kzvs6r0</span><span class="btns"><button class="ghost">Close <kbd>esc</kbd></button></span></div><div class="qtitle">Should the legacy direct-UDP combat-profile evidence path be retired?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="ctx"><h4>Context</h4><p>Routed evidence now covers normal play. Retiring it closes <a class="tid" href="#">BRL-rhw3</a> by deletion and makes <a class="tid" href="#">BRL-5fk5</a> (preset 3 lob checkpoint) obsolete. Keeping it means moving that code behind <code>brawler-client/automation</code> and then fixing 5fk5.</p><div class="splitnote">The original question was one paragraph, so everything after its first sentence is shown here as context.</div></div><div class="opts" role="radiogroup" aria-label="Options"><button class="opt" role="radio" aria-checked="false" data-k="0" tabindex="0"><span class="n">1</span><span><span class="h">Retire it</span><span class="d">Delete the legacy path; cancel BRL-5fk5.</span></span></button><button class="opt" role="radio" aria-checked="false" data-k="1" tabindex="-1"><span class="n">2</span><span><span class="h">Keep it</span><span class="d">Move behind automation, then fix BRL-5fk5.</span></span></button></div>
+   <div class="decide"><button class="primary" data-decide="" disabled="">Choose an option </button><span class="secondary"><button class="linkbtn" data-a="">Answer in my own words<kbd>a</kbd></button><button class="linkbtn" data-c="">Ask for more context<kbd>c</kbd></button></span></div></div></div></aside>
+ </div>
+</div>
+</section>
+
+<section class="state">
+<h2>6 · Waiting on agent: outcomes, and questions on closed tickets <span class="src real">BRL data</span></h2>
+<p>This one tab replaces "Answered" and the earlier "Needs closing" tab, which counted the same question twice. A filter chip picks out the decided questions whose ticket is already done or canceled. Each row shows your answer, its own date, and how long the agent has had it. Closing such a question warns first, because the agent is then never asked to act on the answer.</p>
+<div class="frame" style="max-width:780px;background:var(--tk-surface)">
+ <div class="list-head"><div class="tabs"><button>To decide 3</button><button aria-selected="true">Waiting on agent 1</button></div><div style="margin-top:8px"><button class="filterchip" aria-pressed="false">1 on a closed ticket</button></div></div>
+ <div class="outcome warnrow">
+  <div><a class="tid" href="#">BRL-zj53</a> <span class="muted">· Build an installable Android client shell ·</span> <span class="dot" style="background:var(--tk-status-done)"></span> <span class="muted">done</span></div>
+  <div style="font-weight:600">Which Android devices should be the minimum support targets?</div>
+  <div class="ans">“User (2026-11-13): Only the owner's own phone for now.” <span class="muted">· free-text answer · answered 2026-11-13 · waiting 3 days</span></div>
+  <div class="muted" style="font-size:12px"><span class="pill-warn">The ticket is done but the question was never resolved.</span> <button class="linkbtn" style="font-size:12px" id="closeq">Close question…</button></div>
+  <div class="confirm" id="closeconfirm" hidden="">Close q-p57x828 without the agent resolving it? Your answer stays on the ticket, but no agent will be asked to act on it. <span style="display:inline-flex;gap:8px;margin-left:6px"><button class="ghost">Close question</button><button class="ghost" id="closecancel">Cancel</button></span></div>
+ </div>
+</div>
+</section>
+
+<section class="state">
+<h2>7 · Nothing to decide</h2>
+<div class="frame" style="max-width:780px;background:var(--tk-surface)"><div class="empty"><div class="big">✓</div><b>Nothing to decide in BRL</b><span class="muted">1 question is waiting on the agent. New questions appear here as agents ask them.</span><button class="linkbtn">Show waiting on agent</button></div></div>
+</section>
+
+<section class="state">
+<h2>8 · Phone (390px) <span class="src real">BRL data</span></h2>
+<p>Tapping a row opens the panel full screen. Prev/next appear only in the bottom bar. "Ticket" opens the ticket drawer full screen; Close returns to the question.</p>
+<div class="phone"><div class="panel" id="p-phone"><div class="pnav"><span class="mono">q-m6n2sj1</span><span class="btns">2 of 3<button class="ghost" data-peek="">Ticket</button></span></div><div class="tline"><a class="tid" href="#" data-peek="" title="Open ticket">BRL-tkmh</a><span class="tt">Let each brawler choose its fighter character model</span></div><div class="qtitle">Where should a brawler's character choice live?</div><div class="asked"><span>asked by Boyd · 23h ago</span></div><div class="main"><div class="ctx thin"><span class="ico">?</span><div><b>The agent gave no context for this question.</b><span class="muted">You can decide anyway, or ask what's missing; that sets the clarify flag and sends your note.</span><br><button class="linkbtn" data-c="">Ask for more context</button></div></div><div class="opts" role="radiogroup" aria-label="Options"><button class="opt" role="radio" aria-checked="false" data-k="0" tabindex="0"><span class="n">1</span><span><span class="h">Saved profile field<span class="recb">Recommended</span></span><span class="d"><code>SavedBrawler.character_id</code>, cosmetic, outside the gameplay fingerprint.</span></span></button><button class="opt" role="radio" aria-checked="false" data-k="1" tabindex="-1"><span class="n">2</span><span><span class="h">Derived from the build or weapon family</span><span class="d">Presentation-only.</span></span></button></div><p class="hint">The "Recommended" badge is read from the old "(recommended)" text in the option.</p>
+   </div></div><aside class="peek" id="peek-phone" hidden="" aria-label="Ticket"></aside><div class="stickybar"><button class="ghost" aria-label="Previous question">‹</button><button class="primary" id="phonedecide" disabled="">Choose an option</button><button class="ghost" aria-label="Next question">›</button></div></div>
+</section>
+
+<section class="state">
+<h2>Notes for the spec</h2>
+<p style="color:var(--tk-text)">• <b>"Asked by"</b> shows <code>asked_by</code> as recorded, which is "Boyd" for every BRL question. Showing which agent asked needs the CLI to record it (<span class="src cli">Needs CLI change</span>).<br>
+• <b>Old one-paragraph questions</b> are split at the first sentence for display, with a note saying so. Old "(recommended)" text in an option is read as the flag, also with a note. Questions written with the markdown template never need either.<br>
+• <b>The clarify state</b> (section 2, bottom) uses <code>question.clarify</code> with a note. When the agent revises the question it shows "edited after you saw it" and returns to "To decide".</p>
+</section>
+</div>
+
+<script>
+const ST = s => `var(--tk-status-${s})`;
+const T = {
+ "BRL-rhw3":{title:"Compile legacy client combat evidence and closeout projection out of the shared crate's client role",status:"backlog",theme:"quality",links:[["parent","BRL-q5c4","PewPew Blitz improvement plan from the 2026-10-23 review","doing"],["blocks","BRL-5fk5","Fix legacy direct-UDP combat-profile preset 3 (lob) client checkpoint timeout","backlog"],["related","BRL-3p70","Finish excluding inert automation data and legacy evidence observers from the player client","done"]],
+  desc:"The shared <code>brawler</code> crate's <code>client</code> role no longer compiles the legacy direct-UDP client combat evidence (<code>ClientCombatEvidencePlugin</code>, <code>ClientCombatObservation</code>, the ready-file report) or the client closeout projection, rather than relying on the player binary's linker dead-stripping."},
+ "BRL-tkmh":{title:"Let each brawler choose its fighter character model",status:"backlog",theme:"core",links:[["parent","BRL-q5c4","PewPew Blitz improvement plan from the 2026-10-23 review","doing"],["related","BRL-57hs","Ship Riff as the first production fighter model with a full animation set","done"]],
+  desc:"Each saved brawler carries a character identity, and gameplay, the Dashboard, and brawler screens present that character instead of always showing Riff."},
+ "TCK-33rh":{title:"Asset editing — replace bytes, caption, rename, versions and stable references",status:"backlog",desc:"Replace an asset's bytes or caption (new version), rename it, and keep references stable across renames."},
+ "TCK-97s7":{title:"Asset viewer — preview by type",status:"backlog",desc:"One viewer component that previews each asset kind."},
+};
+const SPLIT = "The original question was one paragraph, so everything after its first sentence is shown here as context.";
+const BRL = [
+ {id:"q-kzvs6r0",ticket:"BRL-rhw3",age:"23h",asked:"Boyd",
+  title:"Should the legacy direct-UDP combat-profile evidence path be retired?",
+  ctx:"<p>Routed evidence now covers normal play. Retiring it closes <a class='tid' href='#'>BRL-rhw3</a> by deletion and makes <a class='tid' href='#'>BRL-5fk5</a> (preset 3 lob checkpoint) obsolete. Keeping it means moving that code behind <code>brawler-client/automation</code> and then fixing 5fk5.</p>",split:true,
+  affects:[["BRL-5fk5","Fix legacy direct-UDP combat-profile preset 3 (lob) client checkpoint timeout","backlog","blocked by this ticket · mentioned"],["BRL-3p70","Finish excluding inert automation data and legacy evidence observers from the player client","done","related"]],
+  opts:[{h:"Retire it",d:"Delete the legacy path; cancel BRL-5fk5."},{h:"Keep it",d:"Move behind automation, then fix BRL-5fk5."}]},
+ {id:"q-m6n2sj1",ticket:"BRL-tkmh",age:"23h",asked:"Boyd",title:"Where should a brawler's character choice live?",ctx:null,affects:[],legacyRec:true,
+  opts:[{h:"Saved profile field",d:"<code>SavedBrawler.character_id</code>, cosmetic, outside the gameplay fingerprint.",rec:true},{h:"Derived from the build or weapon family",d:"Presentation-only."}]},
+ {id:"q-wr6gc13",ticket:"BRL-tkmh",age:"23h",asked:"Boyd",
+  title:"Per-brawler character models need a second production character, and there is only Riff. Where should it come from?",
+  ctx:"<p>Choose one, and I'll file a ticket to make or import it before <a class='tid' href='#'>BRL-tkmh</a>.</p>",split:true,affects:[],
+  opts:[{h:"Make an original character like Riff",d:"Blender, same clip contract."},{h:"Import a CC0 pack character",d:"For example Kenney or Quaternius, with clips retargeted."},{h:"Defer",d:"Keep BRL-tkmh in backlog for now."}]},
+];
+const RICH = {id:"q-j0hg19s",ticket:"TCK-33rh",age:"2h",asked:"Boyd",revised:"edited 20 min ago, after you saw it",
+ title:"Where should asset metadata (ids, captions, versions) travel between clones?",
+ ctx:`<p>Today the asset id and caption live only in the local database. A fresh clone re-adopts the files, renumbers the ids and <b>drops every caption</b>. Three places could carry them:</p>
+ <ul><li>a new per-ticket <code>assets.jsonl</code>, union-merged like <code>discussion.jsonl</code>;</li><li>new ops inside <code>discussion.jsonl</code>;</li><li>nowhere: stay local, as today.</li></ul>
+ <figure><svg viewBox="0 0 520 70" width="100%" role="img" aria-label="Clone A writes assets.jsonl, git merges it, clone B replays it"><g font-size="12" fill="currentColor" font-family="system-ui, -apple-system, Helvetica, Arial, sans-serif"><rect x="4" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"/><text x="64" y="40" text-anchor="middle">clone A</text><rect x="200" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"/><text x="260" y="40" text-anchor="middle">assets.jsonl</text><rect x="396" y="18" width="120" height="34" rx="6" fill="none" stroke="currentColor" opacity=".5"/><text x="456" y="40" text-anchor="middle">clone B</text><path d="M124 35h72M320 35h72" stroke="currentColor" opacity=".6"/><text x="160" y="28" text-anchor="middle" font-size="10" opacity=".7">append</text><text x="356" y="28" text-anchor="middle" font-size="10" opacity=".7">git merge</text></g></svg><figcaption>Diagram from a mermaid fence in the context</figcaption></figure>
+ <figure><div class="shot">assets/caption-lost.png · screenshot of a fresh clone with every caption empty</div><figcaption>Image asset embedded in the context</figcaption></figure>`,
+ affects:[["TCK-97s7","Asset viewer — preview by type","backlog","mentioned"]],def:2,
+ opts:[{h:"A separate assets.jsonl per ticket",rec:true,d:"<ul><li>Older binaries ignore an unknown file, so no conflict on downgrade.</li><li>One more mirror file per ticket that has assets.</li></ul>"},{h:"Ops inside discussion.jsonl",d:"<ul><li>No new file.</li><li>An older binary treats the unknown op as a conflict on the whole log.</li></ul>"},{h:"Stay local",d:"<ul><li>No work.</li><li>Captions and ids never survive a clone.</li></ul>"}]};
+const MULTI = {id:"q-x7kd2pa",ticket:"TCK-97s7",age:"1d",asked:"Boyd",multiple:true,
+ title:"Which asset kinds should preview inline in the ticket page?",ctx:"<p>Every kind opens in the viewer. This only decides which ones also show inline, where they take vertical space.</p>",affects:[],
+ opts:[{h:"Images and SVG",rec:true,d:"Thumbnails, click to enlarge."},{h:"Mermaid diagrams",rec:true,d:"Rendered at column width."},{h:"HTML",d:"A sandboxed preview card, 240px tall."},{h:"Markdown and text",d:"The first 12 lines, then “Show all”."}]};
+
+function mount(el, q, mode){
+ const s = {sel:new Set(), decided:null, note:"", box:null, clarify:null};
+ const P = {el,q,s,mode,render,decide,undo,open:k=>{s.box=k;render();el.querySelector("textarea")?.focus()},pick};
+ function pick(k){ if(q.multiple){s.sel.has(k)?s.sel.delete(k):s.sel.add(k)} else {s.sel=new Set([k])} render(); el.querySelector(`.opt[data-k="${k}"]`)?.focus() }
+ function label(){ const n=s.sel.size; if(!n) return q.multiple?"Choose one or more":"Choose an option"; return q.multiple?`Decide: ${n} chosen`:`Decide: ${q.opts[[...s.sel][0]].h}` }
+ function decide(){ if(!s.sel.size||s.decided) return; s.decided={sel:[...s.sel],note:el.querySelector("textarea")?.value||s.note}; s.box=null; render(); P.onDecide?.(P) }
+ function undo(){ s.decided=null; render() }
+ function render(){
+  const t=T[q.ticket], dec=s.decided;
+  const ctx = q.ctx ? `<div class="ctx"><h4>Context</h4>${q.ctx}${q.split?`<div class="splitnote">${SPLIT}</div>`:""}</div>`
+   : (dec||s.clarify) ? "" : `<div class="ctx thin"><span class="ico">?</span><div><b>The agent gave no context for this question.</b><span class="muted">You can decide anyway, or ask what's missing; that sets the clarify flag and sends your note.</span><br><button class="linkbtn" data-c>Ask for more context</button></div></div>`;
+  const role = q.multiple ? "group" : "radiogroup";
+  const opts = q.opts.map((o,k)=>`<button class="opt${q.multiple?" multi":""}" role="${q.multiple?"checkbox":"radio"}" aria-checked="${s.sel.has(k)}" data-k="${k}" tabindex="${(s.sel.size? s.sel.has(k): k===0)?0:-1}"><span class="n">${q.multiple?(s.sel.has(k)?"✓":""):k+1}</span><span><span class="h">${o.h}${o.rec?'<span class="recb">Recommended</span>':''}${q.def===k?'<span class="defb">Default if unanswered</span>':''}</span><span class="d">${o.d}</span></span></button>`).join("");
+  const hints = [q.legacyRec?`The "Recommended" badge is read from the old "(recommended)" text in the option.`:"", q.def!=null?`If nobody answers, the agent proceeds with option ${q.def+1}.`:(q.multiple?"No default: the agent waits for you.":"")].filter(Boolean).map(h=>`<p class="hint">${h}</p>`).join("");
+  const box = s.box==="a" ? `<div class="box"><label>${s.sel.size?"Add a note to your choice (optional): the agent reads both":"Answer in your own words: this replaces choosing an option"}</label><textarea placeholder="${s.sel.size?"e.g. yes, but keep the old report behind a flag":"Your answer"}"></textarea><div class="row2">${s.sel.size?"":`<button class="primary" data-sendans>Send answer</button>`}<button class="ghost" data-x>Cancel <kbd>esc</kbd></button></div></div>`
+   : s.box==="c" ? `<div class="box"><label>What's missing? The agent revises the question; it comes back to "To decide".</label><textarea placeholder="e.g. what does 5fk5 cost if we keep it?"></textarea><div class="row2"><button class="primary" data-sendc>Ask the agent</button><button class="ghost" data-x>Cancel <kbd>esc</kbd></button></div></div>` : "";
+  const status = dec ? `<div class="status ok"><b>✓ ${dec.sel.length?"Decided:":"Answered in your words"}</b> ${dec.sel.map(k=>q.opts[k].h).join(" + ")} <span class="muted">· by you, just now · waiting for the agent</span><span style="flex:1"></span><button class="ghost" data-change>Change</button>${dec.note?`<div class="note">${dec.note}</div>`:""}</div>`
+   : s.clarify ? `<div class="status wait"><b>Asked for more context</b> <span class="muted">· just now · waiting for the agent to revise the question</span><span style="flex:1"></span><button class="ghost" data-unclar>Withdraw</button><div class="note">${s.clarify}</div></div>` : "";
+  const ctl = (dec||s.clarify) ? "" : `<div class="opts" role="${role}" aria-label="Options">${opts}</div>${hints}${box}
+   ${mode==="phone"?"":`<div class="decide"><button class="primary" data-decide ${s.sel.size?"":"disabled"}>${label()} ${s.sel.size?"<kbd>↵</kbd>":""}</button><span class="secondary"><button class="linkbtn" data-a>${s.sel.size?"Add a note":"Answer in my own words"}<kbd>a</kbd></button><button class="linkbtn" data-c>Ask for more context<kbd>c</kbd></button></span></div>`}`;
+  const _unused = q.affects.map(a=>`<li><span class="dot" style="background:${ST(a[2])}"></span><a class="tid" href="#">${a[0]}</a><span class="ti">${a[1]}</span><span class="why">${a[2]} · ${a[3]}</span></li>`).join("");
+  const nav = mode==="inbox" ? `<div class="pnav"><span class="mono">${q.id}</span><span class="btns"><button class="ghost" data-prev aria-label="Previous question">‹</button>${P.pos||""}<button class="ghost" data-next aria-label="Next question">›</button><button class="ghost" data-peek title="Open ticket in the drawer">Open ticket <kbd>o</kbd></button></span></div>`
+   : mode==="side" ? `<div class="pnav"><span class="mono">${q.id}</span><span class="btns"><button class="ghost">Close <kbd>esc</kbd></button></span></div>`
+   : mode==="phone" ? `<div class="pnav"><span class="mono">${q.id}</span><span class="btns">${P.pos||""}<button class="ghost" data-peek>Ticket</button></span></div>`
+   : `<div class="pnav"><span class="mono">${q.id}</span></div>`;
+  const tline = mode==="side" ? "" : `<div class="tline"><a class="tid" href="#" data-peek title="Open ticket">${q.ticket}</a><span class="tt">${T[q.ticket].title}</span></div>`;
+  const head = `${nav}${tline}<div class="qtitle">${q.title}</div><div class="asked"><span>asked by ${q.asked} · ${q.age} ago</span>${q.blocking?'<span class="blk">● blocking</span>':''}${q.revised?`<span class="revised">● ${q.revised}</span>`:''}</div>`;
+  const main = `${status}${ctx}${ctl}`;
+  el.innerHTML = `${head}<div class="main">${main}</div>`;
+  wire(); P.onRender?.(P);
+ }
+ function wire(){
+  el.querySelectorAll(".opt").forEach(b=>{
+   b.onclick=()=>pick(+b.dataset.k);
+   b.onkeydown=e=>{ const k=+b.dataset.k, n=q.opts.length;
+    if(e.key==="ArrowDown"||e.key==="ArrowRight"){e.preventDefault();const j=(k+1)%n;q.multiple?el.querySelector(`.opt[data-k="${j}"]`).focus():pick(j)}
+    else if(e.key==="ArrowUp"||e.key==="ArrowLeft"){e.preventDefault();const j=(k+n-1)%n;q.multiple?el.querySelector(`.opt[data-k="${j}"]`).focus():pick(j)}
+    else if(e.key==="Enter"||e.key===" "){e.preventDefault();e.stopPropagation();pick(k)} };
+  });
+  const on=(sel,f)=>el.querySelectorAll(sel).forEach(b=>b.onclick=f);
+  el.querySelectorAll("[data-peek]").forEach(b=>b.onclick=e=>{e.preventDefault();P.onPeek?.(P)});
+  on("[data-decide]",decide); on("[data-a]",()=>P.open("a")); on("[data-c]",()=>P.open("c"));
+  on("[data-x]",()=>{s.box=null;render()}); on("[data-change]",undo);
+  on("[data-sendc]",()=>{s.clarify=el.querySelector("textarea").value||"(no note)";s.box=null;render()});
+  on("[data-unclar]",()=>{s.clarify=null;render()});
+  on("[data-sendans]",()=>{const v=el.querySelector("textarea").value; if(!v) return; s.decided={sel:[],note:v}; s.box=null; render(); P.onDecide?.(P)});
+  el.querySelectorAll("textarea").forEach(ta=>ta.onkeydown=e=>{if(e.key==="Escape"){s.box=null;render()}});
+ }
+ el.addEventListener("pointerdown",()=>active=P,true); el.addEventListener("focusin",()=>active=P);
+ return P;
+}
+
+function peekHTML(id, fromQ){
+ const t=T[id], open=BRL.filter(q=>q.ticket===id);
+ const links=(t.links||[]).map(l=>`<li><span class="k">${l[0]}</span>${l[3]?`<span class="dot" style="background:${ST(l[3])}"></span>`:""}<a class="tid" href="#">${l[1]}</a><span class="lt">${l[2]}</span></li>`).join("");
+ return `<div class="phead"><span>Ticket <span class="muted">· opened from ${fromQ}</span></span><span class="btns" style="display:flex;gap:4px"><button class="ghost">Open full page ↗</button><button class="ghost" data-closepeek>Close <kbd>esc</kbd></button></span></div>
+ <div class="meta"><a class="tid" href="#">${id}</a><span><span class="dot" style="background:${ST(t.status)}"></span> ${t.status}</span><span>theme ${t.theme}</span></div>
+ <h3>${t.title}</h3>
+ <div class="qmark"><b>${open.length} open question${open.length>1?"s":""}</b> · you are deciding ${fromQ}</div>
+ <div class="ttabs"><span class="on">Description</span><span>Spec</span><span>Comments</span><span>Questions ${open.length}</span></div>
+ <p style="margin:0">${t.desc}</p>
+ <h4>Links</h4><ul class="links">${links}</ul>`;
+}
+function openPeek(box, P){ box.innerHTML=peekHTML(P.q.ticket,P.q.id); box.hidden=false; box.querySelector("[data-closepeek]").onclick=()=>{box.hidden=true}; box.querySelector("[data-closepeek]").focus() }
+// ---- inbox
+let active;
+const rowsEl=document.getElementById("rows"), inboxEl=document.getElementById("p-inbox");
+const inbox = BRL.map(q=>{const d=document.createElement("div"); const P=mount(d,q,"inbox"); P.onPeek=()=>openPeek(document.getElementById("peek"),P); return P});
+let cur=0;
+function showInbox(i){
+ cur=(i+BRL.length)%BRL.length; const P=inbox[cur]; P.pos=`${cur+1} of ${BRL.length}`;
+ inboxEl.replaceChildren(P.el); P.render(); active=P;
+ P.el.querySelector("[data-prev]").onclick=()=>showInbox(cur-1); P.el.querySelector("[data-next]").onclick=()=>showInbox(cur+1);
+ drawRows();
+}
+function drawRows(){
+ let last=null, html="";
+ BRL.forEach((q,i)=>{ if(q.ticket!==last){last=q.ticket;html+=`<li class="group"><a class="tid" href="#">${q.ticket}</a><span class="t">${T[q.ticket].title}</span></li>`}
+  const rec=q.opts.find(o=>o.rec), meta=[q.age, rec?`<span class="rec">→ ${rec.h}</span>`:`<span class="rec">no recommendation${q.ctx?"":" · no context"}</span>`];
+  html+=`<li><button class="row${inbox[i].s.decided?" done":""}" data-q="${i}" aria-current="${i===cur}"><span class="q">${q.title}</span><span class="meta">${meta.join("")}</span></button></li>` });
+ rowsEl.innerHTML=html; rowsEl.querySelectorAll(".row").forEach(r=>r.onclick=()=>showInbox(+r.dataset.q));
+ const open=inbox.filter(P=>!P.s.decided&&!P.s.clarify).length; document.getElementById("qcount").textContent=open; document.getElementById("tcount").textContent=open;
+}
+let toastT;
+inbox.forEach((P,i)=>{P.onRender=()=>{ if(P===inbox[cur]) drawRows() }; P.onDecide=()=>{
+ const toast=document.getElementById("toast"), bar=document.getElementById("bar"), d=P.s.decided;
+ document.getElementById("toastmsg").textContent=`Decided “${d.sel.length?d.sel.map(k=>P.q.opts[k].h).join(" + "):"your answer"}” on ${P.q.ticket}`;
+ toast.hidden=false; bar.style.animation="none"; bar.offsetWidth; bar.style.animation="";
+ document.getElementById("undo").onclick=()=>{P.undo();toast.hidden=true;showInbox(i)};
+ clearTimeout(toastT); toastT=setTimeout(()=>toast.hidden=true,8000);
+ setTimeout(()=>{const n=inbox.findIndex(Q=>!Q.s.decided&&!Q.s.clarify); if(n>=0&&n!==i) showInbox(n); else drawRows()},600);
+}});
+showInbox(0);
+
+// ---- static states
+const dP = mount(document.getElementById("p-decided"),BRL[1],"static"); dP.s.sel=new Set([0]); dP.s.decided={sel:[0],note:"Keep it out of the fingerprint, and default existing brawlers to Riff."}; dP.render();
+const cP = mount(document.getElementById("p-clarify"),BRL[0],"static"); cP.s.clarify="What does keeping it cost? How much of BRL-5fk5 is left, and does anything besides presets 1–3 use the legacy path?"; cP.render();
+mount(document.getElementById("p-rich"),RICH,"static").render();
+mount(document.getElementById("p-multi"),MULTI,"static").render();
+mount(document.getElementById("p-side"),BRL[0],"side").render();
+{const D=mount(document.getElementById("p-peekdemo"),BRL[0],"static"); D.render(); const box=document.getElementById("peek-demo"); box.innerHTML=peekHTML("BRL-rhw3","q-kzvs6r0"); box.querySelector("[data-closepeek]").onclick=()=>{};}
+const ph = mount(document.getElementById("p-phone"),BRL[1],"phone"); ph.pos="2 of 3"; ph.onPeek=()=>openPeek(document.getElementById("peek-phone"),ph);
+ph.onRender=()=>{const b=document.getElementById("phonedecide"); const n=ph.s.sel.size; b.disabled=!n||!!ph.s.decided; b.textContent=ph.s.decided?"Decided":n?`Decide: ${ph.q.opts[[...ph.s.sel][0]].h}`:"Choose an option"; b.onclick=ph.decide};
+ph.render();
+active = inbox[0];
+
+// close-question confirm
+document.getElementById("closeq").onclick=()=>document.getElementById("closeconfirm").hidden=false;
+document.getElementById("closecancel").onclick=()=>document.getElementById("closeconfirm").hidden=true;
+
+// keys act on the active panel
+document.addEventListener("keydown",e=>{
+ if(e.target.matches("textarea")||e.metaKey||e.ctrlKey) return;
+ const P=active; if(!P) return; const inInbox=inbox.includes(P);
+ if(e.key==="j"&&inInbox) showInbox(cur+1);
+ else if(e.key==="k"&&inInbox) showInbox(cur-1);
+ else if(/^[1-9]$/.test(e.key)&&P.q.opts[+e.key-1]&&!P.s.decided&&!P.s.clarify) P.pick(+e.key-1);
+ else if(e.key==="Enter"&&!e.target.closest(".opt")&&!e.target.matches("button")) {e.preventDefault();P.decide()}
+ else if(e.key==="a"&&!P.s.decided) {e.preventDefault();P.open("a")}
+ else if(e.key==="c"&&!P.s.decided) {e.preventDefault();P.open("c")}
+ else if(e.key==="o"&&inInbox) {e.preventDefault();P.onPeek?.(P)}
+ else if(e.key==="Escape"&&!document.getElementById("peek").hidden) document.getElementById("peek").hidden=true;
+ else if(e.key==="u"&&inInbox&&!document.getElementById("toast").hidden) document.getElementById("undo").click();
+});
+
+// theme
+const root=document.documentElement, qs=new URLSearchParams(location.search).get("theme");
+function setTheme(t){root.dataset.theme=t;document.querySelectorAll(".switch button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.t===t))}
+if(qs) setTheme(qs); else document.querySelectorAll(".switch button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.t===(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")));
+document.querySelectorAll(".switch button").forEach(b=>b.onclick=()=>setTheme(b.dataset.t));
+</script>
+
+
+</body></html>
