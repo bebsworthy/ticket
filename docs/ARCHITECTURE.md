@@ -188,8 +188,11 @@ never reconciled with its task dir (no `bootstrap.adopted` in
 `mirror_meta` — a fresh clone or a local worktree) refuses every mutation
 (exit 2, nothing written) while ticket directories it does not know exist;
 `ticket sync` sets the marker, and a write that finds nothing unadopted
-sets it lazily. Adoption (`sync::adopt_new_dirs` → `mirror::import::adopt_dir`)
-is linear in the number of tickets: one `AdoptionPass` per batch holds a
+sets it lazily. The pre-flight's `mirror_meta` writes are deferred
+(`Store::mirror_meta_defer`) into the command's first committing
+transaction (`Store::finish_tx`), so a failing command records none of
+them (TCK-5cra, SPEC §10). Adoption (`sync::adopt_new_dirs` →
+`mirror::import::adopt_dir`) is linear in the number of tickets: one `AdoptionPass` per batch holds a
 single task-dir listing (`mirror::DirIndex`, kept current by the pass's
 own renames) and one `_purged.log` read, the `mirror_state` prefix
 lookups are primary-key range searches, and a file already holding its

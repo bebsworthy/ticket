@@ -60,6 +60,15 @@ discover a new gotcha, add it here under its area.
   does), call `resolved.stamp_actor()?` if the core writes a status entry
   or discussion event, and write through store helpers. Spawn git only via
   `mirror::git::run`.
+- A failing command writes nothing (SPEC §10, TCK-5cra): validate
+  arguments, and answer refusals the database alone decides, before the
+  import or theme pass; pre-flight bookkeeping goes through
+  `Store::mirror_meta_defer` (it lands in the next `Store::finish_tx`
+  commit; a rollback keeps it), never a direct `mirror_meta` write. The
+  queue lives one command: the server's long-lived handle discards it
+  around every request (`server::api::request_scope`) and watcher tick.
+  `tests/cli/errors.rs`
+  snapshots every row with the unmasked `common::api::dump_db_raw`.
 
 ## Hermetic runs
 

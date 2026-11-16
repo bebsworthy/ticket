@@ -329,7 +329,7 @@ where
         // holds that mutex, so it waits at most SERVER_LOCK_WAIT and then
         // answers 409 `ok:false` code `conflict` naming the holder.
         crate::mirror::lock::with_wait_limit(crate::mirror::lock::server_wait(), || {
-            f(&mut resolved)
+            request_scope(&mut resolved, f)
         })
     });
     match job.await {
@@ -339,6 +339,21 @@ where
             format!("the request worker failed: {join}"),
         )),
     }
+}
+
+/// One request on the cached, long-lived handle (TCK-5cra): the
+/// pre-flight's deferred `mirror_meta` queue is request-scoped — empty
+/// when the core starts, dropped when it ends (success or error), so a
+/// failed request's bookkeeping can never land with a later request's
+/// commit or mask a later git move in its overlay.
+fn request_scope<T>(
+    resolved: &mut ResolvedProject,
+    f: impl FnOnce(&mut ResolvedProject) -> Result<T, TicketError>,
+) -> Result<T, TicketError> {
+    resolved.store.mirror_meta_discard_pending();
+    let result = f(resolved);
+    resolved.store.mirror_meta_discard_pending();
+    result
 }
 
 /// [`run_core`] + envelope: the shape every thin handler reduces to.
@@ -2365,6 +2380,43 @@ mod tests {
         assert!(!hit("92") && !hit("tck-1") && !hit("abc-0091") && !hit("#") && !hit("zz"));
         assert!(!row_matches_text("TCK-0010", None, "x", "0091"));
         assert!(!row_matches_text("TCK-m2x7", None, "x", "0091")); // no was, no digits hit
+    }
+
+    /// TCK-5cra: a failed request's deferred `mirror_meta` queue does not
+    /// outlive the request on the shared handle (it would land with the
+    /// next request's commit, or mask a git move in the overlay).
+    #[test]
+    fn request_scope_drops_the_deferred_meta_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut resolved = ResolvedProject {
+            shortcode: "TCK".into(),
+            root: dir.path().to_path_buf(),
+            task_dir: dir.path().join("docs/tasks"),
+            store: crate::store::Store::open(dir.path()).expect("store"),
+            via_worktree: None,
+            actor: crate::actor::ActorSource::Fixed(None),
+        };
+        // A stale queue left by anything before this request is dropped.
+        resolved
+            .store
+            .mirror_meta_defer(&[("git.checked", Some("stale"))]);
+        let err = request_scope(&mut resolved, |resolved| -> Result<(), TicketError> {
+            assert_eq!(resolved.store.mirror_meta_get("git.checked").unwrap(), None);
+            resolved
+                .store
+                .mirror_meta_defer(&[("git.checked", Some("h2"))]);
+            Err(TicketError::new(ErrorKind::Conflict, "refused"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Conflict);
+        assert_eq!(resolved.store.mirror_meta_get("git.checked").unwrap(), None);
+        // The next request's commit carries nothing of it.
+        request_scope(&mut resolved, |resolved| {
+            resolved.store.mirror_meta_flush()?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(resolved.store.mirror_meta_all().unwrap().is_empty());
     }
 
     #[test]

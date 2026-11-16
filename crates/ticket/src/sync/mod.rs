@@ -71,6 +71,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::cli::CliContext;
+use crate::consts::FAILED_COMMAND_KEEPS_PENDING_IMPORTS;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
@@ -232,9 +233,56 @@ pub fn sync_with(
 /// surface (or `ticket sync`) instead of importing.
 pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, TicketError> {
     let audit = run_audit(resolved, all)?;
+    let mut conflicts = preview_conflicts(resolved, &audit)?.records;
+    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    build_report(
+        resolved,
+        &audit,
+        conflicts,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        0,
+        None,
+        &[],
+    )
+}
+
+/// What [`preview_conflicts`] found.
+struct Preview {
+    /// The records a mutating pass would report, plus one "not imported
+    /// yet" record per pending import — unsorted, in the mutating pass's
+    /// category order (duplicates, themes, tickets, purges).
+    records: Vec<ConflictRecord>,
+    /// TCK-5cra: nothing is pending — no import, adoption, purge, theme
+    /// change or live-asset concern — so the mutating pass would report
+    /// exactly `records` (tombstoned assets aside: the audit does not
+    /// read them, see [`precheck_keep_flags`]).
+    settled: bool,
+}
+
+/// The read-only conflict preview over `audit` (see [`audit_with`]).
+fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Preview, TicketError> {
     let ids: Vec<String> = audit.tickets.iter().map(|e| e.ticket.id.clone()).collect();
     let located = mirror::locate_tickets(resolved, &ids)?;
-    let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, &audit)?;
+    let mut conflicts: Vec<ConflictRecord> = duplicate_records(resolved, audit)?;
+    // TCK-0132: the theme registry mirror previews too.
+    let (theme_records, themes_pending) = mirror::themes::preview(resolved)?;
+    conflicts.extend(theme_records);
+    let mut settled = !themes_pending
+        && audit.extra.is_empty()
+        && audit.tickets.iter().all(|entry| {
+            entry
+                .assets
+                .iter()
+                .all(|(_, verdict)| *verdict == FileAudit::Clean)
+        });
     for entry in &audit.tickets {
         if entry.duplicate {
             continue; // TCK-0103: reported above, never classified
@@ -296,6 +344,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                                 )
                             })?;
                         conflicts.push(not_imported_yet(rel_path, &bytes, &entry.ticket));
+                        settled = false;
                     }
                 }
             }
@@ -308,6 +357,7 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
             mirror::discussion::LogState::Ahead => {
                 let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
                 conflicts.push(not_imported_yet(log_path.clone(), &bytes, &entry.ticket));
+                settled = false;
             }
             mirror::discussion::LogState::Conflict(reason) => {
                 let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
@@ -345,13 +395,14 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
                 DriftDecision::Conflict(record) => conflicts.push(record),
                 DriftDecision::ImportSpecMd(_) => {
                     conflicts.push(not_imported_yet(rel_path, &bytes, &entry.ticket));
+                    settled = false;
                 }
             }
         }
     }
-    // TCK-0132: the theme registry mirror and pending purges preview too.
-    conflicts.extend(mirror::themes::preview(resolved)?);
+    // TCK-0132: pending purges preview too.
     for (id, at) in pending_purges(resolved)? {
+        settled = false;
         let path = match locate_ticket(resolved, &id)?.rel_dir {
             Some(dir) => format!("{dir}/ticket.md"),
             None => format!("{}/{id}", mirror::relative_task_dir(resolved)?),
@@ -368,24 +419,95 @@ pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, Ticke
             regressed: None,
         });
     }
-    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    build_report(
-        resolved,
-        &audit,
-        conflicts,
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        false,
-        None,
-        false,
-        0,
-        None,
-        &[],
-    )
+    Ok(Preview {
+        records: conflicts,
+        settled,
+    })
+}
+
+/// The resolution flags named against `conflicts` (TCK-0018):
+/// `(--keep-file paths, --keep-db paths)`. TCK-0103: a duplicate-id
+/// directory is not a file-vs-DB conflict — neither side can "win";
+/// refused with the manual fix up front. TCK-0128: the `<ID>:` form
+/// accepts a legacy id (resolved through its alias) in any case. A path
+/// named by both flags is refused (each flag names its side per path —
+/// one path cannot win both).
+fn resolve_keep_flags(
+    resolved: &ResolvedProject,
+    keep_file: Option<&str>,
+    keep_db: Option<&str>,
+    audit: &Audit,
+    conflicts: &[ConflictRecord],
+) -> Result<(Vec<String>, Vec<String>), TicketError> {
+    let keep_file = keep_file
+        .map(|spec| resolve_keep_spec(resolved, spec))
+        .transpose()?;
+    let keep_db = keep_db
+        .map(|spec| resolve_keep_spec(resolved, spec))
+        .transpose()?;
+    let keep_file = keep_file.as_deref();
+    let keep_db = keep_db.as_deref();
+    for (flag, spec) in [("--keep-file", keep_file), ("--keep-db", keep_db)] {
+        if let Some(spec) = spec {
+            resolve::refuse_duplicate_spec(flag, spec, &audit.duplicates)?;
+        }
+    }
+    let mut keep_file_paths: Vec<String> = Vec::new();
+    let mut keep_db_paths: Vec<String> = Vec::new();
+    if let Some(spec) = keep_file {
+        keep_file_paths = resolve::resolve_conflict_paths(spec, conflicts)?;
+    }
+    if let Some(spec) = keep_db {
+        keep_db_paths = resolve::resolve_conflict_paths(spec, conflicts)?;
+    }
+    if keep_file_paths
+        .iter()
+        .any(|path| keep_db_paths.contains(path))
+    {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "the same conflicted path is named by both --keep-file and --keep-db — each flag \
+             names its side per path, so one path cannot keep both",
+        )
+        .with_details(json!({
+            "paths": keep_file_paths.iter().filter(|p| keep_db_paths.contains(p)).collect::<Vec<_>>(),
+        })));
+    }
+    Ok((keep_file_paths, keep_db_paths))
+}
+
+/// TCK-5cra: a failing `ticket sync --keep-file/--keep-db` writes
+/// nothing. Before any phase writes (reindex, repair, imports, the theme
+/// export, the catch-up regeneration), the flags are resolved against the
+/// read-only preview — when the world is settled, the mutating pass would
+/// report exactly the preview's records, so a refusal here is the one the
+/// authoritative resolution after the imports would give. While an import
+/// is pending it may change the conflict set: the full run decides
+/// ([`FAILED_COMMAND_KEEPS_PENDING_IMPORTS`]). Returns the audit it ran
+/// (the run's first audit — nothing has written since), `None` without
+/// flags.
+fn precheck_keep_flags(
+    resolved: &ResolvedProject,
+    keep_file: Option<&str>,
+    keep_db: Option<&str>,
+) -> Result<Option<Audit>, TicketError> {
+    if keep_file.is_none() && keep_db.is_none() {
+        return Ok(None);
+    }
+    let audit = run_audit(resolved, true)?;
+    let preview = preview_conflicts(resolved, &audit)?;
+    // A tombstoned asset row: the reconcile may finish its removal or
+    // raise a conflict the audit (live rows only) cannot see.
+    let settled = preview.settled
+        && !resolved
+            .store
+            .list_all_assets_including_deleted()?
+            .iter()
+            .any(|asset| asset.deleted_at.is_some());
+    if !FAILED_COMMAND_KEEPS_PENDING_IMPORTS || settled {
+        resolve_keep_flags(resolved, keep_file, keep_db, &audit, &preview.records)?;
+    }
+    Ok(Some(audit))
 }
 
 /// The full `ticket sync` engine (see the module docs for the phase
@@ -417,6 +539,7 @@ pub fn sync_full(
     // TCK-0134: sync IS the deliberate import — the git pause never holds
     // it, and the mutation pre-flight does not run inside it.
     let _deliberate = mirror::checkout::deliberate();
+    let prechecked = precheck_keep_flags(resolved, keep_file, keep_db)?;
     let reindexed = if reindex {
         Some(resolved.store.rebuild_fts()?)
     } else {
@@ -433,7 +556,11 @@ pub fn sync_full(
     // TCK-0132: the import scope always includes tombstones (a pulled
     // restore or link edit of a tombstoned ticket must be seen); `--all`
     // governs only the report scope ([`report_scope`]).
-    let mut audit = run_audit(resolved, true)?;
+    // The pre-check's audit when it ran (the reindex touches only FTS).
+    let mut audit = match prechecked {
+        Some(audit) => audit,
+        None => run_audit(resolved, true)?,
+    };
     let mut repaired: Vec<String> = Vec::new();
     if repair {
         repaired = run_repair(resolved, &report_scope(&audit, all))?;
@@ -482,44 +609,8 @@ pub fn sync_full(
     // (each flag names its side per path — one path cannot win both).
     let mut kept_db: Vec<KeptDbNote> = Vec::new();
     let mut kept_file_paths: Vec<String> = Vec::new();
-    let mut keep_file_paths: Vec<String> = Vec::new();
-    let mut keep_db_paths: Vec<String> = Vec::new();
-    // TCK-0103: a duplicate-id directory is not a file-vs-DB conflict —
-    // neither side can "win"; refuse with the manual fix up front.
-    // TCK-0128: the `<ID>:` form accepts a legacy id (resolved through its
-    // alias) in any case.
-    let keep_file = keep_file
-        .map(|spec| resolve_keep_spec(resolved, spec))
-        .transpose()?;
-    let keep_db = keep_db
-        .map(|spec| resolve_keep_spec(resolved, spec))
-        .transpose()?;
-    let keep_file = keep_file.as_deref();
-    let keep_db = keep_db.as_deref();
-    for (flag, spec) in [("--keep-file", keep_file), ("--keep-db", keep_db)] {
-        if let Some(spec) = spec {
-            resolve::refuse_duplicate_spec(flag, spec, &audit.duplicates)?;
-        }
-    }
-    if let Some(spec) = keep_file {
-        keep_file_paths = resolve::resolve_conflict_paths(spec, &conflicts)?;
-    }
-    if let Some(spec) = keep_db {
-        keep_db_paths = resolve::resolve_conflict_paths(spec, &conflicts)?;
-    }
-    if keep_file_paths
-        .iter()
-        .any(|path| keep_db_paths.contains(path))
-    {
-        return Err(TicketError::new(
-            ErrorKind::Invalid,
-            "the same conflicted path is named by both --keep-file and --keep-db — each flag \
-             names its side per path, so one path cannot keep both",
-        )
-        .with_details(json!({
-            "paths": keep_file_paths.iter().filter(|p| keep_db_paths.contains(p)).collect::<Vec<_>>(),
-        })));
-    }
+    let (keep_file_paths, keep_db_paths) =
+        resolve_keep_flags(resolved, keep_file, keep_db, &audit, &conflicts)?;
     let mut resolved_any = false;
     for path in &keep_file_paths {
         imported.push(resolve::apply_keep_file(resolved, path)?);

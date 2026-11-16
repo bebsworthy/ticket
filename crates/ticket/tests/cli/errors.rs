@@ -9,9 +9,10 @@
 //! - **Domain errors**: exit 1 (2 only for SPEC §6's documented
 //!   needs-attention cases); markdown → `error: <message>` on stderr and an
 //!   empty stdout; `--json` → exactly one `{"ok":false,"error":{code,
-//!   message,details}}` line on stdout and an empty stderr. Mutating rows
-//!   also prove nothing was written (DB dump, mirror tree, registry bytes,
-//!   the world's file list).
+//!   message,details}}` line on stdout and an empty stderr. Every row also
+//!   proves nothing was written (TCK-5cra: the raw DB dump, mirror tree,
+//!   registry bytes, the world's file list) — on the very first failing
+//!   command too ([`a_failing_first_command_writes_nothing`]).
 //! - **Coverage guard**: every leaf command path has a domain row or is
 //!   listed in [`NO_DOMAIN_ERROR`].
 
@@ -46,12 +47,10 @@ const NO_DOMAIN_ERROR: &[&str] = &[
 
 /// The shared world: an initialized project `KITE` with a ticket `t`
 /// (one-line description, `t blocks o`), a ticket `o` and a soft-deleted
-/// ticket `d`. The setup's successful writes set the bootstrap marker and
-/// materialize the theme mirror, so a failing mutation's lazy pre-flight
-/// has nothing left to write. (Without the theme op, the first `theme`
-/// command — even a failing one — exports the seed themes to
-/// `_themes/*.toml` and records them in `mirror_themes`/`mirror_state`:
-/// a one-time pre-flight, like the bootstrap marker.)
+/// ticket `d`. No theme op has run (the theme mirror is not exported yet),
+/// and the last setup step creates a directory after its own pre-flight —
+/// so every row's pre-flight finds bookkeeping to record (the task-dir
+/// mtime) and must not (TCK-5cra).
 struct Setup {
     world: World,
     project: PathBuf,
@@ -81,10 +80,7 @@ impl Setup {
             .run(["task", &t, "link", "add", "blocks", &o])
             .ok();
         world.cli(&project).run(["task", &d, "delete"]).ok();
-        world
-            .cli(&project)
-            .run(["theme", "add", "Setup", "--slug", "setup"])
-            .ok();
+        new("Last");
         Setup {
             world,
             project,
@@ -96,16 +92,22 @@ impl Setup {
 
     /// Everything a failing command must leave untouched.
     fn snapshot(&self) -> String {
-        let mut files = BTreeSet::new();
-        list_files(self.world.root(), self.world.root(), &mut files);
-        let registry = std::fs::read_to_string(self.world.registry_path()).unwrap_or_default();
-        format!(
-            "== files ==\n{}\n== registry ==\n{registry}\n== db ==\n{}\n== mirror ==\n{}",
-            files.into_iter().collect::<Vec<_>>().join("\n"),
-            common::api::dump_db(&self.project),
-            common::api::dump_mirror_tree(&self.project.join("docs/tasks")),
-        )
+        snapshot_of(&self.world, &self.project)
     }
+}
+
+/// The world's file list, the registry bytes, the raw DB dump (nothing
+/// masked: one world, before vs after) and the mirror tree.
+fn snapshot_of(world: &World, project: &Path) -> String {
+    let mut files = BTreeSet::new();
+    list_files(world.root(), world.root(), &mut files);
+    let registry = std::fs::read_to_string(world.registry_path()).unwrap_or_default();
+    format!(
+        "== files ==\n{}\n== registry ==\n{registry}\n== db ==\n{}\n== mirror ==\n{}",
+        files.into_iter().collect::<Vec<_>>().join("\n"),
+        common::api::dump_db_raw(project),
+        common::api::dump_mirror_tree(&project.join("docs/tasks")),
+    )
 }
 
 /// Relative paths of every file under `dir` (SQLite's transient WAL/SHM
@@ -349,7 +351,6 @@ struct Row {
     code: &'static str,
     /// Substrings of `error.message` (and so of the markdown line).
     msgs: Vec<String>,
-    mutating: bool,
 }
 
 impl Row {
@@ -369,10 +370,6 @@ impl Row {
         self.msgs.push(msg.into());
         self
     }
-    fn mutating(mut self) -> Row {
-        self.mutating = true;
-        self
-    }
 }
 
 fn row(path: &'static str, args: &[&str], code: &'static str, msg: impl Into<String>) -> Row {
@@ -384,7 +381,6 @@ fn row(path: &'static str, args: &[&str], code: &'static str, msg: impl Into<Str
         exit: 1,
         code,
         msgs: vec![msg.into()],
-        mutating: false,
     }
 }
 
@@ -419,15 +415,13 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             &["task", "new", ""],
             "invalid",
             "title cannot be empty",
-        )
-        .mutating(),
+        ),
         row(
             "task new",
             &["task", "new", "x", "--status", "bogus"],
             "invalid",
             "invalid status \"bogus\": must be one of idea|backlog|todo|doing|done|canceled",
-        )
-        .mutating(),
+        ),
         // update
         row(
             "task <ID> update",
@@ -435,16 +429,14 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "invalid",
             "patch is not valid JSON: ",
         )
-        .stdin("{bad")
-        .mutating(),
+        .stdin("{bad"),
         row(
             "task <ID> update",
             &["task", t, "update"],
             "invalid",
             "empty patch on stdin",
         )
-        .stdin("")
-        .mutating(),
+        .stdin(""),
         row(
             "task <ID> update",
             &["task", t, "update"],
@@ -452,32 +444,28 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "unknown field(s): desc, spec",
         )
         .also("content fields belong to desc/spec commands")
-        .stdin(r#"{"desc":"x","spec":"y"}"#)
-        .mutating(),
+        .stdin(r#"{"desc":"x","spec":"y"}"#),
         row(
             "task <ID> update",
             &["task", t, "update"],
             "invalid",
             "field \"title\" must be a string, got an integer",
         )
-        .stdin(r#"{"title":5}"#)
-        .mutating(),
+        .stdin(r#"{"title":5}"#),
         row(
             "task <ID> update",
             &["task", t, "update"],
             "invalid",
             "must be an integer or null",
         )
-        .stdin(r#"{"release":"2"}"#)
-        .mutating(),
+        .stdin(r#"{"release":"2"}"#),
         row(
             "task <ID> update",
             &["task", t, "update"],
             "invalid",
             "title cannot be null",
         )
-        .stdin(r#"{"title":null}"#)
-        .mutating(),
+        .stdin(r#"{"title":null}"#),
         // edit without a terminal: SPEC §6 lists it under needs-attention.
         row(
             "task <ID> edit",
@@ -486,44 +474,38 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "edit needs an interactive terminal",
         )
         .also(format!("`ticket task {t} desc set`"))
-        .exit(2)
-        .mutating(),
+        .exit(2),
         row(
             "task <ID> move",
             &["task", t, "move", "bogus"],
             "invalid",
             "invalid status \"bogus\"",
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> delete",
             &["task", t, "delete", "--purge"],
             "invalid",
             "--purge requires typed confirmation on a terminal",
         )
-        .also(format!("`purge {t}`"))
-        .mutating(),
+        .also(format!("`purge {t}`")),
         row(
             "task <ID> restore",
             &["task", t, "restore"],
             "invalid",
             format!("ticket {t} is not deleted — nothing to restore"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> claim",
             &["task", t, "claim"],
             "invalid",
             no_actor,
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> unclaim",
             &["task", t, "unclaim"],
             "invalid",
             no_actor,
-        )
-        .mutating(),
+        ),
         // desc / spec
         row(
             "task <ID> desc get",
@@ -551,8 +533,7 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
                 format!("empty input on stdin for {target} set"),
             )
             .also("--allow-empty")
-            .stdin("")
-            .mutating(),
+            .stdin(""),
         );
         rows.push(
             row(
@@ -561,8 +542,7 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
                 "invalid",
                 format!("{target} set input is not valid UTF-8 (first invalid byte at offset 0)"),
             )
-            .stdin(&b"\xff\xfe"[..])
-            .mutating(),
+            .stdin(&b"\xff\xfe"[..]),
         );
         rows.push(
             row(
@@ -571,8 +551,7 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
                 "invalid",
                 format!("empty input on stdin for {target} append"),
             )
-            .stdin("")
-            .mutating(),
+            .stdin(""),
         );
     }
     let no_comment = format!("comment c-999 not found on ticket {t}");
@@ -585,77 +564,68 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "invalid",
             "--from L99-C1: line 99 is out of range — the description has 1 line",
         )
-        .stdin("hi")
-        .mutating(),
+        .stdin("hi"),
         row(
             "task <ID> comment list",
             &["task", t, "comment", "list", "--status", "bogus"],
             "invalid",
             "invalid status \"bogus\": must be one of open|closed|all",
         ),
-        row("task <ID> comment close", &["task", t, "comment", "close", "c-999"], "not-found", no_comment.as_str()).mutating(),
-        row("task <ID> comment reopen", &["task", t, "comment", "reopen", "c-999"], "not-found", no_comment.as_str()).mutating(),
+        row("task <ID> comment close", &["task", t, "comment", "close", "c-999"], "not-found", no_comment.as_str()),
+        row("task <ID> comment reopen", &["task", t, "comment", "reopen", "c-999"], "not-found", no_comment.as_str()),
         row("task <ID> comment edit", &["task", t, "comment", "edit", "c-999"], "not-found", no_comment.as_str())
-            .stdin("new text")
-            .mutating(),
-        row("task <ID> comment remove", &["task", t, "comment", "remove", "c-999"], "not-found", no_comment.as_str()).mutating(),
+            .stdin("new text"),
+        row("task <ID> comment remove", &["task", t, "comment", "remove", "c-999"], "not-found", no_comment.as_str()),
         // questions
         row("task <ID> question add", &["task", t, "question", "add"], "invalid", "line 1: ")
-            .stdin("nope")
-            .mutating(),
+            .stdin("nope"),
         row(
             "task <ID> question list",
             &["task", t, "question", "list", "--status", "bogus"],
             "invalid",
             "invalid status \"bogus\": must be one of open|answered|resolved",
         ),
-        row("task <ID> question answer", &["task", t, "question", "answer", "q-999", "--text", "hi"], "not-found", no_question.as_str()).mutating(),
-        row("task <ID> question approve", &["task", t, "question", "approve", "--suggestion", "1", "q-999"], "not-found", no_question.as_str()).mutating(),
-        row("task <ID> question resolve", &["task", t, "question", "resolve", "q-999"], "not-found", no_question.as_str()).mutating(),
-        row("task <ID> question reopen", &["task", t, "question", "reopen", "q-999"], "not-found", no_question.as_str()).mutating(),
+        row("task <ID> question answer", &["task", t, "question", "answer", "q-999", "--text", "hi"], "not-found", no_question.as_str()),
+        row("task <ID> question approve", &["task", t, "question", "approve", "--suggestion", "1", "q-999"], "not-found", no_question.as_str()),
+        row("task <ID> question resolve", &["task", t, "question", "resolve", "q-999"], "not-found", no_question.as_str()),
+        row("task <ID> question reopen", &["task", t, "question", "reopen", "q-999"], "not-found", no_question.as_str()),
         // links (folded from links_cli.rs `link_error_matrix`)
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "related", t],
             "invalid",
             format!("cannot link ticket {t} to itself"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "blocks", "KITE-zzzz"],
             "not-found",
             "ticket KITE-zzzz not found",
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", "KITE-zzzz", "link", "add", "blocks", t],
             "not-found",
             not_found("KITE-zzzz"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "blocks", "PRJ-0002"],
             "invalid",
             "cannot link across projects: PRJ-0002 is not a KITE ticket",
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "blocks", "junk"],
             "invalid",
             "cannot link across projects: junk is not a KITE ticket",
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "blocks", o],
             "conflict",
             format!("link already exists: {t} blocks {o}"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link add",
             &["task", o, "link", "add", "blocks", d],
@@ -663,30 +633,26 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             format!("cannot link to deleted ticket {d}"),
         )
         .also("`ticket list --all`")
-        .also(format!("`ticket task {d} restore`"))
-        .mutating(),
+        .also(format!("`ticket task {d} restore`")),
         row(
             "task <ID> link add",
             &["task", t, "link", "add", "blockedby", o],
             "invalid",
             "invalid link kind \"blockedby\"",
         )
-        .also("blocks|blocked-by|related")
-        .mutating(),
+        .also("blocks|blocked-by|related"),
         row(
             "task <ID> link remove",
             &["task", t, "link", "remove", "related", o],
             "not-found",
             format!("no such link: {t} related {o}"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> link remove",
             &["task", t, "link", "remove", "blocked-by", o],
             "not-found",
             format!("no such link: {t} blocked-by {o}"),
-        )
-        .mutating(),
+        ),
         row("task <ID> links", &["task", "KITE-zzzz", "links"], "not-found", not_found("KITE-zzzz")),
         row("task <ID> brief", &["task", "KITE-zzzz", "brief"], "not-found", not_found("KITE-zzzz")),
         // assets
@@ -695,8 +661,7 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             &["task", t, "asset", "add", &missing_file],
             "io",
             format!("cannot open asset source {missing_file}"),
-        )
-        .mutating(),
+        ),
         row("task <ID> asset list", &["task", "KITE-zzzz", "asset", "list"], "not-found", not_found("KITE-zzzz")),
         row(
             "task <ID> asset get",
@@ -709,15 +674,13 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             &["task", t, "asset", "get", "a-009999", "-o", "out.bin"],
             "not-found",
             format!("asset a-009999 not found on ticket {t}"),
-        )
-        .mutating(),
+        ),
         row(
             "task <ID> asset remove",
             &["task", t, "asset", "remove", "a-009999"],
             "not-found",
             format!("asset a-009999 not found on ticket {t}"),
-        )
-        .mutating(),
+        ),
         // board / plan / search
         row(
             "list",
@@ -737,24 +700,19 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "not-found",
             "ticket KITE-zzzz not found in project KITE — check the id, or run `ticket order todo`",
         )
-        .stdin("KITE-zzzz\n")
-        .mutating(),
+        .stdin("KITE-zzzz\n"),
         row("next", &["next", "--stream", "nope"], "not-found", "no stream \"nope\" in the plan"),
-        row("next", &["next", "--claim"], "invalid", no_actor).mutating(),
+        row("next", &["next", "--claim"], "invalid", no_actor),
         row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\" in the plan")
-            .actor("agent-a")
-            .mutating(),
+            .actor("agent-a"),
         row("plan set", &["plan", "set"], "invalid", "plan not saved — the input names no stream")
-            .stdin("garbage\n")
-            .mutating(),
+            .stdin("garbage\n"),
         row("plan ready", &["plan", "ready", "--project", "NOPE"], "not-found", unknown_project),
         row("plan claim", &["plan", "claim", "nope"], "not-found", "no stream \"nope\" in the plan")
-            .actor("agent-a")
-            .mutating(),
+            .actor("agent-a"),
         row("plan release", &["plan", "release", "nope"], "not-found", "no stream \"nope\" in the plan")
-            .actor("agent-a")
-            .mutating(),
-        row("plan clear", &["plan", "clear", "--project", "NOPE"], "not-found", unknown_project).mutating(),
+            .actor("agent-a"),
+        row("plan clear", &["plan", "clear", "--project", "NOPE"], "not-found", unknown_project),
         row(
             "search",
             &["search", &search_terms],
@@ -769,49 +727,41 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "invalid",
             "cannot derive a slug from name \"!!! ,,, ???\"",
         )
-        .also("pass an explicit --slug")
-        .mutating(),
+        .also("pass an explicit --slug"),
         // '=' form: a bare "-nope" value would parse as a flag.
         row(
             "theme add",
             &["theme", "add", "Bad one", "--slug=-nope"],
             "invalid",
             "invalid slug \"-nope\": must match ^[a-z0-9][a-z0-9-]*$",
-        )
-        .mutating(),
-        row("theme add", &["theme", "add", "Bad two", "--slug", "Nope"], "invalid", "invalid slug \"Nope\"")
-            .mutating(),
+        ),
+        row("theme add", &["theme", "add", "Bad two", "--slug", "Nope"], "invalid", "invalid slug \"Nope\""),
         row(
             "theme add",
             &["theme", "add", "Bad three", "--slug", "a23456789012345678901234567890123"],
             "invalid",
             "at most 32 characters",
-        )
-        .mutating(),
-        row("theme add", &["theme", "add", "Bad four", "--slug", "no spaces"], "invalid", "invalid slug \"no spaces\"")
-            .mutating(),
+        ),
+        row("theme add", &["theme", "add", "Bad four", "--slug", "no spaces"], "invalid", "invalid slug \"no spaces\""),
         row(
             "theme add",
             &["theme", "add", "Bad color", "--color", "#12345"],
             "invalid",
             "invalid color \"#12345\": must be #rrggbb",
-        )
-        .mutating(),
+        ),
         row(
             "theme add",
             &["theme", "add", "A Very Long Theme Name That Derives Way Past Thirty Two Characters"],
             "invalid",
             "pass an explicit --slug",
-        )
-        .mutating(),
+        ),
         row(
             "theme rename",
             &["theme", "rename", "nope", "--name", "New"],
             "not-found",
             "theme \"nope\" not found",
-        )
-        .mutating(),
-        row("theme delete", &["theme", "delete", "nope"], "not-found", "theme \"nope\" not found").mutating(),
+        ),
+        row("theme delete", &["theme", "delete", "nope"], "not-found", "theme \"nope\" not found"),
         // projects / sync / init
         row("project show", &["project", "show", "--project", "NOPE"], "not-found", unknown_project),
         row(
@@ -819,29 +769,25 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             &["project", "unregister", "NOPE"],
             "not-found",
             "project \"NOPE\" is not registered; registered projects: KITE",
-        )
-        .mutating(),
+        ),
         row(
             "project register",
             &["project", "register", &missing_dir],
             "not-found",
             format!("no such directory: {missing_dir}"),
-        )
-        .mutating(),
+        ),
         row(
             "sync",
             &["sync", "--keep-file", "nope.md"],
             "not-found",
             "no current conflict matches 'nope.md'",
-        )
-        .mutating(),
+        ),
         row(
             "init",
             &["init", "ABC", "--path", &home],
             "invalid",
             format!("refusing to use the home directory {home} as a Ticket project"),
-        )
-        .mutating(),
+        ),
     ]);
     rows.extend(feature_gated_rows());
     rows
@@ -866,8 +812,7 @@ fn feature_gated_rows() -> Vec<Row> {
             &["index", "build"],
             "not-implemented",
             pointer,
-        )
-        .mutating(),
+        ),
     ]
 }
 
@@ -893,8 +838,7 @@ fn feature_gated_rows() -> Vec<Row> {
             &["index", "build", "--project", "NOPE"],
             "not-found",
             unknown_project,
-        )
-        .mutating(),
+        ),
     ]
 }
 
@@ -916,7 +860,7 @@ fn check_row(setup: &Setup, row: &Row) {
             .collect();
         cli.run(args)
     };
-    let before = row.mutating.then(|| setup.snapshot());
+    let before = setup.snapshot();
 
     let md = run(false);
     assert_eq!(md.code, row.exit, "{what}: markdown exit\n{}", md.stderr);
@@ -942,9 +886,7 @@ fn check_row(setup: &Setup, row: &Row) {
         "{what}: markdown stderr"
     );
 
-    if let Some(before) = before {
-        assert_eq!(setup.snapshot(), before, "{what}: a failing command wrote");
-    }
+    assert_eq!(setup.snapshot(), before, "{what}: a failing command wrote");
 }
 
 #[test]
@@ -954,6 +896,45 @@ fn domain_errors_hold_the_contract_in_both_modes() {
     let rows = domain_rows(&setup.t, &setup.o, &setup.d, setup.world.root());
     for row in &rows {
         check_row(&setup, row);
+    }
+}
+
+/// TCK-5cra: the FIRST command of a fresh git-tracked project fails and
+/// writes nothing — no bootstrap marker, no git fingerprint or task-dir
+/// mtime, no seed-theme export (`_themes/*.toml`, `mirror_themes`,
+/// `mirror_state`). Each case gets its own world: the lazy pre-flights
+/// run once per database.
+#[test]
+fn a_failing_first_command_writes_nothing() {
+    if !common::require_git() {
+        return;
+    }
+    let cases: &[&[&str]] = &[
+        &["theme", "add", "!!!"],
+        &["theme", "add", "Core", "--slug", "core"],
+        &["theme", "rename", "nope"],
+        &["theme", "rename", "nope", "--name", "New"],
+        &["theme", "delete", "nope"],
+        &["task", "KITE-zzzz", "move", "done"],
+        &["task", "new", "X", "--parent", "KITE-zzzz"],
+        &["sync", "--keep-file", "nope.md"],
+        &["sync", "--reindex", "--keep-db", "nope.md"],
+    ];
+    for args in cases {
+        let what = args.join(" ");
+        let world = World::new();
+        let project = world.dir("project");
+        common::git(&project, &["init", "-q"]);
+        world.cli(&project).run(["init", "KITE"]).ok();
+        common::commit_all(&project, "init");
+        let before = snapshot_of(&world, &project);
+        let out = world.cli(&project).run(args.iter().copied());
+        assert_eq!(out.code, 1, "{what}: exit\n{}{}", out.stdout, out.stderr);
+        assert_eq!(
+            snapshot_of(&world, &project),
+            before,
+            "{what}: a failing first command wrote"
+        );
     }
 }
 

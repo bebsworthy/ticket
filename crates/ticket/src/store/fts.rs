@@ -46,7 +46,6 @@ use rusqlite::{params, Connection, Row};
 
 use crate::error::{ErrorKind, TicketError};
 
-use super::tickets::finish_tx;
 use super::Store;
 
 /// Schema v2 DDL (spec-exact): the FTS5 table with the join key and source
@@ -422,7 +421,9 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN DEFERRED", ())?;
         let result = consistency(conn);
-        finish_tx(conn, result)
+        // A read: it never carries the deferred `mirror_meta` queue.
+        let _ = conn.execute(if result.is_ok() { "COMMIT" } else { "ROLLBACK" }, ());
+        result
     }
 
     /// Rebuild the whole index from scratch in ONE transaction (the
@@ -446,7 +447,7 @@ impl Store {
             }
             Ok(ids.len())
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Run one FTS5 MATCH query over the index, optionally restricted to

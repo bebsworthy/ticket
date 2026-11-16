@@ -48,7 +48,7 @@ use crate::model::Comment;
 use crate::discussion::Op;
 
 use super::discussion::{append_local_tx, backfill_ticket_tx, draw_id_tx, resolve_id_tx};
-use super::tickets::{deleted_mutation_error, finish_tx, require_ticket};
+use super::tickets::{deleted_mutation_error, require_ticket};
 use super::{ContentTarget, Store};
 
 /// `comment list` filters (all fields AND together; `None`/false = no
@@ -121,7 +121,7 @@ impl Store {
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             require_comment(conn, ticket_id, &id).map(|comment| (comment, mismatch))
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// List a ticket's comments (creation order: `created_at, created_n,
@@ -211,7 +211,7 @@ impl Store {
             // the fold apply reindexes nothing. Logged decision.
             require_comment(conn, ticket_id, cid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// `comment edit <cid>`: rewrite the text and set `date` to now (v1:
@@ -251,7 +251,7 @@ impl Store {
             // apply reindexed).
             require_comment(conn, ticket_id, cid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// `comment remove <cid>`: soft delete — sets `deleted_at`, hidden from
@@ -285,7 +285,7 @@ impl Store {
             // lookup would hide the row this op exists to produce).
             comment_row_including_removed(conn, ticket_id, cid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 }
 

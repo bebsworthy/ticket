@@ -424,7 +424,7 @@ impl Store {
             }
             Ok(ticket)
         });
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// A fresh id nothing can collide with (TCK-0103's `<NEXT-ID>` hint,
@@ -464,7 +464,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = adopt_ticket_tx(conn, input);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Apply a merge-patch in one transaction: read → validate → write the
@@ -498,7 +498,7 @@ impl Store {
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
         let result = update_ticket_tx(conn, id, patch, None, None, actor.as_deref(), &mut rekeyed);
-        finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
+        self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
 
     /// `claim` (TCK-0137): assignee = `actor` and status `doing` in ONE
@@ -541,7 +541,7 @@ impl Store {
             }
             update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed)
         })();
-        finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
+        self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
 
     /// `unclaim` (TCK-0137): clear the assignee when it is `actor`
@@ -559,7 +559,7 @@ impl Store {
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
         let result = update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// [`Store::update_ticket`] for the mirror importer (TCK-0108): when the
@@ -595,7 +595,7 @@ impl Store {
         // TCK-0137: an import records no actor — its history comes from
         // the file.
         let result = update_ticket_tx(conn, id, patch, status_stamp, history, None, &mut rekeyed);
-        finish_tx(conn, result).map(|(old, new)| (old, new, rekeyed))
+        self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
 
     /// Set one ticket's board rank from its `ticket.md` `rank:` line
@@ -624,7 +624,7 @@ impl Store {
             )?;
             Ok(true)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Replace the description — the `edit` $EDITOR path; thin wrapper over
@@ -739,7 +739,7 @@ impl Store {
             let new = require_ticket(conn, id)?;
             Ok(ContentWrite { old, new, reanchor })
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Soft-delete: sets `deleted_at` (only that column — see module docs).
@@ -774,7 +774,7 @@ impl Store {
             super::fts::remove_ticket_rows_in_tx(conn, id)?;
             require_ticket(conn, id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Restore: clears `deleted_at`, returning the ticket to its exact prior
@@ -800,7 +800,7 @@ impl Store {
             super::fts::reindex_ticket_in_tx(conn, id)?;
             require_ticket(conn, id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Hard-delete the ticket row and every dependent: comments, questions
@@ -859,7 +859,7 @@ impl Store {
                 assets,
             })
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Links of one ticket (derived inverse included). Read-only; the link
@@ -1212,7 +1212,7 @@ impl Store {
             }
             Ok(changed)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 }
 
@@ -1833,21 +1833,28 @@ pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, Tick
     })
 }
 
-/// COMMIT on Ok, best-effort ROLLBACK on Err (shared transaction epilogue;
-/// the same shape `next_id` already uses). Shared with the links module
-/// (TCK-0007).
-pub(super) fn finish_tx<T>(
-    conn: &Connection,
-    result: Result<T, TicketError>,
-) -> Result<T, TicketError> {
-    match result {
-        Ok(value) => {
-            conn.execute("COMMIT", ())?;
-            Ok(value)
-        }
-        Err(err) => {
-            let _ = conn.execute("ROLLBACK", ());
-            Err(err)
+impl Store {
+    /// COMMIT on Ok, best-effort ROLLBACK on Err (shared transaction
+    /// epilogue; the same shape `next_id` already uses). TCK-5cra: the
+    /// committing transaction also carries the pre-flight's deferred
+    /// `mirror_meta` bookkeeping, and the queue is cleared only once that
+    /// COMMIT landed. A rollback keeps it: an import that fails on purpose
+    /// (and becomes a conflict) must not undo the pre-flight's decisions —
+    /// a lifted pause would come back for the rest of the command. The
+    /// queue's lifetime is the command (one CLI process, one server
+    /// request, one watcher tick), never longer.
+    pub(super) fn finish_tx<T>(&self, result: Result<T, TicketError>) -> Result<T, TicketError> {
+        let conn = &self.conn;
+        match result.and_then(|value| self.flush_pending_meta_in_tx().map(|()| value)) {
+            Ok(value) => {
+                conn.execute("COMMIT", ())?;
+                self.pending_meta.borrow_mut().clear();
+                Ok(value)
+            }
+            Err(err) => {
+                let _ = conn.execute("ROLLBACK", ());
+                Err(err)
+            }
         }
     }
 }

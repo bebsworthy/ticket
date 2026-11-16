@@ -630,11 +630,32 @@ pub(crate) fn forget(
     Ok(None)
 }
 
+/// TCK-5cra: the slugs whose database row a mutating pass would change
+/// (a theme-file add, update or removal, or a fresh database's seeded
+/// default the directory lacks). Read-only — the theme ops and `ticket
+/// sync` decide from it whether a cheap refusal may answer before the
+/// pass runs.
+pub(crate) fn pending_slugs(resolved: &ResolvedProject) -> Result<BTreeSet<String>, TicketError> {
+    Ok(plan(resolved)?
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Add(theme) | Action::Update(theme, _) => Some(theme.slug),
+            Action::Remove(slug) | Action::RemoveDefault(slug) => Some(slug),
+            Action::Write(_) | Action::Drop(_) | Action::Conflict(_) => None,
+        })
+        .collect())
+}
+
 /// The read-only preview (`GET /api/sync`): the records a mutating pass
 /// would report as conflicts, plus one "not imported yet" record per
 /// pending import (adds, updates, removals). Quiet writes are not listed.
-pub(crate) fn preview(resolved: &ResolvedProject) -> Result<Vec<ConflictRecord>, TicketError> {
+/// TCK-5cra: also says whether any pass step would change a theme row
+/// ([`pending_slugs`]'s question).
+pub(crate) fn preview(
+    resolved: &ResolvedProject,
+) -> Result<(Vec<ConflictRecord>, bool), TicketError> {
     let mut out = Vec::new();
+    let mut pending_any = false;
     for action in plan(resolved)? {
         let pending = |slug: &str| -> Result<ConflictRecord, TicketError> {
             let path = rel_path(resolved, slug)?;
@@ -648,12 +669,19 @@ pub(crate) fn preview(resolved: &ResolvedProject) -> Result<Vec<ConflictRecord>,
         };
         match action {
             Action::Conflict(record) => out.push(record),
-            Action::Add(theme) | Action::Update(theme, _) => out.push(pending(&theme.slug)?),
-            Action::Remove(slug) => out.push(pending(&slug)?),
-            Action::Write(_) | Action::Drop(_) | Action::RemoveDefault(_) => {}
+            Action::Add(theme) | Action::Update(theme, _) => {
+                pending_any = true;
+                out.push(pending(&theme.slug)?);
+            }
+            Action::Remove(slug) => {
+                pending_any = true;
+                out.push(pending(&slug)?);
+            }
+            Action::RemoveDefault(_) => pending_any = true,
+            Action::Write(_) | Action::Drop(_) => {}
         }
     }
-    Ok(out)
+    Ok((out, pending_any))
 }
 
 /// `--keep-file` on a theme file conflict: the file side wins — a present

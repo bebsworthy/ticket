@@ -207,6 +207,18 @@ pub fn normalize_mirror(bytes: &str) -> String {
 /// them (`tickets.revision`, `mirror_state.ticket_revision`,
 /// `mirror_state.hash` for the timestamp-carrying renders) blanked.
 pub fn dump_db(project_root: &Path) -> String {
+    dump_db_cells(project_root, true)
+}
+
+/// TCK-5cra: [`dump_db`] with nothing masked — every cell as stored
+/// (`mirror_meta` values, timestamps, revisions and hashes included). For
+/// before/after comparisons within ONE world ("a failing command wrote
+/// nothing"), never across twins.
+pub fn dump_db_raw(project_root: &Path) -> String {
+    dump_db_cells(project_root, false)
+}
+
+fn dump_db_cells(project_root: &Path, normalize: bool) -> String {
     let conn =
         rusqlite::Connection::open(project_root.join(".ticket/ticket.db")).expect("open twin db");
     let tables: Vec<String> = conn
@@ -264,6 +276,10 @@ pub fn dump_db(project_root: &Path) -> String {
                     });
             let mut cells = Vec::with_capacity(columns.len());
             for (index, column) in columns.iter().enumerate() {
+                if !normalize {
+                    cells.push(format!("{column}={}", raw[index]));
+                    continue;
+                }
                 let normalized = match (table.as_str(), column.as_str(), &raw[index]) {
                     // Revisions embed the (normalized-away) timestamps.
                     ("tickets", "revision", _) | ("mirror_state", "ticket_revision", _) => {

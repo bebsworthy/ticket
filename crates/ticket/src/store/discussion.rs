@@ -32,7 +32,7 @@ use crate::discussion::{
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Comment, Ticket};
 
-use super::tickets::{finish_tx, require_ticket};
+use super::tickets::require_ticket;
 use super::{ContentTarget, Store};
 
 /// How many draws an id allocation tries before failing, and how often a
@@ -125,7 +125,7 @@ impl Store {
                     .collect(),
             })
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Backfill every row that has no `add` event (the v13 migration's
@@ -135,7 +135,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = backfill_tx(conn);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// The canonical comment id `raw` names on `ticket`: the row's own id,

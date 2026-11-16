@@ -47,6 +47,20 @@ pub const MIRROR_HISTORY_KEEP: usize = 32;
 /// not a knob.
 pub const MOVE_AUTO_IMPORT_MAX: usize = 25;
 
+/// TCK-5cra, question q-wtwk15p (open; this is the spec's default): may a
+/// failing command keep a pending import of the very theme or conflict it
+/// names? `true`: a cheap refusal (`theme rename|delete` of an unknown
+/// slug, a `theme add` collision, a `sync --keep-*` spec that matches
+/// nothing) answers before the import pass only when no pending import
+/// could change the verdict; otherwise the pass runs, its import lands,
+/// and the command is judged against the imported state (SPEC §10).
+/// `false`: those refusals always judge against the database as it is and
+/// write nothing — a theme or conflict that only a pending import would
+/// produce then needs a `ticket sync` first. Ticket-side imports (the
+/// per-ticket import pass, adoptions) have no pre-check and land either
+/// way; rolling them back is the question's other answer, still to design.
+pub const FAILED_COMMAND_KEEPS_PENDING_IMPORTS: bool = true;
+
 /// A mirror file whose mtime is more than this past its row's
 /// `generated_at` is a check-pass candidate after git `HEAD` moved
 /// (TCK-0134): git writes mtime = now, our own writes land within the

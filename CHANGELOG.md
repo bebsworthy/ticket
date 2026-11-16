@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-5cra — Failing commands write nothing (CLI, API).** A refused
+  `theme add`/`rename`/`delete` no longer exports the seeded theme registry
+  to `_themes/` first, a `sync --keep-file`/`--keep-db` naming no conflict
+  no longer runs the repair, import, export or reindex phases, and a
+  failing mutation no longer records the pre-flight's bookkeeping (the
+  bootstrap marker, the git fingerprint, the task-dir mtime) — it lands
+  with the next successful write. Pending imports a command depends on
+  still land (q-wtwk15p's default). SPEC 0.9.17.
+
 - **TCK-c04z — Deleted ticket's detail page: banner, Restore, read-only
   panes (web UI).** A deep link (or board peek) to a soft-deleted ticket
   shows a deleted banner with when it was deleted, a Restore button and the

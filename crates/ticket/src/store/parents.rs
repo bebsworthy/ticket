@@ -26,7 +26,7 @@ use super::links::{
     cross_project_error, deleted_link_error, duplicate_link_error, self_link_error,
     shortcode_prefix, LinkChange, LinkKind,
 };
-use super::tickets::{finish_tx, require_ticket};
+use super::tickets::require_ticket;
 use super::Store;
 
 /// One child row of a parent's derived `children` list (the detail/links
@@ -155,7 +155,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = parent_set_tx(conn, child, parent);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Remove `child`'s parent edge when it is `parent` (the `link remove
@@ -184,7 +184,7 @@ impl Store {
                 replaced: None,
             })
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Validate that `parent` could become `child`'s parent, WITHOUT
@@ -221,7 +221,7 @@ impl Store {
             )?;
             Ok(())
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Clear `child`'s parent for a mirror import, idempotently.

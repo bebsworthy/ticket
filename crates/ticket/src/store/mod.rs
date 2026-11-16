@@ -61,7 +61,10 @@ pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OP
 pub use plan::{DroppedClaim, PlanStreamRow, PlanStreamSpec};
 pub use questions::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
 pub(crate) use seeds::DEFAULT_THEMES;
-pub use themes::{derive_theme_slug, NewTheme, ThemePatch, ThemeUsage};
+pub use themes::{
+    derive_theme_slug, validate_new_theme, validate_theme_patch, NewTheme, ThemePatch, ThemeUsage,
+    ValidTheme,
+};
 pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
 pub use tickets::{
     format_ticket_id, invalid_status, is_lost_claim, stale_revision_error, AdoptTicket,
@@ -153,6 +156,16 @@ pub struct Store {
     /// `None` = unknown. Import and replay paths never read it (their
     /// actors come from the files).
     actor: std::cell::RefCell<Option<String>>,
+    /// TCK-5cra: the mutation pre-flight's `mirror_meta` bookkeeping,
+    /// queued ([`Store::mirror_meta_defer`]) instead of written. It lands
+    /// inside the next committing write transaction ([`Store::finish_tx`])
+    /// — so a command that fails before writing leaves no trace; a
+    /// rolled-back transaction keeps it. Reads see it
+    /// ([`Store::mirror_meta_get`]): the pre-flight's own decisions (the
+    /// pause the imports honour) hold within the command. Scoped to one
+    /// command: a long-lived handle (the server's) discards it around
+    /// every request and watcher tick.
+    pending_meta: std::cell::RefCell<Vec<(String, Option<String>)>>,
 }
 
 impl Store {
@@ -167,6 +180,7 @@ impl Store {
             id_seed: std::cell::Cell::new(None),
             discussion_seed: std::cell::Cell::new(None),
             actor: std::cell::RefCell::new(None),
+            pending_meta: std::cell::RefCell::new(Vec::new()),
         })
     }
 

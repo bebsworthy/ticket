@@ -3,9 +3,9 @@ id: TCK-5cra
 
 title: 'Failing commands write nothing (theme export, pre-flight bookkeeping)'
 
-status: todo
-closed:
-status_changed: 2026-11-15T23:06:39Z
+status: done
+closed: 2026-11-16T00:06:09Z
+status_changed: 2026-11-16T00:06:09Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: [TCK-qhck]
 
 parent:
 
-rank: 65536
+rank:
 ---
 
 # Description

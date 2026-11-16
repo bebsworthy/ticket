@@ -18,7 +18,9 @@
 //!   every op holds the mirror lock, imports pending theme-file changes
 //!   first (the import-before-write rule), then writes or removes its
 //!   theme's file — a hand-edited file is never overwritten (a conflict
-//!   warning, exit 2).
+//!   warning, exit 2). TCK-5cra: an op that is refused anyway (bad input,
+//!   unknown slug, collision) is refused before that pass and writes
+//!   nothing ([`refuse_early`]).
 //!
 //! Rename semantics (Q-012, kept visible in `theme rename --help`): the
 //! slug is the stable identity; rename mutates display fields only, which
@@ -27,6 +29,7 @@
 use serde_json::{json, Value};
 
 use crate::cli::{CliContext, ThemeCommand};
+use crate::consts::FAILED_COMMAND_KEEPS_PENDING_IMPORTS;
 use crate::envelope::Output;
 use crate::error::TicketError;
 use crate::mirror::{self, themes};
@@ -92,7 +95,13 @@ fn clearable_text(value: &Option<String>) -> Option<Option<String>> {
 /// `theme add` — derivation/collision errors come from the store; success
 /// prints the one-line summary and the theme object as the JSON payload.
 pub fn add_with(resolved: &ResolvedProject, input: NewTheme) -> Result<Output, TicketError> {
+    let valid = crate::store::validate_new_theme(&input)?;
     let _lock = mirror::lock::acquire(resolved)?;
+    refuse_early(
+        resolved,
+        &valid.slug,
+        resolved.store.theme_add_check(&valid.slug),
+    )?;
     let pre = themes::pass(resolved, themes::Phase::All)?;
     let theme = resolved.store.theme_add(input)?;
     events::emit(resolved, events::Change::theme("created", &theme.slug));
@@ -105,6 +114,26 @@ pub fn add_with(resolved: &ResolvedProject, input: NewTheme) -> Result<Output, T
         pre,
         post,
     ))
+}
+
+/// TCK-5cra: a failing theme op writes nothing — the theme pass (which
+/// imports theme-file changes and exports missing files, the seeded
+/// registry included on first use) runs only once the store's read-only
+/// `check` passes, or when a pending theme-file change of `slug` may
+/// change the verdict ([`FAILED_COMMAND_KEEPS_PENDING_IMPORTS`]); the
+/// store op re-checks after the pass either way.
+fn refuse_early(
+    resolved: &ResolvedProject,
+    slug: &str,
+    check: Result<(), TicketError>,
+) -> Result<(), TicketError> {
+    let Err(err) = check else {
+        return Ok(());
+    };
+    if FAILED_COMMAND_KEEPS_PENDING_IMPORTS && themes::pending_slugs(resolved)?.contains(slug) {
+        return Ok(());
+    }
+    Err(err)
 }
 
 /// The theme ops' mirror channels (TCK-0132): imported theme-file changes
@@ -136,7 +165,9 @@ pub fn rename_with(
     slug: &str,
     patch: ThemePatch,
 ) -> Result<Output, TicketError> {
+    crate::store::validate_theme_patch(&patch)?;
     let _lock = mirror::lock::acquire(resolved)?;
+    refuse_early(resolved, slug, resolved.store.theme_rename_check(slug))?;
     let pre = themes::pass(resolved, themes::Phase::All)?;
     let (old, new) = resolved.store.theme_rename(slug, &patch)?;
     events::emit(resolved, events::Change::theme("updated", &new.slug));
@@ -160,6 +191,7 @@ pub fn rename_with(
 /// delete help text).
 pub fn delete_with(resolved: &ResolvedProject, slug: &str) -> Result<Output, TicketError> {
     let _lock = mirror::lock::acquire(resolved)?;
+    refuse_early(resolved, slug, resolved.store.theme_delete_check(slug))?;
     let pre = themes::pass(resolved, themes::Phase::All)?;
     let theme = resolved.store.theme_delete(slug)?;
     events::emit(resolved, events::Change::theme("deleted", &theme.slug));

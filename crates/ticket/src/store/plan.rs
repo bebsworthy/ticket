@@ -20,7 +20,6 @@ use serde_json::json;
 
 use crate::error::{ErrorKind, TicketError};
 
-use super::tickets::finish_tx;
 use super::Store;
 
 /// One stream as `plan set` hands it to the store: canonical ticket ids,
@@ -118,7 +117,7 @@ impl Store {
                 .map(|(stream, claimed_by, _)| DroppedClaim { stream, claimed_by })
                 .collect())
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Delete the plan (claims included). Returns the number of streams
@@ -127,7 +126,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = clear_tx(conn);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Claim stream `name` for `actor`: ONE guarded `UPDATE … WHERE name =

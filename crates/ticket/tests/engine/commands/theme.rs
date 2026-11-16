@@ -308,3 +308,150 @@ fn delete_guard_error_lists_referrers_as_bullets() {
     )
     .unwrap();
 }
+
+// --- TCK-5cra: a refused theme op writes nothing ------------------------------------
+
+fn themes_dir(resolved: &ticket::project::resolution::ResolvedProject) -> std::path::PathBuf {
+    resolved.task_dir.join("_themes")
+}
+
+fn theme_files(resolved: &ticket::project::resolution::ResolvedProject) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(themes_dir(resolved))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn patch_name(name: &str) -> ThemePatch {
+    ThemePatch {
+        name: Some(name.to_string()),
+        description: None,
+        color: None,
+    }
+}
+
+#[test]
+fn a_refused_theme_op_exports_nothing() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    new_with(
+        &mut resolved,
+        "Uses search",
+        TicketStatus::Todo,
+        Some("search"),
+        None,
+    )
+    .unwrap();
+    let before = common::api::dump_db_raw(sb.root());
+    let refusals = [
+        (
+            add_with(
+                &resolved,
+                NewTheme {
+                    name: "Core again".to_string(),
+                    slug: Some("core".to_string()),
+                    description: None,
+                    color: None,
+                },
+            )
+            .unwrap_err(),
+            ErrorKind::Conflict,
+        ),
+        (
+            rename_with(&resolved, "nope", patch_name("New")).unwrap_err(),
+            ErrorKind::NotFound,
+        ),
+        (
+            rename_with(&resolved, "core", ThemePatch::default()).unwrap_err(),
+            ErrorKind::Invalid,
+        ),
+        (
+            delete_with(&resolved, "nope").unwrap_err(),
+            ErrorKind::NotFound,
+        ),
+        (
+            delete_with(&resolved, "search").unwrap_err(),
+            ErrorKind::Conflict,
+        ),
+    ];
+    for (err, kind) in refusals {
+        assert_eq!(err.kind, kind, "{}", err.message);
+    }
+    assert!(
+        !themes_dir(&resolved).exists(),
+        "no seed export: {:?}",
+        theme_files(&resolved)
+    );
+    assert_eq!(common::api::dump_db_raw(sb.root()), before);
+}
+
+#[test]
+fn a_successful_theme_op_still_exports_the_seeds() {
+    let sb = Sandbox::new();
+    let resolved = sb.resolved();
+    assert!(!themes_dir(&resolved).exists());
+    rename_with(&resolved, "core", patch_name("Kernel")).unwrap();
+    let files = theme_files(&resolved);
+    assert_eq!(files.len(), 9, "{files:?}");
+    let core = std::fs::read_to_string(themes_dir(&resolved).join("core.toml")).unwrap();
+    assert!(core.contains("name = \"Kernel\""), "{core}");
+}
+
+#[test]
+fn a_pulled_theme_file_lets_the_op_naming_it_succeed() {
+    let sb = Sandbox::new();
+    let resolved = sb.resolved();
+    // The registry is exported (as after any earlier sync); then another
+    // clone's new theme file arrives.
+    ticket::sync::sync_with(&resolved, false, false, false).unwrap();
+    let pulled = themes_dir(&resolved).join("pulled.toml");
+    std::fs::write(&pulled, "name = \"Pulled\"\n").unwrap();
+    assert!(resolved.store.get_theme("pulled").unwrap().is_none());
+
+    // The pending import decides the verdict: rename imports, then renames.
+    let out = rename_with(&resolved, "pulled", patch_name("Renamed")).unwrap();
+    assert_eq!(
+        out.markdown,
+        "theme updated: pulled (Renamed)\nchanged: name: Pulled -> Renamed"
+    );
+    assert_eq!(out.notes.len(), 1, "the import note: {:?}", out.notes);
+    let file = std::fs::read_to_string(&pulled).unwrap();
+    assert!(file.contains("name = \"Renamed\""), "{file}");
+
+    // Another pulled file: delete imports it, then deletes it.
+    let gone = themes_dir(&resolved).join("gone.toml");
+    std::fs::write(&gone, "name = \"Gone\"\n").unwrap();
+    delete_with(&resolved, "gone").unwrap();
+    assert!(!gone.exists());
+    assert!(resolved.store.get_theme("gone").unwrap().is_none());
+
+    // q-wtwk15p's default (FAILED_COMMAND_KEEPS_PENDING_IMPORTS): an add
+    // colliding with a pulled file is judged after the import — refused,
+    // and the import stays.
+    std::fs::write(themes_dir(&resolved).join("late.toml"), "name = \"Late\"\n").unwrap();
+    let err = add_with(
+        &resolved,
+        NewTheme {
+            name: "Late".to_string(),
+            slug: None,
+            description: None,
+            color: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict, "{}", err.message);
+    assert_eq!(
+        resolved
+            .store
+            .get_theme("late")
+            .unwrap()
+            .map(|theme| theme.name),
+        Some("Late".to_string())
+    );
+}

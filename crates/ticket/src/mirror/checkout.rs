@@ -212,8 +212,8 @@ pub enum BootstrapState {
 /// The bootstrap gate's state (TCK-gchx). With the marker set: no I/O
 /// beyond the one `mirror_meta` read (none when `meta` is passed). Without
 /// it: one readdir plus the id set ([`new_ticket_dirs`]). Never writes —
-/// the mutation pre-flight records the marker lazily; reads stay
-/// side-effect free.
+/// a successful mutation's pre-flight records the marker lazily; reads
+/// stay side-effect free.
 pub fn bootstrap_state(resolved: &ResolvedProject) -> Result<BootstrapState, TicketError> {
     if resolved.store.mirror_meta_get(META_BOOTSTRAP)?.is_some() {
         return Ok(BootstrapState::Bootstrapped);
@@ -271,6 +271,14 @@ fn unadopted_refusal(resolved: &ResolvedProject, count: usize) -> TicketError {
 /// TCK-gchx: first the bootstrap gate — a database never reconciled with
 /// a task dir that holds unadopted ticket directories refuses the
 /// mutation (exit 2, nothing written) until `ticket sync` adopts them.
+///
+/// TCK-5cra: the pre-flight's own `mirror_meta` bookkeeping (the marker,
+/// the fingerprint, the task-dir mtime, the pause) is deferred
+/// ([`crate::store::Store::mirror_meta_defer`]): it lands with the
+/// command's first committing write transaction, so a command that fails
+/// before writing records none of it and the next pre-flight redoes the
+/// cheap check. Imports it runs commit on their own (and carry the queue
+/// so far with them).
 pub(crate) fn preflight(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
     preflight_gated(resolved, true)
 }
@@ -293,7 +301,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                 let stamp = now_utc();
                 resolved
                     .store
-                    .mirror_meta_set_many(&[(META_BOOTSTRAP, Some(&stamp))])?;
+                    .mirror_meta_defer(&[(META_BOOTSTRAP, Some(&stamp))]);
             }
         }
     }
@@ -309,11 +317,11 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
         // First sight (an upgrade, a new database): record, never check —
         // the bootstrap gate above already vouched for the task dir.
         (Some(now), None) => {
-            resolved.store.mirror_meta_set_many(&[
+            resolved.store.mirror_meta_defer(&[
                 (META_RECONCILED, Some(now)),
                 (META_CHECKED, Some(now)),
                 (META_DIR_MTIME, mtime_now.as_deref()),
-            ])?;
+            ]);
         }
         // HEAD moved since the last check — or a pause stands (a `stash
         // pop` restores the files without moving HEAD back, so a paused
@@ -337,11 +345,11 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                     at: now_utc(),
                 };
                 let json = serde_json::to_string(&record).unwrap_or_default();
-                resolved.store.mirror_meta_set_many(&[
+                resolved.store.mirror_meta_defer(&[
                     (META_PAUSE, Some(&json)),
                     (META_CHECKED, Some(now)),
                     (META_DIR_MTIME, mtime_now.as_deref()),
-                ])?;
+                ]);
                 pause = Some(record);
             } else {
                 // The pause (if any) lifts first, so the guarded imports
@@ -349,7 +357,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                 // check on the next mutation, which then finds the
                 // imported files clean.
                 if pause.take().is_some() {
-                    resolved.store.mirror_meta_delete(META_PAUSE)?;
+                    resolved.store.mirror_meta_defer(&[(META_PAUSE, None)]);
                 }
                 for id in &check.tickets {
                     if resolved.store.get_ticket(id)?.is_some() {
@@ -362,11 +370,11 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                 if std::env::var("TICKET_TEST_POISON_PREFLIGHT").is_ok() {
                     std::process::abort();
                 }
-                resolved.store.mirror_meta_set_many(&[
+                resolved.store.mirror_meta_defer(&[
                     (META_RECONCILED, Some(now)),
                     (META_CHECKED, Some(now)),
                     (META_DIR_MTIME, mtime_now.as_deref()),
-                ])?;
+                ]);
             }
         }
         // HEAD unmoved (or no git): directory changes only.
@@ -389,7 +397,7 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
                 }
                 resolved
                     .store
-                    .mirror_meta_set_many(&[(META_DIR_MTIME, mtime_now.as_deref())])?;
+                    .mirror_meta_defer(&[(META_DIR_MTIME, mtime_now.as_deref())]);
             }
         }
     }
@@ -404,6 +412,8 @@ fn preflight_gated(resolved: &ResolvedProject, refuse: bool) -> Result<RegenRepo
 /// conflicts remain are explicit records now. Clears the pause. Returns
 /// the pause that was active, for the sync's note.
 pub(crate) fn record_reconciled(resolved: &ResolvedProject) -> Result<Option<Pause>, TicketError> {
+    // Written directly: whatever a pre-flight queued is superseded here.
+    resolved.store.mirror_meta_discard_pending();
     let meta = resolved.store.mirror_meta_all()?;
     let previous: Option<Pause> = meta
         .get(META_PAUSE)
@@ -437,7 +447,16 @@ pub(crate) fn record_reconciled(resolved: &ResolvedProject) -> Result<Option<Pau
 /// watcher's to refuse: the tick does nothing and the next mutation says so.
 pub(crate) fn watch_tick(resolved: &ResolvedProject) -> Result<RegenReport, TicketError> {
     let _lock = super::lock::acquire(resolved)?;
-    preflight_gated(resolved, false)
+    // TCK-5cra: the tick is its own scope on the server's shared handle —
+    // it starts from an empty queue and, as no command follows its
+    // pre-flight, writes what it queued (or drops it on an error).
+    resolved.store.mirror_meta_discard_pending();
+    let result = preflight_gated(resolved, false).and_then(|report| {
+        resolved.store.mirror_meta_flush()?;
+        Ok(report)
+    });
+    resolved.store.mirror_meta_discard_pending();
+    result
 }
 
 /// Adopt `names` into `report` (notes for adoptions, conflicts as usual).
@@ -636,6 +655,30 @@ mod tests {
         file.set_modified(mtime).unwrap();
         drop(file);
         touched_after(&std::fs::metadata(&path).unwrap(), generated_at)
+    }
+
+    /// TCK-5cra: a watcher tick on the server's shared handle starts from
+    /// an empty deferred queue (a failed request's leftovers never land)
+    /// and writes what its own pre-flight queued.
+    #[test]
+    fn watch_tick_is_its_own_meta_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let resolved = ResolvedProject {
+            shortcode: "TCK".into(),
+            root: tmp.path().to_path_buf(),
+            task_dir: tmp.path().join("docs/tasks"),
+            store: crate::store::Store::open(tmp.path()).unwrap(),
+            via_worktree: None,
+            actor: crate::actor::ActorSource::Fixed(None),
+        };
+        resolved
+            .store
+            .mirror_meta_defer(&[(META_RECONCILED, Some("stale"))]);
+        watch_tick(&resolved).unwrap();
+        resolved.store.mirror_meta_discard_pending();
+        let meta = resolved.store.mirror_meta_all().unwrap();
+        assert!(!meta.contains_key(META_RECONCILED), "{meta:?}");
+        assert!(meta.contains_key(META_BOOTSTRAP), "{meta:?}");
     }
 
     #[test]

@@ -39,7 +39,6 @@ use serde_json::json;
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Theme;
 
-use super::tickets::finish_tx;
 use super::Store;
 
 /// Maximum slug length (TCK-0008 spec: max 32 chars).
@@ -119,6 +118,87 @@ pub fn derive_theme_slug(name: &str) -> String {
     slug
 }
 
+/// The checks of [`Store::theme_add`] that need no database (TCK-5cra:
+/// `theme add` runs them before the mirror lock and the theme pass, so a
+/// refused name, slug or color writes nothing): the name, the explicit
+/// or derived slug and its rules, the color.
+pub fn validate_new_theme(input: &NewTheme) -> Result<ValidTheme, TicketError> {
+    let name = validate_theme_name(&input.name)?;
+    let slug = match input.slug.as_deref() {
+        Some(explicit) => {
+            let explicit = explicit.trim();
+            if explicit.is_empty() {
+                return Err(invalid_slug_error(""));
+            }
+            validate_explicit_slug(explicit)?;
+            explicit.to_string()
+        }
+        None => {
+            let derived = derive_theme_slug(&name);
+            if derived.is_empty() {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "cannot derive a slug from name {name:?} (no [a-z0-9] characters \
+                         after folding) — pass an explicit --slug"
+                    ),
+                )
+                .with_details(json!({ "name": name })));
+            }
+            let len = derived.chars().count();
+            if len > SLUG_MAX {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "derived slug {derived:?} is {len} characters (max {SLUG_MAX}) — \
+                         pass an explicit --slug"
+                    ),
+                )
+                .with_details(json!({ "derived": derived, "max": SLUG_MAX })));
+            }
+            derived
+        }
+    };
+    let color = match &input.color {
+        Some(raw) => Some(validate_color(raw)?),
+        None => None,
+    };
+    Ok(ValidTheme {
+        name,
+        slug,
+        description: input.description.clone(),
+        color,
+    })
+}
+
+/// [`validate_new_theme`]'s result: the stored forms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidTheme {
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub color: Option<String>,
+}
+
+/// The checks of [`Store::theme_rename`] that need no database (an empty
+/// patch, the name, the color) — run before the theme pass (TCK-5cra).
+pub fn validate_theme_patch(patch: &ThemePatch) -> Result<(), TicketError> {
+    if patch.is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "nothing to change — pass --name, --description, or --color (the slug is the \
+             stable identity and never changes)",
+        ));
+    }
+    if let Some(name) = &patch.name {
+        validate_theme_name(name)?;
+    }
+    if let Some(Some(color)) = &patch.color {
+        validate_color(color)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Add a theme. Slug: explicit (validated `^[a-z0-9][a-z0-9-]*$`, max
     /// 32 chars) or derived from the name; a derived slug over 32 chars
@@ -128,46 +208,12 @@ impl Store {
     /// `BEGIN IMMEDIATE` transaction, so concurrent adds of the same slug
     /// serialize and the loser gets the Conflict.
     pub fn theme_add(&self, input: NewTheme) -> Result<Theme, TicketError> {
-        let name = validate_theme_name(&input.name)?;
-        let slug = match input.slug.as_deref() {
-            Some(explicit) => {
-                let explicit = explicit.trim();
-                if explicit.is_empty() {
-                    return Err(invalid_slug_error(""));
-                }
-                validate_explicit_slug(explicit)?;
-                explicit.to_string()
-            }
-            None => {
-                let derived = derive_theme_slug(&name);
-                if derived.is_empty() {
-                    return Err(TicketError::new(
-                        ErrorKind::Invalid,
-                        format!(
-                            "cannot derive a slug from name {name:?} (no [a-z0-9] characters \
-                             after folding) — pass an explicit --slug"
-                        ),
-                    )
-                    .with_details(json!({ "name": name })));
-                }
-                let len = derived.chars().count();
-                if len > SLUG_MAX {
-                    return Err(TicketError::new(
-                        ErrorKind::Invalid,
-                        format!(
-                            "derived slug {derived:?} is {len} characters (max {SLUG_MAX}) — \
-                             pass an explicit --slug"
-                        ),
-                    )
-                    .with_details(json!({ "derived": derived, "max": SLUG_MAX })));
-                }
-                derived
-            }
-        };
-        let color = match &input.color {
-            Some(raw) => Some(validate_color(raw)?),
-            None => None,
-        };
+        let ValidTheme {
+            name,
+            slug,
+            description,
+            color,
+        } = validate_new_theme(&input)?;
 
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
@@ -177,7 +223,7 @@ impl Store {
             }
             conn.execute(
                 "INSERT INTO themes (slug, name, description, color) VALUES (?1, ?2, ?3, ?4)",
-                params![slug, name, input.description, color],
+                params![slug, name, description, color],
             )?;
             fetch_theme(conn, &slug)?.ok_or_else(|| {
                 TicketError::new(
@@ -186,7 +232,7 @@ impl Store {
                 )
             })
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Rename a theme: mutates `name`/`description`/`color` ONLY — the slug
@@ -199,19 +245,7 @@ impl Store {
         slug: &str,
         patch: &ThemePatch,
     ) -> Result<(Theme, Theme), TicketError> {
-        if patch.is_empty() {
-            return Err(TicketError::new(
-                ErrorKind::Invalid,
-                "nothing to change — pass --name, --description, or --color (the slug is the \
-                 stable identity and never changes)",
-            ));
-        }
-        if let Some(name) = &patch.name {
-            validate_theme_name(name)?;
-        }
-        if let Some(Some(color)) = &patch.color {
-            validate_color(color)?;
-        }
+        validate_theme_patch(patch)?;
 
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
@@ -239,7 +273,7 @@ impl Store {
             })?;
             Ok((old, new))
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Delete a theme. Guarded: any ticket row (live or tombstoned)
@@ -253,20 +287,34 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
-            let theme = fetch_theme(conn, slug)?.ok_or_else(|| theme_not_found_error(slug))?;
-            let mut stmt = conn.prepare(
-                "SELECT id, title FROM tickets WHERE theme = ?1 ORDER BY created_at, id",
-            )?;
-            let referrers: Vec<(String, String)> = stmt
-                .query_map(params![slug], |row| Ok((row.get("id")?, row.get("title")?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if !referrers.is_empty() {
-                return Err(theme_in_use_error(slug, &referrers));
-            }
+            let theme = delete_guard(conn, slug)?;
             conn.execute("DELETE FROM themes WHERE slug = ?1", params![slug])?;
             Ok(theme)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
+    }
+
+    /// TCK-5cra: [`Store::theme_add`]'s collision refusal, read-only —
+    /// the same error, before the theme pass runs.
+    pub fn theme_add_check(&self, slug: &str) -> Result<(), TicketError> {
+        match fetch_theme(&self.conn, slug)? {
+            Some(existing) => Err(theme_exists_error(&self.conn, slug, &existing)),
+            None => Ok(()),
+        }
+    }
+
+    /// TCK-5cra: [`Store::theme_rename`]'s unknown-slug refusal,
+    /// read-only.
+    pub fn theme_rename_check(&self, slug: &str) -> Result<(), TicketError> {
+        fetch_theme(&self.conn, slug)?
+            .map(|_| ())
+            .ok_or_else(|| theme_not_found_error(slug))
+    }
+
+    /// TCK-5cra: [`Store::theme_delete`]'s refusals (unknown slug, still
+    /// referenced), read-only.
+    pub fn theme_delete_check(&self, slug: &str) -> Result<(), TicketError> {
+        delete_guard(&self.conn, slug).map(|_| ())
     }
 
     /// Every theme with its referrer counts, ordered by slug (deterministic;
@@ -316,6 +364,21 @@ fn fetch_theme(conn: &Connection, slug: &str) -> Result<Option<Theme>, TicketErr
         })),
         None => Ok(None),
     }
+}
+
+/// The delete refusals: the theme, or `NotFound` / the in-use `Conflict`
+/// listing every referrer (live and tombstoned).
+fn delete_guard(conn: &Connection, slug: &str) -> Result<Theme, TicketError> {
+    let theme = fetch_theme(conn, slug)?.ok_or_else(|| theme_not_found_error(slug))?;
+    let mut stmt =
+        conn.prepare("SELECT id, title FROM tickets WHERE theme = ?1 ORDER BY created_at, id")?;
+    let referrers: Vec<(String, String)> = stmt
+        .query_map(params![slug], |row| Ok((row.get("id")?, row.get("title")?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !referrers.is_empty() {
+        return Err(theme_in_use_error(slug, &referrers));
+    }
+    Ok(theme)
 }
 
 // --- validation ------------------------------------------------------------------

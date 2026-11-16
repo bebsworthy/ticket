@@ -11,7 +11,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::clock::now_utc;
 use crate::error::{ErrorKind, TicketError};
 
-use super::tickets::finish_tx;
 use super::Store;
 
 /// Record `old → new` inside the caller's transaction. Idempotent for the
@@ -92,6 +91,6 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = record_alias_tx(conn, old, new);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 }

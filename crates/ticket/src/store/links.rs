@@ -30,7 +30,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Ticket;
 
-use super::tickets::{finish_tx, require_ticket};
+use super::tickets::require_ticket;
 use super::Store;
 
 /// The three CLI link kinds (SPEC §4.4 table, §6 spelling — hyphenated).
@@ -161,7 +161,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = link_add_tx(conn, id, kind, other);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Remove one link edge. The sugar direction finds the stored edge:
@@ -180,7 +180,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = link_remove_tx(conn, id, kind, other);
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Validate one link target a mirror import would ADD (TCK-0132,
@@ -236,7 +236,7 @@ impl Store {
                 blocks_cycle(conn, &from, &to)
             }
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Remove one imported edge, idempotently (TCK-0132): a missing edge

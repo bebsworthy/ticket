@@ -49,7 +49,7 @@ use super::comments::bump_modified_at;
 use super::discussion::{
     append_batch_tx, append_local_tx, backfill_ticket_tx, draw_id_tx, fold_tx, resolve_id_tx,
 };
-use super::tickets::{deleted_mutation_error, finish_tx, require_ticket};
+use super::tickets::{deleted_mutation_error, require_ticket};
 use super::Store;
 
 /// `question list` filters (None = no filter).
@@ -149,7 +149,7 @@ impl Store {
             }
             Ok(views)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// List a ticket's questions (creation order: `date, created_n, id`),
@@ -339,7 +339,7 @@ impl Store {
             // Logged decision.
             require_question(conn, ticket_id, qid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// `question answer <qid>`: write `answer={date, text}` and move the
@@ -382,7 +382,7 @@ impl Store {
             // question's single index row — the fold apply reindexed).
             require_question(conn, ticket_id, qid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// `question resolve <qid>`: `answered` → `resolved` (the agent
@@ -439,7 +439,7 @@ impl Store {
                 }
             }
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
     /// `question reopen <qid>` (TCK-0106): `resolved` → `answered`, the way
     /// back when the owner reverses a decision the agent already acted on.
@@ -487,7 +487,7 @@ impl Store {
             // are not indexed) — no reindex, the resolve rule.
             require_question(conn, ticket_id, qid)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 }
 

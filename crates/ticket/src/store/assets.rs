@@ -31,7 +31,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::Asset;
 
 use super::comments::bump_modified_at;
-use super::tickets::{deleted_mutation_error, finish_tx, require_ticket};
+use super::tickets::{deleted_mutation_error, require_ticket};
 use super::Store;
 
 /// `a-%06d` — six zero-padded digits (`a-000012`), the comment/question
@@ -120,7 +120,7 @@ impl Store {
             super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_asset(conn, ticket_id, &id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// One ticket's assets, id-ascending. Deleted rows ride along only when
@@ -202,7 +202,7 @@ impl Store {
             super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             asset_row_including_removed(conn, ticket_id, asset_id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// The reconcile write (TCK-0086 sync engine): an orphan mirror file is
@@ -284,7 +284,7 @@ impl Store {
                 }
             }
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// The reconcile's restore arm (`--keep-file` on an existential
@@ -312,7 +312,7 @@ impl Store {
             super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_asset(conn, ticket_id, asset_id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Update one asset's caption (`--caption` on add is [`NewAsset`]; this
@@ -340,7 +340,7 @@ impl Store {
             super::fts::reindex_ticket_in_tx(conn, ticket_id)?;
             require_asset(conn, ticket_id, asset_id)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 }
 

@@ -27,7 +27,6 @@ use rusqlite::{params, Connection};
 
 use crate::error::{ErrorKind, TicketError};
 
-use super::tickets::finish_tx;
 use super::Store;
 
 /// The lazy DDL (see the module docs for why this is not a migration).
@@ -232,7 +231,7 @@ impl Store {
             )?;
             Ok(chunks.len())
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Drop one ticket's chunks and state row (soft-deleted or otherwise
@@ -250,7 +249,7 @@ impl Store {
             )?;
             Ok(removed)
         })();
-        finish_tx(conn, result)
+        self.finish_tx(result)
     }
 
     /// Every chunk row in deterministic `(ticket, source, chunk_idx)`

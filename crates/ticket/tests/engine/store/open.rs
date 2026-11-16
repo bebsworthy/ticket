@@ -746,3 +746,82 @@ fn mirror_history_prunes_and_mirror_meta_round_trips() {
         .unwrap();
     assert_eq!(store.mirror_meta_all().unwrap().len(), 1);
 }
+
+/// The `mirror_meta` rows as stored (no deferred overlay).
+fn stored_meta(root: &std::path::Path) -> Vec<(String, String)> {
+    let conn = Connection::open(root.join(".ticket/ticket.db")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT key, value FROM mirror_meta ORDER BY key")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// TCK-5cra: deferred `mirror_meta` writes land with the next COMMIT only.
+/// A transaction that rolls back (an import that fails on purpose and
+/// becomes a conflict) keeps the queue — a lifted pause must not come
+/// back for the rest of the command — and a read transaction
+/// (`fts_consistency`) never carries it.
+#[test]
+fn deferred_mirror_meta_survives_a_rollback_and_lands_with_the_next_commit() {
+    let tmp = tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    store.mirror_meta_set("git.pause", "{\"held\":1}").unwrap();
+    store.mirror_meta_defer(&[("git.pause", None), ("git.reconciled", Some("h2"))]);
+
+    // A failing write transaction: the collision rolls back.
+    let err = store
+        .theme_add(ticket::store::NewTheme {
+            name: "Core".to_string(),
+            slug: Some("core".to_string()),
+            description: None,
+            color: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert_eq!(
+        store.mirror_meta_get("git.pause").unwrap(),
+        None,
+        "still lifted"
+    );
+    assert_eq!(
+        store.mirror_meta_get("git.reconciled").unwrap().as_deref(),
+        Some("h2")
+    );
+    // A read transaction neither writes nor drops it.
+    store.fts_consistency().unwrap();
+    assert_eq!(
+        stored_meta(tmp.path()),
+        vec![("git.pause".to_string(), "{\"held\":1}".to_string())]
+    );
+
+    // The next committing write carries it.
+    store
+        .theme_add(ticket::store::NewTheme {
+            name: "Fresh".to_string(),
+            slug: None,
+            description: None,
+            color: None,
+        })
+        .unwrap();
+    assert_eq!(
+        stored_meta(tmp.path()),
+        vec![("git.reconciled".to_string(), "h2".to_string())]
+    );
+    // ... once: the queue is empty after the COMMIT.
+    store.mirror_meta_set("git.reconciled", "h3").unwrap();
+    store
+        .theme_add(ticket::store::NewTheme {
+            name: "Fresher".to_string(),
+            slug: None,
+            description: None,
+            color: None,
+        })
+        .unwrap();
+    assert_eq!(
+        store.mirror_meta_get("git.reconciled").unwrap().as_deref(),
+        Some("h3")
+    );
+}

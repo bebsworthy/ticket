@@ -232,6 +232,24 @@ pub struct GenerationRecord<'a> {
 }
 
 /// One earlier generation of a mirror file (TCK-0134, `mirror_history`).
+/// Upsert (`Some`) or delete (`None`) `mirror_meta` keys on `conn` — the
+/// caller owns the transaction.
+fn write_meta<'a>(
+    conn: &rusqlite::Connection,
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<(), TicketError> {
+    for (key, value) in entries {
+        match value {
+            Some(value) => conn.execute(
+                "INSERT OR REPLACE INTO mirror_meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )?,
+            None => conn.execute("DELETE FROM mirror_meta WHERE key = ?1", params![key])?,
+        };
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorGeneration {
     pub hash: String,
@@ -240,17 +258,33 @@ pub struct PriorGeneration {
 
 impl Store {
     /// Every `mirror_meta` key/value (TCK-0134) — a handful of rows, read
-    /// in one query by the mutation pre-flight.
+    /// in one query by the mutation pre-flight. Deferred entries
+    /// ([`Store::mirror_meta_defer`]) are applied on top.
     pub fn mirror_meta_all(&self) -> Result<HashMap<String, String>, TicketError> {
         let mut stmt = self.conn.prepare("SELECT key, value FROM mirror_meta")?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        for (key, value) in self.pending_meta.borrow().iter() {
+            match value {
+                Some(value) => rows.insert(key.clone(), value.clone()),
+                None => rows.remove(key),
+            };
+        }
         Ok(rows)
     }
 
-    /// One `mirror_meta` value.
+    /// One `mirror_meta` value (a deferred entry wins).
     pub fn mirror_meta_get(&self, key: &str) -> Result<Option<String>, TicketError> {
+        if let Some((_, value)) = self
+            .pending_meta
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(pending, _)| pending == key)
+        {
+            return Ok(value.clone());
+        }
         Ok(self
             .conn
             .query_row(
@@ -268,17 +302,59 @@ impl Store {
         entries: &[(&str, Option<&str>)],
     ) -> Result<(), TicketError> {
         let tx = self.conn.unchecked_transaction()?;
-        for (key, value) in entries {
-            match value {
-                Some(value) => tx.execute(
-                    "INSERT OR REPLACE INTO mirror_meta (key, value) VALUES (?1, ?2)",
-                    params![key, value],
-                )?,
-                None => tx.execute("DELETE FROM mirror_meta WHERE key = ?1", params![key])?,
-            };
-        }
+        write_meta(&tx, entries.iter().map(|(key, value)| (*key, *value)))?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// TCK-5cra: queue `mirror_meta` writes (a `None` value deletes the
+    /// key) for the next committing write transaction
+    /// ([`Store::finish_tx`]) or an explicit [`Store::mirror_meta_flush`].
+    /// A command that fails before writing never lands them; the next
+    /// pre-flight recomputes them from the world.
+    pub fn mirror_meta_defer(&self, entries: &[(&str, Option<&str>)]) {
+        self.pending_meta.borrow_mut().extend(
+            entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.map(str::to_string))),
+        );
+    }
+
+    /// TCK-5cra: drop the deferred `mirror_meta` writes unwritten — the
+    /// end of a command's scope on a long-lived handle.
+    pub fn mirror_meta_discard_pending(&self) {
+        self.pending_meta.borrow_mut().clear();
+    }
+
+    /// TCK-5cra: write the deferred `mirror_meta` entries now (in their
+    /// own transaction; nothing queued is a no-op).
+    pub(crate) fn mirror_meta_flush(&self) -> Result<(), TicketError> {
+        let pending = std::mem::take(&mut *self.pending_meta.borrow_mut());
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        write_meta(
+            &tx,
+            pending
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_deref())),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Store::finish_tx`]'s half of the deferral: write the queue inside
+    /// the caller's open transaction (the queue is cleared once it
+    /// commits).
+    pub(super) fn flush_pending_meta_in_tx(&self) -> Result<(), TicketError> {
+        let pending = self.pending_meta.borrow();
+        write_meta(
+            &self.conn,
+            pending
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_deref())),
+        )
     }
 
     /// Set one `mirror_meta` key.
