@@ -41,10 +41,11 @@ use rusqlite::{params, Connection, Row};
 
 use crate::clock::{monotonic_after, now_utc};
 use crate::error::{ErrorKind, TicketError};
-use crate::model::{Question, Suggestion};
+use crate::model::{Asset, Question, Suggestion};
 
 use crate::discussion::{Op, QuestionBody};
 
+use super::assets::{add_asset_tx, require_asset, NewAsset};
 use super::comments::bump_modified_at;
 use super::discussion::{
     append_batch_tx, append_local_tx, backfill_ticket_tx, draw_id_tx, fold_tx, resolve_id_tx,
@@ -77,6 +78,17 @@ impl NewQuestion {
             ),
         }
     }
+}
+
+/// One image `question add` uploads (TCK-vhsa): the asset row's input,
+/// the mirror path its bytes were written to (`<dir>/assets/<file>`,
+/// project-relative), and the write's timestamp (row `created_at` and the
+/// `mirror_state` generation time).
+#[derive(Debug, Clone)]
+pub struct NewAssetFile {
+    pub asset: NewAsset,
+    pub mirror_path: String,
+    pub generated_at: String,
 }
 
 /// A question joined with its suggestions (SPEC §4.3's view shape) — what
@@ -115,6 +127,21 @@ impl Store {
         ticket_id: &str,
         batch: &[NewQuestion],
     ) -> Result<Vec<QuestionView>, TicketError> {
+        Ok(self.add_questions_with_assets(ticket_id, &[], batch)?.1)
+    }
+
+    /// [`Store::add_questions`] plus the asset rows of the images the batch
+    /// uploads (TCK-vhsa), in ONE `BEGIN IMMEDIATE`: each asset row and its
+    /// file's `mirror_state` record (the caller has ALREADY written the
+    /// bytes, file-first like `asset add`), then the questions. The fold
+    /// apply's reindex covers the asset rows too — one FTS pass. A failure
+    /// rolls everything back; the caller then deletes the files it wrote.
+    pub fn add_questions_with_assets(
+        &self,
+        ticket_id: &str,
+        assets: &[NewAssetFile],
+        batch: &[NewQuestion],
+    ) -> Result<(Vec<Asset>, Vec<QuestionView>), TicketError> {
         debug_assert!(!batch.is_empty(), "the command layer refuses empty batches");
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
@@ -122,6 +149,17 @@ impl Store {
             let ticket = require_ticket(conn, ticket_id)?;
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
+            }
+            let mut created = Vec::with_capacity(assets.len());
+            for file in assets {
+                let id = add_asset_tx(conn, ticket_id, &file.asset, &file.generated_at)?;
+                self.mirror_record(
+                    &file.mirror_path,
+                    &file.asset.sha256,
+                    &file.generated_at,
+                    &ticket.revision,
+                )?;
+                created.push(id);
             }
             // TCK-0131: random ids drawn inside this transaction, then the
             // batch's `question.add` events (one stamp, consecutive `n`)
@@ -156,7 +194,11 @@ impl Store {
             for id in &ids {
                 views.push(require_question(conn, ticket_id, id)?);
             }
-            Ok(views)
+            let mut rows = Vec::with_capacity(created.len());
+            for id in &created {
+                rows.push(require_asset(conn, ticket_id, id)?);
+            }
+            Ok((rows, views))
         })();
         self.finish_tx(result)
     }

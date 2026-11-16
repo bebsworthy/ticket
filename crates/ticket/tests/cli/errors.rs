@@ -80,6 +80,10 @@ impl Setup {
             .run(["task", &t, "link", "add", "blocks", &o])
             .ok();
         world.cli(&project).run(["task", &d, "delete"]).ok();
+        // TCK-vhsa: an image one byte over the asset cap (sparse).
+        std::fs::File::create(world.root().join("huge.png"))
+            .and_then(|file| file.set_len(ticket::consts::ASSET_MAX_BYTES as u64 + 1))
+            .expect("huge.png");
         new("Last");
         Setup {
             world,
@@ -372,6 +376,17 @@ impl Row {
     }
 }
 
+/// A markdown `question add` refusal (TCK-vhsa).
+fn md_row(t: &str, msg: &str, stdin: &str) -> Row {
+    row(
+        "task <ID> question add",
+        &["task", t, "question", "add"],
+        "invalid",
+        msg,
+    )
+    .stdin(stdin.to_string())
+}
+
 fn row(path: &'static str, args: &[&str], code: &'static str, msg: impl Into<String>) -> Row {
     Row {
         path,
@@ -615,6 +630,39 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             "line 1: multiple needs at least 2 suggestions (1 given)",
         )
         .stdin(r#"{"question":"q","suggestions":[{"text":"a"}],"multiple":true}"#),
+        // TCK-vhsa: the markdown front-end — every refusal names its
+        // physical line and writes nothing (image files included).
+        md_row(t, "line 2: text before the first \"# \" question", "\nstray\n# Q\n"),
+        md_row(t, "line 2: question must be non-empty", "# Q\n#\n"),
+        md_row(t, "line 3: option title must be non-empty", "# Q\n\n## \n"),
+        md_row(t, "line 2: code fence opened here is never closed", "# Q\n```\n## a\n"),
+        md_row(t, "line 1: front matter is never closed", "---\nblocking: true\n# Q\n"),
+        md_row(t, "line 2: unknown front matter key \"pros\"", "---\npros: x\n---\n# Q\n"),
+        md_row(
+            t,
+            "line 4: at most one suggestion may be recommended (2 are)",
+            "# Q\nwhy\n## a (recommended)\n## b (recommended)\n",
+        ),
+        md_row(
+            t,
+            "line 2: default 3 is out of range — the question has 2 suggestions",
+            "---\ndefault: 3\n---\n# Q\n## a\n## b\n",
+        ),
+        md_row(
+            t,
+            "line 2: multiple needs at least 2 suggestions (1 given)",
+            "---\nmultiple: true\n---\n# Q\n## a\n",
+        ),
+        md_row(
+            t,
+            &format!("line 3: image {missing_file}: "),
+            &format!("# Q\nwhy\n![a]({missing_file})\n## a\nA\n![fine](https://example.com/x.png)\n"),
+        ),
+        md_row(
+            t,
+            &format!("line 5: image {}: exceeds the 16.0 MiB asset cap", root.join("huge.png").display()),
+            &format!("# Q\nwhy\n## a\n\n![a]({})\n", root.join("huge.png").display()),
+        ),
         row(
             "task <ID> question list",
             &["task", t, "question", "list", "--status", "bogus"],

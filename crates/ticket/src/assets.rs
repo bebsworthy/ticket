@@ -490,7 +490,7 @@ pub fn sanitize_asset_filename(raw: &str) -> Option<String> {
 
 /// A `-2` suffix before the extension when `filename` is already a live
 /// asset name of the ticket (`shot.png` → `shot-2.png`), counting up.
-fn dedupe_asset_filename(filename: String, taken: &[String]) -> String {
+pub(crate) fn dedupe_asset_filename(filename: String, taken: &[String]) -> String {
     if !taken.iter().any(|name| name == &filename) {
         return filename;
     }

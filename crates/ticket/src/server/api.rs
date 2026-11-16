@@ -1399,6 +1399,8 @@ async fn questions_list(
 /// `{question,suggestions?:[{text}]}` or an array of them (batch). The
 /// body is re-serialized as the CLI's JSONL and fed to the SAME batch
 /// parser, so validation and error strings (`line N: …`) are identical.
+/// TCK-vhsa: JSON only, and `LocalFiles::Disabled` — a local image path is
+/// never read on the server (the link stays verbatim, with a warning).
 async fn question_add(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
@@ -1413,7 +1415,7 @@ async fn question_add(
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        questions::add_with(resolved, &id, &jsonl)
+        questions::add_with(resolved, &id, &jsonl, questions::LocalFiles::Disabled)
     })
     .await
 }

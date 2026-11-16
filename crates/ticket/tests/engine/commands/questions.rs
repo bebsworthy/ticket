@@ -74,13 +74,24 @@ fn mirror_dir(resolved: &ResolvedProject, id: &str) -> PathBuf {
 
 /// `question add` on the ticket behind `placeholder`, learning the ids.
 fn add_to(resolved: &mut ResolvedProject, placeholder: &str, stdin: &str) -> Output {
-    let out = add_with(resolved, &r(placeholder), stdin).unwrap();
+    let out = add_with(
+        resolved,
+        &r(placeholder),
+        stdin,
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .unwrap();
     IDS.with(|ids| ids.learn_discussion(&out.data));
     out
 }
 
 fn add(resolved: &mut ResolvedProject, stdin: &str) -> Result<Output, TicketError> {
-    let out = add_with(resolved, &r("TCK-0001"), stdin);
+    let out = add_with(
+        resolved,
+        &r("TCK-0001"),
+        stdin,
+        ticket::questions::LocalFiles::Disabled,
+    );
     // TCK-0131: question ids are random — learn them as `q-00000N`.
     if let Ok(out) = &out {
         IDS.with(|ids| ids.learn_discussion(&out.data));
@@ -195,7 +206,8 @@ fn batch_line_validation_matrix() {
             "{\"question\":\"q\",\"extra\":true}\n",
             "line 1: unknown field `extra`",
         ),
-        ("[1,2]\n", "line 1: invalid type"),
+        // TCK-vhsa: only a leading `{` is JSONL — anything else is markdown.
+        ("[1,2]\n", "line 1: text before the first \"# \" question"),
         ("{\"question\": broken\n", "line 1: expected value"),
     ] {
         let err = add(&mut resolved, stdin).unwrap_err();

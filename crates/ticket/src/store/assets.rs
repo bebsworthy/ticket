@@ -72,47 +72,8 @@ impl Store {
             if ticket.deleted_at.is_some() {
                 return Err(deleted_mutation_error(ticket_id, &ticket));
             }
-            // TCK-0002/TCK-0013 allocation pattern, asset counter.
-            conn.execute(
-                "INSERT INTO counters(name, value) VALUES ('asset', 0) \
-                 ON CONFLICT DO NOTHING",
-                (),
-            )?;
-            let num: i64 = conn.query_row(
-                "UPDATE counters SET value = value + 1 WHERE name = 'asset' RETURNING value",
-                (),
-                |row| row.get(0),
-            )?;
-            let id = format_asset_id(num);
-            let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
-                params![id],
-                |row| row.get(0),
-            )?;
-            if exists {
-                return Err(TicketError::new(
-                    ErrorKind::Conflict,
-                    format!(
-                        "asset id {id} already exists (the asset counter is behind the data — \
-                         never reuse ids; fix the counters table manually)"
-                    ),
-                ));
-            }
             let now = crate::clock::now_utc();
-            conn.execute(
-                "INSERT INTO assets (id, ticket, filename, mime, size, sha256, caption, \
-                 created_at, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
-                params![
-                    id,
-                    ticket_id,
-                    input.filename,
-                    input.mime,
-                    input.size,
-                    input.sha256,
-                    input.caption,
-                    now,
-                ],
-            )?;
+            let id = add_asset_tx(conn, ticket_id, &input, &now)?;
             bump_modified_at(conn, ticket_id, &ticket.modified_at, &now)?;
             // The filename/caption enter the search index in this same
             // transaction (TCK-0016 house rule: every searchable write
@@ -344,9 +305,67 @@ impl Store {
     }
 }
 
+/// The row half of [`Store::add_asset`] inside the caller's transaction
+/// (TCK-vhsa: `question add` lands its uploaded images and its questions in
+/// one transaction): allocate the id and insert the row. The caller checked
+/// the ticket is live, and owns the `modified_at` bump and the FTS reindex.
+/// Returns the new id.
+pub(super) fn add_asset_tx(
+    conn: &Connection,
+    ticket_id: &str,
+    input: &NewAsset,
+    now: &str,
+) -> Result<String, TicketError> {
+    // TCK-0002/TCK-0013 allocation pattern, asset counter.
+    conn.execute(
+        "INSERT INTO counters(name, value) VALUES ('asset', 0) \
+         ON CONFLICT DO NOTHING",
+        (),
+    )?;
+    let num: i64 = conn.query_row(
+        "UPDATE counters SET value = value + 1 WHERE name = 'asset' RETURNING value",
+        (),
+        |row| row.get(0),
+    )?;
+    let id = format_asset_id(num);
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "asset id {id} already exists (the asset counter is behind the data — \
+                 never reuse ids; fix the counters table manually)"
+            ),
+        ));
+    }
+    conn.execute(
+        "INSERT INTO assets (id, ticket, filename, mime, size, sha256, caption, \
+         created_at, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+        params![
+            id,
+            ticket_id,
+            &input.filename,
+            &input.mime,
+            input.size,
+            &input.sha256,
+            &input.caption,
+            now,
+        ],
+    )?;
+    Ok(id)
+}
+
 /// Fetch one live asset scoped to its ticket, mapping absence — including a
 /// soft-deleted row, which every surface hides — to NotFound.
-fn require_asset(conn: &Connection, ticket_id: &str, asset_id: &str) -> Result<Asset, TicketError> {
+pub(super) fn require_asset(
+    conn: &Connection,
+    ticket_id: &str,
+    asset_id: &str,
+) -> Result<Asset, TicketError> {
     asset_row_where(conn, ticket_id, asset_id, "AND deleted_at IS NULL")
 }
 

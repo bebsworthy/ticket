@@ -30,6 +30,7 @@ mod merge_driver;
 mod mirror;
 mod plan;
 mod project;
+mod questions;
 mod reanchor;
 mod resolve;
 mod search;

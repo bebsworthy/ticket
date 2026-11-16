@@ -125,7 +125,7 @@ Rust, `crates/ticket/src/`:
 | `discussion.rs` | the comment/question event log: line codec, content-addressed `eid`, hybrid clock, the fold |
 | `model/` | typed entities, the status-history fold |
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
-| `comments.rs` · `questions.rs` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop · asset commands · agent briefing |
+| `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload) · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |

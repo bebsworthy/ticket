@@ -152,22 +152,33 @@ impl QuestionBody {
     /// `recommended`/`default` name an option (1-based), `multiple` needs
     /// two options. The message is the input's `line N:` tail.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_keyed().map_err(|(_, message)| message)
+    }
+
+    /// [`QuestionBody::validate`] naming the offending key too
+    /// (`"recommended"`, `"default"` or `"multiple"`) — the input
+    /// front-ends map it to the physical line that set the key (TCK-vhsa).
+    pub fn validate_keyed(&self) -> Result<(), (&'static str, String)> {
         let len = self.suggestions.len();
         for (key, index) in [("recommended", self.recommended), ("default", self.default)] {
             let Some(index) = index else { continue };
             if len == 0 {
-                return Err(format!("{key} needs suggestions"));
+                return Err((key, format!("{key} needs suggestions")));
             }
             if index < 1 || index as u64 > len as u64 {
-                return Err(format!(
-                    "{key} {index} is out of range — the question has {len} suggestion{}",
-                    if len == 1 { "" } else { "s" }
+                return Err((
+                    key,
+                    format!(
+                        "{key} {index} is out of range — the question has {len} suggestion{}",
+                        if len == 1 { "" } else { "s" }
+                    ),
                 ));
             }
         }
         if self.multiple && len < 2 {
-            return Err(format!(
-                "multiple needs at least 2 suggestions ({len} given)"
+            return Err((
+                "multiple",
+                format!("multiple needs at least 2 suggestions ({len} given)"),
             ));
         }
         Ok(())

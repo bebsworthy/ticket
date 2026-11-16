@@ -480,7 +480,7 @@ Agent↔human question loop (SPEC §4.3)
 Usage: ticket task <ID> question [OPTIONS] <COMMAND>
 
 Commands:
-  add      Add questions (JSONL batch from stdin)
+  add      Add questions from stdin (markdown, or JSONL)
   list     List questions
   answer   Answer a question with free-form text
   approve  Approve suggestion N (marks the question answered)
@@ -493,14 +493,23 @@ Options:
   -h, --help            Print help
 
 ===== ticket task <ID> question add --help =====
-Add questions (JSONL batch from stdin)
+Add questions from stdin (markdown, or JSONL)
+
+Send markdown as a quoted heredoc (`<<'EOF'`): `# <question>` starts a question (one line), the text until the first `## ` is its context, each `## <title>` is an option and the text below it is the option's detail (free markdown; `###` and deeper are content, and so is everything inside a ``` or ~~~ fence). A trailing ` (recommended)` on a `## ` line marks the recommended option (`\(recommended)` keeps the text). Optional front matter (`---` lines) sets `default: N`, `blocking: true` and `multiple: true`, for a call with one `# `; several `# ` add several questions. Local images (`![alt](./x.png)`) in context and detail upload as ticket assets, relative to the current directory. Input whose first character is `{` is JSONL, one question object per line. Errors name the line (exit 1, nothing written); a question without context warns.
 
 Usage: ticket task <ID> question add [OPTIONS]
 
 Options:
-      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
-      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
-  -h, --help            Print help
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 ===== ticket task <ID> question list --help =====
 List questions

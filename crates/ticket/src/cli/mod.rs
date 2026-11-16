@@ -798,7 +798,21 @@ pub enum CommentCommand {
 /// `ticket task <ID> question …` subcommands (SPEC §4.3).
 #[derive(Debug, Subcommand)]
 pub enum QuestionCommand {
-    /// Add questions (JSONL batch from stdin)
+    /// Add questions from stdin (markdown, or JSONL)
+    ///
+    /// Send markdown as a quoted heredoc (`<<'EOF'`): `# <question>` starts
+    /// a question (one line), the text until the first `## ` is its
+    /// context, each `## <title>` is an option and the text below it is the
+    /// option's detail (free markdown; `###` and deeper are content, and so
+    /// is everything inside a ``` or ~~~ fence). A trailing ` (recommended)`
+    /// on a `## ` line marks the recommended option (`\(recommended)` keeps
+    /// the text). Optional front matter (`---` lines) sets `default: N`,
+    /// `blocking: true` and `multiple: true`, for a call with one `# `;
+    /// several `# ` add several questions. Local images (`![alt](./x.png)`)
+    /// in context and detail upload as ticket assets, relative to the
+    /// current directory. Input whose first character is `{` is JSONL, one
+    /// question object per line. Errors name the line (exit 1, nothing
+    /// written); a question without context warns.
     Add,
     /// List questions
     List {

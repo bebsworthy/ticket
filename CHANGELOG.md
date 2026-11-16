@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-vhsa — Markdown question input.** `question add` takes markdown
+  on stdin as a quoted heredoc — `#` question, context below it, `##`
+  options with free-markdown detail, ` (recommended)`, front matter for
+  `default`/`blocking`/`multiple` — so agents write rich questions with no
+  JSON escaping; JSONL (a leading `{`) still works. Errors name the
+  physical line and write nothing; questions without context or options
+  without detail warn (both formats). Local images (`![s](./s.png)`)
+  upload as ticket assets in the same transaction and the link becomes
+  `assets/s.png`; a retry reuses the attached file. The API never reads
+  server-local files. SPEC 0.9.21, markdown format 12.
 - **TCK-hg07 — Mermaid diagrams and images in every markdown surface
   (SPA).** ```` ```mermaid ```` fences render as diagrams in descriptions,
   specs, the editor preview, comments and questions (the full mermaid

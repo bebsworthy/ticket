@@ -143,6 +143,43 @@ fn show_with_assets_is_pinned_additively() {
     check_or_bless("show-assets.md", &out.markdown);
 }
 
+/// TCK-vhsa: `question add` with local images — the inserted table, one
+/// `image <source> → assets/<file> (<asset>[, already attached])` line per
+/// image, then the summary line. `old.png` matches an attached asset by
+/// sha256 (reused), `my shot.png` uploads (its link percent-encoded).
+#[test]
+fn question_add_images_is_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
+    let id = fx.ids.real("TCK-0006");
+    let png = |tag: u8| -> Vec<u8> {
+        vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
+            tag,
+        ]
+    };
+    ticket::assets::add_with(
+        &mut resolved,
+        &id,
+        std::io::Cursor::new(png(1)),
+        "old.png",
+        None,
+    )
+    .expect("asset add");
+    let images = tempfile::tempdir().expect("images dir");
+    std::fs::write(images.path().join("old.png"), png(1)).expect("old");
+    std::fs::write(images.path().join("my shot.png"), png(2)).expect("shot");
+    let out = ticket::questions::add_with(
+        &mut resolved,
+        &id,
+        "# Which layout?\n\nToday: ![now](./old.png)\n\n## Sidebar (recommended)\n![s](<./my shot.png>)\n",
+        ticket::questions::LocalFiles::Cwd(images.path().to_path_buf()),
+    )
+    .expect("question add");
+    check_or_bless("question-add-images.md", &out.markdown);
+}
+
 /// `--json` carries the full comments array (SPEC §4.2 view: `from`/`to`,
 /// read-time `drifted`; the removed comment absent).
 #[test]

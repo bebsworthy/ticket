@@ -71,7 +71,7 @@ fn shared_clones(desc: &str, attributes: bool) -> Clones {
             ticket::questions::add_with(
                 a,
                 &ids[0],
-                "{\"question\":\"Which way?\",\"suggestions\":[{\"text\":\"left\"},{\"text\":\"right\"}]}\n",
+                "{\"question\":\"Which way?\",\"suggestions\":[{\"text\":\"left\"},{\"text\":\"right\"}]}\n", ticket::questions::LocalFiles::Disabled,
             )
             .expect("question");
         })
@@ -386,12 +386,22 @@ fn questions_on_both_clones_merge_without_a_view_conflict() {
             "",
             "the view is never committed"
         );
-        ticket::questions::add_with(&mut c.a, &c.id, "{\"question\":\"From A?\"}\n")
-            .expect("a asks");
+        ticket::questions::add_with(
+            &mut c.a,
+            &c.id,
+            "{\"question\":\"From A?\"}\n",
+            ticket::questions::LocalFiles::Disabled,
+        )
+        .expect("a asks");
         ticket::questions::answer_with(&mut c.a, &c.id, &qid, "left").expect("a answers");
         commit_all(&c.a_path, "a: questions");
-        ticket::questions::add_with(&mut c.b, &c.id, "{\"question\":\"From B?\"}\n")
-            .expect("b asks");
+        ticket::questions::add_with(
+            &mut c.b,
+            &c.id,
+            "{\"question\":\"From B?\"}\n",
+            ticket::questions::LocalFiles::Disabled,
+        )
+        .expect("b asks");
         commit_all(&c.b_path, "b: question");
 
         assert!(
@@ -460,8 +470,13 @@ fn an_absent_view_is_regenerated_quietly_never_missing() {
     // A question op on an absent view writes it too (no conflict).
     std::fs::remove_file(&path).unwrap();
     let mut b = c.b;
-    let out = ticket::questions::add_with(&mut b, &c.id, "{\"question\":\"Again?\"}\n")
-        .expect("question");
+    let out = ticket::questions::add_with(
+        &mut b,
+        &c.id,
+        "{\"question\":\"Again?\"}\n",
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("question");
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(std::fs::read_to_string(&path).unwrap().contains("Again?"));
     common::assert_fts_consistent(&c.a.store);
@@ -897,7 +912,13 @@ fn v1_lines_stay_byte_identical_through_a_clean_rewrite_and_a_v2_append() {
     // This build appends v2 — a comment and a plain question alike.
     desc_set(&mut resolved, &id, "alpha\n").expect("desc");
     comment(&mut resolved, &id, "L1-C1", "L1-C5", "new note");
-    ticket::questions::add_with(&mut resolved, &id, "{\"question\":\"New?\"}\n").expect("add");
+    ticket::questions::add_with(
+        &mut resolved,
+        &id,
+        "{\"question\":\"New?\"}\n",
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("add");
     let log = read_log(sb.root(), &rel_dir);
     assert!(log.starts_with(&clean), "{log}");
     let appended: Vec<&str> = log[clean.len()..].lines().collect();
@@ -932,6 +953,7 @@ fn a_rich_question_travels_to_the_other_clone() {
             r#""default":2,"blocking":true,"multiple":true}"#,
             "\n"
         ),
+        ticket::questions::LocalFiles::Disabled,
     )
     .expect("rich add");
     commit_all(&c.a_path, "a: rich question");

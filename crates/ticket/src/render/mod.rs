@@ -164,7 +164,15 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// bytes; MD_FMT_VERSION moves to `11` with the new goldens
 /// (question-block-rich.md, questions-md-rich.md, question-list-rich.md,
 /// show-blocking.md).
-pub const MD_FMT_VERSION: u32 = 11;
+/// TCK-vhsa **adds a surface and changes help text**: `question add`
+/// reads markdown too, so its help (short line and a new long paragraph)
+/// and the `question` page's command line change (help-tree.txt), and its
+/// output gains one `image <source> → assets/<file> (<asset>[, already
+/// attached])` line per local image between the table and the summary
+/// line. An add without images renders the exact earlier bytes;
+/// MD_FMT_VERSION moves to `12` with the new golden
+/// (question-add-images.md).
+pub const MD_FMT_VERSION: u32 = 12;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

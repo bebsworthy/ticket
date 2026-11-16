@@ -187,7 +187,13 @@ fn comment_and_question_adds_leave_ticket_md_byte_identical() {
         "A remark",
     )
     .expect("comment add");
-    questions::add_with(&mut resolved, &id, "{\"question\":\"A or B?\"}\n").expect("question");
+    questions::add_with(
+        &mut resolved,
+        &id,
+        "{\"question\":\"A or B?\"}\n",
+        ticket::questions::LocalFiles::Disabled,
+    )
+    .expect("question");
     let ticket = resolved.store.get_ticket(&id).unwrap().unwrap();
     assert_ne!(
         ticket.modified_at, modified_before,

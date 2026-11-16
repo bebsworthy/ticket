@@ -3,9 +3,9 @@ id: TCK-vhsa
 
 title: 'Markdown question input — heredoc format for question add'
 
-status: todo
-closed:
-status_changed: 2026-11-16T10:51:10Z
+status: done
+closed: 2026-11-16T17:02:02Z
+status_changed: 2026-11-16T17:02:02Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-1hys
 
-rank: 262144
+rank:
 ---
 
 # Description

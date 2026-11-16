@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.9.20 (changelog at the end of this file)
+- **Version:** 0.9.21 (changelog at the end of this file)
 - **Date:** 2026-11-16
-- **Status:** Describes the shipped behavior (storage schema 19, markdown format 11). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
+- **Status:** Describes the shipped behavior (storage schema 19, markdown format 12). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -183,6 +183,8 @@ Lifecycle: `open` → (human approves ≥1 suggestion **or** writes `answer`) �
 
 Rich questions (TCK-97av): a question may carry what a human needs to decide alone — `context` (markdown: why it is asked), per-option `detail` (free markdown; an option is a title `text` plus detail, no further structure), at most one `recommended` option, a `default` option (1-based: what the agent does if nobody answers), `blocking` (informational only — markers and JSON, no scheduler effect) and `multiple` (the human may approve several options; stored and shown, `approve` stays additive on every question for now). JSONL input keys: `context`, `default`, `blocking`, `multiple` on the question; `detail`, `recommended: true` on a suggestion; unknown keys are refused. Context and detail drop leading blank lines and trailing whitespace; empty after that is none. Validation, `line N: …` before any write: at most one recommended option (`at most one suggestion may be recommended (2 are)`), `default` within the options (`default 3 is out of range — the question has 2 suggestions`; `default needs suggestions` with none), `multiple` needs two options (`multiple needs at least 2 suggestions (1 given)`). The JSON view always carries `context`, `default`, `blocking`, `multiple` and each suggestion's `detail` and `recommended` (null/false on questions without them). Markdown (additive — a question without the new fields keeps its bytes): the block heading gains ` · blocking` and ` · multiple choice` after the status; the context follows the question text after a blank line, verbatim; an option line gains ` *(recommended)*`, ` *(default if unanswered)*` or ` *(recommended · default if unanswered)*`; an option's detail follows its line after a blank line, indented two spaces (blank lines stay empty), and when any option has detail the items are separated by blank lines. `question list` prefixes a blocking question's text with `**blocking** · ` and appends ` · multiple` and ` · default N` to the suggestion hint; the `task show` counts line reads `q-… blocking` for a blocking open question. The question's search row (`--scope questions`) holds the question, its context, each option's text and detail, then the answer.
 
+Input (TCK-vhsa): `question add` reads **markdown** or JSONL from stdin. A UTF-8 BOM is stripped and CRLF normalized; a first non-whitespace `{` means JSONL (one object per line, unchanged), anything else is markdown, sent as a quoted heredoc so nothing needs shell or JSON escaping. Markdown: `# <text>` is a question (one line); the lines up to the next `#`/`##` are its context; `## <title>` is an option and the lines below it its detail (free markdown — `###` and deeper are content). Block rules honoured: fenced code (≤ 3 spaces of indent, ≥ 3 `` ` `` or `~`, a backtick info string without backticks; closed by the same char at least as long with nothing after it — inside a fence everything is content, `#`, `##`, `---` and images included) and ATX headings (≤ 3 spaces of indent, `#`/`##` then a space, tab or the end of the line; a closing `#` sequence is stripped; `#tag` and indented `    # x` are content). A trailing ` (recommended)` on a `##` line (ASCII case-insensitive) sets the option's `recommended` and is removed; `\(recommended)` keeps the literal text. `(default)` is not a marker (a warning). Optional front matter — the first non-blank line `---`, up to the next `---` — is YAML with the keys `default`, `blocking` and `multiple` only, and only for a call with exactly one `#` (q-eycsebh). Several `#` add several questions in order. Both formats lower to the same body and pass one validation (the rules above); markdown errors are `line N: …` at the physical line: text before the first `# ` question, an empty `#` (`question must be non-empty`) or `##` (`option title must be non-empty`), an unclosed fence (`code fence opened here is never closed — everything after it would become content`) or front matter, an unknown front-matter key, front matter with several questions (`front matter applies to a single question — this call has 3 (lines 5, 14, 30); …`), a second recommended option (at its `##` line), `default` out of range (at its `default:` line), `multiple` with one option (at its `multiple:` line). Advisory warnings (exit 0; stderr, `data.warnings` under `--json`), for both formats: a question without context, options without detail, `(default)` as a suffix, `(recommended)` on a `#` line, setext underlines in a body. Local images: an inline `![alt](dest "title")` in a context or detail (outside fences and single-line code spans; multi-line code spans and HTML blocks are not tracked) whose destination has no URL scheme and does not start with `//`, `#` or `assets/` is a local file, resolved against the caller's working directory (`<…>` taken literally, otherwise backslash escapes removed and `%XX` decoded; `~` is not expanded — an error). Every file is read and checked before anything is written (the asset cap, non-empty, sniffed type, sanitized name); a failure is `line N: image <dest>: <reason>`. The same path twice uploads once; a live asset of the ticket with the same sha256 is reused (retries are idempotent); otherwise the sanitized basename, `-2`-deduplicated. The link is rewritten to `assets/<file>` (bytes outside `[A-Za-z0-9._~-]` percent-encoded, the title kept), the alt text becomes the caption. A non-raster file uploads with a warning. The asset rows and the questions land in one transaction after the files are written; a failed transaction deletes them (§10). Output: one `image <dest> → assets/<file> (<asset>[, already attached])` line per image between the table and the summary line; `--json` adds `images: [{source, filename, asset, reused}]` when non-empty. The HTTP API stays JSON-only and never reads a server-local file: a local link stays verbatim with a warning. A reference-style image (`![a][id]`) and links to local non-image files are left untouched; an `assets/<name>` reference that names no live asset warns.
+
 Actors (TCK-0137): `asked_by` (the add), `answered_by` (the latest answer or approve), `resolved_by` (the effective resolve; cleared by a reopen), `revised_by` (the latest reversal) — the fold of the events' `by`; each appears in the JSON view only when known, and the question block renders ` · by <asked_by>` on its heading and ` · by <answered_by>` inside the answer's parenthesis.
 
 Revision (TCK-0106): `resolved` refuses `answer`/`approve`; `reopen` is the one way back, for a decision the owner reverses after the agent acted on it. `reopen` moves `resolved` → `answered`, clears every approval, keeps the answer text (overwritten by the next `answer` — no answer history), and stamps `revised` (strictly after every date the question carries; it stays set after the next resolve). A question left with neither an approval nor answer text lands in `open` instead, so the status is always derivable. `reopen` on `open`/`answered` is Invalid. Then the decision changes through the ordinary verbs and the agent resolves again after acting on it. Sibling invariance holds (ticket `modified_at` only; no reindex — no searchable text changes). Markdown: a reopened question's block heading reads `## <qid> · <status> · revised <YYYY-MM-DD HH:MM>` (additive; never-reopened questions keep their bytes; collapsed resolved id lines are unchanged).
@@ -252,6 +254,7 @@ Media attached to a ticket (TCK-0086): `{ id (a-NNNNNN), ticket, filename, mime,
 - Sibling invariance: asset ops bump only the ticket's `modified_at` (never the hashes/revision — the comment/question rule). The sync engine's reconcile writes (adoption, byte-drift import) are bookkeeping and bump nothing.
 - `asset remove` is a soft delete: the row tombstones and the mirror file is deleted; git history retains the bytes.
 - Searchable: filename + caption enter the FTS index as `asset` rows (§6 `--scope assets`).
+- Assets also arrive through `question add` (TCK-vhsa, §4.3 "Input"): a local image linked from a question's context or option detail uploads as an asset of the ticket, under the same sanitizing, sniffing, cap and file-first rules.
 
 ### 4.7 Plan (streams)
 
@@ -579,7 +582,7 @@ ticket task <ID> comment list [--target desc|spec] [--status open|closed|all] [-
 ticket task <ID> comment close|reopen|remove <cid>
 ticket task <ID> comment edit <cid> [--text TEXT]   # new text from stdin unless --text
 
-ticket task <ID> question add            # JSONL from stdin (batch)
+ticket task <ID> question add            # markdown (or JSONL) from stdin
 ticket task <ID> question list [--status open|answered|resolved]
 ticket task <ID> question answer <qid> --text …
 ticket task <ID> question approve <qid> --suggestion N
@@ -625,7 +628,19 @@ Agent loop example (concept, mapped):
 ticket task PRJ-k3v9
 ticket task PRJ-k3v9 update            <<< {"status":"doing"}
 ticket task PRJ-k3v9 spec set          <<< <markdown>
-ticket task PRJ-k3v9 question add      <<< {"question":"You want A or B?","context":"Why it matters…","suggestions":[{"text":"A","detail":"What A means…","recommended":true},{"text":"B"}],"default":1}
+ticket task PRJ-k3v9 question add      <<'EOF'
+---
+default: 1
+---
+# You want A or B?
+
+Why it matters…
+
+## A (recommended)
+What A means…
+
+## B
+EOF
 ticket task PRJ-k3v9 question list --status open
 ticket task PRJ-k3v9 question resolve q-7k2m9xq
 ```
@@ -839,6 +854,8 @@ remain postponed (`cargo dist plan` is dry-run only).
 ---
 
 ## Changelog
+
+- **0.9.21 (2026-11-16, TCK-vhsa):** §4.3: new "Input" paragraph — `question add` reads markdown (a quoted heredoc: `#` question, context, `##` options with detail, the ` (recommended)` suffix and its `\(recommended)` escape, front matter `default`/`blocking`/`multiple` for a single question, fence- and ATX-aware with `line N:` errors) or JSONL (a leading `{`, unchanged); one shared validation; advisory quality warnings for both formats; local images upload as ticket assets (cwd-relative, read before any write, sha256 reuse, `-2` dedupe, `assets/<file>` rewrite) in the add's one transaction; the API never reads local files. §4.6: assets may arrive through `question add`. §6: the tree comment and the agent-loop example (a heredoc). The `question add` help and output change (one `image …` line per image): `MD_FMT_VERSION` → 12 (help-tree.txt, new question-add-images.md). No schema or event-format change.
 
 - **0.9.20 (2026-11-16, TCK-hg07):** §7: new "Markdown rendering" bullet — mermaid diagrams on every markdown surface (lazy chunks, `strict`, rendered as an `<img>` above the tracked source; error and failed-load warnings; live light/dark), images sized to the column with a shared lightbox and no `Referer`, remote images click-to-load (q-k3mxsf6), `assets/<name>` resolution on every surface including the inbox. The assets-panel "no new front-end dependency" line is amended (mermaid is a lazy dependency; the initial-JS budget still holds). No CLI, help, API, schema or markdown-render change: no golden or `MD_FMT_VERSION` move.
 

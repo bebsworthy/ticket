@@ -336,3 +336,40 @@ fn legacy_discussion_ids_resolve_on_the_api_routes() {
         None,
     );
 }
+
+/// TCK-vhsa: the API passes `LocalFiles::Disabled` — a local image path in
+/// a POSTed question is never read (a server reading its own files for an
+/// HTTP client is an exfiltration path): the link stays verbatim, a
+/// warning says so, and no asset appears.
+#[test]
+fn question_post_never_reads_a_local_image() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Images");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("secret.png");
+    std::fs::write(
+        &path,
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3],
+    )
+    .expect("png");
+    let context = format!("see ![s]({})", path.display());
+    let body = json!({ "question": "Which?", "context": context }).to_string();
+    let added = ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/questions"),
+        Some(&body),
+    );
+    assert_eq!(added["rows"][0]["context"], json!(context));
+    assert!(added.get("images").is_none(), "{added}");
+    let warnings = added["warnings"].to_string();
+    assert!(warnings.contains("left as written"), "{warnings}");
+    let assets = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/assets"),
+        None,
+    );
+    assert!(!assets.to_string().contains("secret.png"), "{assets}");
+}

@@ -2,16 +2,18 @@
 //! question SQL lives in [`crate::store`] (`store/questions.rs`); this
 //! module owns the domain rules the store cannot see:
 //!
-//! - **Batch add is parse-before-write**: ALL stdin JSONL lines are parsed
-//!   first (empty lines skipped), and the FIRST invalid line aborts with
-//!   `line N: <serde message>` **before any DB write** — batch atomicity
-//!   beats partial landing (agents re-run cheaply). Each object needs
-//!   `question` (required, non-empty) and optional `suggestions` (array of
-//!   `{text, detail?, recommended?}`, each text ≥1 char), plus (TCK-97av)
-//!   `context`, `default` (1-based), `blocking`, `multiple`; unknown fields
-//!   are rejected, and at most one option is recommended, `default` names
-//!   an option, `multiple` needs two. Only a fully valid batch reaches the
-//!   store's single allocation/insert transaction.
+//! - **Batch add is parse-before-write**: the whole stdin batch is parsed
+//!   and validated first — markdown ([`markdown`], TCK-vhsa) or JSONL (a
+//!   leading `{`; empty lines skipped) — and the FIRST invalid construct
+//!   aborts with `line N: <message>` (physical line) **before any write**:
+//!   batch atomicity beats partial landing (agents re-run cheaply). Both
+//!   front-ends lower to [`QuestionInput`] and pass ONE rule set,
+//!   [`question_from_input`]: `question` non-empty, each option title
+//!   non-blank, (TCK-97av) at most one option recommended, `default` names
+//!   an option, `multiple` needs two; unknown JSONL fields are rejected.
+//!   Local images in context/detail ([`images`]) are read before the lock
+//!   and land as assets in the questions' one transaction; a failed
+//!   transaction deletes the files it wrote (SPEC §10).
 //! - **`--suggestion N` is 1-based** (the flag's frozen help text; storage
 //!   keeps 0-based `idx` and converts at the store edge).
 //! - **Invariance (this ticket's spec, MUST hold): question ops never touch
@@ -31,6 +33,7 @@ use std::io::Read;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::assets::ASSET_DIR;
 use crate::cli::CliContext;
 use crate::discussion::{OptionBody, QuestionBody};
 use crate::envelope::Output;
@@ -39,16 +42,30 @@ use crate::mirror;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
-use crate::store::{NewQuestion, ProjectQuestion, QuestionFilter, QuestionView};
+use crate::store::{
+    NewAsset, NewAssetFile, NewQuestion, ProjectQuestion, QuestionFilter, QuestionView,
+};
 use crate::task::drift_warnings;
+
+mod images;
+pub(crate) mod markdown;
 
 // --- CLI wrappers (env + stdin) --------------------------------------------------
 
-/// `question add` (JSONL batch from stdin; env wrapper).
+/// `question add` (markdown or JSONL from stdin; env wrapper). Local image
+/// paths resolve against the caller's working directory, like `asset add`.
 pub fn cmd_question_add(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let raw = read_stdin("the JSONL question batch")?;
+    let raw = read_stdin("the question batch")?;
+    let cwd = std::env::current_dir().map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!(
+                "cannot read the current directory (local image paths resolve against it): {err}"
+            ),
+        )
+    })?;
     let mut resolved = resolve(ctx)?;
-    add_with(&mut resolved, id, &raw)
+    add_with(&mut resolved, id, &raw, LocalFiles::Cwd(cwd))
 }
 
 /// `question list [--status open|answered|resolved]` (env wrapper; `open`
@@ -105,25 +122,170 @@ pub fn cmd_question_reopen(id: &str, qid: &str, ctx: &CliContext) -> Result<Outp
 
 // --- cores (everything injected; the form tests drive) ---------------------------
 
-/// The `question add` core: parse the whole batch, then insert it in the
-/// store's single transaction. Output is the inserted table (id, first 60
-/// chars) plus the summary line `2 questions added → TCK-0042 has 5 open`.
+/// The `question add` core (TCK-vhsa: markdown or JSONL, local images).
+/// Order (SPEC §10 — a failing add writes nothing, files included):
+/// parse, validate and read every local image; take the lock and run the
+/// import pass; name the images against the ticket's live assets; write
+/// the new files; ONE transaction lands the asset rows and the questions —
+/// when it fails, the files just written are deleted. Output is the
+/// inserted table (id, first 60 chars), one `image …` line per handled
+/// image, and the summary line `2 questions added → TCK-0042 has 5 open`.
 pub fn add_with(
     resolved: &mut ResolvedProject,
     id: &str,
     stdin: &str,
+    files: LocalFiles,
 ) -> Result<Output, TicketError> {
     // TCK-0128: a legacy id resolves through its alias; the canonical
     // id is what every write and render below sees.
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
-    let batch = parse_batch(stdin)?;
+    let Prepared {
+        mut batch,
+        lines,
+        mut warnings,
+    } = prepare(stdin)?;
+    let refs = images::scan(batch.iter().zip(&lines).enumerate().flat_map(
+        |(question, (new, lines))| {
+            let context = new.body.context.as_deref().map(|text| {
+                (
+                    question,
+                    images::Slot::Context,
+                    text,
+                    lines.context,
+                    lines.one_line,
+                )
+            });
+            let details =
+                new.body
+                    .suggestions
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(index, option)| {
+                        option.detail.as_deref().map(|text| {
+                            (
+                                question,
+                                images::Slot::Detail(index),
+                                text,
+                                lines.details.get(index).copied().unwrap_or(lines.question),
+                                lines.one_line,
+                            )
+                        })
+                    });
+            context.into_iter().chain(details)
+        },
+    ));
+    // Every read happens BEFORE the lock; any failure writes nothing.
+    let (local, which) = match &files {
+        LocalFiles::Cwd(cwd) => {
+            let read = images::read_all(&refs, cwd)?;
+            warnings.extend(read.warnings);
+            (read.images, read.which)
+        }
+        LocalFiles::Disabled => {
+            for reference in refs.iter().filter(|reference| reference.is_local()) {
+                warnings.push(format!(
+                    "warning: line {}: image {} left as written — the server reads no local \
+                     files; attach it with `ticket task {id} asset add` and link assets/<file>",
+                    reference.line, reference.raw
+                ));
+            }
+            (Vec::new(), vec![None; refs.len()])
+        }
+    };
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0137: the event records its actor (`by`).
     resolved.stamp_actor()?;
     let pre = mirror::import_pass(resolved, id)?;
-    let inserted = resolved.store.add_questions(id, &batch)?;
+    let live = resolved.store.list_assets(id, false)?;
+    let placements = images::plan(&local, &live);
+    let links: Vec<Option<String>> = which
+        .iter()
+        .map(|image| image.map(|index| images::asset_link(placements[index].filename(&placements))))
+        .collect();
+    images::rewrite(&mut batch, &refs, &links);
+    // An `assets/<name>` reference that names no asset of the ticket.
+    let known = |name: &str| {
+        live.iter().any(|asset| asset.filename == name)
+            || placements
+                .iter()
+                .any(|placement| placement.filename(&placements) == name)
+    };
+    for reference in &refs {
+        if let Some(name) = reference.asset_name() {
+            if !known(name) {
+                warnings.push(format!(
+                    "warning: line {}: image {} names no asset of {id} — it will not display \
+                     (`ticket task {id} asset list`)",
+                    reference.line, reference.raw
+                ));
+            }
+        }
+    }
+    // The new files, file-first (an orphan from a crash after this is the
+    // §4.6 window the reconcile adopts).
+    let new_files: Vec<(usize, String)> = placements
+        .iter()
+        .enumerate()
+        .filter_map(|(index, placement)| match placement {
+            images::Placement::New { filename } => Some((index, filename.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut written: Vec<std::path::PathBuf> = Vec::new();
+    let mut created_dir: Option<std::path::PathBuf> = None;
+    let mut asset_rows: Vec<NewAssetFile> = Vec::new();
+    if !new_files.is_empty() {
+        mirror::ensure_unique_dir(resolved, id)?;
+        let rel_dir = ticket_rel_dir(resolved, id)?;
+        let assets_abs = resolved.root.join(&rel_dir).join(ASSET_DIR);
+        if !assets_abs.exists() {
+            created_dir = Some(assets_abs.clone());
+        }
+        std::fs::create_dir_all(&assets_abs).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!(
+                    "cannot create the assets directory {}: {err}",
+                    assets_abs.display()
+                ),
+            )
+        })?;
+        let now = crate::clock::now_utc();
+        for (index, filename) in &new_files {
+            let image = &local[*index];
+            let name = format!("{ASSET_DIR}/{filename}");
+            if let Err(err) =
+                mirror::write_mirror_file_unrecorded(resolved, &rel_dir, &name, &image.bytes)
+            {
+                remove_written(&written, created_dir.as_deref());
+                return Err(err);
+            }
+            written.push(assets_abs.join(filename));
+            asset_rows.push(NewAssetFile {
+                asset: NewAsset {
+                    filename: filename.clone(),
+                    mime: image.mime.to_string(),
+                    size: image.bytes.len() as i64,
+                    sha256: image.sha256.clone(),
+                    caption: image.caption.clone(),
+                },
+                mirror_path: format!("{rel_dir}/{name}"),
+                generated_at: now.clone(),
+            });
+        }
+    }
+    let (assets, inserted) = match resolved
+        .store
+        .add_questions_with_assets(id, &asset_rows, &batch)
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            remove_written(&written, created_dir.as_deref());
+            return Err(err);
+        }
+    };
     // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
     // commit↦emit grace then covers the whole batch).
     let reports = [
@@ -131,32 +293,108 @@ pub fn add_with(
         mirror::regenerate_questions(resolved, id)?,
         mirror::regenerate_discussion(resolved, id)?,
     ];
+    for asset in &assets {
+        events::emit(resolved, events::Change::asset("created", &asset.id, id));
+    }
     for view in &inserted {
         events::emit(
             resolved,
             events::Change::question("created", &view.question.id, &view.question.ticket),
         );
     }
+    // One output row per image read.
+    let new_ids: Vec<(String, String)> = assets
+        .iter()
+        .map(|asset| (asset.filename.clone(), asset.id.clone()))
+        .collect();
+    let image_rows: Vec<(String, String, String, bool)> = local
+        .iter()
+        .zip(&placements)
+        .map(|(image, placement)| {
+            let filename = placement.filename(&placements).to_string();
+            let (asset, reused) = match placement {
+                images::Placement::Reuse { asset, .. } => (asset.clone(), true),
+                _ => (
+                    new_ids
+                        .iter()
+                        .find(|(name, _)| name == &filename)
+                        .map(|(_, asset)| asset.clone())
+                        .unwrap_or_default(),
+                    false,
+                ),
+            };
+            (image.source.clone(), filename, asset, reused)
+        })
+        .collect();
     let open = count_open(resolved, id)?;
     let added = inserted.len();
-    let markdown = format!(
-        "{}\n\n{} question{} added → {} has {open} open",
-        render::question_inserted_table(&inserted),
+    let mut markdown = render::question_inserted_table(&inserted);
+    if !image_rows.is_empty() {
+        markdown.push_str("\n\n");
+        let lines: Vec<String> = image_rows
+            .iter()
+            .map(|(source, filename, asset, reused)| {
+                format!(
+                    "image {source} → {} ({asset}{})",
+                    images::asset_link(filename),
+                    if *reused { ", already attached" } else { "" }
+                )
+            })
+            .collect();
+        markdown.push_str(&lines.join("\n"));
+    }
+    markdown.push_str(&format!(
+        "\n\n{} question{} added → {} has {open} open",
         added,
         if added == 1 { "" } else { "s" },
         id,
-    );
-    Ok(Output::new(
-        markdown,
-        json!({
-            "ticket": id,
-            "added": added,
-            "open": open,
-            "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
-        }),
-    )
-    .with_warnings(drift_warnings(&reports))
-    .with_notes(crate::task::import_notes(&reports)))
+    ));
+    let mut data = json!({
+        "ticket": id,
+        "added": added,
+        "open": open,
+        "rows": inserted.iter().map(question_json).collect::<Vec<_>>(),
+    });
+    if !image_rows.is_empty() {
+        data["images"] = image_rows
+            .iter()
+            .map(|(source, filename, asset, reused)| {
+                json!({ "source": source, "filename": filename, "asset": asset, "reused": reused })
+            })
+            .collect();
+    }
+    let mut out = Output::new(markdown, data)
+        .with_warnings(drift_warnings(&reports))
+        .with_notes(crate::task::import_notes(&reports));
+    out.advisories = warnings;
+    Ok(out)
+}
+
+/// The ticket's mirror directory (project-relative), recreating it when a
+/// crash or hand-delete took it — `asset add`'s rule.
+fn ticket_rel_dir(resolved: &mut ResolvedProject, id: &str) -> Result<String, TicketError> {
+    if let Some(rel_dir) = mirror::locate_ticket(resolved, id)?.rel_dir {
+        return Ok(rel_dir);
+    }
+    mirror::regenerate_ticket(resolved, id)?;
+    mirror::locate_ticket(resolved, id)?.rel_dir.ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::Storage,
+            format!("ticket {id} has no mirror directory even after regeneration"),
+        )
+    })
+}
+
+/// Undo the file side of a failed add: the files this call wrote, and the
+/// `assets/` directory when this call created it (best effort — the error
+/// being returned is the truthful outcome).
+fn remove_written(written: &[std::path::PathBuf], created_dir: Option<&std::path::Path>) {
+    for path in written {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(dir) = created_dir {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// The `question list` core (default `--status open` — the agent's
@@ -373,74 +611,190 @@ fn file_side(
 
 // --- batch parsing ----------------------------------------------------------------
 
-/// One JSONL line of the batch, before validation (unknown fields are
-/// rejected so a typo'd key cannot silently vanish). TCK-97av adds
-/// `context`, `default` (1-based), `blocking` and `multiple`.
+/// One question as either front-end produces it, before validation: the
+/// JSONL line's deserialize target (unknown fields are rejected so a
+/// typo'd key cannot silently vanish), and what the markdown parser lowers
+/// to (TCK-vhsa). TCK-97av adds `context`, `default` (1-based),
+/// `blocking` and `multiple`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct QuestionInput {
-    question: String,
+pub(crate) struct QuestionInput {
+    pub question: String,
     #[serde(default)]
-    context: Option<String>,
+    pub context: Option<String>,
     #[serde(default)]
-    suggestions: Vec<SuggestionInput>,
+    pub suggestions: Vec<SuggestionInput>,
     #[serde(default)]
-    default: Option<i64>,
+    pub default: Option<i64>,
     #[serde(default)]
-    blocking: bool,
+    pub blocking: bool,
     #[serde(default)]
-    multiple: bool,
+    pub multiple: bool,
 }
 
 /// One option: its title (`text`), and (TCK-97av) free-markdown `detail`
 /// and the `recommended` flag (at most one per question).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SuggestionInput {
-    text: String,
+pub(crate) struct SuggestionInput {
+    pub text: String,
     #[serde(default)]
-    detail: Option<String>,
+    pub detail: Option<String>,
     #[serde(default)]
-    recommended: bool,
+    pub recommended: bool,
 }
 
-/// Parse the whole stdin batch BEFORE any DB write: empty (and
-/// whitespace-only) lines are skipped; the first invalid line aborts with
-/// `line N: <message>` (1-based physical line number). An input with no
-/// questions at all is refused — the empty-input guard, a piping mistake.
-fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
-    let mut batch = Vec::new();
-    for (index, line) in stdin.lines().enumerate() {
+/// The physical input line of each construct of one question (TCK-vhsa),
+/// so validation errors and warnings name `line N` exactly. For JSONL
+/// every entry is that line's number. `context` and `details[i]` are the
+/// first non-blank line of the body (or its heading's line when empty).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InputLines {
+    pub question: usize,
+    pub context: usize,
+    pub default: usize,
+    pub multiple: usize,
+    pub recommended: Vec<usize>,
+    pub suggestions: Vec<usize>,
+    pub details: Vec<usize>,
+    /// The whole question sits on one physical line (JSONL): a body's
+    /// offsets do not move the line number.
+    pub one_line: bool,
+}
+
+impl InputLines {
+    /// The physical line of line `offset` of a body starting at `first`.
+    pub fn in_body(&self, first: usize, offset: usize) -> usize {
+        if self.one_line {
+            first
+        } else {
+            first + offset
+        }
+    }
+
+    /// Every construct on one line (a JSONL line).
+    fn all(number: usize, input: &QuestionInput) -> InputLines {
+        let options = input.suggestions.len();
+        InputLines {
+            question: number,
+            context: number,
+            default: number,
+            multiple: number,
+            recommended: input
+                .suggestions
+                .iter()
+                .filter(|option| option.recommended)
+                .map(|_| number)
+                .collect(),
+            suggestions: vec![number; options],
+            details: vec![number; options],
+            one_line: true,
+        }
+    }
+}
+
+/// One parsed question with its line map.
+#[derive(Debug)]
+pub(crate) struct ParsedQuestion {
+    pub input: QuestionInput,
+    pub lines: InputLines,
+}
+
+/// Where `question add` may read local image files from (TCK-vhsa): the
+/// CLI caller's working directory, or nowhere (the HTTP API — a server
+/// never reads its own files on behalf of a client; links stay verbatim
+/// with a warning).
+#[derive(Debug, Clone)]
+pub enum LocalFiles {
+    Cwd(std::path::PathBuf),
+    Disabled,
+}
+
+/// A validated batch: the questions, their line maps, and the advisory
+/// lines of the parse (each carrying its own `warning:` prefix).
+#[derive(Debug, Default)]
+pub(crate) struct Prepared {
+    pub batch: Vec<NewQuestion>,
+    pub lines: Vec<InputLines>,
+    pub warnings: Vec<String>,
+}
+
+/// Detect the format and parse + validate the whole stdin batch BEFORE any
+/// write (TCK-vhsa). A UTF-8 BOM is stripped and CRLF normalized; a first
+/// non-whitespace `{` means JSONL, anything else is markdown. Errors are
+/// `line N: …` (physical lines); an input with no question at all is the
+/// empty-batch guard. The quality warnings run on the lowered input, so
+/// both formats get them.
+pub(crate) fn prepare(stdin: &str) -> Result<Prepared, TicketError> {
+    let text = stdin.strip_prefix('\u{feff}').unwrap_or(stdin);
+    let text = text.replace("\r\n", "\n");
+    let mut prepared = Prepared::default();
+    let parsed = if text.trim_start().starts_with('{') {
+        parse_jsonl(&text)?
+    } else {
+        let parsed = markdown::parse(&text)?;
+        prepared.warnings = parsed.warnings;
+        parsed.questions
+    };
+    if parsed.is_empty() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "empty question batch — send markdown on stdin (`# Your question?` is the \
+             minimum; `ticket task <ID> question add <<'EOF'` … `EOF`) or JSONL, one JSON \
+             object per line (`{\"question\":\"…\"}` is the minimum shape)",
+        ));
+    }
+    for question in parsed {
+        let new = question_from_input(question.input, &question.lines)?;
+        prepared
+            .warnings
+            .extend(input_warnings(&new.body, &question.lines));
+        prepared.batch.push(new);
+        prepared.lines.push(question.lines);
+    }
+    Ok(prepared)
+}
+
+/// The JSONL front-end: empty (and whitespace-only) lines are skipped; the
+/// first undecodable line aborts with `line N: <serde message>`.
+fn parse_jsonl(text: &str) -> Result<Vec<ParsedQuestion>, TicketError> {
+    let mut parsed = Vec::new();
+    for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         if line.trim().is_empty() {
             continue;
         }
         let input: QuestionInput =
             serde_json::from_str(line).map_err(|err| batch_line_error(number, &err.to_string()))?;
-        let body = question_from_input(input).map_err(|err| batch_line_error(number, &err))?;
-        batch.push(NewQuestion { body });
+        let lines = InputLines::all(number, &input);
+        parsed.push(ParsedQuestion { input, lines });
     }
-    if batch.is_empty() {
-        return Err(TicketError::new(
-            ErrorKind::Invalid,
-            "empty question batch — pipe one JSON object per line over stdin \
-             (`ticket task <ID> question add` reads JSONL; `{\"question\":\"…\"}` is the \
-             minimum shape)",
-        ));
-    }
-    Ok(batch)
+    Ok(parsed)
 }
 
-/// Validate and normalize one parsed line into the stored body; the error
-/// is the `line N:` tail.
-fn question_from_input(input: QuestionInput) -> Result<QuestionBody, String> {
+/// Validate and normalize one question — THE rule set both front-ends
+/// share (TCK-97av's, factored out by TCK-vhsa). Context and detail are
+/// trimmed (empty means none); errors are `line N: …` at the line that
+/// set the offending construct.
+pub(crate) fn question_from_input(
+    input: QuestionInput,
+    lines: &InputLines,
+) -> Result<NewQuestion, TicketError> {
     if input.question.trim().is_empty() {
-        return Err("question must be non-empty".to_string());
+        return Err(batch_line_error(
+            lines.question,
+            "question must be non-empty",
+        ));
     }
     for (position, suggestion) in input.suggestions.iter().enumerate() {
         if suggestion.text.trim().is_empty() {
-            return Err(format!(
-                "suggestions[{position}].text must be at least 1 char (non-blank)"
+            return Err(batch_line_error(
+                lines
+                    .suggestions
+                    .get(position)
+                    .copied()
+                    .unwrap_or(lines.question),
+                &format!("suggestions[{position}].text must be at least 1 char (non-blank)"),
             ));
         }
     }
@@ -452,9 +806,12 @@ fn question_from_input(input: QuestionInput) -> Result<QuestionBody, String> {
         .map(|(index, _)| index as i64 + 1)
         .collect();
     if recommended.len() > 1 {
-        return Err(format!(
-            "at most one suggestion may be recommended ({} are)",
-            recommended.len()
+        return Err(batch_line_error(
+            lines.recommended.get(1).copied().unwrap_or(lines.question),
+            &format!(
+                "at most one suggestion may be recommended ({} are)",
+                recommended.len()
+            ),
         ));
     }
     let body = QuestionBody {
@@ -473,8 +830,68 @@ fn question_from_input(input: QuestionInput) -> Result<QuestionBody, String> {
         blocking: input.blocking,
         multiple: input.multiple,
     };
-    body.validate()?;
-    Ok(body)
+    body.validate_keyed().map_err(|(key, message)| {
+        let line = match key {
+            "default" => lines.default,
+            "multiple" => lines.multiple,
+            _ => lines.recommended.first().copied().unwrap_or(lines.question),
+        };
+        batch_line_error(line, &message)
+    })?;
+    Ok(NewQuestion { body })
+}
+
+/// The input-quality advisories of one lowered question (TCK-vhsa; exit
+/// 0): no context, options without detail, `(default)` written as a
+/// suffix, setext underlines in a body.
+fn input_warnings(body: &QuestionBody, lines: &InputLines) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if body.context.is_none() {
+        let head: String = body.text.trim().chars().take(60).collect();
+        warnings.push(format!(
+            "warning: line {}: question \"{head}\" has no context — say why you ask, what you \
+             found, what is at stake",
+            lines.question
+        ));
+    }
+    let bare: Vec<String> = body
+        .suggestions
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| option.detail.is_none())
+        .map(|(index, _)| (index + 1).to_string())
+        .collect();
+    if !bare.is_empty() {
+        let (noun, verb) = if bare.len() == 1 {
+            ("option", "has")
+        } else {
+            ("options", "have")
+        };
+        warnings.push(format!(
+            "warning: line {}: {noun} {} {verb} no detail — say what choosing each one means",
+            lines.question,
+            bare.join(", ")
+        ));
+    }
+    let mut setext = |text: &Option<String>, first: usize| {
+        if let Some(text) = text {
+            for offset in markdown::setext_offsets(text) {
+                warnings.push(format!(
+                    "warning: line {}: this underline turns the line above into a heading \
+                     (setext) — use `### ` for a heading, or a blank line before `---`",
+                    lines.in_body(first, offset)
+                ));
+            }
+        }
+    };
+    setext(&body.context, lines.context);
+    for (index, option) in body.suggestions.iter().enumerate() {
+        setext(
+            &option.detail,
+            lines.details.get(index).copied().unwrap_or(lines.question),
+        );
+    }
+    warnings
 }
 
 /// Context / detail normalization: leading blank lines and trailing
@@ -495,8 +912,8 @@ fn normalize_markdown(text: &str) -> Option<String> {
     }
 }
 
-/// The spec-exact batch abort: `line N: <serde message>`, kind Invalid.
-fn batch_line_error(number: usize, message: &str) -> TicketError {
+/// The spec-exact batch abort: `line N: <message>`, kind Invalid.
+pub(crate) fn batch_line_error(number: usize, message: &str) -> TicketError {
     TicketError::new(ErrorKind::Invalid, format!("line {number}: {message}"))
 }
 
@@ -655,11 +1072,16 @@ fn require_ticket(
 
 #[cfg(test)]
 mod fuzz_props {
-    //! TCK-w7ea: [`parse_batch`] properties (private, so in-crate): no
+    //! TCK-w7ea: [`prepare`] properties (private, so in-crate): no
     //! panic on any text, every error is `Invalid` and names a real line
     //! (or is the empty-batch guard), and a generated valid batch parses
     //! back to exactly the questions it was rendered from.
     use super::*;
+
+    /// The batch alone (the warnings are pinned elsewhere).
+    fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
+        prepare(stdin).map(|prepared| prepared.batch)
+    }
     use crate::test_rng::{Rng, ITERATIONS};
 
     const TOKENS: &[&str] = &[
@@ -803,12 +1225,179 @@ mod fuzz_props {
             }
         }
     }
+
+    // --- TCK-vhsa: the markdown front-end ---------------------------------------
+
+    const MD_TOKENS: &[&str] = &[
+        "# ",
+        "## ",
+        "#",
+        "---\n",
+        "```\n",
+        "~~~\n",
+        "    ",
+        " (recommended)",
+        "\\(recommended)",
+        "default: 1\n",
+        "multiple: true\n",
+        "bogus: 1\n",
+        "![a](./missing.png)",
+        "===\n",
+        "\n",
+        "\r\n",
+        "\u{feff}",
+        "`",
+        "{",
+    ];
+
+    const MD_TITLES: &[&str] = &[
+        "Which way?",
+        "a",
+        "C# or F#",
+        "\u{e9}caf\u{e9}",
+        "\u{1f600}",
+    ];
+
+    const MD_BODIES: &[&str] = &[
+        "Why: we found X.",
+        "- a\n- b",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "```sh\n# in a fence\n## still content\n---\n```",
+        "~~~~\n```\n## content\n~~~~",
+        "### a deeper heading\ntext",
+        "![s](https://example.com/s.png)",
+    ];
+
+    /// A valid batch rendered as markdown AND as JSONL, with the bodies
+    /// both must lower to.
+    fn gen_markdown(rng: &mut Rng) -> (String, String, Vec<NewQuestion>) {
+        let count = 1 + rng.below(3);
+        let mut markdown = String::new();
+        let mut jsonl = String::new();
+        let mut expected = Vec::new();
+        for _ in 0..count {
+            let question = format!("{} {}", rng.pick(MD_TITLES), rng.below(100));
+            let options = rng.below(4);
+            let recommended = (options > 0 && rng.below(2) == 0).then(|| rng.below(options));
+            let (default, blocking, multiple) = if count == 1 {
+                (
+                    (options > 0 && rng.below(2) == 0).then(|| 1 + rng.below(options) as i64),
+                    rng.below(2) == 0,
+                    options >= 2 && rng.below(2) == 0,
+                )
+            } else {
+                (None, false, false)
+            };
+            if count == 1 && (default.is_some() || blocking || multiple) {
+                markdown.push_str("---\n");
+                if let Some(default) = default {
+                    markdown.push_str(&format!("default: {default}\n"));
+                }
+                markdown.push_str(&format!("blocking: {blocking}\n"));
+                if multiple {
+                    markdown.push_str("multiple: true\n");
+                }
+                markdown.push_str("---\n");
+            }
+            let context = (rng.below(2) == 0).then(|| rng.pick(MD_BODIES).to_string());
+            markdown.push_str(&format!("# {question}\n\n"));
+            if let Some(context) = &context {
+                markdown.push_str(&format!("{context}\n\n"));
+            }
+            let mut body = QuestionBody {
+                text: question.clone(),
+                context: context.clone(),
+                recommended: recommended.map(|index| index as i64 + 1),
+                default,
+                blocking,
+                multiple,
+                ..QuestionBody::default()
+            };
+            let mut items = Vec::new();
+            for index in 0..options {
+                let title = format!("{} {index}", rng.pick(MD_TITLES));
+                let detail = (rng.below(2) == 0).then(|| rng.pick(MD_BODIES).to_string());
+                let marker = if recommended == Some(index) {
+                    rng.pick(&[" (recommended)", " (Recommended)"])
+                } else {
+                    ""
+                };
+                markdown.push_str(&format!("## {title}{marker}\n"));
+                if let Some(detail) = &detail {
+                    markdown.push_str(&format!("{detail}\n\n"));
+                }
+                let mut item = json!({ "text": title });
+                if let Some(detail) = &detail {
+                    item["detail"] = json!(detail);
+                }
+                if recommended == Some(index) {
+                    item["recommended"] = json!(true);
+                }
+                items.push(item);
+                body.suggestions.push(OptionBody {
+                    text: title,
+                    detail,
+                });
+            }
+            let mut object = json!({ "question": question, "suggestions": items });
+            if let Some(context) = &context {
+                object["context"] = json!(context);
+            }
+            if let Some(default) = default {
+                object["default"] = json!(default);
+            }
+            object["blocking"] = json!(blocking);
+            object["multiple"] = json!(multiple);
+            jsonl.push_str(&object.to_string());
+            jsonl.push('\n');
+            expected.push(NewQuestion { body });
+        }
+        (markdown, jsonl, expected)
+    }
+
+    #[test]
+    fn markdown_round_trips_equals_jsonl_and_errors_name_lines() {
+        let mut rng = Rng::new(0x7ea0_0002_2026_1116);
+        for index in 0..ITERATIONS {
+            let (markdown, jsonl, expected) = gen_markdown(&mut rng);
+            assert_eq!(
+                parse_batch(&markdown).ok(),
+                Some(expected.clone()),
+                "iteration {index}: markdown parses back:\n{markdown}"
+            );
+            assert_eq!(
+                parse_batch(&jsonl).ok(),
+                Some(expected),
+                "iteration {index}: the JSONL twin lowers the same:\n{jsonl}"
+            );
+            let mutated = rng.mutate(&markdown, MD_TOKENS);
+            if let Err(err) = parse_batch(&mutated) {
+                assert_eq!(err.kind, ErrorKind::Invalid, "{err:?}");
+                let lines = mutated.lines().count();
+                let line_numbered = err
+                    .message
+                    .strip_prefix("line ")
+                    .and_then(|rest| rest.split_once(": "))
+                    .and_then(|(number, _)| number.parse::<usize>().ok())
+                    .is_some_and(|number| (1..=lines).contains(&number));
+                assert!(
+                    line_numbered || err.message.starts_with("empty question batch"),
+                    "iteration {index}: error without a real line: {err:?} on:\n{mutated:?}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod rich_input {
     //! TCK-97av: the rich keys' normalization and validation messages.
     use super::*;
+
+    /// The batch alone (the warnings are pinned elsewhere).
+    fn parse_batch(stdin: &str) -> Result<Vec<NewQuestion>, TicketError> {
+        prepare(stdin).map(|prepared| prepared.batch)
+    }
 
     fn err(stdin: &str) -> String {
         parse_batch(stdin).expect_err("refused").message
