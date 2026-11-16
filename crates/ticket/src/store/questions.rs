@@ -312,26 +312,26 @@ impl Store {
         let conn = &self.conn;
         let mut questions: Vec<Question> = match filter.status {
             Some(status) => {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare(&format!(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
                      context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
-                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
-                     FROM questions WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id",
-                )?;
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, {DECIDED_AT_SQL} \
+                     FROM questions q WHERE ticket = ?1 AND status = ?2 ORDER BY date, created_n, id"
+                ))?;
                 let rows = stmt
                     .query_map(params![ticket_id, status], map_question)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             }
             None => {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare(&format!(
                     "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
                      context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
-                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
-                     FROM questions WHERE ticket = ?1 ORDER BY date, created_n, id",
-                )?;
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, {DECIDED_AT_SQL} \
+                     FROM questions q WHERE ticket = ?1 ORDER BY date, created_n, id"
+                ))?;
                 let rows = stmt
                     .query_map(params![ticket_id], map_question)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -367,15 +367,18 @@ impl Store {
         statuses: &[&'static str],
     ) -> Result<Vec<ProjectQuestion>, TicketError> {
         let conn = &self.conn;
-        let base = "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
+        let base = format!(
+            "SELECT q.id, q.ticket, q.date, q.status, q.question, q.answer_date, \
                     q.answer_text, q.revised_at, t.title, CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END, \
                     t.status AS ticket_status, t.theme AS ticket_theme, \
                     t.description AS ticket_description, \
                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, \
                     q.asked_by, q.answered_by, q.resolved_by, q.revised_by, \
                     q.context, q.recommended_option, q.default_option, q.blocking, q.multiple, \
-                    q.edited_at, q.edited_by, q.clarify_at, q.clarify_note, q.clarify_by \
-                    FROM questions q JOIN tickets t ON t.id = q.ticket";
+                    q.edited_at, q.edited_by, q.clarify_at, q.clarify_note, q.clarify_by, \
+                    {DECIDED_AT_SQL} \
+                    FROM questions q JOIN tickets t ON t.id = q.ticket"
+        );
         let mut rows: Vec<ProjectRowParts> = if statuses.is_empty() {
             let mut stmt = conn.prepare(&format!("{base} ORDER BY q.date, q.rowid"))?;
             let rows = stmt
@@ -853,6 +856,17 @@ fn body_of(view: &QuestionView) -> QuestionBody {
     }
 }
 
+/// TCK-y72z: the derived `decided_at` column of every question SELECT
+/// (alias `q`) — the `at` of the latest decision event while the status is
+/// `answered` or `resolved`, NULL while `open`. A reopen, resolve, edit or
+/// clarify is not a decision event; `MAX(at)` over the log is the fold's own
+/// order, so it cannot drift from the status. Covered by
+/// `idx_discussion_events_entity`.
+const DECIDED_AT_SQL: &str = "CASE WHEN q.status = 'open' THEN NULL ELSE \
+     (SELECT MAX(e.at) FROM discussion_events e WHERE e.ticket = q.ticket AND e.entity = q.id \
+     AND e.op IN ('question.answer','question.approve','question.unapprove','question.unanswer')) \
+     END AS decided_at";
+
 /// Fetch one question (with suggestions) scoped to its ticket, mapping
 /// absence to NotFound.
 fn require_question(
@@ -862,11 +876,13 @@ fn require_question(
 ) -> Result<QuestionView, TicketError> {
     let question = conn
         .query_row(
-            "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
+            &format!(
+                "SELECT id, ticket, date, status, question, answer_date, answer_text, revised_at, \
                      asked_by, answered_by, resolved_by, revised_by, \
                      context, recommended_option, default_option, blocking, multiple, edited_at, edited_by, clarify_at, clarify_note, clarify_by, \
-                     (SELECT old FROM discussion_aliases a WHERE a.ticket = questions.ticket AND a.new = questions.id) AS was \
-             FROM questions WHERE ticket = ?1 AND id = ?2",
+                     (SELECT old FROM discussion_aliases a WHERE a.ticket = q.ticket AND a.new = q.id) AS was, {DECIDED_AT_SQL} \
+             FROM questions q WHERE ticket = ?1 AND id = ?2"
+            ),
             params![ticket_id, qid],
             map_question,
         )
@@ -948,6 +964,7 @@ fn map_question(row: &Row<'_>) -> rusqlite::Result<Question> {
         clarify_at: row.get("clarify_at")?,
         clarify_note: row.get("clarify_note")?,
         clarify_by: row.get("clarify_by")?,
+        decided_at: row.get("decided_at")?,
     })
 }
 

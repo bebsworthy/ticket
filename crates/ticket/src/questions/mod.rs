@@ -1258,7 +1258,9 @@ pub(crate) fn batch_line_error(number: usize, message: &str) -> TicketError {
 /// `answer` as `{date, text}` or `null`, `revised` the last reopen date or
 /// `null` (TCK-0106, additive), `edited` the last edit date or `null`
 /// (TCK-sydn, additive), `clarify` `{note, by, date}` or `null` (TCK-6cbv,
-/// always present). TCK-97av's keys (`context`, `default`,
+/// always present), `decided` when the standing decision was last changed
+/// or `null` while open (TCK-y72z, derived on read, always present).
+/// TCK-97av's keys (`context`, `default`,
 /// `blocking`, `multiple`, the option `detail`/`recommended`) are always
 /// present — null/false on a question without them.
 pub fn question_json(view: &QuestionView) -> Value {
@@ -1287,6 +1289,9 @@ pub fn question_json(view: &QuestionView) -> Value {
             (Some(date), Some(text)) => json!({ "date": date, "text": text }),
             _ => Value::Null,
         },
+        // TCK-y72z: the latest answer/approve/unapprove/unanswer `at` while
+        // answered or resolved, null while open.
+        "decided": view.question.decided_at,
         "revised": view.question.revised_at,
         "edited": view.question.edited_at,
         // TCK-6cbv: the standing clarify request, or null.

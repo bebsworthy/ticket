@@ -19,12 +19,14 @@ import {
   ageAgo,
   ageOf,
   compactAge,
+  decisionDate,
   detailFocusLink,
   groupQuestions,
   inboxExcerpt,
   isApprovable,
   isUndoable,
   openQuestionCount,
+  outcomeOf,
   parseQuestionsParams,
   resolveFocusQid,
   shouldConfirmAnswerOverwrite,
@@ -204,6 +206,53 @@ describe("badge + inbox row math", () => {
     // Crossing local midnight moves the DATE too, not just the clock.
     expect(absoluteStamp("2026-08-25T02:30:00Z")).toBe("2026-08-24 22:30 EDT");
     expect(absoluteStamp("garbage")).toBe("garbage");
+  });
+});
+
+describe("decisionDate + outcomeOf (TCK-y72z)", () => {
+  const options = [
+    { text: "one", approved: false },
+    { text: "two", approved: true },
+    { text: "three", approved: true },
+  ];
+
+  it("decisionDate prefers the server's decided, falls back to the answer date, else null", () => {
+    expect(decisionDate(view({ status: "open", decided: null }))).toBeNull();
+    expect(
+      decisionDate(
+        view({ status: "answered", decided: "2026-11-13T10:00:00Z", answer: { date: "2026-11-12T10:00:00Z", text: "x" } }),
+      ),
+    ).toBe("2026-11-13T10:00:00Z");
+    // An older server without `decided`: the free answer's date.
+    expect(decisionDate(view({ status: "answered", answer: { date: "2026-11-12T10:00:00Z", text: "x" } }))).toBe(
+      "2026-11-12T10:00:00Z",
+    );
+    // …and an approval-only row on an older server has no date.
+    expect(decisionDate(view({ status: "answered", suggestions: options }))).toBeNull();
+  });
+
+  it("outcomeOf reads options, free, both and none", () => {
+    expect(outcomeOf(view({ status: "answered", suggestions: options }))).toEqual({
+      approved: [
+        { n: 2, text: "two" },
+        { n: 3, text: "three" },
+      ],
+      answer: null,
+      kind: "options",
+    });
+    expect(outcomeOf(view({ status: "answered", answer: { date: "d", text: "own words" } }))).toEqual({
+      approved: [],
+      answer: "own words",
+      kind: "free",
+    });
+    expect(
+      outcomeOf(view({ status: "answered", suggestions: options, answer: { date: "d", text: "a note" } })).kind,
+    ).toBe("both");
+    expect(outcomeOf(view({ status: "answered", suggestions: [{ text: "x", approved: false }] }))).toEqual({
+      approved: [],
+      answer: null,
+      kind: "none",
+    });
   });
 });
 
@@ -491,6 +540,36 @@ describe("the Detail Questions tab", () => {
 
     const chips = target.querySelectorAll('[data-testid="resolved-chip"]');
     expect([...chips].map((chip) => chip.textContent)).toEqual(["q-000003"]);
+  });
+
+  it("TCK-y72z: a collapsed answered card shows its outcome, dated from decided for an approval", async () => {
+    const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+    world.answered[0]!.answer = null;
+    world.answered[0]!.decided = hoursAgo(4);
+    const target = mountDetail("?tab=questions");
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="question-card"][data-qid="q-000002"]')) throw new Error("not loaded");
+    });
+    const answered = target.querySelector('[data-testid="question-card"][data-qid="q-000002"]') as HTMLElement;
+    expect(answered.querySelector('[data-testid="q-question"]')).toBeNull(); // still collapsed
+    const outcome = answered.querySelector('[data-testid="q-outcome"]') as HTMLElement;
+    expect(outcome.getAttribute("data-kind")).toBe("options");
+    expect(outcome.querySelector('[data-testid="q-outcome-option"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "✓ Option 1 · yes",
+    );
+    expect(outcome.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe("4h ago");
+    // The toggle now carries a date for an approval-only decision.
+    const toggle = answered.querySelector('[data-testid="question-expand"]') as HTMLButtonElement;
+    expect(toggle.textContent).toContain("(4h)");
+    // Expanding swaps the outcome for the full decision layout.
+    toggle.click();
+    await waitFor(() => {
+      if (!answered.querySelector('[data-testid="q-question"]')) throw new Error("not expanded");
+    });
+    expect(answered.querySelector('[data-testid="q-outcome"]')).toBeNull();
+    // An open card never shows an outcome.
+    const open = target.querySelector('[data-testid="question-card"][data-qid="q-000001"]') as HTMLElement;
+    expect(open.querySelector('[data-testid="q-outcome"]')).toBeNull();
   });
 
   it("question headers show relative ages; the absolutes ride the tooltip (TCK-0054)", async () => {
@@ -859,6 +938,84 @@ describe("the inbox route", () => {
     const link = rows[0]?.querySelector('[data-testid="inbox-row-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/TCK/t/TCK-0002?tab=questions&focus=q-000002");
     expect(harness.target.querySelector('[data-testid="inbox-empty"]')).toBeNull();
+  });
+
+  it("TCK-y72z: a collapsed answered card shows its outcome and counts its age from decided, not the ask", async () => {
+    const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const asked = "2026-10-23T09:00:00Z";
+    const rows = [
+      {
+        ...view({
+          id: "q-000001",
+          status: "answered",
+          date: asked,
+          question: "Whose phone?",
+          suggestions: [
+            { text: "Any phone", approved: false },
+            { text: "Owner only", approved: false },
+          ],
+          answer: { date: hoursAgo(5), text: "Only the owner's own phone for now." },
+          decided: hoursAgo(5),
+          answered_by: "Boyd",
+        }),
+        ticket: "TCK-0001",
+        ticket_title: "Alpha",
+        ticket_deleted: false,
+      },
+      {
+        ...view({
+          id: "q-000002",
+          status: "answered",
+          date: asked,
+          question: "Which store?",
+          suggestions: [
+            { text: "SQLite", approved: false },
+            { text: "**Postgres**", approved: true },
+          ],
+          decided: hoursAgo(2),
+        }),
+        ticket: "TCK-0002",
+        ticket_title: "Beta",
+        ticket_deleted: false,
+      },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ rows, total: 2, shown: 2 })));
+    const harness = mountInto(Questions, { code: "TCK" });
+    teardown = harness.destroy;
+    await waitFor(() => {
+      if (!harness.target.querySelector('[data-testid="inbox-view-answered"]')) throw new Error("not loaded");
+    });
+    harness.target.querySelector<HTMLButtonElement>('[data-testid="inbox-view-answered"]')!.click();
+    await waitFor(() => {
+      if (harness.target.querySelectorAll('[data-testid="inbox-row"]').length !== 2) throw new Error("no rows");
+    });
+    const free = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000001"]') as HTMLElement;
+    const picked = harness.target.querySelector('[data-testid="inbox-row"][data-qid="q-000002"]') as HTMLElement;
+    // Collapsed: no decision body, but the outcome shows.
+    expect(free.querySelector('[data-testid="question-decision"]')).toBeNull();
+    const freeOutcome = free.querySelector('[data-testid="q-outcome"]') as HTMLElement;
+    expect(freeOutcome.getAttribute("data-kind")).toBe("free");
+    expect(freeOutcome.querySelector('[data-testid="q-outcome-answer"]')?.textContent).toBe(
+      "“Only the owner's own phone for now.”",
+    );
+    expect(freeOutcome.textContent).toContain("free-text answer");
+    expect(freeOutcome.querySelector('[data-testid="q-outcome-meta"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "answered 5h ago · by Boyd",
+    );
+    const pickedOutcome = picked.querySelector('[data-testid="q-outcome"]') as HTMLElement;
+    expect(pickedOutcome.getAttribute("data-kind")).toBe("options");
+    const option = pickedOutcome.querySelector('[data-testid="q-outcome-option"]') as HTMLElement;
+    expect(option.getAttribute("data-n")).toBe("2");
+    expect(option.textContent?.replace(/\s+/g, " ").trim()).toBe("✓ Option 2 · Postgres");
+    expect(option.querySelector("strong")?.textContent).toBe("Postgres"); // inline markdown
+    expect(pickedOutcome.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe("2h ago");
+    // The header age counts from the decision, never from the ask.
+    expect(free.querySelector('[data-testid="inbox-age"]')?.textContent).toBe("5h");
+    expect(picked.querySelector('[data-testid="inbox-age"]')?.textContent).toBe("2h");
+    expect(picked.querySelector('[data-testid="inbox-age"]')?.getAttribute("title")).toBe(
+      absoluteStamp(rows[1]!.decided!),
+    );
+    expect(harness.target.textContent).not.toContain(ageOf(asked));
   });
 
   it("asset images resolve per ticket; the asset list is fetched only for rows that mention assets/ (TCK-hg07)", async () => {

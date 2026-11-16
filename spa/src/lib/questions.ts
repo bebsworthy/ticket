@@ -81,6 +81,33 @@ export function isUndoable(view: QuestionView, index: number): boolean {
   return view.status !== "resolved" && suggestion !== undefined && suggestion.approved;
 }
 
+/** TCK-y72z: when the question's standing decision was made — the
+ * server's derived `decided`, falling back to the free answer's date for
+ * an older server that does not send it; null while undecided. */
+export function decisionDate(view: QuestionView): string | null {
+  return view.decided ?? view.answer?.date ?? null;
+}
+
+/** TCK-y72z: what was decided — the approved options (1-based, in option
+ * order) and the free answer text. `both` reads the answer as a note on
+ * the choice; `none` (answered with neither, which should not happen)
+ * renders nothing. */
+export interface QuestionOutcomeData {
+  approved: Array<{ n: number; text: string }>;
+  answer: string | null;
+  kind: "options" | "free" | "both" | "none";
+}
+
+export function outcomeOf(view: QuestionView): QuestionOutcomeData {
+  const approved = view.suggestions
+    .map((suggestion, index) => ({ n: index + 1, text: suggestion.text, approved: suggestion.approved }))
+    .filter((option) => option.approved)
+    .map(({ n, text }) => ({ n, text }));
+  const answer = view.answer?.text ?? null;
+  const kind = approved.length > 0 ? (answer !== null ? "both" : "options") : answer !== null ? "free" : "none";
+  return { approved, answer, kind };
+}
+
 /** The nav badge's open count ("Q N") from the inbox's open-status rows. */
 export function openQuestionCount(rows: QuestionInboxRow[]): number {
   return rows.filter((row) => row.status === "open").length;

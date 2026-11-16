@@ -82,6 +82,9 @@ fn comments_and_questions_lifecycles() {
         None,
     );
     assert_eq!(open["total"], json!(3));
+    // TCK-y72z: the ticket-scoped list carries `decided`, null while open.
+    assert_eq!(open["rows"][0]["decided"], json!(null));
+    assert!(open["rows"][0].as_object().unwrap().contains_key("decided"));
     let answered = ok(
         port,
         "POST",
@@ -96,6 +99,8 @@ fn comments_and_questions_lifecycles() {
         Some(r#"{"suggestion":1}"#),
     );
     assert_eq!(approved["suggestions"][0]["approved"], json!(true));
+    // TCK-y72z: a mutation response carries `decided` (the approve dates it).
+    assert!(approved["decided"].is_string(), "{approved}");
     let answered = ok(
         port,
         "POST",
@@ -236,6 +241,15 @@ fn questions_inbox_project_wide_join() {
     assert_eq!(both["rows"][1]["default"], json!(null));
     assert_eq!(both["rows"][1]["blocking"], json!(false));
     assert_eq!(both["rows"][1]["clarify"], json!(null));
+    // TCK-y72z: `decided` rides every inbox row — the approve's stamp on
+    // the answered row, null on the open one.
+    assert!(
+        both["rows"][0]["decided"].is_string(),
+        "{}",
+        both["rows"][0]
+    );
+    assert!(both["rows"][1].as_object().unwrap().contains_key("decided"));
+    assert_eq!(both["rows"][1]["decided"], json!(null));
 
     // Single-status and the resolved corner.
     let answered = ok(
@@ -256,6 +270,11 @@ fn questions_inbox_project_wide_join() {
     assert_eq!(
         resolved["rows"][0]["answer"]["text"],
         json!("went with none")
+    );
+    // A resolve is not a decision: `decided` stays the answer's date.
+    assert_eq!(
+        resolved["rows"][0]["decided"],
+        resolved["rows"][0]["answer"]["date"]
     );
 
     // Strict query + the SHARED invalid-status message (question list's).

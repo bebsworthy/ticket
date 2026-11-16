@@ -3,9 +3,9 @@ id: TCK-y72z
 
 title: Answered questions hide the answer and show the asked date
 
-status: todo
-closed:
-status_changed: 2026-11-16T20:06:49Z
+status: done
+closed: 2026-11-16T21:30:22Z
+status_changed: 2026-11-16T21:30:22Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 65536
+rank:
 ---
 
 # Description

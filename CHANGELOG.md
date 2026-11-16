@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-y72z — Answered questions show their answer and its date.** An
+  answered card in the Questions inbox now shows what was decided without
+  expanding — the approved option(s), or the free answer quoted (a note
+  when both) — with `answered <age>` and who answered. The age counts from
+  the decision, not from when the question was asked. The ticket's
+  Questions tab and the question page show the same outcome, so an
+  approval is dated too. Every question JSON view (API and `--json`)
+  gains `decided`: when the standing decision was last changed, derived
+  from the discussion log (null while open). No migration.
 - **TCK-4wqq — Asset media types: detect, store, serve and reference by kind.**
   Assets now get their real type: SVG, HTML, markdown, mermaid (`.mmd`),
   JSON and text are detected from the file name and bytes (binary

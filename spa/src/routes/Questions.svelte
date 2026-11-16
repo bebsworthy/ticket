@@ -31,6 +31,7 @@
     questionsInbox,
   } from "../api/questions.ts";
   import QuestionDecision from "../components/QuestionDecision.svelte";
+  import QuestionOutcome from "../components/QuestionOutcome.svelte";
   import type { QuestionActions } from "../lib/questions.ts";
   import { inboxOrder } from "../lib/questionWalk.ts";
   import { themesList } from "../api/registry.ts";
@@ -41,6 +42,7 @@
     ageAgo,
     ageOf,
     contextExcerpt,
+    decisionDate,
     detailFocusLink,
     questionPageLink,
   } from "../lib/questions.ts";
@@ -456,7 +458,8 @@
               <span class="waiting" data-testid="inbox-waiting-marker" title={absoluteStamp(row.clarify.date)}>Waiting on agent</span>
             {/if}
             <span class="status" data-status={row.status}>{row.status}</span>
-            <span class="age" title={absoluteStamp(row.date)}>{ageOf(row.date)}</span>
+            <!-- TCK-y72z: an answered row's age counts from its decision. -->
+            <span class="age" data-testid="inbox-age" title={absoluteStamp(decisionDate(row) ?? row.date)}>{ageOf(decisionDate(row) ?? row.date)}</span>
           </header>
 
           <!-- TCK-7v8m: the ticket's own words, two lines at most. -->
@@ -485,6 +488,10 @@
             >
               <MarkdownView source={row.question} inline assetUrls={assetMaps.get(row.ticket)} />
             </a>
+            {#if row.status === "answered"}
+              <!-- TCK-y72z: the outcome without expanding. -->
+              <QuestionOutcome view={row} assetUrls={assetMaps.get(row.ticket)} />
+            {/if}
             {#if excerpt}
               <div class="cexcerpt" data-testid="inbox-context-excerpt">
                 <MarkdownView source={excerpt} inline assetUrls={assetMaps.get(row.ticket)} />
@@ -516,7 +523,7 @@
               {#if row.status === "answered"}
                 {#if row.answer}
                   <blockquote class="answer">
-                    <strong>Answer</strong> ({ageAgo(row.answer.date)}): {row.answer.text}
+                    <strong>Answer</strong> ({ageAgo(decisionDate(row) ?? row.answer.date)}): {row.answer.text}
                     <!-- TCK-6cbv: clear the free answer. -->
                     <button
                       type="button"

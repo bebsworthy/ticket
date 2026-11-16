@@ -68,6 +68,7 @@
     absoluteStamp,
     ageAgo,
     ageOf,
+    decisionDate,
     groupQuestions,
     parseQuestionsParams,
     questionPageLink,
@@ -99,6 +100,7 @@
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import MarkdownView from "../components/MarkdownView.svelte";
   import QuestionDecision from "../components/QuestionDecision.svelte";
+  import QuestionOutcome from "../components/QuestionOutcome.svelte";
   import type { QuestionActions } from "../lib/questions.ts";
   import {
     COMMENT_FILTERS,
@@ -1525,6 +1527,8 @@
         {:else}
           {#snippet questionCard(view: QuestionView, openCard: boolean)}
             {@const isOpen = openCard || expanded[view.id] === true}
+            <!-- TCK-y72z: approvals are dated too (the derived `decided`). -->
+            {@const decided = decisionDate(view)}
             <article
               class="qcard"
               class:expanded={isOpen}
@@ -1542,11 +1546,11 @@
                     data-testid="question-expand"
                     data-qid={view.id}
                     aria-expanded={isOpen}
-                    title={view.answer ? absoluteStamp(view.answer.date) : undefined}
+                    title={decided ? absoluteStamp(decided) : undefined}
                     onclick={() => toggleExpand(view.id)}
                   >
                     {isOpen ? "▾" : "▸"} {view.id} · {view.status.toUpperCase()}
-                    {#if view.answer}({ageOf(view.answer.date)}){/if} —
+                    {#if decided}({ageOf(decided)}){/if} —
                     {isOpen ? "collapse" : "expand"}
                   </button>
                 {:else}
@@ -1569,6 +1573,11 @@
                   >
                 {/if}
               </header>
+
+              {#if !isOpen && view.status !== "open"}
+                <!-- TCK-y72z: the outcome on the collapsed card. -->
+                <QuestionOutcome {view} {assetUrls} compact />
+              {/if}
 
               {#if isOpen}
                 <!-- TCK-7v8m: the shared decision layout (question, context,

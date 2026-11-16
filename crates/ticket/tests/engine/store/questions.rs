@@ -784,3 +784,139 @@ fn project_list_joins_titles_filters_statuses_and_orders_oldest_first() {
     let (_empty_sb, empty) = with_ticket();
     assert!(empty.store.list_questions_project(&[]).unwrap().is_empty());
 }
+
+// --- TCK-y72z: the derived `decided` stamp -------------------------------------
+
+/// The `at` of the latest event named `op` on `qid`.
+fn last_at(resolved: &ResolvedProject, qid: &str, op: &str) -> String {
+    resolved
+        .store
+        .discussion_events(&r("TCK-0001"))
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.id == qid && event.op.name() == op)
+        .map(|event| event.at)
+        .next_back()
+        .expect("event present")
+}
+
+/// `decided_at` on the single-question view AND both list paths.
+fn decided(resolved: &ResolvedProject, qid: &str) -> Option<String> {
+    let ticket = r("TCK-0001");
+    let listed = resolved
+        .store
+        .list_questions(&ticket, &QuestionFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|view| view.question.id == qid)
+        .unwrap()
+        .question
+        .decided_at;
+    let project = resolved
+        .store
+        .list_questions_project(&[])
+        .unwrap()
+        .into_iter()
+        .find(|row| row.view.question.id == qid)
+        .unwrap()
+        .view
+        .question
+        .decided_at;
+    assert_eq!(listed, project, "the two list paths agree");
+    listed
+}
+
+#[test]
+fn decided_follows_the_latest_decision_event_and_nulls_while_open() {
+    let (_sb, resolved) = with_ticket();
+    let store = &resolved.store;
+    let ticket = r("TCK-0001");
+    let mut body = ticket::discussion::QuestionBody::plain(
+        "which ones?".into(),
+        vec!["a".into(), "b".into(), "c".into()],
+    );
+    body.multiple = true;
+    let added = store
+        .add_q(&ticket, &[NewQuestion { body }])
+        .unwrap()
+        .remove(0);
+    let qid = added.question.id.clone();
+    // add: open, null.
+    assert_eq!(added.question.decided_at, None);
+    assert_eq!(decided(&resolved, &qid), None);
+
+    // approve only: the approve's `at` (the mutation's view carries it too).
+    let view = store.approve_suggestion(&ticket, &qid, 1).unwrap();
+    let approve_at = last_at(&resolved, &qid, "question.approve");
+    assert_eq!(
+        view.question.decided_at.as_deref(),
+        Some(approve_at.as_str())
+    );
+    assert_eq!(decided(&resolved, &qid), Some(approve_at.clone()));
+
+    // approve then answer: the later of the two (the answer).
+    store.approve_suggestion(&ticket, &qid, 2).unwrap();
+    let view = store.answer_question(&ticket, &qid, "a and b").unwrap();
+    assert_eq!(view.question.decided_at, view.question.answer_date);
+    assert!(view.question.decided_at.clone().unwrap() >= approve_at);
+
+    // unapprove one of two: recomputed, still answered.
+    let view = store.unapprove_suggestion(&ticket, &qid, Some(1)).unwrap();
+    let unapprove_at = last_at(&resolved, &qid, "question.unapprove");
+    assert_eq!(view.question.status, "answered");
+    assert_eq!(
+        view.question.decided_at.as_deref(),
+        Some(unapprove_at.as_str())
+    );
+
+    // unapprove all: the answer keeps it answered, the stamp moves.
+    let view = store.unapprove_suggestion(&ticket, &qid, None).unwrap();
+    let all_at = last_at(&resolved, &qid, "question.unapprove");
+    assert!(all_at >= unapprove_at);
+    assert_eq!(view.question.decided_at.as_deref(), Some(all_at.as_str()));
+
+    // unanswer with nothing left: open again, null.
+    let view = store.unanswer_question(&ticket, &qid).unwrap();
+    assert_eq!(view.question.status, "open");
+    assert_eq!(view.question.decided_at, None);
+    assert_eq!(decided(&resolved, &qid), None);
+
+    // unanswer that leaves an approval: answered, the unanswer's `at`.
+    store.approve_suggestion(&ticket, &qid, 3).unwrap();
+    store.answer_question(&ticket, &qid, "c, noted").unwrap();
+    let view = store.unanswer_question(&ticket, &qid).unwrap();
+    let unanswer_at = last_at(&resolved, &qid, "question.unanswer");
+    assert_eq!(view.question.status, "answered");
+    assert_eq!(
+        view.question.decided_at.as_deref(),
+        Some(unanswer_at.as_str())
+    );
+
+    // resolve: not a decision event, the stamp is unchanged.
+    let view = store.resolve_question(&ticket, &qid).unwrap();
+    assert_eq!(view.question.status, "resolved");
+    assert_eq!(
+        view.question.decided_at.as_deref(),
+        Some(unanswer_at.as_str())
+    );
+    assert_eq!(decided(&resolved, &qid), Some(unanswer_at.clone()));
+
+    // reopen of an approval-only question lands open: null.
+    let view = store.reopen_question(&ticket, &qid).unwrap();
+    assert_eq!(view.question.status, "open");
+    assert_eq!(view.question.decided_at, None);
+
+    // reopen of an answered one stays answered: the latest decision's `at`
+    // (the answer), not the reopen's.
+    let view = store.answer_question(&ticket, &qid, "final").unwrap();
+    let answer_at = view.question.answer_date.clone().unwrap();
+    store.resolve_question(&ticket, &qid).unwrap();
+    let view = store.reopen_question(&ticket, &qid).unwrap();
+    assert_eq!(view.question.status, "answered");
+    assert!(view.question.revised_at.clone().unwrap() > answer_at);
+    assert_eq!(
+        view.question.decided_at.as_deref(),
+        Some(answer_at.as_str())
+    );
+    assert_eq!(decided(&resolved, &qid), Some(answer_at));
+}

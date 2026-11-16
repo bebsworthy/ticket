@@ -252,7 +252,14 @@ export interface QuestionView {
   edited?: string | null;
   /** TCK-0137: the actors, each present only when known. */
   asked_by?: string;
+  answered_by?: string;
+  resolved_by?: string;
+  revised_by?: string;
   edited_by?: string;
+  /** TCK-y72z: when the standing decision was last changed (the latest
+   * answer/approve/unapprove/unanswer) while answered or resolved; null
+   * while open, absent on an older server. */
+  decided?: string | null;
   /** TCK-6cbv: the standing "need more context" request, or null. */
   clarify?: { note: string | null; by?: string | null; date: string } | null;
   /** TCK-0131: the legacy sequential id (`q-000045`) a migrated question

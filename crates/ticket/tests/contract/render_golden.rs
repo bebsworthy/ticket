@@ -408,6 +408,7 @@ fn reopened_question_block_is_pinned() {
             clarify_at: None,
             clarify_note: None,
             clarify_by: None,
+            decided_at: None,
         },
         suggestions: ["Build it", "Skip it"]
             .iter()
@@ -460,6 +461,7 @@ fn edited_question_block_is_pinned() {
             clarify_at: None,
             clarify_note: None,
             clarify_by: None,
+            decided_at: None,
         },
         suggestions: ["Build it", "Defer it"]
             .iter()
@@ -855,6 +857,7 @@ fn question_block_with_actors_is_pinned() {
             clarify_at: None,
             clarify_note: None,
             clarify_by: None,
+            decided_at: None,
         },
         suggestions: vec![Suggestion {
             question: "q-m2x7k3a".into(),
@@ -1029,6 +1032,7 @@ fn rich_view(
             clarify_at: None,
             clarify_note: None,
             clarify_by: None,
+            decided_at: None,
         },
         suggestions: options
             .iter()

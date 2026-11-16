@@ -436,6 +436,11 @@ pub struct Question {
     pub clarify_at: Option<String>,
     pub clarify_note: Option<String>,
     pub clarify_by: Option<String>,
+    /// TCK-y72z: when the standing decision was last changed — the `at` of
+    /// the latest `question.answer`/`approve`/`unapprove`/`unanswer` event
+    /// while the status is `answered` or `resolved`; `None` while `open`.
+    /// Derived on read (`store::questions::DECIDED_AT_SQL`), no column.
+    pub decided_at: Option<String>,
 }
 
 /// A suggestion row attached to a question (SPEC §4.3 / schema v1

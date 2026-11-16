@@ -30,13 +30,14 @@
   import type { AssetRow, QuestionInboxData, QuestionInboxRow, QuestionView } from "../api/types.ts";
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
-  import { absoluteStamp, ageAgo, detailFocusLink, questionPageLink } from "../lib/questions.ts";
+  import { absoluteStamp, ageAgo, decisionDate, detailFocusLink, questionPageLink } from "../lib/questions.ts";
   import { advanceTarget, inboxOrder, inWalk, walk, walkPosition } from "../lib/questionWalk.ts";
   import { questionKey } from "../lib/questionKeys.ts";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import QuestionDecision from "../components/QuestionDecision.svelte";
+  import QuestionOutcome from "../components/QuestionOutcome.svelte";
   import type { QuestionActions } from "../lib/questions.ts";
 
   let { code, qid }: { code: string; qid: string } = $props();
@@ -76,6 +77,8 @@
   });
   const resolvedRow = $derived(resolvedRows?.find((row) => row.id === target));
   const row: QuestionInboxRow | undefined = $derived(listed ?? resolvedRow);
+  // TCK-y72z: the meta line's decision date (approvals included).
+  const decided = $derived(row ? decisionDate(row) : null);
   const missing = $derived(inbox.data !== undefined && listed === undefined && resolvedRows !== null && !resolvedRow);
 
   // TCK-0131: a legacy id (`q-000045`) names the live question as `was`.
@@ -396,6 +399,9 @@
         {#if row.blocking}· <span class="warn" data-testid="qp-blocking">blocking</span>{/if}
         {#if row.asked_by}· <span data-testid="qp-asker">asked by {row.asked_by}</span>{/if}
         · <span title={absoluteStamp(row.date)}>asked {ageAgo(row.date)}</span>
+        {#if row.status !== "open" && decided}· <span title={absoluteStamp(decided)} data-testid="qp-decided"
+            >{row.status === "resolved" ? "resolved" : "answered"} {ageAgo(decided)}</span
+          >{/if}
         {#if row.ticket_deleted}· <span class="warn">ticket deleted</span>{/if}
       </p>
 
@@ -422,11 +428,9 @@
 
       <QuestionDecision view={row} {assetUrls} actions={readOnly ? undefined : actions} {pick} headingLevel={1} />
 
-      {#if row.answer}
-        <blockquote class="answer" data-testid="qp-answer">
-          <strong>Answer</strong> (<span title={absoluteStamp(row.answer.date)}>{ageAgo(row.answer.date)}</span>):
-          {row.answer.text}
-        </blockquote>
+      {#if row.status !== "open"}
+        <!-- TCK-y72z: the shared outcome block (options, free answer, note). -->
+        <QuestionOutcome view={row} {assetUrls} />
       {/if}
     </article>
 
@@ -503,13 +507,6 @@
     font-size: var(--tk-font-size-sm);
     margin: var(--tk-space-2) 0 0;
     padding: var(--tk-space-1) var(--tk-space-2);
-  }
-  .answer {
-    border-left: 3px solid var(--tk-accent);
-    font-size: var(--tk-font-size-sm);
-    margin: var(--tk-space-4) 0 0;
-    padding-left: var(--tk-space-2);
-    white-space: pre-wrap;
   }
   .caught p {
     margin: var(--tk-space-2) 0;

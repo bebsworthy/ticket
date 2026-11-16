@@ -13,7 +13,7 @@ import QuestionDecision from "../src/components/QuestionDecision.svelte";
 import type { QuestionActions } from "../src/lib/questions.ts";
 import { advanceTarget, inboxOrder, walk, walkPosition } from "../src/lib/questionWalk.ts";
 import { questionKey, type QuestionKeyState } from "../src/lib/questionKeys.ts";
-import { contextExcerpt, questionPageLink } from "../src/lib/questions.ts";
+import { absoluteStamp, contextExcerpt, questionPageLink } from "../src/lib/questions.ts";
 import { questionDrafts } from "../src/lib/questionDrafts.svelte.ts";
 import { invalidate, resetQueries } from "../src/state/queries.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
@@ -400,6 +400,29 @@ describe("the question page (/:code/q/:qid)", () => {
     expect(history.length).toBe(depth); // replace, never push
     navigate("/TCK/q/q-done");
     await settled(() => expect(position()).toBe("answered · 3 open"));
+  });
+
+  it("TCK-y72z: an answered question's meta shows answered <age> from decided, and the outcome block", async () => {
+    const decided = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    const done = rows.find((row) => row.id === "q-done")!;
+    done.suggestions = [
+      { text: "first", approved: false },
+      { text: "second", approved: true },
+    ];
+    done.decided = decided;
+    await open("/TCK/q/q-done");
+    await settled(() => expect(doc()).not.toBeNull());
+    const stamp = document.querySelector('[data-testid="qp-meta"] [data-testid="qp-decided"]') as HTMLElement;
+    expect(stamp.textContent).toBe("answered 3h ago");
+    expect(stamp.getAttribute("title")).toBe(absoluteStamp(decided));
+    const outcome = document.querySelector('[data-testid="qp-doc"] [data-testid="q-outcome"]') as HTMLElement;
+    expect(outcome.getAttribute("data-kind")).toBe("options");
+    expect(outcome.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe("3h ago");
+    // An open question has neither.
+    navigate("/TCK/q/q-one");
+    await settled(() => expect(position()).toBe("2 of 3 open"));
+    expect(document.querySelector('[data-testid="qp-decided"]')).toBeNull();
+    expect(document.querySelector('[data-testid="q-outcome"]')).toBeNull();
   });
 
   it("approve advances to the next waiting question at once; the last decision shows All caught up", async () => {

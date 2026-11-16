@@ -834,6 +834,39 @@ fn the_v13_migration_backfills_and_the_catch_up_writes_the_log_once() {
     sb.assert_fts_consistent();
 }
 
+/// TCK-y72z: a legacy answered row's synthesized answer event dates the
+/// decision, so `decided` survives the v13 backfill.
+#[test]
+fn a_backfilled_answer_still_dates_the_decision() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Legacy answered");
+    resolved
+        .store
+        .conn()
+        .execute(
+            "INSERT INTO questions (id, ticket, date, status, question, answer_date, answer_text) \
+             VALUES ('q-000004', ?1, '2026-08-22T09:00:00Z', 'answered', 'Legacy?', \
+             '2026-08-23T10:00:00Z', 'yes')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    resolved.store.rebuild_fts().unwrap();
+    drop(resolved);
+    rebuild_at_version(sb.root(), 12);
+    let resolved = sb.resolved(); // migrates and backfills
+    let questions = resolved
+        .store
+        .list_questions(&id, &QuestionFilter::default())
+        .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question.status, "answered");
+    assert_eq!(
+        questions[0].question.decided_at.as_deref(),
+        Some("2026-08-23T10:00:00Z")
+    );
+}
+
 #[test]
 fn a_fresh_clone_restores_aliases_from_the_log() {
     let (sb, id) = upgraded_project();
@@ -899,6 +932,12 @@ fn v1_lines_stay_byte_identical_through_a_clean_rewrite_and_a_v2_append() {
     assert_eq!(questions.len(), 2);
     assert_eq!(questions[0].question.status, "resolved");
     assert_eq!(questions[1].question.asked_by.as_deref(), Some("Boyd"));
+    // TCK-y72z: a v1 answer line dates the decision; an open one has none.
+    assert_eq!(
+        questions[0].question.decided_at.as_deref(),
+        Some("2026-08-29T09:19:08Z")
+    );
+    assert_eq!(questions[1].question.decided_at, None);
     // The cached lines re-render the same bytes too.
     let cached: String = resolved
         .store

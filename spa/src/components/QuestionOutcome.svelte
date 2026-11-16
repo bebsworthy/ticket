@@ -1,0 +1,102 @@
+<script lang="ts">
+  // QuestionOutcome (TCK-y72z) — what an answered or resolved question was
+  // decided as, one block under the question: the approved option(s)
+  // ("✓ Option 2 · <title>"), or the free answer quoted, or both (the
+  // answer then reads as a note on the choice), then a meta line
+  // "answered <age> · by <actor>" dated from the server's derived
+  // `decided` (`decisionDate`), never from the ask. The inbox card, the
+  // ticket's Questions tab and the question page all render this; an
+  // outcome of kind "none" renders nothing.
+  import type { QuestionView } from "../api/types.ts";
+  import { absoluteStamp, ageAgo, decisionDate, outcomeOf } from "../lib/questions.ts";
+  import MarkdownView from "./MarkdownView.svelte";
+
+  let {
+    view,
+    assetUrls,
+    compact = false,
+  }: {
+    view: QuestionView;
+    assetUrls?: Map<string, string>;
+    /** The dense form (the ticket tab's collapsed card). */
+    compact?: boolean;
+  } = $props();
+
+  const outcome = $derived(outcomeOf(view));
+  const date = $derived(decisionDate(view));
+  const verb = $derived(view.status === "resolved" ? "resolved" : "answered");
+</script>
+
+{#if outcome.kind !== "none"}
+  <div class="outcome" class:compact data-testid="q-outcome" data-kind={outcome.kind}>
+    {#if outcome.approved.length > 0}
+      <p class="choice">
+        {#each outcome.approved as option, index (option.n)}
+          {#if index > 0}<span class="sep" aria-hidden="true"> + </span>{/if}
+          <span class="option" data-testid="q-outcome-option" data-n={option.n}>
+            <span class="tick" aria-hidden="true">✓</span>
+            Option {option.n} · <MarkdownView source={option.text} inline {assetUrls} />
+          </span>
+        {/each}
+      </p>
+      {#if outcome.answer !== null}
+        <p class="note" data-testid="q-outcome-note"><span class="label">note:</span> {outcome.answer}</p>
+      {/if}
+    {:else if outcome.answer !== null}
+      <p class="free">
+        <span class="quote" data-testid="q-outcome-answer">“{outcome.answer}”</span>
+        <span class="label">free-text answer</span>
+      </p>
+    {/if}
+    <p class="meta" data-testid="q-outcome-meta">
+      {verb}
+      {#if date}<span title={absoluteStamp(date)} data-testid="q-outcome-date">{ageAgo(date)}</span>{/if}
+      {#if view.answered_by}<span class="by">· by {view.answered_by}</span>{/if}
+    </p>
+  </div>
+{/if}
+
+<style>
+  .outcome {
+    border-left: 3px solid var(--tk-status-done);
+    margin: var(--tk-space-2) 0 0;
+    min-width: 0;
+    padding-left: var(--tk-space-2);
+  }
+  .outcome p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .choice,
+  .free {
+    font-size: var(--tk-font-size);
+  }
+  .compact .choice,
+  .compact .free {
+    font-size: var(--tk-font-size-sm);
+  }
+  .tick {
+    color: var(--tk-status-done);
+    font-weight: 600;
+  }
+  .quote {
+    white-space: pre-wrap;
+  }
+  .note {
+    font-size: var(--tk-font-size-sm);
+    white-space: pre-wrap;
+  }
+  .label,
+  .sep {
+    color: var(--tk-text-muted);
+  }
+  .free .label {
+    font-size: var(--tk-font-size-xs);
+    margin-left: var(--tk-space-1);
+  }
+  .meta {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    margin-top: var(--tk-space-1);
+  }
+</style>

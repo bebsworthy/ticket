@@ -662,4 +662,32 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(row.getByTestId("inbox-waiting-marker")).toHaveCount(0, { timeout: 15_000 });
     await expect(row.getByTestId("q-question")).toContainText("Ship the web beta on Friday?");
   });
+
+  test("TCK-y72z: answered cards show their outcome and its date without expanding", async ({ page }) => {
+    const [freeTicket, freeQid] = hostWithQuestion(
+      "Outcome free host",
+      '{"question":"Whose phone may sign in?","suggestions":[{"text":"Any phone"},{"text":"A paired phone"},{"text":"No phones"}]}',
+    );
+    cli(["task", freeTicket, "question", "answer", freeQid, "--text", "Only the owner's own phone for now."]);
+    const [pickTicket, pickQid] = hostWithQuestion(
+      "Outcome pick host",
+      '{"question":"Which store backs sessions?","suggestions":[{"text":"memory"},{"text":"sqlite"}]}',
+    );
+    cli(["task", pickTicket, "question", "approve", pickQid, "--suggestion", "2"]);
+    // The CLI JSON view carries the derived date.
+    const listed = JSON.parse(cli(["task", pickTicket, "question", "list", "--status", "answered"], { json: true }));
+    expect(typeof listed.data.rows[0].decided).toBe("string");
+
+    await page.goto(`${p.base}/QST/q`);
+    await page.getByTestId("inbox-view-answered").click();
+    const free = page.locator(`[data-testid="inbox-row"][data-qid="${freeQid}"]`);
+    const pick = page.locator(`[data-testid="inbox-row"][data-qid="${pickQid}"]`);
+    await expect(free.getByTestId("q-outcome")).toBeVisible({ timeout: 8000 });
+    await expect(free.getByTestId("question-decision")).toHaveCount(0); // still collapsed
+    await expect(free.getByTestId("q-outcome-answer")).toHaveText("“Only the owner's own phone for now.”");
+    await expect(free.getByTestId("q-outcome-meta")).toContainText("answered just now");
+    await expect(pick.getByTestId("q-outcome-option")).toHaveText(/✓\s*Option 2 ·\s+sqlite/);
+    await expect(pick.getByTestId("q-outcome-meta")).toContainText("answered just now");
+    await expect(pick.getByTestId("inbox-age")).toHaveText("just now");
+  });
 });

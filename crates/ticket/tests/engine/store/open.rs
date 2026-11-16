@@ -638,6 +638,7 @@ fn every_model_struct_serializes_with_its_spec_fields() {
         clarify_at: None,
         clarify_note: None,
         clarify_by: None,
+        decided_at: None,
     };
     let suggestion = Suggestion {
         question: "q-000045".into(),
