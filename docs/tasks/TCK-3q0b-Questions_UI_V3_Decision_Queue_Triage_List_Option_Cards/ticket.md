@@ -3,9 +3,9 @@ id: TCK-3q0b
 
 title: 'Questions UI v3 — decision queue: triage list, option cards, ticket drawer'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T20:06:34Z
+status: done
+closed: 2026-11-16T22:58:18Z
+status_changed: 2026-11-16T22:58:18Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-1hys, TCK-7v8m, TCK-rcvp]
 
 parent:
 
-rank: 6225920
+rank:
 ---
 
 # Description
