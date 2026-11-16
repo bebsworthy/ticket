@@ -651,6 +651,39 @@ fn brief_route_returns_the_rendered_brief() {
     assert!(text.contains("Do the thing, carefully."));
     assert!(text.contains(&r("q-000001")));
     assert!(text.contains("## Reporting back"));
+    assert!(!text.contains("## Assets"), "{text}");
+    // TCK-5kha: with an asset, the route still equals the CLI byte for byte
+    // (both call `brief_with`), and both carry the `## Assets` section.
+    ok(
+        port,
+        "POST",
+        &r("/api/projects/TCK/tasks/TCK-0001/assets?filename=mockup.html&caption=agreed"),
+        Some("<!doctype html><p>mockup</p>"),
+    );
+    let brief = ok(
+        port,
+        "GET",
+        &r("/api/projects/TCK/tasks/TCK-0001/brief"),
+        None,
+    );
+    let text = brief["brief"].as_str().expect("brief string");
+    assert!(
+        text.contains(&r("## Assets\n\nFiles in docs/tasks/TCK-0001-")),
+        "{text}"
+    );
+    assert!(
+        text.contains(" · mockup.html · html · 28 B\n  agreed\n"),
+        "{text}"
+    );
+    let cli = run_cli(
+        &server.world,
+        &server.root,
+        ["--json", "task", "TCK-0001", "brief"],
+        None,
+    );
+    assert!(cli.status.success());
+    let cli: Value = serde_json::from_slice(&cli.stdout).expect("cli json");
+    assert_eq!(cli["data"]["brief"], brief["brief"]);
     // Soft-deleted and unknown ids share the not-found envelope.
     ok(port, "DELETE", &r("/api/projects/TCK/tasks/TCK-0002"), None);
     let (code, body) = status(

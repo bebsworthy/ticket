@@ -389,3 +389,74 @@ fn edits_non_tty_hint_points_at_a_command_that_now_exists() {
     );
     assert_eq!(got, "written via the hint\n");
 }
+
+// --- the agreed-artifact hint (TCK-5kha) ----------------------------------------------
+
+/// A content write that mentions a mockup on an asset-less ticket gets one
+/// stderr hint and exit 0; an attached asset, an `assets/` reference or a
+/// mermaid fence silences it, and so does prose without the words. The
+/// JSON envelope never carries it.
+#[test]
+fn content_write_hints_at_attaching_a_mentioned_artifact() {
+    let (world, project) = cli_sandbox("AH");
+    let id = create_one(&world, &project, "Artifact hint");
+    let write = |target: &str, op: &str, doc: &str| {
+        let out = ticket(&world)
+            .current_dir(project.path())
+            .args(["task", &id, target, op])
+            .write_stdin(doc.to_string())
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        String::from_utf8(out.stderr).expect("utf8 stderr")
+    };
+    let expected = format!(
+        "hint: the spec mentions a mockup but {id} has no assets — attach the agreed artifact: \
+         ticket task {id} asset add <file> --caption \"<what was agreed, when>\"\n"
+    );
+    assert_eq!(write("spec", "set", "Build the agreed Mockup.\n"), expected);
+    // The first matched word, as its base word, and the target document.
+    let stderr = write("desc", "set", "See the diagrams, then the wireframe.\n");
+    assert!(
+        stderr.contains("hint: the description mentions a diagram but"),
+        "{stderr}"
+    );
+    // Word boundaries: no hint for a longer word or plain prose.
+    assert_eq!(write("spec", "set", "mockupish screenshotting\n"), "");
+    assert_eq!(write("spec", "set", "Nothing visual here.\n"), "");
+    // A mermaid fence already is the diagram; an `assets/` reference
+    // already links an artifact.
+    assert_eq!(
+        write(
+            "spec",
+            "set",
+            "The diagram:\n\n```mermaid\ngraph TD; a-->b\n```\n"
+        ),
+        ""
+    );
+    assert_eq!(
+        write("spec", "set", "The [mockup](assets/m.html) is agreed.\n"),
+        ""
+    );
+    // The JSON channel is untouched: the hint stays on stderr.
+    let out = ticket(&world)
+        .current_dir(project.path())
+        .args(["--json", "task", &id, "spec", "set"])
+        .write_stdin("Build the agreed mockup.\n")
+        .assert()
+        .code(0)
+        .get_output()
+        .clone();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("hint"));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("hint: the spec mentions a mockup"));
+    // Once one asset exists, the same write is silent.
+    let source = project.path().join("m.html");
+    std::fs::write(&source, "<!doctype html><p>m</p>").unwrap();
+    ticket(&world)
+        .current_dir(project.path())
+        .args(["task", &id, "asset", "add", source.to_str().unwrap()])
+        .assert()
+        .code(0);
+    assert_eq!(write("spec", "append", "Build the agreed mockup.\n"), "");
+}

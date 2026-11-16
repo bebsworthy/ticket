@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-5kha — Agreed artifacts go on the ticket.** The skill gains an
+  "Agreed artifacts" rule: when the human agrees a mockup, diagram,
+  schema or sample output, attach it as an asset in the same turn (source
+  over pictures, a caption saying what was agreed and when) and link it
+  from the description or spec. The managed AGENTS.md/CLAUDE.md block
+  (v3) carries the same nudge in one sentence — re-run
+  `ticket skill install` to pick both up. `ticket task <ID> brief` lists
+  the ticket's assets (newest first, with captions and which document
+  links each one), and a description or spec that mentions a mockup,
+  wireframe, diagram or screenshot on a ticket with no assets prints a
+  `hint:` to attach it.
 - **TCK-srfk — Decide from the ticket page; peek at the ticket from a
   question.** A ticket with questions to decide shows a banner above its
   tabs; Decide opens the decision panel in a column beside the page,

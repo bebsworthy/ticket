@@ -1,10 +1,10 @@
 //! `ticket task <ID> brief` (TCK-0064): one paste-ready markdown briefing
 //! that compiles a ticket's meta, description, spec, questions (open +
-//! answered, resolved collapsed), links, and OPEN comments into a single
-//! agent prompt, closed by the fixed report-back footer. ticket stays a
-//! tracker — this command only COMPILES existing fields; it invokes
-//! nothing, runs no import pass, and emits no events (the read-only
-//! `show`/`links` precedent). The bytes are the [`render::task_brief`]
+//! answered, resolved collapsed), live assets (TCK-5kha), links, and OPEN
+//! comments into a single agent prompt, closed by the fixed report-back
+//! footer. ticket stays a tracker — this command only COMPILES existing
+//! fields; it invokes nothing, runs no import pass, and emits no events
+//! (the read-only `show`/`links` precedent). The bytes are the [`render::task_brief`]
 //! renderer's, golden-governed (brief-full.md / brief-minimal.md); the
 //! server's `GET /api/tasks/{id}/brief` calls [`brief_with`] directly, so
 //! route and CLI are byte-identical by construction.
@@ -75,6 +75,15 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         .into_iter()
         .filter(|comment| comment.status == "open")
         .collect();
+    // TCK-5kha: the live assets, newest first (ties: the later id first),
+    // so the latest agreed version leads — never id order alone, since
+    // ids need not sort by age.
+    let mut assets = resolved.store.list_assets(id, false)?;
+    assets.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     // The mirror line: project-relative task dir + the `<ID>-<slug>` name
     // regeneration would create — sync's logic, never re-derived.
     let mirror_dir = format!(
@@ -109,6 +118,7 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         &answered,
         &resolved_ids,
         &open_comments,
+        &assets,
         &mirror_dir,
         parent.as_ref(),
     );

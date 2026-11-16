@@ -3,9 +3,9 @@ id: TCK-5kha
 
 title: 'Artifacts with the ticket — store and nudge agreed mockups, diagrams and decisions'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T19:00:32Z
+status: done
+closed: 2026-11-16T23:09:45Z
+status_changed: 2026-11-16T23:09:45Z
 
 theme: agent-integration
 
@@ -19,7 +19,7 @@ related: [TCK-1fxx, TCK-2fpe, TCK-7v8m, TCK-hg07]
 
 parent:
 
-rank: 4546560
+rank:
 ---
 
 # Description

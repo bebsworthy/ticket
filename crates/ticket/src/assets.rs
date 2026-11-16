@@ -566,28 +566,56 @@ pub fn asset_reference(asset: &crate::model::Asset) -> String {
             other => label.push(other),
         }
     }
-    let mut dest = String::with_capacity(ASSET_DIR.len() + 1 + asset.filename.len());
-    dest.push_str(ASSET_DIR);
-    dest.push('/');
-    for ch in asset.filename.chars() {
-        match ch {
-            ' ' => dest.push_str("%20"),
-            '(' => dest.push_str("%28"),
-            ')' => dest.push_str("%29"),
-            '<' => dest.push_str("%3C"),
-            '>' => dest.push_str("%3E"),
-            '%' => dest.push_str("%25"),
-            '#' => dest.push_str("%23"),
-            '?' => dest.push_str("%3F"),
-            other => dest.push(other),
-        }
-    }
+    let dest = format!("{ASSET_DIR}/{}", encode_reference_filename(&asset.filename));
     let bang = if asset.kind.embeds_as_image() {
         "!"
     } else {
         ""
     };
     format!("{bang}[{label}]({dest})")
+}
+
+/// The filename as [`asset_reference`] writes it into a destination:
+/// exactly space `(` `)` `<` `>` `%` `#` `?` percent-encoded (uppercase
+/// hex), everything else literal.
+fn encode_reference_filename(filename: &str) -> String {
+    let mut encoded = String::with_capacity(filename.len());
+    for ch in filename.chars() {
+        match ch {
+            ' ' => encoded.push_str("%20"),
+            '(' => encoded.push_str("%28"),
+            ')' => encoded.push_str("%29"),
+            '<' => encoded.push_str("%3C"),
+            '>' => encoded.push_str("%3E"),
+            '%' => encoded.push_str("%25"),
+            '#' => encoded.push_str("%23"),
+            '?' => encoded.push_str("%3F"),
+            other => encoded.push(other),
+        }
+    }
+    encoded
+}
+
+/// Does `doc` reference the asset named `filename` (TCK-5kha — the
+/// brief's `linked from` marker)? It looks for `assets/<file>` with the
+/// file in either spelling — raw, or [`asset_reference`]'s percent-encoded
+/// form — followed by `)`, `>`, whitespace, `#`, `?` or the end of the
+/// text, so `a.png` never matches `a.png.bak`.
+pub fn doc_references_asset(doc: &str, filename: &str) -> bool {
+    let encoded = encode_reference_filename(filename);
+    let spellings: &[&str] = if encoded == filename {
+        &[filename]
+    } else {
+        &[filename, encoded.as_str()]
+    };
+    spellings.iter().any(|spelling| {
+        let needle = format!("{ASSET_DIR}/{spelling}");
+        doc.match_indices(&needle)
+            .any(|(at, _)| match doc[at + needle.len()..].chars().next() {
+                None => true,
+                Some(next) => matches!(next, ')' | '>' | '#' | '?') || next.is_whitespace(),
+            })
+    })
 }
 
 /// Sanitize a caller-supplied asset name into a safe mirror filename:

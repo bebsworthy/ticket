@@ -892,11 +892,92 @@ pub fn content_expecting_with(
                     "drifted": reanchor.drifted,
                 });
             }
-            Ok(Output::new(summary, data)
+            let mut out = Output::new(summary, data)
                 .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-                .with_notes(import_notes(&[report])))
+                .with_notes(import_notes(&[report]));
+            // TCK-5kha: a document that talks about a mockup on a ticket
+            // with nothing attached gets one stderr nudge (never the exit
+            // code, never the JSON). The asset query runs only on a word hit.
+            let doc = target.document(&new);
+            if artifact_word(doc).is_some() {
+                let live_assets = resolved.store.list_assets(id, false)?.len();
+                if let Some(hint) = content_artifact_hint(&new.id, target, doc, live_assets) {
+                    out = out.with_hint(hint);
+                }
+            }
+            Ok(out)
         }
     }
+}
+
+/// The words that make a content write ask about an attached artifact
+/// (TCK-5kha). "schema" is left out on purpose: here it mostly means the
+/// storage schema.
+const ARTIFACT_WORDS: [&str; 4] = ["mockup", "wireframe", "diagram", "screenshot"];
+
+/// The first artifact word in `doc` (`\b(mockups?|wireframes?|diagrams?|
+/// screenshots?)\b`, case-insensitive), as its singular base word.
+fn artifact_word(doc: &str) -> Option<&'static str> {
+    // ASCII folding keeps byte offsets (the words are ASCII).
+    let lower = doc.to_ascii_lowercase();
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut best: Option<(usize, &'static str)> = None;
+    for word in ARTIFACT_WORDS {
+        let hit = lower.match_indices(word).find(|(at, _)| {
+            let before_ok = lower[..*at]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !is_word(ch));
+            let mut rest = lower[at + word.len()..].chars();
+            let after = match rest.next() {
+                Some('s') => rest.next(),
+                other => other,
+            };
+            before_ok && after.is_none_or(|ch| !is_word(ch))
+        });
+        if let Some((at, _)) = hit {
+            if best.is_none_or(|(best_at, _)| at < best_at) {
+                best = Some((at, word));
+            }
+        }
+    }
+    best.map(|(_, word)| word)
+}
+
+/// The content-write artifact hint (TCK-5kha): `Some` when `doc` names a
+/// mockup/wireframe/diagram/screenshot, the ticket has no live assets, and
+/// the document neither references an asset (`assets/`) nor carries a
+/// mermaid fence (an inline diagram already is the artifact).
+pub fn content_artifact_hint(
+    id: &str,
+    target: ContentTarget,
+    doc: &str,
+    live_assets: usize,
+) -> Option<String> {
+    if live_assets > 0 || doc.contains("assets/") {
+        return None;
+    }
+    let mermaid = doc.lines().any(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("```")
+            .or_else(|| line.strip_prefix("~~~"))
+            .is_some_and(|info| {
+                info.trim_start_matches(['`', '~'])
+                    .trim()
+                    .starts_with("mermaid")
+            })
+    });
+    if mermaid {
+        return None;
+    }
+    let word = artifact_word(doc)?;
+    let document = match target {
+        ContentTarget::Desc => "description",
+        ContentTarget::Spec => "spec",
+    };
+    Some(format!(
+        "the {document} mentions a {word} but {id} has no assets — attach the agreed artifact: ticket task {id} asset add <file> --caption \"<what was agreed, when>\""
+    ))
 }
 
 /// The document hash column `target` names on `ticket`.

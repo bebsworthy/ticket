@@ -171,6 +171,28 @@ fn block_text_is_spec_verbatim() {
     // The exact managed block (delimiters + body), pinned byte-for-byte.
     let (text, _) = apply_block("").unwrap();
     let expected = "\
+<!-- ticket:skill:begin (v3) -->
+## Ticket — task tracker
+
+This project uses `ticket` (CLI). Track work there, not in chat:
+`ticket task <ID>` to read · `ticket task new <title>` to create ·
+`ticket task <ID> update` (stdin JSON) to change · ask humans via
+`ticket task <ID> question add` (a markdown heredoc on stdin; `question
+template` shows the form). Markdown by default, `--json` if you must parse.
+Full help: `ticket --help` and every subcommand.
+When the human agrees a mockup, diagram or other artifact, attach it in
+the same turn (`ticket task <ID> asset add <file> --caption …`) and link
+it from the spec.
+<!-- ticket:skill:end -->
+";
+    assert_eq!(text, expected);
+}
+
+/// TCK-5kha: an installed v2 block is replaced by v3 in place (the
+/// agreed-artifact sentence joins); the bytes around it survive exactly.
+#[test]
+fn v2_block_is_replaced_by_v3_in_place() {
+    let v2 = "\
 <!-- ticket:skill:begin (v2) -->
 ## Ticket — task tracker
 
@@ -182,13 +204,36 @@ template` shows the form). Markdown by default, `--json` if you must parse.
 Full help: `ticket --help` and every subcommand.
 <!-- ticket:skill:end -->
 ";
-    assert_eq!(text, expected);
+    let before = "# Notes\n\n";
+    let after = "\n## Mine\n";
+    let (new, action) = apply_block(&format!("{before}{v2}{after}")).unwrap();
+    assert_eq!(action, BlockAction::Replaced);
+    let (block, _) = apply_block("").unwrap();
+    assert_eq!(new, format!("{before}{block}{after}"));
+    assert!(new.contains("<!-- ticket:skill:begin (v3) -->"));
+    assert!(!new.contains("(v2)"));
+    assert!(new.contains("asset add <file> --caption"));
 }
 
-/// TCK-1fxx: an installed v1 block (the JSONL-era text) is replaced by v2
-/// in place; the bytes around it survive exactly.
+/// TCK-5kha: the skill teaches agreed artifacts, between asking the human
+/// and parallelizing the backlog.
 #[test]
-fn v1_block_is_replaced_by_v2_in_place() {
+fn skill_md_teaches_agreed_artifacts() {
+    let at = |heading: &str| {
+        SKILL_MD
+            .find(heading)
+            .unwrap_or_else(|| panic!("{heading}"))
+    };
+    let section = at("## Agreed artifacts");
+    assert!(at("## Asking the human") < section);
+    assert!(section < at("## Parallelize the backlog"));
+    assert!(SKILL_MD.contains("attach it to the ticket **in the same turn**"));
+}
+
+/// TCK-1fxx: an installed v1 block (the JSONL-era text) is replaced by the
+/// current block in place; the bytes around it survive exactly.
+#[test]
+fn v1_block_is_replaced_by_the_current_block_in_place() {
     let v1 = "\
 <!-- ticket:skill:begin (v1) -->
 ## Ticket — task tracker
@@ -206,7 +251,7 @@ you must parse. Full help: `ticket --help` and every subcommand.
     assert_eq!(action, BlockAction::Replaced);
     let (block, _) = apply_block("").unwrap();
     assert_eq!(new, format!("{before}{block}{after}"));
-    assert!(new.contains("<!-- ticket:skill:begin (v2) -->"));
+    assert!(new.contains(BLOCK_BEGIN));
     assert!(!new.contains("(v1)"));
     assert!(!new.contains("JSONL stdin"));
 }

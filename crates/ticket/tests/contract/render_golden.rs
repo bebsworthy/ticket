@@ -589,6 +589,65 @@ fn family_renders_are_pinned() {
     check_or_bless("brief-parent.md", &brief.markdown);
 }
 
+/// TCK-5kha: the brief's `## Assets` section — after `## Spec`, newest
+/// first by `created_at` (the later-stamped a-000001 leads a-000002, so
+/// the order is not id order), `linked from spec` on the one the spec
+/// references, the caption on a continuation line.
+#[test]
+fn brief_with_assets_is_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0005");
+    for (bytes, name, caption) in [
+        (
+            &b"<!doctype html><title>v2</title><p>agreed</p>"[..],
+            "question-page-v2.html",
+            "Question page mockup — agreed 2026-11-14",
+        ),
+        (
+            &b"<!doctype html><title>v1</title>"[..],
+            "question-page-v1.html",
+            "First draft (superseded)",
+        ),
+    ] {
+        ticket::assets::add_with(
+            &mut resolved,
+            &id,
+            std::io::Cursor::new(bytes),
+            name,
+            Some(caption),
+        )
+        .expect("add");
+    }
+    ticket::task::content_with(
+        &mut resolved,
+        &id,
+        ticket::store::ContentTarget::Spec,
+        ticket::task::ContentOp::Set,
+        "Build the [agreed page](assets/question-page-v2.html).\n".as_bytes(),
+        false,
+    )
+    .expect("spec");
+    // Re-stamp the wall-clock columns (modified_at and the asset adds'
+    // created_at are not hashed, so no recomputes).
+    let conn = resolved.store.conn();
+    for sql in [
+        "UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'",
+        "UPDATE assets SET created_at = '2026-11-14T10:00:00Z' WHERE id = 'a-000001'",
+        "UPDATE assets SET created_at = '2026-11-13T10:00:00Z' WHERE id = 'a-000002'",
+    ] {
+        conn.execute(&fx.ids.real(sql), ()).expect("fixture stamp");
+    }
+    let out = ticket::brief::brief_with(&mut resolved, &id).expect("brief");
+    let spec_at = out.markdown.find("## Spec").expect("spec");
+    let assets_at = out.markdown.find("## Assets").expect("assets");
+    assert!(spec_at < assets_at);
+    assert!(out.markdown.contains(
+        "\n- a-000001 · question-page-v2.html · html · 45 B · linked from spec\n  Question page mockup — agreed 2026-11-14\n- a-000002 · question-page-v1.html · html · 32 B\n  First draft (superseded)\n"
+    ), "{}", out.markdown);
+    check_or_bless("brief-assets.md", &out.markdown);
+}
+
 /// The minimal case (TCK-0005: no desc, no spec, no relations, no
 /// questions, no comments) — only header, meta, the `(no description)`
 /// placeholder, and the footer survive; every optional section is absent.
@@ -1259,6 +1318,7 @@ fn brief_with_a_clarify_request_is_pinned() {
         &[],
         &[],
         &[],
+        &[],
         "docs/tasks/TCK-m2x7-Claimed_work",
         None,
     );
@@ -1270,6 +1330,7 @@ fn brief_with_a_clarify_request_is_pinned() {
         &ticket,
         &Default::default(),
         &[unflagged],
+        &[],
         &[],
         &[],
         &[],

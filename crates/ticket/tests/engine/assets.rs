@@ -15,7 +15,9 @@ use std::io::Cursor;
 use std::path::Path;
 
 use common::Fixture;
-use ticket::assets::{add_with, asset_reference, detect_mime, list_with, remove_with};
+use ticket::assets::{
+    add_with, asset_reference, detect_mime, doc_references_asset, list_with, remove_with,
+};
 use ticket::mirror;
 use ticket::model::AssetKind;
 use ticket::task::show_with;
@@ -289,6 +291,54 @@ fn asset_reference_matches_the_shared_fixture() {
             "{row}"
         );
     }
+}
+
+/// TCK-5kha: the brief's `linked` test — `assets/<file>` in either
+/// spelling, ending at `)` `>` whitespace `#` `?` or the end of the text.
+#[test]
+fn doc_references_asset_edge_cases() {
+    let hit = |doc: &str, file: &str| doc_references_asset(doc, file);
+    // Link, image, autolink, bare path, end of text.
+    assert!(hit("see [m](assets/a.png) here", "a.png"));
+    assert!(hit("![m](assets/a.png)", "a.png"));
+    assert!(hit("<assets/a.png>", "a.png"));
+    assert!(hit("path assets/a.png\nnext", "a.png"));
+    assert!(hit("ends with assets/a.png", "a.png"));
+    // Fragment and query suffixes.
+    assert!(hit("[m](assets/page.html#section)", "page.html"));
+    assert!(hit("[m](assets/page.html?v=2)", "page.html"));
+    // A prefix name is not the asset.
+    assert!(!hit("[m](assets/a.png.bak)", "a.png"));
+    assert!(!hit("[m](assets/a.pngx)", "a.png"));
+    assert!(!hit("[m](assets/xa.png)", "a.png"));
+    // The filename alone, without the directory, does not count.
+    assert!(!hit("see a.png", "a.png"));
+    // Percent-encoded destinations (asset_reference's form) and the raw one.
+    assert!(hit(
+        "[m](assets/my%20shot%20%281%29.png)",
+        "my shot (1).png"
+    ));
+    assert!(hit("<assets/my shot (1).png>", "my shot (1).png"));
+    assert!(hit("[m](assets/100%25%23done.md)", "100%#done.md"));
+    assert!(!hit(
+        "[m](assets/my%20shot%20%281%29.png.bak)",
+        "my shot (1).png"
+    ));
+    // Whatever asset_reference writes, it recognizes.
+    let asset = ticket::model::Asset {
+        id: "a-000001".to_string(),
+        ticket: "TCK-0001".to_string(),
+        filename: "Q page? <v2> #final.html".to_string(),
+        mime: "text/html".to_string(),
+        kind: AssetKind::Html,
+        size: 1,
+        sha256: String::new(),
+        caption: Some("agreed".to_string()),
+        reference: String::new(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        deleted_at: None,
+    };
+    assert!(hit(&asset_reference(&asset), &asset.filename));
 }
 
 #[test]

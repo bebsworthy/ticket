@@ -203,7 +203,11 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// link for non-images (destinations percent-encoded), and `--caption`'s
 /// help changes (help-tree.txt). MD_FMT_VERSION moves to `16` with the new
 /// golden (asset-list.md) and the re-pinned show-assets.md.
-pub const MD_FMT_VERSION: u32 = 16;
+/// TCK-5kha **adds a brief section**: `## Assets` (after `## Spec`) renders
+/// only when a ticket has live assets, so every existing brief golden stays
+/// byte-identical; MD_FMT_VERSION moves to `17` with the new golden
+/// (brief-assets.md).
+pub const MD_FMT_VERSION: u32 = 17;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -1252,6 +1256,7 @@ pub fn task_brief(
     answered: &[QuestionView],
     resolved: &[String],
     open_comments: &[Comment],
+    assets: &[Asset],
     mirror_dir: &str,
     parent: Option<&BriefParent>,
 ) -> String {
@@ -1284,6 +1289,9 @@ pub fn task_brief(
     ];
     if !ticket.spec.is_empty() {
         blocks.push(format!("## Spec\n\n{}", ticket.spec.trim_end_matches('\n')));
+    }
+    if !assets.is_empty() {
+        blocks.push(brief_assets_section(ticket, assets, mirror_dir));
     }
     if !open.is_empty() {
         blocks.push(question_section("## Open questions", open));
@@ -1365,6 +1373,39 @@ Prose, a list or a table, whichever explains it.
 /// [`QUESTION_TEMPLATE_BODY`], ending in a newline (emitted raw).
 pub fn question_template(id: &str) -> String {
     format!("ticket task {id} question add <<'EOF'\n{QUESTION_TEMPLATE_BODY}EOF\n")
+}
+
+/// The brief's `## Assets` section (TCK-5kha): where the files live, then
+/// one row per live asset in the caller's order (newest first) — id,
+/// filename, kind, size and a `linked from description|spec` marker when
+/// the document references it ([`crate::assets::doc_references_asset`]),
+/// the caption on a continuation line as in the show view's section.
+fn brief_assets_section(ticket: &Ticket, assets: &[Asset], mirror_dir: &str) -> String {
+    let mut section = format!(
+        "## Assets\n\nFiles in {mirror_dir}/{}/ — `linked` marks the ones the description or spec references.\n",
+        crate::assets::ASSET_DIR
+    );
+    for asset in assets {
+        let linked_from: Vec<&str> = [("description", &ticket.description), ("spec", &ticket.spec)]
+            .into_iter()
+            .filter(|(_, doc)| crate::assets::doc_references_asset(doc, &asset.filename))
+            .map(|(label, _)| label)
+            .collect();
+        section.push_str(&format!(
+            "\n- {} · {} · {} · {}",
+            asset.id,
+            asset.filename,
+            asset.kind,
+            crate::assets::human_size(asset.size),
+        ));
+        if !linked_from.is_empty() {
+            section.push_str(&format!(" · linked from {}", linked_from.join(", ")));
+        }
+        if let Some(caption) = &asset.caption {
+            section.push_str(&format!("\n  {caption}"));
+        }
+    }
+    section
 }
 
 /// The brief's `## Parent` section (TCK-0116): `<ID> · <title> · status:
