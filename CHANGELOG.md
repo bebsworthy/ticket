@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-6bqf — Plan page reads top to bottom.** The Plan tab no longer
+  scrolls sideways: "Ready now" lists every stream that can start (or is
+  in progress), then "Then" steps for the waiting ones, with streams
+  wrapping in a grid; finished streams fold into one closed "Done" block.
+  Each stream shows one "after" list (finished deps ticked), what it
+  unblocks, and "Next" only where work can start; waiting streams show
+  compact rows, and the assignee is labelled.
 - **TCK-d8az — Images with alt text no longer show a red warning.**
   Markdown with `![alt](…)` rendered a "image alt text is not mappable"
   warning on every surface (descriptions, specs, comments, questions, the

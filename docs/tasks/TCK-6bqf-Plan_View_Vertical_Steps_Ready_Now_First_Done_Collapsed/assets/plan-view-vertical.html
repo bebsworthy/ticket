@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan view mockup</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --surface: #fff; --raised: #fff; --text: #1f2328; --muted: #59636e;
+    --border: #d8dee4; --accent: #0969da; --danger: #cf222e; --todo: #0969da;
+    --doing: #bf8700; --done: #1a7f37; --note: #fff8c5; --note-border: #d4a72c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --surface: #1a2027; --raised: #202830; --text: #e6ebf1; --muted: #97a1ac;
+      --border: #333c46; --accent: #539bf5; --danger: #f47067; --todo: #539bf5;
+      --doing: #d4a72c; --done: #57ab5a; --note: #2b2611; --note-border: #8a6d1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, sans-serif; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+
+  /* app shell */
+  .shell { display: flex; align-items: center; gap: 20px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .shell .proj { border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-weight: 600; }
+  .shell nav { display: flex; gap: 16px; color: var(--muted); }
+  .shell nav b { color: var(--text); border-bottom: 2px solid var(--accent); padding-bottom: 6px; }
+
+  main { max-width: 1240px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 1fr 16rem; gap: 24px; align-items: start; }
+  @media (max-width: 48rem) { main { grid-template-columns: 1fr; } }
+
+  h1 { margin: 0; font-size: 22px; }
+  .summary { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--muted); }
+  .chip.ready { border-color: var(--accent); color: var(--text); }
+  .chip.done { border-color: var(--done); }
+
+  section.step { margin-top: 24px; }
+  .step-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; }
+  .step-head h2 { margin: 0; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .step-head .hint { font-size: 12px; color: var(--muted); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 12px; }
+
+  .stream { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .stream.ready { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .stream.waiting { background: transparent; }
+  .stream-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .stream-head h3 { margin: 0; font: 600 16px var(--mono); }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .pill.ready { border-color: var(--accent); color: var(--text); }
+  .meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .dep { font-family: var(--mono); font-size: 11px; border-radius: 4px; padding: 0 5px; border: 1px solid var(--border); color: var(--text); }
+  .dep.met { color: var(--muted); border-style: dashed; }
+  .dep.met::before { content: "✓ "; color: var(--done); }
+  .bar { height: 4px; border-radius: 999px; background: var(--bg); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--done); }
+
+  ol.cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .card { background: var(--raised); border: 1px solid var(--border); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .card.next { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--todo); flex: none; }
+  .line .id { font-family: var(--mono); }
+  .line .status { color: var(--muted); }
+  .badge-next { margin-left: auto; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); }
+  .title { font-size: 13px; }
+  .flags { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+  .flags .blocked { color: var(--danger); }
+
+  /* waiting streams: compact rows instead of full cards */
+  ol.rows { list-style: none; margin: 0; padding: 0; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+  ol.rows li { display: flex; gap: 6px; min-width: 0; }
+  ol.rows .id { font-family: var(--mono); color: var(--muted); flex: none; }
+  ol.rows .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ol.rows .blocked { color: var(--danger); flex: none; }
+
+  /* done: one collapsed block */
+  details.done { margin-top: 24px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+  details.done summary { cursor: pointer; padding: 10px 12px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; list-style: none; }
+  details.done summary::-webkit-details-marker { display: none; }
+  details.done summary::before { content: "▸"; color: var(--muted); }
+  details.done[open] summary::before { content: "▾"; }
+  details.done summary b { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .done-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 12px; }
+  .done-list .dep { color: var(--muted); }
+
+  aside.side { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 16px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 12px; }
+  .panel h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .panel ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .panel .id { font: 12px var(--mono); color: var(--muted); display: block; }
+  .note { background: var(--note); border-color: var(--note-border); font-size: 12px; }
+  .note ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <span class="proj">LEG · 102</span>
+  <nav><span>Board</span><span>Themes</span><span>Questions</span><span>History</span><b>Plan</b></nav>
+</div>
+
+<main>
+<div>
+  <h1>LEG plan</h1>
+  <p class="summary">
+    <span class="chip ready">7 ready</span>
+    <span class="chip">0 active</span>
+    <span class="chip">6 waiting</span>
+    <span class="chip done">16 done</span>
+    <span class="chip">29 streams</span>
+  </p>
+
+  <!-- ================= READY NOW ================= -->
+  <section class="step">
+    <div class="step-head"><h2>Ready now</h2><span class="hint">7 streams can start in parallel</span></div>
+    <div class="grid">
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-platform</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/5 done</div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-by7r</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">handoff_link.get checks read access to the target (GOV §5.1)</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-fbq5</span><span class="status">todo</span></span><span class="title">Database indexes: audit chain lookup and foreign keys, with a schema test</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-za5v</span><span class="status">todo</span></span><span class="title">REST adapter edges: repeated query params, no silent body overwrite, problem+json everywhere</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-r0e3</span><span class="status">todo</span></span><span class="title">Idempotency completion atomic with the write, and the token's Keycloak client as client_id</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-fywb</span><span class="status">todo</span></span><span class="title">MCP agent actor has no client_name, so no 'via Claude Desktop'</span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-tests</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/3 done</div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-3n5h</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">Slot tools can't touch another slot's data; reclaimed slots start clean (E-P1, E-P3)</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-rsx8</span><span class="status">todo</span></span><span class="title">No wall-clock assertions in the default test profile (E-P4)</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-34sh</span><span class="status">todo</span></span><span class="title">Demo --reset leaves old rendition files and screenshots in .local/demo</span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-authoring</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/2 done · unblocks <span class="dep">r-api</span><span class="dep">r-ids</span></div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-epvw</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">TP and CL versions immutable by type: Draft/Published wrappers (E-B11)</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-z7p3</span><span class="status">todo</span></span><span class="title">Condition-reference resolution in one place (CR): CL and TP stop diverging on <code>@key</code></span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-guards</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/2 done</div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-d1nr</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">Guard gaps: ac-trace in just check, pre-commit runs check-fast, local Semgrep</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-1wsf</span><span class="status">todo</span></span><span class="title">Architecture test: external dependencies and features (E-B4)</span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-frontend</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/2 done · after <span class="dep met">polish</span></div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-p0m8</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">Answer writer: latest value wins, revision order, 300 ms debounce, bounded retry</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-zpav</span><span class="status">todo</span></span><span class="title">API hooks in entities/*/api as TanStack hooks (E-F3)</span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-drafting</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/2 done · after <span class="dep met">polish</span></div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-4vsd</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">Gap report 'needed by' text doubles the period after section numbers</span></li>
+          <li class="card"><span class="line"><span class="dot"></span><span class="id">LEG-y8xp</span><span class="status">todo</span></span><span class="title">Draft render: undetermined content leaves a dangling lead-in ("…table:")</span></li>
+        </ol>
+      </article>
+
+      <article class="stream ready">
+        <div class="stream-head"><h3>r-render</h3><span class="pill ready">Ready</span></div>
+        <div class="meta">0/1 done</div>
+        <div class="bar"><span style="width:0%"></span></div>
+        <ol class="cards">
+          <li class="card next"><span class="line"><span class="dot"></span><span class="id">LEG-fh9e</span><span class="status">todo</span><span class="badge-next">Next</span></span><span class="title">Render conversion: no retry on timeout, panic-free error detail (OUT-01)</span></li>
+        </ol>
+      </article>
+
+    </div>
+  </section>
+
+  <!-- ================= THEN ================= -->
+  <section class="step">
+    <div class="step-head"><h2>Then</h2><span class="hint">starts when r-authoring is done</span></div>
+    <div class="grid">
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-api</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/4 · after <span class="dep met">polish</span><span class="dep">r-authoring</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-ytzs</span><span class="t">MCP class of tool-reached operations: registry, x-mcp…</span></li>
+          <li><span class="id">LEG-s64z</span><span class="t">template.search filter for startable templates</span></li>
+          <li><span class="id">LEG-7e86</span><span class="t">Lifecycles as enums: TP variable computed_state…</span><span class="blocked">⛔ LEG-epvw</span></li>
+          <li><span class="id">LEG-0kwf</span><span class="t">lc-app wiring: graceful shutdown, no env reads…</span></li>
+        </ol>
+      </article>
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-ids</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/3 · after <span class="dep met">polish</span><span class="dep">r-authoring</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-1mnc</span><span class="t">Typed IDs in cross-area read types and the TP tree</span></li>
+          <li><span class="id">LEG-2fr5</span><span class="t">Typed IDs in DR and QN domain and store types</span><span class="blocked">⛔ LEG-1mnc</span></li>
+          <li><span class="id">LEG-dmtp</span><span class="t">Test BUDGET_EXCEEDED keeps the last good result</span></li>
+        </ol>
+      </article>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="step-head"><h2>Then</h2></div>
+    <div class="grid">
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-out</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/1 · after <span class="dep">r-tests</span><span class="dep">r-render</span><span class="dep">r-ids</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-bdfe</span><span class="t">OUT render jobs through a RenderStore in a unit of work</span><span class="blocked">⛔ LEG-1mnc</span></li>
+        </ol>
+      </article>
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-frontend-rules</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/1 · after <span class="dep">r-frontend</span><span class="dep">r-api</span><span class="dep">r-drafting</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-ahm9</span><span class="t">Client renders what the server says (E-F4)</span><span class="blocked">⛔ LEG-s64z</span></li>
+        </ol>
+      </article>
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-e2e</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/1 · after <span class="dep met">polish</span><span class="dep">r-api</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-7aj7</span><span class="t">E2E isolation: no order dependence within a worker…</span></li>
+        </ol>
+      </article>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="step-head"><h2>Then</h2></div>
+    <div class="grid">
+      <article class="stream waiting">
+        <div class="stream-head"><h3>r-areas</h3><span class="pill">Waiting</span></div>
+        <div class="meta">0/6 · after <span class="dep">r-platform</span><span class="dep">r-api</span><span class="dep">r-ids</span><span class="dep">r-out</span></div>
+        <ol class="rows">
+          <li><span class="id">LEG-03js</span><span class="t">Shared helpers in the kernel: lenient serde, actor, paging</span></li>
+          <li><span class="id">LEG-xktc</span><span class="t">Area public surface per E-B1: private support…</span></li>
+          <li><span class="id">LEG-e4qc</span><span class="t">variable.report_references is a system step…</span></li>
+          <li><span class="id">LEG-9ta5</span><span class="t">Errors mapped once in CL, CR, TP and GOV (E-B8)</span></li>
+          <li><span class="id">LEG-nes3</span><span class="t">Errors mapped once in DR, QN and OUT</span><span class="blocked">⛔ LEG-9ta5</span></li>
+          <li><span class="id">LEG-rx35</span><span class="t">One test harness in testkit: Env, call_as, services()…</span></li>
+        </ol>
+      </article>
+    </div>
+  </section>
+
+  <!-- ================= DONE ================= -->
+  <details class="done">
+    <summary><b>Done</b><span class="muted">16 streams · 34 tickets</span></summary>
+    <div class="done-list">
+      <span class="dep">fe0 2/2</span><span class="dep">platform 3/3</span><span class="dep">engine 1/1</span>
+      <span class="dep">resolution 1/1</span><span class="dep">library 2/2</span><span class="dep">layouts 1/1</span><span class="dep">jobs 1/1</span>
+      <span class="dep">core 4/4</span><span class="dep">cleanup 4/4</span><span class="dep">render 1/1</span><span class="dep">seed 2/2</span>
+      <span class="dep">mcp 1/1</span><span class="dep">ui 2/2</span><span class="dep">fixes 2/2</span><span class="dep">demo 2/2</span><span class="dep">polish 4/4</span>
+    </div>
+  </details>
+</div>
+
+<aside class="side">
+  <div class="panel">
+    <h2>Unplanned todo</h2>
+    <ul>
+      <li><span class="id">LEG-9ha3</span>Remediation: implementation review 2026-11-19</li>
+      <li><span class="id">LEG-8taa</span>Raise test coverage to the E-T1 floors (engine and kernel branches, DR and TP lines)</li>
+    </ul>
+  </div>
+  <div class="panel note">
+    <h2>What changed (mockup notes)</h2>
+    <ol>
+      <li>Vertical: steps stack top to bottom, streams wrap in a grid. No sideways scroll.</li>
+      <li>Steps are counted over unfinished work. "Ready now" collects every ready stream, whatever its old wave.</li>
+      <li>Done streams fold into one closed block at the bottom.</li>
+      <li>One <b>after</b> list: done deps dashed with ✓, open ones solid. No separate "Waiting on".</li>
+      <li>"Next" marks only ready/active streams. Waiting streams show compact rows.</li>
+      <li>Ready streams sort by size (most tickets first), and say what they unblock.</li>
+      <li>Assignee gets a label (not shown here: none on open tickets).</li>
+    </ol>
+  </div>
+</aside>
+</main>
+</body>
+</html>
