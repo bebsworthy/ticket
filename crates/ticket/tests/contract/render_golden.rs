@@ -177,6 +177,82 @@ fn asset_list_table_is_pinned() {
     check_or_bless("asset-list.md", &out.markdown);
 }
 
+/// The clock and the fixture cannot agree on a time, so `…Z` stamps are
+/// masked: 20 characters each, whatever the day.
+fn mask_stamps(markdown: &str) -> String {
+    let is_stamp = |bytes: &[u8]| {
+        bytes.len() >= 20
+            && bytes
+                .iter()
+                .zip(b"0000-00-00T00:00:00Z")
+                .all(|(byte, shape)| match shape {
+                    b'0' => byte.is_ascii_digit(),
+                    _ => byte == shape,
+                })
+    };
+    let mut out = String::new();
+    let mut rest = markdown;
+    while let Some(first) = rest.chars().next() {
+        if is_stamp(rest.as_bytes()) {
+            out.push_str("2026-11-23T10:00:00Z");
+            rest = &rest[20..];
+        } else {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    out
+}
+
+/// TCK-33rh: `asset replace` (where the old bytes went; then the same bytes
+/// again), `asset update` (a caption; a rename with the references left
+/// behind) and `asset versions` (newest first).
+#[test]
+fn asset_edits_are_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
+    resolved.actor = ticket::actor::ActorSource::Fixed(Some("Ana".into()));
+    let id = fx.ids.real("TCK-0005");
+    let added = ticket::assets::add_with(
+        &mut resolved,
+        &id,
+        std::io::Cursor::new(b"line one\n"),
+        "build log.txt",
+        None,
+    )
+    .expect("add");
+    let aid = added.data["asset"]["id"].as_str().expect("id").to_string();
+    ticket::task::content_with(
+        &mut resolved,
+        &id,
+        ticket::store::ContentTarget::Spec,
+        ticket::task::ContentOp::Set,
+        "See [the log](<assets/build log.txt>) and [again](assets/build%20log.txt).\n".as_bytes(),
+        false,
+    )
+    .expect("spec");
+
+    let mut replace = || {
+        let input = std::io::Cursor::new(b"line one\nline two\n");
+        let out = ticket::assets::replace_with(&mut resolved, &id, &aid, input, None);
+        out.expect("replace").markdown
+    };
+    let replaced = format!("{}\n\n{}", replace(), replace());
+    check_or_bless("asset-replace.md", &mask_stamps(&replaced));
+
+    let mut update = |caption, name| {
+        let out = ticket::assets::update_with(&mut resolved, &id, &aid, caption, name);
+        out.expect("update").markdown
+    };
+    let captioned = update(Some(Some("The failing build")), None);
+    let renamed = update(None, Some("build-2.txt"));
+    check_or_bless("asset-update.md", &format!("{captioned}\n\n{renamed}"));
+
+    let out = ticket::assets::versions_with(&resolved, &id, &aid).expect("versions");
+    check_or_bless("asset-versions.md", &mask_stamps(&out.markdown));
+}
+
 /// TCK-vhsa: `question add` with local images — the inserted table, one
 /// `image <source> → assets/<file> (<asset>[, already attached])` line per
 /// image, then the summary line. `old.png` matches an attached asset by

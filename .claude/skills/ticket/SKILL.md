@@ -67,6 +67,9 @@ ticket task <ID> links
 ticket task <ID> asset add
 ticket task <ID> asset list
 ticket task <ID> asset get
+ticket task <ID> asset replace
+ticket task <ID> asset update
+ticket task <ID> asset versions
 ticket task <ID> asset remove
 ticket task <ID> brief
 ticket list
@@ -332,6 +335,8 @@ a link for everything else); put it in the description or spec
   screenshot beside it when that helps.
 - **Superseded versions stay.** When a new version is agreed, attach it
   as a new asset and move the link to it; never remove the old one.
+  `asset replace` is for drafts and corrections: a new *agreed* version is
+  a new asset, because a replace leaves the old bytes only in git history.
 - The caption says what was agreed and when. `ticket task <ID> brief`
   lists every asset, so the implementer starts from the agreed artifact.
 
@@ -404,8 +409,8 @@ not committed (git-ignored; it may be absent — use `question list`). Comment a
 are random (`c-7k2m9xq`, `q-7k2m9xq`): take them from the command output
 (`comment add` prints the new id on its first line; `question add` lists
 the inserted ids) — never guess them. Old `c-000123`/`q-000045` ids still
-resolve. Asset ids (`a-7k2m9xq`, printed by `asset add`), captions and
-removals travel the same way in `assets.jsonl`; old `a-000012` ids still
+resolve. Asset ids (`a-7k2m9xq`, printed by `asset add`), captions,
+renames and removals travel the same way in `assets.jsonl`; old `a-000012` ids still
 resolve. The theme registry travels as `<task_dir>/_themes/<slug>.toml`
 and purges as `<task_dir>/_purged.log` — commit both with the rest of the
 mirror; never hand-edit `_purged.log`.

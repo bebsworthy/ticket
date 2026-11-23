@@ -36,6 +36,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::mirror::import::{ConflictRecord, ImportNote};
 use crate::mirror::{self, locate_ticket, MIRROR_FILES};
 use crate::project::resolution::ResolvedProject;
+use crate::server::events;
 use crate::store::QuestionFilter;
 use crate::sync::ticket_dir_id;
 use crate::tty;
@@ -224,12 +225,13 @@ fn asset_file_of(path: &str) -> Option<(String, String)> {
     Some((id, filename.to_string()))
 }
 
-/// Archive one discarded asset file to
+/// Archive one discarded asset file — or the bytes a replace overwrites
+/// (TCK-33rh) — to
 /// `.ticket/lost+found/<id>-<filename>-<timestamp>.<ext>` — the text-file
 /// archive's binary sibling: the original filename (extension included)
 /// is preserved verbatim, the same-name re-archive takes `-2`, `-3`, …,
 /// and lost+found is never pruned. Returns the archive path.
-fn archive_asset(
+pub(crate) fn archive_asset(
     resolved: &ResolvedProject,
     id: &str,
     filename: &str,
@@ -352,6 +354,9 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
             .store
             .mirror_record(path, &sha256, &now_utc(), &revision)?;
         mirror::regenerate_assets(resolved, &id)?;
+        if let Some(row) = row.filter(|row| row.deleted_at.is_some()) {
+            events::emit(resolved, events::Change::asset("restored", &row.id, &id));
+        }
         return Ok(ImportNote {
             path: path.to_string(),
             fields,

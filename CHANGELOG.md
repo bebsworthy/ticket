@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-33rh — Assets can be edited.** `asset replace` puts new bytes under
+  the same id and name, `asset update` renames an asset or changes its
+  caption, and `asset versions` lists what it was. A reference to an old name
+  keeps working after a rename, and a replaced image reloads in an open page.
+  A replace first copies the old bytes to `.ticket/lost+found/` and says
+  where; `--if-sha` (`If-Match` over the API) refuses one that would overwrite
+  bytes the caller has not seen. The API gains `PUT` and a wider `PATCH` on an
+  asset, its versions and a by-name route.
+  **Upgrade:** re-run `ticket skill install` to refresh the skill.
 - **TCK-5yyv — Asset ids and captions travel with the ticket.** An asset's
   id, caption and history are recorded in a per-ticket `assets.jsonl` and
   arrive with a clone or a pull. Before, a fresh clone renumbered the assets

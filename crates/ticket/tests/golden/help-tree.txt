@@ -111,7 +111,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -154,7 +154,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -720,10 +720,13 @@ Media files attached to the ticket (SPEC §5.3)
 Usage: ticket task <ID> asset [OPTIONS] <COMMAND>
 
 Commands:
-  add     Attach a file to the ticket (bytes land in the ticket's assets/ mirror directory; `-` reads them from stdin)
-  list    List the ticket's assets
-  get     Copy an asset's bytes to a file (binary never prints to a terminal)
-  remove  Remove an asset (soft delete; the mirror file is deleted — git history keeps the bytes)
+  add       Attach a file to the ticket (bytes land in the ticket's assets/ mirror directory; `-` reads them from stdin)
+  list      List the ticket's assets
+  get       Copy an asset's bytes to a file (binary never prints to a terminal)
+  replace   Replace an asset's bytes: a new version under the same id and name (the old bytes are copied to .ticket/lost+found/; `-` reads stdin)
+  update    Rename an asset or change its caption (references to an old name keep resolving)
+  versions  List an asset's versions, newest first
+  remove    Remove an asset (soft delete; the mirror file is deleted — git history keeps the bytes)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -765,6 +768,49 @@ Arguments:
 
 Options:
   -o, --out <FILE>      Destination file for the bytes
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset replace --help =====
+Replace an asset's bytes: a new version under the same id and name (the old bytes are copied to .ticket/lost+found/; `-` reads stdin)
+
+Usage: ticket task <ID> asset replace [OPTIONS] <ASSET> <PATH>
+
+Arguments:
+  <ASSET>  Asset ID (e.g. a-7k2m9xq)
+  <PATH>   File with the new bytes (or `-` to read them from stdin)
+
+Options:
+      --if-sha <SHA>    Refuse unless the current bytes' sha256 starts with this
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset update --help =====
+Rename an asset or change its caption (references to an old name keep resolving)
+
+Usage: ticket task <ID> asset update [OPTIONS] <ASSET>
+
+Arguments:
+  <ASSET>  Asset ID (e.g. a-7k2m9xq)
+
+Options:
+      --name <FILE>     New filename (sanitized; a name already in use is refused)
+      --caption <TEXT>  New caption ('' clears it)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> asset versions --help =====
+List an asset's versions, newest first
+
+Usage: ticket task <ID> asset versions [OPTIONS] <ASSET>
+
+Arguments:
+  <ASSET>  Asset ID (e.g. a-7k2m9xq)
+
+Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help

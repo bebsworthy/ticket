@@ -84,6 +84,26 @@ pub struct NewAsset {
     pub caption: Option<String>,
 }
 
+/// Input for [`Store::replace_asset`]: the new bytes' metadata and the
+/// mirror file that already holds them.
+#[derive(Debug, Clone)]
+pub struct NewBytes<'a> {
+    pub mime: &'a str,
+    pub size: i64,
+    pub sha256: &'a str,
+    pub path: &'a str,
+}
+
+/// A rename for [`Store::update_asset`]: the new name, the mime it detects
+/// as, and the mirror file's paths before and after.
+#[derive(Debug, Clone)]
+pub struct AssetRename<'a> {
+    pub filename: &'a str,
+    pub mime: &'a str,
+    pub old_path: &'a str,
+    pub new_path: &'a str,
+}
+
 /// The columns every asset SELECT names (the mapping below fails loudly if
 /// the SELECT and the struct drift apart).
 const ASSET_COLUMNS: &str = "id, ticket, filename, mime, size, sha256, caption, version, \
@@ -207,32 +227,88 @@ impl Store {
     /// asset. Bumps the ticket's `modified_at` only; the filename/caption
     /// leave the search index.
     pub fn remove_asset(&self, ticket_id: &str, asset_id: &str) -> Result<Asset, TicketError> {
-        self.mutate_asset(ticket_id, asset_id, |_| Some(Op::Remove))
+        self.mutate_asset(ticket_id, asset_id, None, |_| vec![Op::Remove], || Ok(()))
     }
 
-    /// Update one asset's caption (`--caption` on add is [`NewAsset`]; this
-    /// is the later edit). A user mutation: bumps `modified_at`, reindexes.
-    pub fn set_asset_caption(
+    /// `asset update`: set the caption (`Some(None)` clears it) and/or
+    /// rename, in one transaction. The caller has ALREADY renamed the mirror
+    /// file; its `mirror_state` row moves here, so the recorded path and the
+    /// row's name never disagree. A name another live asset holds is a
+    /// [`ErrorKind::Conflict`]. Reindexes.
+    pub fn update_asset(
         &self,
         ticket_id: &str,
         asset_id: &str,
-        caption: Option<&str>,
+        caption: Option<Option<&str>>,
+        rename: Option<&AssetRename<'_>>,
     ) -> Result<Asset, TicketError> {
-        self.mutate_asset(ticket_id, asset_id, |asset| {
-            (asset.caption.as_deref() != caption).then(|| Op::Caption {
-                caption: caption.map(str::to_string),
-            })
-        })
+        self.mutate_asset(
+            ticket_id,
+            asset_id,
+            rename.map(|rename| rename.mime),
+            |asset| {
+                let rename = rename
+                    .filter(|rename| rename.filename != asset.filename)
+                    .map(|rename| Op::Rename {
+                        file: rename.filename.to_string(),
+                        from: asset.filename.clone(),
+                    });
+                let caption = caption
+                    .filter(|caption| *caption != asset.caption.as_deref())
+                    .map(|caption| Op::Caption {
+                        caption: caption.map(str::to_string),
+                    });
+                rename.into_iter().chain(caption).collect()
+            },
+            || match rename {
+                Some(rename) => self.mirror_move_path(rename.old_path, rename.new_path),
+                None => Ok(()),
+            },
+        )
     }
 
-    /// A user's change to one live asset that leaves its bytes alone: append
-    /// the event `op` makes of it (`None` — nothing to record), bump the
-    /// ticket.
+    /// `asset replace`: the bytes of `input`, already in the mirror file, as
+    /// the asset's next version. Records the file's hash in the same
+    /// transaction.
+    pub fn replace_asset(
+        &self,
+        ticket_id: &str,
+        asset_id: &str,
+        input: &NewBytes<'_>,
+    ) -> Result<Asset, TicketError> {
+        self.mutate_asset(
+            ticket_id,
+            asset_id,
+            Some(input.mime),
+            |asset| {
+                if asset.sha256 == input.sha256 {
+                    return Vec::new();
+                }
+                vec![Op::Replace {
+                    sha256: input.sha256.to_string(),
+                    size: input.size,
+                    base: asset.sha256.clone(),
+                }]
+            },
+            || {
+                let ticket = require_ticket(&self.conn, ticket_id)?;
+                self.mirror_record(input.path, input.sha256, &now_utc(), &ticket.revision)
+            },
+        )
+    }
+
+    /// A user's change to one live asset: append the events `ops` makes of
+    /// it, do the caller's `mirror_state` bookkeeping, bump the ticket —
+    /// one transaction. `mime` is the type detected for the bytes and name
+    /// the ops lead to (`None`: they change neither). No ops: the ticket is
+    /// not bumped.
     fn mutate_asset(
         &self,
         ticket_id: &str,
         asset_id: &str,
-        op: impl FnOnce(&Asset) -> Option<Op>,
+        mime: Option<&str>,
+        ops: impl FnOnce(&Asset) -> Vec<Op>,
+        record: impl FnOnce() -> Result<(), TicketError>,
     ) -> Result<Asset, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
@@ -243,18 +319,22 @@ impl Store {
             }
             backfill_ticket_tx(conn, ticket_id)?;
             let asset = require_asset(conn, ticket_id, asset_id)?;
-            if let Some(op) = op(&asset) {
-                let mime = asset.mime.clone();
+            let mime = mime.unwrap_or(&asset.mime);
+            let ops = ops(&asset);
+            if !ops.is_empty() {
+                bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            }
+            for op in ops {
                 append_tx(
                     conn,
                     ticket_id,
                     self.actor().as_deref(),
                     &asset.id,
                     op,
-                    &|_| mime.clone(),
+                    &|_| mime.to_string(),
                 )?;
             }
-            bump_modified_at(conn, ticket_id, &ticket.modified_at, &now_utc())?;
+            record()?;
             asset_row_including_removed(conn, ticket_id, &asset.id)
         })();
         self.finish_tx(result)
@@ -359,7 +439,48 @@ impl Store {
         self.finish_tx(result)
     }
 
+    /// The live asset a reference to `name` means: the one that has the
+    /// name, else the one that dropped it last
+    /// ([`FoldState::resolve_name`]).
+    pub fn asset_by_name(&self, ticket_id: &str, name: &str) -> Result<Asset, TicketError> {
+        let live = self.list_assets(ticket_id, false)?;
+        if let Some(asset) = live.into_iter().find(|asset| asset.filename == name) {
+            return Ok(asset);
+        }
+        let state = self.asset_fold(ticket_id)?;
+        let asset = state.resolve_name(name).ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "no asset named {name:?} on ticket {ticket_id} — run `ticket task \
+                     {ticket_id} asset list`"
+                ),
+            )
+        })?;
+        self.get_asset(ticket_id, &asset.id)
+    }
+
+    /// One live asset and its versions, oldest first.
+    pub fn asset_versions(
+        &self,
+        ticket_id: &str,
+        asset_id: &str,
+    ) -> Result<(Asset, Vec<asset_log::Version>), TicketError> {
+        let asset = self.get_asset(ticket_id, asset_id)?;
+        let state = self.asset_fold(ticket_id)?;
+        let versions = state
+            .asset(&asset.id)
+            .map(|fold| fold.versions.clone())
+            .unwrap_or_default();
+        Ok((asset, versions))
+    }
+
     // --- the log ---------------------------------------------------------------------
+
+    fn asset_fold(&self, ticket: &str) -> Result<FoldState, TicketError> {
+        fold(&self.asset_events(ticket)?)
+            .map_err(|message| TicketError::new(ErrorKind::Storage, message))
+    }
 
     /// The ticket's asset events in fold order.
     pub fn asset_events(&self, ticket: &str) -> Result<Vec<Event>, TicketError> {
@@ -803,7 +924,11 @@ fn apply_names(conn: &Connection, ticket_id: &str, want: &FoldAsset) -> Result<(
             Ok((row.get(0)?, row.get(1)?))
         })?
         .collect::<rusqlite::Result<HashSet<(String, String)>>>()?;
-    let wanted: HashSet<(String, String)> = want.former.iter().cloned().collect();
+    let wanted: HashSet<(String, String)> = want
+        .former
+        .iter()
+        .map(|former| (former.name.clone(), former.at.clone()))
+        .collect();
     for (name, _) in stored.difference(&wanted) {
         conn.execute(
             "DELETE FROM asset_names WHERE ticket = ?1 AND asset = ?2 AND name = ?3",

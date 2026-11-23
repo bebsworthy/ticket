@@ -648,6 +648,53 @@ B: $BCOM"
     [ "$AQ" = "$BQ" ] || die "question lists differ:
 A: $AQ
 B: $BQ"
+    # TCK-33rh: A replaces and renames its asset while B captions it.
+    step "two clones: a replace and a rename travel"
+    cd "$CA" || die "cannot enter $CA"
+    out=$(t 0 TA task "$CX" asset list)
+    AID=$(printf '%s\n' "$out" | sed -n 's/^| \(a-[0-9a-z]*\) | from-a.txt .*/\1/p')
+    [ -n "$AID" ] || die "no id for from-a.txt: $out"
+    printf 'from a, second\n' > "$WORK/from-a-2.txt"
+    out=$(t 0 run_as ann TA task "$CX" asset replace "$AID" "$WORK/from-a-2.txt")
+    assert_in "$out" " · v2"
+    assert_in "$out" "→ .ticket/lost+found/$CX-from-a.txt-"
+    out=$(t 0 run_as ann TA task "$CX" asset update "$AID" --name final.txt)
+    assert_in "$out" "renamed: from-a.txt → final.txt"
+    G add -A
+    G commit -q -m "a: replace and rename"
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    t 0 run_as bob TB task "$CX" asset update "$AID" --caption "Caption from B" >/dev/null
+    G add -A
+    G commit -q -m "b: caption"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TB sync)
+    assert_in "$out" "conflicts: 0"
+    BAS=$(t 0 TB --json task "$CX" asset list)
+    BVER=$(t 0 TB --json task "$CX" asset versions "$AID")
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TA sync)
+    assert_in "$out" "conflicts: 0"
+    AAS=$(t 0 TA --json task "$CX" asset list)
+    AVER=$(t 0 TA --json task "$CX" asset versions "$AID")
+    [ "$AAS" = "$BAS" ] || die "edited asset lists differ:
+A: $AAS
+B: $BAS"
+    [ "$AVER" = "$BVER" ] || die "version lists differ:
+A: $AVER
+B: $BVER"
+    assert_in "$BAS" '"filename":"final.txt"'
+    assert_in "$BAS" '"former_names":["from-a.txt"]'
+    assert_in "$BAS" '"caption":"Caption from B"'
+    assert_in "$BVER" '"n":2,'
+    assert_in "$BVER" '"by":"ann"'
+    BDIR="$CB/docs/tasks/$CX-Shared_one/assets"
+    [ "$(cat "$BDIR/final.txt")" = "from a, second" ] || die "the new bytes did not travel"
+    [ -f "$BDIR/from-a.txt" ] && die "the old name is still in B"
     # TCK-6cbv: bob withdraws his answer and asks for more context in B;
     # A's `next` names the request, A answers it by editing, B sees the
     # flag cleared.

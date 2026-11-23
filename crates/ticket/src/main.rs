@@ -342,6 +342,31 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     AssetCommand::Get { asset, out } => {
                         ticket::assets::cmd_asset_get(&target.id, asset, out.as_deref(), ctx)
                     }
+                    AssetCommand::Replace {
+                        asset,
+                        path,
+                        if_sha,
+                    } => ticket::assets::cmd_asset_replace(
+                        &target.id,
+                        asset,
+                        path,
+                        if_sha.as_deref(),
+                        ctx,
+                    ),
+                    AssetCommand::Update {
+                        asset,
+                        name,
+                        caption,
+                    } => ticket::assets::cmd_asset_update(
+                        &target.id,
+                        asset,
+                        name.as_deref(),
+                        caption.as_deref(),
+                        ctx,
+                    ),
+                    AssetCommand::Versions { asset } => {
+                        ticket::assets::cmd_asset_versions(&target.id, asset, ctx)
+                    }
                     AssetCommand::Remove { asset } => {
                         ticket::assets::cmd_asset_remove(&target.id, asset, ctx)
                     }

@@ -305,9 +305,32 @@ pub struct FoldAsset {
     /// The last event that acted on the asset.
     pub updated_at: String,
     pub updated_by: Option<String>,
-    /// Names it had before, oldest first: `(name, when it stopped)`. Never
-    /// the current one.
-    pub former: Vec<(String, String)>,
+    /// Names it had before, oldest first. Never the current one.
+    pub former: Vec<Former>,
+    /// The bytes it had, oldest first: one entry per `version`.
+    pub versions: Vec<Version>,
+}
+
+/// A name an asset no longer has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Former {
+    pub name: String,
+    /// The stamp of the rename that dropped it.
+    pub at: String,
+    pub n: i64,
+}
+
+/// One version of an asset's bytes: the add, or a replace or restore that
+/// moved the head.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Version {
+    pub n: i64,
+    pub sha256: String,
+    pub size: i64,
+    pub at: String,
+    pub by: Option<String>,
+    /// The name the asset had at the time.
+    pub name: String,
 }
 
 impl FoldAsset {
@@ -317,13 +340,21 @@ impl FoldAsset {
     }
 
     /// Move the head; a move to the current bytes changes nothing.
-    fn set_bytes(&mut self, sha256: &str, size: i64) -> bool {
+    fn set_bytes(&mut self, sha256: &str, size: i64, event: &Event) -> bool {
         if self.sha256 == sha256 {
             return false;
         }
         self.sha256 = sha256.to_string();
         self.size = size;
         self.version += 1;
+        self.versions.push(Version {
+            n: self.version,
+            sha256: sha256.to_string(),
+            size,
+            at: event.at.clone(),
+            by: event.by.clone(),
+            name: self.file.clone(),
+        });
         true
     }
 }
@@ -337,6 +368,21 @@ pub struct FoldState {
 impl FoldState {
     pub fn asset(&self, id: &str) -> Option<&FoldAsset> {
         self.assets.iter().find(|asset| asset.id == id)
+    }
+
+    /// The live asset a reference to `name` means: the one that has the
+    /// name, else the one that dropped it last.
+    pub fn resolve_name(&self, name: &str) -> Option<&FoldAsset> {
+        let live = || self.assets.iter().filter(|a| a.deleted_at.is_none());
+        live().find(|asset| asset.file == name).or_else(|| {
+            live()
+                .filter_map(|asset| {
+                    let former = asset.former.iter().find(|former| former.name == name)?;
+                    Some(((&former.at, former.n), asset))
+                })
+                .max_by_key(|(dropped, _)| *dropped)
+                .map(|(_, asset)| asset)
+        })
     }
 
     /// Names two or more live assets hold, with their ids in add order.
@@ -398,6 +444,14 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                 updated_at: event.at.clone(),
                 updated_by: event.by.clone(),
                 former: Vec::new(),
+                versions: vec![Version {
+                    n: 1,
+                    sha256: sha256.clone(),
+                    size: *size,
+                    at: event.at.clone(),
+                    by: event.by.clone(),
+                    name: file.clone(),
+                }],
             });
             continue;
         }
@@ -409,7 +463,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
         };
         let changed = match &event.op {
             Op::Add { .. } => false,
-            Op::Replace { sha256, size, .. } => asset.set_bytes(sha256, *size),
+            Op::Replace { sha256, size, .. } => asset.set_bytes(sha256, *size, &event),
             Op::Rename { file, .. } => {
                 if asset.file == *file {
                     false
@@ -417,8 +471,12 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     let old = std::mem::replace(&mut asset.file, file.clone());
                     asset
                         .former
-                        .retain(|(name, _)| *name != old && name != file);
-                    asset.former.push((old, event.at.clone()));
+                        .retain(|former| former.name != old && former.name != *file);
+                    asset.former.push(Former {
+                        name: old,
+                        at: event.at.clone(),
+                        n: event.n,
+                    });
                     true
                 }
             }
@@ -435,7 +493,7 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
             }
             Op::Restore { sha256, size } => {
                 let removed = asset.deleted_at.take().is_some();
-                asset.set_bytes(sha256, *size) || removed
+                asset.set_bytes(sha256, *size, &event) || removed
             }
         };
         if changed {
@@ -564,6 +622,26 @@ mod tests {
         )
     }
 
+    fn rename(at: &str, id: &str, from: &str, file: &str) -> Event {
+        event(
+            at,
+            0,
+            id,
+            Op::Rename {
+                file: file.into(),
+                from: from.into(),
+            },
+        )
+    }
+
+    fn former(name: &str, at: &str) -> Former {
+        Former {
+            name: name.into(),
+            at: at.into(),
+            n: 0,
+        }
+    }
+
     /// Every op once, on one asset.
     fn full_log() -> Vec<Event> {
         vec![
@@ -670,7 +748,7 @@ mod tests {
         assert_eq!(asset.deleted_at, None);
         assert_eq!(asset.updated_at, T[4]);
         assert_eq!(asset.updated_by.as_deref(), Some("Ana"));
-        assert_eq!(asset.former, vec![("shot.png".into(), T[2].into())]);
+        assert_eq!(asset.former, vec![former("shot.png", T[2])]);
         // Every rotation, reversed and doubled.
         for shift in 0..log.len() {
             let mut shuffled: Vec<Event> = log[shift..]
@@ -760,12 +838,87 @@ mod tests {
             ));
         }
         let state = fold(&log).expect("fold");
-        assert_eq!(state.assets[0].former, vec![("b.png".into(), T[4].into())]);
+        assert_eq!(state.assets[0].former, vec![former("b.png", T[4])]);
         // An event whose add never arrived waits.
         assert!(fold(&[event(T[0], 0, B, Op::Remove)])
             .expect("fold")
             .assets
             .is_empty());
+    }
+
+    #[test]
+    fn versions_are_the_changes_of_the_bytes_with_the_name_of_the_time() {
+        let state = fold(&full_log()).expect("fold");
+        let version = |n, digit, size, at: &str, name: &str| Version {
+            n,
+            sha256: sha(digit),
+            size,
+            at: at.into(),
+            by: Some("Ana".into()),
+            name: name.into(),
+        };
+        assert_eq!(
+            state.assets[0].versions,
+            vec![
+                version(1, 'a', 4, T[0], "shot.png"),
+                version(2, 'b', 9, T[1], "shot.png"),
+                version(3, 'c', 11, T[4], "after.png"),
+            ]
+        );
+        // A replace or a restore to the current bytes is no version.
+        let state = fold(&[
+            add(T[0], A, "shot.png", 'a'),
+            replace(T[1], A, 'a'),
+            event(T[2], 0, A, Op::Remove),
+            event(
+                T[3],
+                0,
+                A,
+                Op::Restore {
+                    sha256: sha('a'),
+                    size: 4,
+                },
+            ),
+        ])
+        .expect("fold");
+        assert_eq!(
+            state.assets[0].versions,
+            vec![version(1, 'a', 4, T[0], "shot.png")]
+        );
+    }
+
+    #[test]
+    fn a_name_resolves_to_its_holder_else_to_the_last_live_asset_that_dropped_it() {
+        let resolve = |log: &[Event], name: &str| {
+            fold(log)
+                .expect("fold")
+                .resolve_name(name)
+                .map(|asset| asset.id.clone())
+        };
+        // A drops `x`, B takes and drops it.
+        let mut log = vec![
+            add(T[0], A, "x.png", 'a'),
+            rename(T[1], A, "x.png", "a.png"),
+            add(T[2], B, "x.png", 'b'),
+        ];
+        assert_eq!(resolve(&log, "x.png").as_deref(), Some(B), "current wins");
+        assert_eq!(resolve(&log, "a.png").as_deref(), Some(A));
+        log.push(rename(T[3], B, "x.png", "b.png"));
+        assert_eq!(resolve(&log, "x.png").as_deref(), Some(B), "most recent");
+        let mut b_gone = log.clone();
+        b_gone.push(event(T[4], 0, B, Op::Remove));
+        assert_eq!(resolve(&b_gone, "x.png").as_deref(), Some(A), "live only");
+        assert_eq!(resolve(&b_gone, "b.png"), None);
+        // The other way round: A drops it last.
+        let log = vec![
+            add(T[0], A, "a.png", 'a'),
+            add(T[0], B, "x.png", 'b'),
+            rename(T[1], B, "x.png", "b.png"),
+            rename(T[2], A, "a.png", "x.png"),
+            rename(T[3], A, "x.png", "a.png"),
+        ];
+        assert_eq!(resolve(&log, "x.png").as_deref(), Some(A));
+        assert_eq!(resolve(&log, "y.png"), None);
     }
 
     #[test]

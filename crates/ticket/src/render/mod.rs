@@ -220,7 +220,12 @@ use crate::store::{
 /// examples follow (help-tree.txt). Same shapes, new ids: MD_FMT_VERSION
 /// moves to `19` with the re-pinned asset-list.md, show-assets.md,
 /// brief-assets.md and question-add-images.md.
-pub const MD_FMT_VERSION: u32 = 19;
+/// TCK-33rh **adds commands**: `asset replace`, `asset update` and `asset
+/// versions` join the CLI tree (help-tree.txt: the `asset` page, theirs, and
+/// the `task` help lists). No existing render changes; MD_FMT_VERSION moves
+/// to `20` with the new goldens (asset-replace.md, asset-update.md,
+/// asset-versions.md).
+pub const MD_FMT_VERSION: u32 = 20;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -429,6 +434,34 @@ pub fn asset_list_table(assets: &[Asset]) -> String {
                 .as_deref()
                 .map(|caption| cell(&preview_at(caption, COMMENT_PREVIEW_WIDTH)))
                 .unwrap_or_else(|| "-".to_string()),
+        ));
+    }
+    table
+}
+
+/// The `asset versions` table (TCK-33rh), newest first:
+///
+/// ```text
+/// | Version | SHA | Size | At | By | Name |
+/// |---|---|---|---|---|---|
+/// | 2 | 0c1d2e3f | 12.3 KiB | 2026-11-23T10:00:00Z | Ana | shot.png |
+/// ```
+pub fn asset_versions_table(versions: &[crate::asset_log::Version]) -> String {
+    let mut table =
+        String::from("| Version | SHA | Size | At | By | Name |\n|---|---|---|---|---|---|");
+    for version in versions.iter().rev() {
+        table.push_str(&format!(
+            "\n| {} | {} | {} | {} | {} | {} |",
+            version.n,
+            crate::hashes::sha8(&version.sha256),
+            crate::assets::human_size(version.size),
+            version.at,
+            version
+                .by
+                .as_deref()
+                .map(cell)
+                .unwrap_or_else(|| "-".to_string()),
+            cell(&version.name),
         ));
     }
     table
@@ -1417,8 +1450,8 @@ pub fn question_template(id: &str) -> String {
 /// The brief's `## Assets` section (TCK-5kha): where the files live, then
 /// one row per live asset in the caller's order (newest first) — id,
 /// filename, kind, size and a `linked from description|spec` marker when
-/// the document references it ([`crate::assets::doc_references_asset`]),
-/// the caption on a continuation line as in the show view's section.
+/// the document references it by its name or a former one that still
+/// resolves to it ([`crate::assets::doc_references_asset`]), the caption on a continuation line as in the show view's section.
 fn brief_assets_section(ticket: &Ticket, assets: &[Asset], mirror_dir: &str) -> String {
     let mut section = format!(
         "## Assets\n\nFiles in {mirror_dir}/{}/ — `linked` marks the ones the description or spec references.\n",
@@ -1427,7 +1460,11 @@ fn brief_assets_section(ticket: &Ticket, assets: &[Asset], mirror_dir: &str) -> 
     for asset in assets {
         let linked_from: Vec<&str> = [("description", &ticket.description), ("spec", &ticket.spec)]
             .into_iter()
-            .filter(|(_, doc)| crate::assets::doc_references_asset(doc, &asset.filename))
+            .filter(|(_, doc)| {
+                std::iter::once(&asset.filename)
+                    .chain(&asset.former_names)
+                    .any(|name| crate::assets::doc_references_asset(doc, name))
+            })
             .map(|(label, _)| label)
             .collect();
         section.push_str(&format!(

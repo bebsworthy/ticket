@@ -692,10 +692,10 @@ describe("the Detail Questions tab", () => {
     await waitFor(() => {
       if (!text()) throw new Error("not rendered");
     });
-    expect(text()?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000001");
+    expect(text()?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000001?v=00000000");
     expect(text()?.className).toBe("md-img");
     const row = target.querySelector('[data-qid="q-000001"] [data-testid="q-option"][data-idx="0"]')!;
-    expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002");
+    expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002?v=00000000");
   });
 
   it("an own-words answer opens on demand; empty text never POSTs", async () => {
@@ -1445,7 +1445,7 @@ describe("the inbox route", () => {
     await mountInbox();
     const img = (): HTMLImageElement | null => $('[data-testid="inbox-row"][data-qid="q-a"] [data-testid="inbox-row-question"] img') as HTMLImageElement | null;
     await waitFor(() => expect(img()).not.toBeNull());
-    expect(img()?.getAttribute("src")).toBe("/api/projects/TCK/tasks/TCK-0001/assets/a-000007");
+    expect(img()?.getAttribute("src")).toBe("/api/projects/TCK/tasks/TCK-0001/assets/a-000007?v=00000000");
     expect(requested.filter((path) => path.endsWith("/assets"))).toEqual(["/api/tasks/TCK-0001/assets"]);
   });
 });

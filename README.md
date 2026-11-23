@@ -94,7 +94,8 @@ complete):
   `plan claim <stream>`, `next --stream <S>` — sequencing for several
   parallel implementers, advisory and database-only.
 - **Comments** anchored to a span of the description or spec, and
-  **assets** (files attached to a ticket).
+  **assets** (files attached to a ticket; replace or rename one and its
+  references keep working).
 - **Themes:** a managed registry (`ticket theme add "Tech debt"`).
 
 Every mutation prints the updated ticket (or a `field: old -> new` diff),
@@ -113,7 +114,7 @@ docs/tasks/PRJ-k3v9-Ship_the_emitter/
   spec.md            the spec — hand-editable
   history.log        status history (merge=union)
   discussion.jsonl   comment + question event log (merge=union)
-  assets.jsonl       asset event log: ids, captions, removals (merge=union)
+  assets.jsonl       asset event log: ids, names, captions, versions (merge=union)
   questions.md       generated view of the questions — read-only, local (git-ignored)
   assets/            attached files
 docs/tasks/_themes/<slug>.toml   the theme registry, one file per theme

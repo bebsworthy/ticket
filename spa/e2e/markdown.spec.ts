@@ -4,6 +4,7 @@
 // asset images in a comment and a question (detail + inbox), the remote
 // click-to-load policy (no request, then no Referer) and the lightbox.
 
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -13,6 +14,10 @@ test.describe.configure({ mode: "serial" });
 
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+// TCK-33rh: a rendered reference carries the bytes' short sha256.
+const PNG_SHA8 = createHash("sha256").update(Buffer.from(PNG_1X1, "base64")).digest("hex").slice(0, 8);
+const PNG_URL = `/api/projects/MDR/tasks/MDR-0001/assets/a-000001?v=${PNG_SHA8}`;
 
 // Line numbers matter: the seeded comment anchors L5 "Alpha".
 const DIAGRAM_DOC = [
@@ -92,7 +97,7 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     // The thread body resolves its asset image too.
     await expect(page.locator('[data-testid="thread-text"] img.md-img')).toHaveAttribute(
       "src",
-      r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"),
+      r(PNG_URL),
     );
     await page.keyboard.press("Escape");
     const toggle = page.getByTestId("md-diagram-toggle");
@@ -143,7 +148,7 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
   test("images fit the column; image and diagram clicks open the lightbox", async ({ page }) => {
     await page.goto(r(`${p.base}/MDR/t/MDR-0001`));
     const image = page.locator('.cdoc-host img.md-img[alt="probe"]');
-    await expect(image).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
+    await expect(image).toHaveAttribute("src", r(PNG_URL));
     expect(await image.evaluate((el) => getComputedStyle(el).maxWidth)).toBe("100%");
     await image.click();
     await expect(page.getByTestId("md-lightbox")).toBeVisible();
@@ -159,20 +164,20 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     await page.goto(r(`${p.base}/MDR/t/MDR-0001?tab=comments`));
     await expect(page.locator('[data-testid="comment-row-text"] img.md-img')).toHaveAttribute(
       "src",
-      r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"),
+      r(PNG_URL),
     );
 
     await page.goto(r(`${p.base}/MDR/t/MDR-0001?tab=questions`));
     // TCK-paa6: a context-less question splits after its first sentence,
     // so the image and the diagram render in the panel's context block.
     const text = page.getByTestId("q-context").first();
-    await expect(text.locator("img.md-img")).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
+    await expect(text.locator("img.md-img")).toHaveAttribute("src", r(PNG_URL));
     await expect(text.getByTestId("md-diagram")).toBeVisible();
 
     // TCK-t8a2: the inbox's panel shows the same split context.
     await page.goto(`${p.base}/MDR/q`);
     const inbox = page.getByTestId("inbox-panel").getByTestId("q-context");
-    await expect(inbox.locator("img.md-img")).toHaveAttribute("src", r("/api/projects/MDR/tasks/MDR-0001/assets/a-000001"));
+    await expect(inbox.locator("img.md-img")).toHaveAttribute("src", r(PNG_URL));
     await expect
       .poll(() => inbox.locator("img.md-img").evaluate((el) => (el as HTMLImageElement).naturalWidth))
       .toBeGreaterThan(0);

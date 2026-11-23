@@ -111,7 +111,7 @@ pub enum Commands {
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
     /// link add|remove · links ·
-    /// asset add|list|get|remove · brief
+    /// asset add|list|get|replace|update|versions|remove · brief
     #[command(alias = "t")]
     Task {
         #[command(subcommand)]
@@ -526,7 +526,7 @@ pub enum TaskCommand {
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
 /// link add|remove · links ·
-/// asset add|list|get|remove · brief
+/// asset add|list|get|replace|update|versions|remove · brief
 #[derive(Debug, Parser)]
 #[command(
     name = "task",
@@ -941,6 +941,38 @@ pub enum AssetCommand {
         /// Destination file for the bytes
         #[arg(long, short = 'o', value_name = "FILE")]
         out: Option<String>,
+    },
+    /// Replace an asset's bytes: a new version under the same id and name
+    /// (the old bytes are copied to .ticket/lost+found/; `-` reads stdin)
+    Replace {
+        /// Asset ID (e.g. a-7k2m9xq)
+        #[arg(value_name = "ASSET")]
+        asset: String,
+        /// File with the new bytes (or `-` to read them from stdin)
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Refuse unless the current bytes' sha256 starts with this
+        #[arg(long, value_name = "SHA")]
+        if_sha: Option<String>,
+    },
+    /// Rename an asset or change its caption (references to an old name
+    /// keep resolving)
+    Update {
+        /// Asset ID (e.g. a-7k2m9xq)
+        #[arg(value_name = "ASSET")]
+        asset: String,
+        /// New filename (sanitized; a name already in use is refused)
+        #[arg(long, value_name = "FILE")]
+        name: Option<String>,
+        /// New caption ('' clears it)
+        #[arg(long, value_name = "TEXT")]
+        caption: Option<String>,
+    },
+    /// List an asset's versions, newest first
+    Versions {
+        /// Asset ID (e.g. a-7k2m9xq)
+        #[arg(value_name = "ASSET")]
+        asset: String,
     },
     /// Remove an asset (soft delete; the mirror file is deleted — git
     /// history keeps the bytes)

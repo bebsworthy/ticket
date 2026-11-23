@@ -1990,7 +1990,7 @@ fn validate_theme(conn: &Connection, theme: &str) -> Result<(), TicketError> {
 
 /// "Cannot mutate a soft-deleted ticket" (restore first). Shared with the
 /// comments module (TCK-0013).
-pub(super) fn deleted_mutation_error(id: &str, ticket: &Ticket) -> TicketError {
+pub(crate) fn deleted_mutation_error(id: &str, ticket: &Ticket) -> TicketError {
     TicketError::new(
         ErrorKind::Invalid,
         format!(

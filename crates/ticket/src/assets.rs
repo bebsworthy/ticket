@@ -1,7 +1,8 @@
 //! `ticket task <ID> asset …` command implementations (TCK-0086, SPEC §5.3):
 //! `add` (path or `-` for stdin, with `--name`/`--caption`), `list`, `get`
-//! (bytes to a file — never a terminal), and `remove` (soft delete + mirror
-//! file removal).
+//! (bytes to a file — never a terminal), `replace` (new bytes, the next
+//! version), `update` (rename, caption), `versions`, and `remove` (soft
+//! delete + mirror file removal).
 //!
 //! **File-first ordering is this module's contract** (SPEC §5.3): `add`
 //! writes the mirror file (atomic temp + persist, mirror_state recorded —
@@ -14,12 +15,20 @@
 //! present, bytes matching the recorded hash) is the regenerate direction
 //! the reconcile finishes automatically.
 //!
+//! `replace` and a rename are file-first too, but their names are taken, so
+//! a failure after the file moved puts it back (SPEC §10). Their crash
+//! windows: a replace leaves byte drift the reconcile imports; a rename
+//! leaves the row's file missing beside an unknown file with its bytes. The
+//! bytes a replace overwrites go to `.ticket/lost+found/` first: replaced
+//! before a commit, they are in no git history.
+//!
 //! Every mutation runs the pre-write [`mirror::import_pass`] first (the
 //! single-op rule all mutating commands follow) — which, since the
 //! reconcile lives inside that pass, also imports any hand-replaced asset
 //! bytes before the command acts on them.
 
 use std::io::Read;
+use std::path::Path;
 
 use serde_json::json;
 
@@ -27,12 +36,14 @@ use crate::cli::CliContext;
 use crate::consts::{ASSET_FILENAME_MAX_BYTES, ASSET_MAX_BYTES};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
-use crate::hashes::file_hash;
+use crate::hashes::{file_hash, sha8};
 use crate::mirror;
+use crate::model::Asset;
 use crate::project::resolution::ResolvedProject;
 use crate::render;
 use crate::server::events;
-use crate::store::NewAsset;
+use crate::store::{AssetRename, CommentFilter, NewAsset, NewBytes, QuestionFilter};
+use crate::sync::resolve::archive_asset;
 
 /// The mirror-directory segment assets live under, inside a ticket's
 /// directory. The name is part of the mirror layout contract (SPEC §5.3)
@@ -45,10 +56,7 @@ pub const ASSET_DIR: &str = "assets";
 /// come in creation order). The
 /// resolution lookups (`--keep-file`, `--keep-db`, the picker) pair a
 /// conflicted path to its row through here.
-pub fn live_first_by_name<'a>(
-    rows: &'a [crate::model::Asset],
-    filename: &str,
-) -> Option<&'a crate::model::Asset> {
+pub fn live_first_by_name<'a>(rows: &'a [Asset], filename: &str) -> Option<&'a Asset> {
     let named = || rows.iter().filter(|row| row.filename == filename);
     named().find(|row| row.deleted_at.is_none()).or_else(|| {
         // `max_by` keeps the last of equals.
@@ -70,43 +78,37 @@ pub fn cmd_asset_add(
     let raw_name = match name {
         Some(name) => name.to_string(),
         None if path == "-" => "attachment.bin".to_string(),
-        None => std::path::Path::new(path)
+        None => Path::new(path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment.bin".to_string()),
     };
     let mut resolved = crate::project::resolution::resolve(ctx)?;
-    if path == "-" {
-        add_with(&mut resolved, id, std::io::stdin(), &raw_name, caption)
-    } else {
-        // The source path resolves against the CALLER's CWD, not the
-        // project root — `asset add ../shot.png` means the caller's file.
-        let file = std::fs::File::open(path).map_err(|err| {
-            TicketError::new(
-                ErrorKind::Io,
-                format!("cannot open asset source {path}: {err}"),
-            )
-        })?;
-        add_with(&mut resolved, id, file, &raw_name, caption)
-    }
+    let source = open_source(path)?;
+    add_with(&mut resolved, id, source, &raw_name, caption)
 }
 
-/// The add core: read (capped) → sanitize → detect → file-first write →
-/// row insert. See the module docs for the ordering contract.
-pub fn add_with(
-    resolved: &mut ResolvedProject,
-    id: &str,
-    input: impl Read,
-    raw_name: &str,
-    caption: Option<&str>,
-) -> Result<Output, TicketError> {
-    // TCK-0128: a legacy id resolves through its alias; the canonical
-    // id is what every write and render below sees.
-    let id = &resolved.store.resolve_ticket_id(id)?;
-    let id: &str = id;
-    // The cap rides the read: oversized input fails after ASSET_MAX_BYTES+1
-    // bytes instead of buffering without bound (the API inherits its cap
-    // from MAX_BODY — parity by construction).
+/// The bytes `PATH` names: `-` is stdin. A path resolves against the
+/// CALLER's CWD, not the project root — `asset add ../shot.png` means the
+/// caller's file.
+fn open_source(path: &str) -> Result<Box<dyn Read>, TicketError> {
+    if path == "-" {
+        return Ok(Box::new(std::io::stdin()));
+    }
+    let file = std::fs::File::open(path).map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot open asset source {path}: {err}"),
+        )
+    })?;
+    Ok(Box::new(file))
+}
+
+/// Read an asset's bytes whole. The cap rides the read: oversized input
+/// fails after ASSET_MAX_BYTES+1 bytes instead of buffering without bound
+/// (the API inherits its cap from MAX_BODY — parity by construction). Empty
+/// input is refused.
+fn read_capped(input: impl Read) -> Result<Vec<u8>, TicketError> {
     let mut bytes = Vec::new();
     input
         .take(ASSET_MAX_BYTES as u64 + 1)
@@ -135,15 +137,37 @@ pub fn add_with(
              point at a real file (or pipe bytes) instead",
         ));
     }
-    let filename = sanitize_asset_filename(raw_name).ok_or_else(|| {
+    Ok(bytes)
+}
+
+/// [`sanitize_asset_filename`], or the error that asks for a usable name.
+fn usable_name(raw: &str) -> Result<String, TicketError> {
+    sanitize_asset_filename(raw).ok_or_else(|| {
         TicketError::new(
             ErrorKind::Invalid,
             format!(
-                "--name {raw_name:?} sanitizes to nothing (basename only, no control \
+                "--name {raw:?} sanitizes to nothing (basename only, no control \
                  characters, no leading dots) — pass a usable --name"
             ),
         )
-    })?;
+    })
+}
+
+/// The add core: read (capped) → sanitize → detect → file-first write →
+/// row insert. See the module docs for the ordering contract.
+pub fn add_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    input: impl Read,
+    raw_name: &str,
+    caption: Option<&str>,
+) -> Result<Output, TicketError> {
+    // TCK-0128: a legacy id resolves through its alias; the canonical
+    // id is what every write and render below sees.
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let bytes = read_capped(input)?;
+    let filename = usable_name(raw_name)?;
     // TCK-4wqq: the name is a detection input (the extension decides a text
     // asset's kind; it never overrides binary magic). The `-2` dedupe below
     // keeps the extension, so the detected type holds for the final name.
@@ -248,13 +272,8 @@ pub fn add_with(
     let rel_path = format!("{assets_dir}/{filename}");
     let reference = asset.reference.clone();
     let markdown = format!(
-        "asset {} · {} · {} · {} · {} · sha {}\n  → {rel_path}\n  reference: {reference}",
-        asset.id,
-        asset.filename,
-        asset.kind,
-        asset.mime,
-        human_size(asset.size),
-        &asset.sha256[..8.min(asset.sha256.len())],
+        "{}\n  → {rel_path}\n  reference: {reference}",
+        summary_line(&asset)
     );
     Ok(Output::new(
         markdown,
@@ -266,6 +285,567 @@ pub fn add_with(
     )
     .with_warnings(crate::task::drift_warnings(&reports))
     .with_notes(crate::task::import_notes(&reports)))
+}
+
+/// The first line a command that wrote an asset prints.
+fn summary_line(asset: &Asset) -> String {
+    format!(
+        "asset {} · {} · {} · {} · {} · sha {}",
+        asset.id,
+        asset.filename,
+        asset.kind,
+        asset.mime,
+        human_size(asset.size),
+        sha8(&asset.sha256),
+    )
+}
+
+// --- replace ---------------------------------------------------------------------
+
+/// `task <ID> asset replace <ASSET> <PATH>|- [--if-sha]` (env wrapper).
+pub fn cmd_asset_replace(
+    id: &str,
+    asset_id: &str,
+    path: &str,
+    if_sha: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let expected = if_sha.map(sha_prefix).transpose()?;
+    let mut resolved = crate::project::resolution::resolve(ctx)?;
+    let source = open_source(path)?;
+    replace_with(
+        &mut resolved,
+        id,
+        asset_id,
+        source,
+        expected.as_ref().map(std::slice::from_ref),
+    )
+}
+
+/// A `--if-sha` value: the first 4 to 64 hex digits of a sha256.
+fn sha_prefix(raw: &str) -> Result<String, TicketError> {
+    let prefix = raw.to_ascii_lowercase();
+    if !(4..=64).contains(&prefix.len()) || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            format!("--if-sha {raw:?} is not a sha256 prefix (4 to 64 hex digits)"),
+        ));
+    }
+    Ok(prefix)
+}
+
+/// The replace core: new bytes under the same id and name, as the next
+/// version. `expected` (lowercase sha256 prefixes) guards the bytes the
+/// caller saw: none of them the current sha256's is a Conflict whose details
+/// carry `current_sha256`. The order is archive → file → row; a failure
+/// undoes the steps before it. Bytes that are already the current ones
+/// change nothing.
+pub fn replace_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    asset_id: &str,
+    input: impl Read,
+    expected: Option<&[String]>,
+) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let bytes = read_capped(input)?;
+    let sha256 = file_hash(&bytes);
+
+    let _lock = mirror::lock::acquire(resolved)?;
+    resolved.stamp_actor()?;
+    mirror::ensure_unique_dir(resolved, id)?;
+    let pre_report = mirror::import_pass(resolved, id)?;
+    require_mutable(resolved, id)?;
+    let before = resolved.store.get_asset(id, asset_id)?;
+    if let Some(prefixes) = expected {
+        if !prefixes
+            .iter()
+            .any(|prefix| before.sha256.starts_with(prefix.as_str()))
+        {
+            return Err(TicketError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "asset {} changed: its sha256 is now {} — read the current bytes \
+                     (`ticket task {id} asset get {} -o <file>`) and retry with their sha",
+                    before.id,
+                    sha8(&before.sha256),
+                    before.id,
+                ),
+            )
+            .with_details(json!({ "current_sha256": before.sha256 })));
+        }
+    }
+    let file = read_asset_file(resolved, id, &before)?;
+    let rel_path = &file.rel_path;
+    let (asset, archived) = if file.bytes == bytes && before.sha256 == sha256 {
+        (before.clone(), None)
+    } else {
+        land_bytes(resolved, &before, &file, &bytes, &sha256)?
+    };
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
+    if asset.sha256 != before.sha256 {
+        let refreshed = crate::task::require(resolved, id)?;
+        events::emit(resolved, events::Change::task("updated", &refreshed));
+        events::emit(resolved, events::Change::asset_replaced(&asset));
+    }
+
+    let reference = asset.reference.clone();
+    let mut markdown = format!(
+        "{} · v{}\n  → {rel_path}",
+        summary_line(&asset),
+        asset.version
+    );
+    if let Some(copy) = &archived {
+        markdown.push_str(&format!(
+            "\n  old bytes: sha {} · {} → {copy}",
+            sha8(&file_hash(&file.bytes)),
+            human_size(file.bytes.len() as i64),
+        ));
+    } else if asset.sha256 == before.sha256 {
+        markdown.push_str("\n  unchanged: these are already the asset's bytes");
+    }
+    markdown.push_str(&format!("\n  reference: {reference}"));
+    Ok(Output::new(
+        markdown,
+        json!({
+            "asset": asset,
+            "path": rel_path,
+            "previous": {
+                "version": before.version,
+                "sha256": before.sha256,
+                "size": before.size,
+            },
+            "archived": archived,
+            "reference": reference,
+        }),
+    )
+    .with_warnings(crate::task::drift_warnings(&reports))
+    .with_notes(crate::task::import_notes(&reports)))
+}
+
+/// The write half of [`replace_with`]: the old bytes to lost+found, the new
+/// ones to the file, then the row. Returns the copy's path (none when the
+/// file already held the new bytes).
+fn land_bytes(
+    resolved: &ResolvedProject,
+    before: &Asset,
+    file: &AssetFile,
+    bytes: &[u8],
+    sha256: &str,
+) -> Result<(Asset, Option<String>), TicketError> {
+    let (id, filename) = (&before.ticket, &before.filename);
+    let write = |bytes: &[u8]| {
+        let name = format!("{ASSET_DIR}/{filename}");
+        mirror::write_mirror_file_unrecorded(resolved, &file.rel_dir, &name, bytes)
+    };
+    let archived = (file.bytes != bytes)
+        .then(|| archive_asset(resolved, id, filename, &file.bytes))
+        .transpose()?;
+    let written = match &archived {
+        Some(_) => write(bytes),
+        None => Ok(()),
+    };
+    let stored = written.and_then(|()| {
+        resolved.store.replace_asset(
+            id,
+            &before.id,
+            &NewBytes {
+                mime: detect_mime(filename, bytes),
+                size: bytes.len() as i64,
+                sha256,
+                path: &file.rel_path,
+            },
+        )
+    });
+    if let (Err(_), Some(copy)) = (&stored, &archived) {
+        // The copy goes only once the file holds the old bytes again.
+        let intact = std::fs::read(resolved.root.join(&file.rel_path))
+            .is_ok_and(|current| current == file.bytes);
+        if intact || write(&file.bytes).is_ok() {
+            let _ = std::fs::remove_file(resolved.root.join(copy));
+        }
+    }
+    Ok((stored?, archived))
+}
+
+/// The ticket, refused when it is deleted — before a file-first command
+/// touches the file.
+fn require_mutable(resolved: &ResolvedProject, id: &str) -> Result<(), TicketError> {
+    let ticket = crate::task::require(resolved, id)?;
+    if ticket.deleted_at.is_some() {
+        return Err(crate::store::deleted_mutation_error(id, &ticket));
+    }
+    Ok(())
+}
+
+/// A live asset's mirror file, read whole.
+struct AssetFile {
+    rel_dir: String,
+    rel_path: String,
+    bytes: Vec<u8>,
+}
+
+/// Read the asset's mirror file; a missing one is [`missing_file_error`].
+fn read_asset_file(
+    resolved: &ResolvedProject,
+    id: &str,
+    asset: &Asset,
+) -> Result<AssetFile, TicketError> {
+    let mirror = mirror::locate_ticket(resolved, id)?;
+    let Some(rel_dir) = mirror.rel_dir else {
+        return Err(missing_file_error(id, asset));
+    };
+    let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
+    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            missing_file_error(id, asset)
+        } else {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot read the asset file {rel_path}: {err}"),
+            )
+        }
+    })?;
+    Ok(AssetFile {
+        rel_dir,
+        rel_path,
+        bytes,
+    })
+}
+
+// --- update ----------------------------------------------------------------------
+
+/// `task <ID> asset update <ASSET> [--name] [--caption]` (env wrapper).
+pub fn cmd_asset_update(
+    id: &str,
+    asset_id: &str,
+    name: Option<&str>,
+    caption: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    if name.is_none() && caption.is_none() {
+        return Err(TicketError::new(
+            ErrorKind::Invalid,
+            "asset update changes nothing without a flag — pass --name <FILE>, \
+             --caption <TEXT> ('' clears it) or both",
+        ));
+    }
+    let mut resolved = crate::project::resolution::resolve(ctx)?;
+    update_with(&mut resolved, id, asset_id, caption.map(Some), name)
+}
+
+/// The update core — the CLI verb and the API's PATCH. `caption`: `None`
+/// leaves it, `Some(None)` or an empty text clears it. `name`: the new
+/// filename, sanitized; a name that is taken is a Conflict, never deduped.
+/// One operation: an invalid half writes nothing of the other. What is
+/// already so changes nothing. The order of a rename is file → row; a
+/// failed row puts the file back.
+pub fn update_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    asset_id: &str,
+    caption: Option<Option<&str>>,
+    name: Option<&str>,
+) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    let caption = caption.map(|text| text.filter(|text| !text.is_empty()));
+    let name = name.map(usable_name).transpose()?;
+
+    let _lock = mirror::lock::acquire(resolved)?;
+    resolved.stamp_actor()?;
+    mirror::ensure_unique_dir(resolved, id)?;
+    let pre_report = mirror::import_pass(resolved, id)?;
+    require_mutable(resolved, id)?;
+    let before = resolved.store.get_asset(id, asset_id)?;
+    let name = name.filter(|name| *name != before.filename);
+    let old_references = match name {
+        Some(_) => Some(references(resolved, id, &before.filename)?),
+        None => None,
+    };
+    let asset = match &name {
+        Some(name) => rename(resolved, id, &before, caption, name)?,
+        None => resolved.store.update_asset(id, &before.id, caption, None)?,
+    };
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
+    if asset.filename != before.filename || asset.caption != before.caption {
+        let refreshed = crate::task::require(resolved, id)?;
+        events::emit(resolved, events::Change::task("updated", &refreshed));
+        events::emit(resolved, events::Change::asset("updated", &asset.id, id));
+    }
+
+    let reference = asset.reference.clone();
+    let mut markdown = format!(
+        "{}\n  caption: {}",
+        summary_line(&asset),
+        asset.caption.as_deref().unwrap_or("(none)")
+    );
+    let mut data = json!({ "asset": asset, "reference": reference });
+    if let Some(uses) = old_references {
+        markdown.push_str(&format!(
+            "\n  renamed: {} → {}\n  {}",
+            before.filename,
+            asset.filename,
+            uses.line(&before.filename),
+        ));
+        data["renamed_from"] = json!(before.filename);
+        data["old_references"] = uses.json();
+    }
+    markdown.push_str(&format!("\n  reference: {reference}"));
+    Ok(Output::new(markdown, data)
+        .with_warnings(crate::task::drift_warnings(&reports))
+        .with_notes(crate::task::import_notes(&reports)))
+}
+
+/// The rename half of [`update_with`]: file first, then the row (caption
+/// included) and the file's `mirror_state` path in one transaction.
+fn rename(
+    resolved: &ResolvedProject,
+    id: &str,
+    before: &Asset,
+    caption: Option<Option<&str>>,
+    name: &str,
+) -> Result<Asset, TicketError> {
+    let holder = resolved
+        .store
+        .list_assets(id, false)?
+        .into_iter()
+        .find(|asset| asset.filename == name);
+    if let Some(holder) = holder {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{name:?} is the name of asset {} on {id} — pick another --name, or rename or \
+                 remove that one first",
+                holder.id
+            ),
+        )
+        .with_details(json!({ "filename": name, "asset": holder.id })));
+    }
+    let file = read_asset_file(resolved, id, before)?;
+    let new_path = format!("{}/{ASSET_DIR}/{name}", file.rel_dir);
+    let old_abs = resolved.root.join(&file.rel_path);
+    let new_abs = resolved.root.join(&new_path);
+    refuse_taken_path(&old_abs, &new_abs, &new_path)?;
+    let moved = |from: &Path, to: &Path| {
+        std::fs::rename(from, to).map_err(|err| {
+            TicketError::new(
+                ErrorKind::Io,
+                format!("cannot rename the asset file to {}: {err}", to.display()),
+            )
+        })
+    };
+    moved(&old_abs, &new_abs)?;
+    // Test-only crash hook (TCK-33rh): the file has its new name, the row
+    // and the recorded path still the old one.
+    if std::env::var("TICKET_TEST_POISON_ASSET_ROW").as_deref() == Ok(name) {
+        std::process::abort();
+    }
+    let stored = resolved.store.update_asset(
+        id,
+        &before.id,
+        caption,
+        Some(&AssetRename {
+            filename: name,
+            mime: detect_mime(name, &file.bytes),
+            old_path: &file.rel_path,
+            new_path: &new_path,
+        }),
+    );
+    if stored.is_err() {
+        let _ = moved(&new_abs, &old_abs);
+    }
+    stored
+}
+
+/// Refuse a rename onto a file that is on disk without being a live asset's
+/// (git paused the import, a conflict is open): the rename would overwrite
+/// it. On a file system that ignores case, `a.png` IS `a.PNG` — renaming a
+/// file to a spelling of its own name is fine.
+fn refuse_taken_path(from: &Path, to: &Path, rel_path: &str) -> Result<(), TicketError> {
+    let taken = match std::fs::symlink_metadata(to) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            return Err(TicketError::new(
+                ErrorKind::Io,
+                format!("cannot check {rel_path}: {err}"),
+            ))
+        }
+        Ok(_) => !is_own_spelling(from, to),
+    };
+    if taken {
+        return Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{rel_path} already exists and belongs to no live asset — run `ticket sync`, \
+                 or pick another --name"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `to` (which exists) is only another spelling of `from`: the same
+/// file, and the directory has no entry of its own with that name.
+fn is_own_spelling(from: &Path, to: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .ok()
+                .map(|meta| (meta.dev(), meta.ino()))
+        };
+        let entry = to.parent().zip(to.file_name()).is_none_or(|(dir, name)| {
+            std::fs::read_dir(dir)
+                .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
+        });
+        !entry && id(from).is_some() && id(from) == id(to)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (from, to);
+        false
+    }
+}
+
+/// How often the ticket's documents, comments and questions spell
+/// `assets/<filename>` — after a rename those references keep resolving, so
+/// the count only informs.
+fn references(
+    resolved: &ResolvedProject,
+    id: &str,
+    filename: &str,
+) -> Result<References, TicketError> {
+    let ticket = crate::task::require(resolved, id)?;
+    let count = |text: &str| count_references(text, filename);
+    let optional = |text: &Option<String>| text.as_deref().map_or(0, count);
+    let comments = resolved
+        .store
+        .list_comments(id, &CommentFilter::default())?
+        .iter()
+        .map(|comment| count(&comment.text))
+        .sum();
+    let questions = resolved
+        .store
+        .list_questions(id, &QuestionFilter::default())?
+        .iter()
+        .map(|view| {
+            let question = &view.question;
+            let options: usize = view
+                .suggestions
+                .iter()
+                .map(|option| count(&option.text) + optional(&option.detail))
+                .sum();
+            count(&question.question)
+                + optional(&question.context)
+                + optional(&question.answer_text)
+                + optional(&question.clarify_note)
+                + options
+        })
+        .sum();
+    Ok(References {
+        description: count(&ticket.description),
+        spec: count(&ticket.spec),
+        comments,
+        questions,
+    })
+}
+
+/// [`references`]' counts.
+struct References {
+    description: usize,
+    spec: usize,
+    comments: usize,
+    questions: usize,
+}
+
+impl References {
+    fn places(&self) -> [(&'static str, usize); 4] {
+        [
+            ("description", self.description),
+            ("spec", self.spec),
+            ("comments", self.comments),
+            ("questions", self.questions),
+        ]
+    }
+
+    fn total(&self) -> usize {
+        self.places().iter().map(|(_, count)| count).sum()
+    }
+
+    fn line(&self, filename: &str) -> String {
+        let places: Vec<String> = self
+            .places()
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(place, count)| format!("{place} {count}"))
+            .collect();
+        match self.total() {
+            0 => format!("references still spelling {ASSET_DIR}/{filename}: 0"),
+            total => format!(
+                "references still spelling {ASSET_DIR}/{filename}: {total} ({}) — they keep \
+                 resolving",
+                places.join(", ")
+            ),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let mut data: serde_json::Map<String, serde_json::Value> = self
+            .places()
+            .into_iter()
+            .map(|(place, count)| (place.to_string(), json!(count)))
+            .collect();
+        data.insert("total".into(), json!(self.total()));
+        data.into()
+    }
+}
+
+// --- versions --------------------------------------------------------------------
+
+/// `task <ID> asset versions <ASSET>` (env wrapper).
+pub fn cmd_asset_versions(
+    id: &str,
+    asset_id: &str,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
+    let resolved = crate::project::resolution::resolve(ctx)?;
+    versions_with(&resolved, id, asset_id)
+}
+
+/// The versions core: every version of a live asset's bytes, newest first.
+/// A read, like [`list_with`]: it imports nothing.
+pub fn versions_with(
+    resolved: &ResolvedProject,
+    id: &str,
+    asset_id: &str,
+) -> Result<Output, TicketError> {
+    let id = &resolved.store.resolve_ticket_id(id)?;
+    let id: &str = id;
+    crate::task::require(resolved, id)?;
+    let (asset, versions) = resolved.store.asset_versions(id, asset_id)?;
+    let markdown = format!(
+        "versions · {} · {}\n\n{}\n\nOlder bytes are in git history, when they were committed; a replace also keeps a \
+         copy in .ticket/lost+found/ on the machine that ran it.",
+        asset.id,
+        asset.filename,
+        render::asset_versions_table(&versions),
+    );
+    let rows: Vec<serde_json::Value> = versions
+        .iter()
+        .rev()
+        .map(|version| {
+            let mut row = json!(version);
+            row["sha8"] = json!(sha8(&version.sha256));
+            row
+        })
+        .collect();
+    Ok(Output::new(
+        markdown,
+        json!({ "asset": asset, "versions": rows }),
+    ))
 }
 
 // --- list ------------------------------------------------------------------------
@@ -331,21 +911,9 @@ pub fn get_with(
     crate::task::require(resolved, id)?;
     let asset = resolved.store.get_asset(id, asset_id)?;
     mirror::ensure_unique_dir(resolved, id)?; // TCK-0103: no silent pick
-    let mirror = mirror::locate_ticket(resolved, id)?;
-    let Some(rel_dir) = mirror.rel_dir else {
-        return Err(missing_file_error(id, &asset));
-    };
-    let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
-    let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            missing_file_error(id, &asset)
-        } else {
-            TicketError::new(
-                ErrorKind::Io,
-                format!("cannot read the asset file {rel_path}: {err}"),
-            )
-        }
-    })?;
+    let AssetFile {
+        rel_path, bytes, ..
+    } = read_asset_file(resolved, id, &asset)?;
     if file_hash(&bytes) != asset.sha256 {
         return Err(TicketError::new(
             ErrorKind::Conflict,
@@ -355,7 +923,7 @@ pub fn get_with(
             ),
         ));
     }
-    let dest = std::path::Path::new(out);
+    let dest = Path::new(out);
     std::fs::write(dest, &bytes).map_err(|err| {
         TicketError::new(
             ErrorKind::Io,
@@ -372,7 +940,7 @@ pub fn get_with(
             dest.display(),
             human_size(asset.size),
             asset.id,
-            &asset.sha256[..8],
+            sha8(&asset.sha256),
         ),
         json!({
             "asset": asset,
@@ -542,7 +1110,7 @@ fn sniff_text(body: &[u8]) -> &'static str {
 /// included, stays literal). Images and SVG use image syntax
 /// (`![label](dest)`), every other kind a link (`[label](dest)`). The
 /// shared fixture `spa/tests/fixtures/asset-refs.json` pins the bytes.
-pub fn asset_reference(asset: &crate::model::Asset) -> String {
+pub fn asset_reference(asset: &Asset) -> String {
     let label_source = asset
         .caption
         .as_deref()
@@ -602,20 +1170,29 @@ fn encode_reference_filename(filename: &str) -> String {
 /// form — followed by `)`, `>`, whitespace, `#`, `?` or the end of the
 /// text, so `a.png` never matches `a.png.bak`.
 pub fn doc_references_asset(doc: &str, filename: &str) -> bool {
+    count_references(doc, filename) > 0
+}
+
+/// How many references [`doc_references_asset`] finds.
+fn count_references(doc: &str, filename: &str) -> usize {
     let encoded = encode_reference_filename(filename);
     let spellings: &[&str] = if encoded == filename {
         &[filename]
     } else {
         &[filename, encoded.as_str()]
     };
-    spellings.iter().any(|spelling| {
-        let needle = format!("{ASSET_DIR}/{spelling}");
-        doc.match_indices(&needle)
-            .any(|(at, _)| match doc[at + needle.len()..].chars().next() {
-                None => true,
-                Some(next) => matches!(next, ')' | '>' | '#' | '?') || next.is_whitespace(),
-            })
-    })
+    spellings
+        .iter()
+        .map(|spelling| {
+            let needle = format!("{ASSET_DIR}/{spelling}");
+            doc.match_indices(&needle)
+                .filter(|(at, _)| match doc[at + needle.len()..].chars().next() {
+                    None => true,
+                    Some(next) => matches!(next, ')' | '>' | '#' | '?') || next.is_whitespace(),
+                })
+                .count()
+        })
+        .sum()
 }
 
 /// Sanitize a caller-supplied asset name into a safe mirror filename:
@@ -675,7 +1252,7 @@ pub(crate) fn dedupe_asset_filename(filename: String, taken: &[String]) -> Strin
 
 /// The missing-mirror-file error for a live asset row — needs a human, not
 /// a fabricated file (SPEC §5.3: the sync engine never invents bytes).
-fn missing_file_error(id: &str, asset: &crate::model::Asset) -> TicketError {
+fn missing_file_error(id: &str, asset: &Asset) -> TicketError {
     TicketError::new(
         ErrorKind::Conflict,
         format!(
@@ -683,7 +1260,7 @@ fn missing_file_error(id: &str, asset: &crate::model::Asset) -> TicketError {
              (`git checkout -- <path>`) or run `ticket task {id} asset remove {}`",
             asset.filename,
             asset.id,
-            &asset.sha256[..8],
+            sha8(&asset.sha256),
             asset.id,
         ),
     )
@@ -702,42 +1279,4 @@ pub fn human_size(bytes: i64) -> String {
         (bytes as f64 / mib, "MiB")
     };
     format!("{value:.1} {unit}")
-}
-
-// --- caption (API PATCH; a future CLI twin shares this core) --------------------
-
-/// Set one asset's caption. The same envelope shape as the other asset
-/// mutations: the updated entity prints, asset + task events announce.
-pub fn set_caption_with(
-    resolved: &mut ResolvedProject,
-    id: &str,
-    asset_id: &str,
-    caption: Option<String>,
-) -> Result<Output, TicketError> {
-    // TCK-0128: a legacy id resolves through its alias; the canonical
-    // id is what every write and render below sees.
-    let id = &resolved.store.resolve_ticket_id(id)?;
-    let id: &str = id;
-    // TCK-0136: the cross-process mirror lock, held for the whole batch.
-    let _lock = mirror::lock::acquire(resolved)?;
-    // TCK-5yyv: the event records its actor (`by`).
-    resolved.stamp_actor()?;
-    let pre_report = mirror::import_pass(resolved, id)?;
-    let asset = resolved
-        .store
-        .set_asset_caption(id, asset_id, caption.as_deref())?;
-    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
-    let refreshed = crate::task::require(resolved, id)?;
-    events::emit(resolved, events::Change::task("updated", &refreshed));
-    events::emit(resolved, events::Change::asset("updated", &asset.id, id));
-    Ok(Output::new(
-        format!(
-            "asset {} caption: {}",
-            asset.id,
-            asset.caption.as_deref().unwrap_or("(none)")
-        ),
-        json!({ "asset": asset }),
-    )
-    .with_warnings(crate::task::drift_warnings(&reports))
-    .with_notes(crate::task::import_notes(&reports)))
 }

@@ -46,7 +46,8 @@ const NO_DOMAIN_ERROR: &[&str] = &[
 ];
 
 /// The shared world: an initialized project `KITE` with a ticket `t`
-/// (one-line description, `t blocks o`), a ticket `o` and a soft-deleted
+/// (one-line description, `t blocks o`, the assets `first.txt` = `asset`
+/// and `second.txt`), a ticket `o` and a soft-deleted
 /// ticket `d`. No theme op has run (the theme mirror is not exported yet),
 /// and the last setup step creates a directory after its own pre-flight —
 /// so every row's pre-flight finds bookkeeping to record (the task-dir
@@ -57,6 +58,7 @@ struct Setup {
     t: String,
     o: String,
     d: String,
+    asset: String,
 }
 
 impl Setup {
@@ -80,6 +82,17 @@ impl Setup {
             .run(["task", &t, "link", "add", "blocks", &o])
             .ok();
         world.cli(&project).run(["task", &d, "delete"]).ok();
+        let attach = |name: &str| {
+            let source = world.root().join(name);
+            std::fs::write(&source, name).expect("asset source");
+            let source = source.to_string_lossy();
+            let args = ["--json", "task", &t, "asset", "add", &source];
+            let out = world.cli(&project).run(args);
+            let id = out.ok().json()["data"]["asset"]["id"].clone();
+            id.as_str().expect("asset id").to_string()
+        };
+        let asset = attach("first.txt");
+        attach("second.txt");
         // TCK-vhsa: an image one byte over the asset cap (sparse).
         std::fs::File::create(world.root().join("huge.png"))
             .and_then(|file| file.set_len(ticket::consts::ASSET_MAX_BYTES as u64 + 1))
@@ -91,6 +104,7 @@ impl Setup {
             t,
             o,
             d,
+            asset,
         }
     }
 
@@ -403,11 +417,15 @@ fn row(path: &'static str, args: &[&str], code: &'static str, msg: impl Into<Str
 /// a change here is a contract change, not a refresh. `t`/`o`/`d` and
 /// `root` are the [`Setup`]'s tickets and world root (`root/home` is
 /// `$HOME`).
-fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
+fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> {
     let home = root.join("home");
     let home = home.to_string_lossy();
     let missing_file = root.join("no-such-file.png");
     let missing_file = missing_file.to_string_lossy();
+    let source = root.join("second.txt");
+    let source = source.to_string_lossy();
+    let huge = root.join("huge.png");
+    let huge = huge.to_string_lossy();
     let missing_dir = root.join("no-such-dir");
     let missing_dir = missing_dir.to_string_lossy();
     let not_found = |id: &str| format!("ticket {id} not found in project KITE");
@@ -797,6 +815,67 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
             format!("asset a-009999 not found on ticket {t}"),
         ),
         row(
+            "task <ID> asset replace",
+            &["task", t, "asset", "replace", "a-009999", &source],
+            "not-found",
+            format!("asset a-009999 not found on ticket {t}"),
+        ),
+        row(
+            "task <ID> asset replace",
+            &["task", t, "asset", "replace", asset, &missing_file],
+            "io",
+            format!("cannot open asset source {missing_file}"),
+        ),
+        row(
+            "task <ID> asset replace",
+            &["task", t, "asset", "replace", asset, &huge],
+            "invalid",
+            "asset exceeds the 16.0 MiB cap",
+        ),
+        row(
+            "task <ID> asset replace",
+            &["task", t, "asset", "replace", asset, &source, "--if-sha", "zzzz"],
+            "invalid",
+            "--if-sha \"zzzz\" is not a sha256 prefix (4 to 64 hex digits)",
+        ),
+        row(
+            "task <ID> asset replace",
+            &["task", t, "asset", "replace", asset, &source, "--if-sha", "deadbeef"],
+            "conflict",
+            format!("asset {asset} changed: its sha256 is now"),
+        )
+        .also(format!("`ticket task {t} asset get {asset} -o <file>`")),
+        row(
+            "task <ID> asset update",
+            &["task", t, "asset", "update", asset],
+            "invalid",
+            "asset update changes nothing without a flag",
+        ),
+        row(
+            "task <ID> asset update",
+            &["task", t, "asset", "update", "a-009999", "--caption", "x"],
+            "not-found",
+            format!("asset a-009999 not found on ticket {t}"),
+        ),
+        row(
+            "task <ID> asset update",
+            &["task", t, "asset", "update", asset, "--caption", "x", "--name", ".."],
+            "invalid",
+            "--name \"..\" sanitizes to nothing",
+        ),
+        row(
+            "task <ID> asset update",
+            &["task", t, "asset", "update", asset, "--caption", "x", "--name", "second.txt"],
+            "conflict",
+            "\"second.txt\" is the name of asset",
+        ),
+        row(
+            "task <ID> asset versions",
+            &["task", t, "asset", "versions", "a-009999"],
+            "not-found",
+            format!("asset a-009999 not found on ticket {t}"),
+        ),
+        row(
             "task <ID> asset remove",
             &["task", t, "asset", "remove", "a-009999"],
             "not-found",
@@ -1020,7 +1099,13 @@ fn check_row(setup: &Setup, row: &Row) {
 fn domain_errors_hold_the_contract_in_both_modes() {
     let setup = Setup::new();
     assert_eq!(setup.world.home(), setup.world.root().join("home"));
-    let rows = domain_rows(&setup.t, &setup.o, &setup.d, setup.world.root());
+    let rows = domain_rows(
+        &setup.t,
+        &setup.o,
+        &setup.d,
+        &setup.asset,
+        setup.world.root(),
+    );
     for row in &rows {
         check_row(&setup, row);
     }
@@ -1072,7 +1157,13 @@ fn a_failing_first_command_writes_nothing() {
 #[test]
 fn every_leaf_command_has_a_domain_row() {
     // Placeholder names: the guard reads paths and argv only, no spawns.
-    let rows = domain_rows("KITE-aaaa", "KITE-bbbb", "KITE-cccc", Path::new("/world"));
+    let rows = domain_rows(
+        "KITE-aaaa",
+        "KITE-bbbb",
+        "KITE-cccc",
+        "a-7k2m9xq",
+        Path::new("/world"),
+    );
     let paths: Vec<String> = ticket::cli::live_command_paths()
         .into_iter()
         .filter_map(|path| path.strip_prefix("ticket ").map(str::to_string))

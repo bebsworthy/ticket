@@ -394,12 +394,13 @@ describe("keyed by project + qid", () => {
     ]);
     server.override = (method, path) => {
       const match = /^\/api\/projects\/(\w+)\/tasks\/([\w-]+)\/assets$/.exec(path);
-      return match ? ok({ assets: [{ id: `a-${match[1]}`, filename: "a.png" }] }) : null;
+      const asset = { id: `a-${match?.[1]}`, filename: "a.png", sha256: "0".repeat(64), former_names: [] };
+      return match ? ok({ assets: [asset] }) : null;
     };
     await openInbox("/q?q=ALP.q-000045", 2);
     await settled(() =>
       expect(document.querySelector('[data-testid="q-context"] img')?.getAttribute("src")).toBe(
-        "/api/projects/ALP/tasks/ALP-0001/assets/a-ALP",
+        "/api/projects/ALP/tasks/ALP-0001/assets/a-ALP?v=00000000",
       ),
     );
     expect(server.calls.filter((call) => call.endsWith("/assets")).sort()).toEqual([

@@ -3,9 +3,9 @@ id: TCK-33rh
 
 title: 'Asset editing — replace bytes, caption, rename, versions and stable references'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-23T22:07:01Z
+status_changed: 2026-11-23T22:07:01Z
 
 theme: core
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 5832704
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

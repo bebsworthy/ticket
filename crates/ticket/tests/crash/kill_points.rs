@@ -1,4 +1,4 @@
-//! TCK-0031 kill-point matrix: the six crash windows of the spec's
+//! TCK-0031 kill-point matrix: the crash windows of the spec's
 //! crash-recovery table, each driven through a REAL child process of the
 //! binary (hermetic temp worlds — `$HOME`, `$TICKET_REGISTRY`,
 //! `$TICKET_EMBED_MODELS_DIR` exported before every invocation, the
@@ -27,6 +27,8 @@
 //! | 6 | lost+found write ↔ overwrite | archive on disk BEFORE the overwrite (order proven), retry converges, both archives kept |
 //! | 7 | asset file+state row ↔ metadata row (TCK-0086) | add aborts after the file lands → orphan adopted by the next pass, sync exit 0 (test: `assets.rs::spawned_poison_orphan_is_adopted_by_the_next_pass`) |
 //! | 8 | pre-flight imports ↔ fingerprint record (TCK-0134) | a pulled edit imported, the HEAD move not recorded → the next run re-checks, imports nothing new, sync exit 0 |
+//! | 9 | `asset replace`: file ↔ row (TCK-33rh) | old bytes in lost+found, the new file is importable drift → the next version, sync exit 0 |
+//! | 10 | `asset update --name`: file ↔ row (TCK-33rh) | row, record and log still the old name, the file under the new one with the recorded hash; moving it back → sync exit 0 |
 //!
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
@@ -752,6 +754,127 @@ fn asset_log_crash_windows_heal_on_the_next_sync() {
     assert!(!log.with_file_name("assets").join("one.txt").exists());
     sync_clean(&w);
     common::assert_fts_consistent_at(&w.root);
+}
+
+/// TCK-33rh — the kill point of `asset replace`, between the file and the
+/// row: the old bytes are already in lost+found, the new file is drift on a
+/// live asset, and the next sync imports it as the next version.
+#[test]
+fn asset_replace_crash_window_imports_as_a_version() {
+    let w = world("KITE");
+    let (id, aid, dir) = crash_asset(&w);
+    std::fs::write(w.root.join("new.txt"), "new bytes").unwrap();
+
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR_STATE", "assets/a.txt")],
+        &["task", &id, "asset", "replace", &aid, "new.txt"],
+    );
+    assert_aborted(&out, "poisoned replace must abort");
+    assert_lock_free(&w);
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"new bytes");
+    assert_eq!(
+        asset_row(&w),
+        ("a.txt".into(), ticket::hashes::file_hash(b"one"), 1)
+    );
+    let copies: Vec<PathBuf> = std::fs::read_dir(w.root.join(".ticket/lost+found"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), b"one");
+
+    let report = sync_clean(&w);
+    assert!(report.contains("a.txt"), "the import is reported: {report}");
+    assert_eq!(
+        asset_row(&w),
+        ("a.txt".into(), ticket::hashes::file_hash(b"new bytes"), 2)
+    );
+    let versions = run(&w, &[], &["task", &id, "asset", "versions", &aid, "--json"]);
+    let data: serde_json::Value = serde_json::from_slice(&versions.stdout).unwrap();
+    assert_eq!(data["data"]["versions"][0]["n"], 2, "{data}");
+    assert_eq!(
+        data["data"]["versions"][1]["sha256"],
+        ticket::hashes::file_hash(b"one")
+    );
+    sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
+}
+
+/// TCK-33rh — the kill point of `asset update --name`, between the file and
+/// the row: nothing of the rename is recorded, and the missing file's
+/// recorded hash is the new file's — the pair TCK-8n07 detects a rename by.
+/// Moving the file back is a full undo.
+#[test]
+fn asset_rename_crash_window_leaves_a_detectable_pair() {
+    let w = world("KITE");
+    let (id, aid, dir) = crash_asset(&w);
+    let log = std::fs::read_to_string(dir.with_file_name("assets.jsonl")).unwrap();
+
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_ASSET_ROW", "b.txt")],
+        &["task", &id, "asset", "update", &aid, "--name", "b.txt"],
+    );
+    assert_aborted(&out, "poisoned rename must abort");
+    assert_lock_free(&w);
+    let sha256 = ticket::hashes::file_hash(b"one");
+    assert!(!dir.join("a.txt").exists());
+    assert_eq!(
+        ticket::hashes::file_hash(&std::fs::read(dir.join("b.txt")).unwrap()),
+        sha256
+    );
+    assert_eq!(asset_row(&w), ("a.txt".into(), sha256.clone(), 1));
+    let recorded: Vec<(String, String)> = db(&w)
+        .prepare("SELECT path, hash FROM mirror_state WHERE path LIKE '%/assets/%'")
+        .unwrap()
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(recorded[0].0.ends_with("/assets/a.txt"), "{recorded:?}");
+    assert_eq!(recorded[0].1, sha256);
+    assert_eq!(
+        std::fs::read_to_string(dir.with_file_name("assets.jsonl")).unwrap(),
+        log
+    );
+
+    std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap();
+    sync_clean(&w);
+    let out = run(
+        &w,
+        &[],
+        &["task", &id, "asset", "update", &aid, "--name", "b.txt"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(asset_row(&w), ("b.txt".into(), sha256, 1));
+    sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
+}
+
+/// A ticket with one asset, `a.txt` holding "one": the ticket id, the asset
+/// id, the asset dir.
+fn crash_asset(w: &World) -> (String, String, PathBuf) {
+    let out = run(w, &[], &["task", "new", "Crash probe asset edits"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let id = w.ids.real("KITE-0001");
+    std::fs::write(w.root.join("a.txt"), "one").unwrap();
+    let out = run(w, &[], &["task", &id, "asset", "add", "a.txt", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let aid = data["data"]["asset"]["id"].as_str().unwrap().to_string();
+    sync_clean(w);
+    (id, aid, first_ticket_md(w).with_file_name("assets"))
+}
+
+/// The only asset row: filename, sha256, version.
+fn asset_row(w: &World) -> (String, String, i64) {
+    db(w)
+        .query_row("SELECT filename, sha256, version FROM assets", (), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
 }
 
 // --- row 8: the mutation pre-flight (TCK-0134) --------------------------------------

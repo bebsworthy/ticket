@@ -39,7 +39,15 @@ fn add(resolved: &mut ResolvedProject, id: &str, name: &str, bytes: &[u8], cap: 
 }
 
 fn caption(resolved: &mut ResolvedProject, id: &str, aid: &str, text: &str) {
-    ticket::assets::set_caption_with(resolved, id, aid, Some(text.to_string())).expect("caption");
+    ticket::assets::update_with(resolved, id, aid, Some(Some(text)), None).expect("caption");
+}
+
+fn replace(resolved: &mut ResolvedProject, id: &str, aid: &str, bytes: &[u8]) {
+    ticket::assets::replace_with(resolved, id, aid, Cursor::new(bytes), None).expect("replace");
+}
+
+fn rename(resolved: &mut ResolvedProject, id: &str, aid: &str, name: &str) {
+    ticket::assets::update_with(resolved, id, aid, None, Some(name)).expect("rename");
 }
 
 fn rel_dir(resolved: &ResolvedProject, id: &str) -> String {
@@ -179,6 +187,54 @@ fn a_fresh_clone_keeps_the_ids_captions_and_history() {
     assert_agree(&c.a, id);
     assert_agree(&c.b, id);
     assert_quiet(&c.b, &c.b_path);
+    common::assert_fts_consistent(&c.b.store);
+}
+
+/// TCK-33rh: a replace and a rename travel — the bytes, the name, the
+/// versions and the former name.
+#[test]
+fn a_replace_and_a_rename_travel_between_clones() {
+    let mut aid = String::new();
+    let mut c = TwoClones::builder()
+        .titles(&["Shared"])
+        .seed(|a, ids| aid = add(a, &ids[0], "shot.txt", b"one", "cap"))
+        .build();
+    let id = c.ids[0].clone();
+    next_second();
+    replace(&mut c.a, &id, &aid, b"two");
+    next_second();
+    rename(&mut c.a, &id, &aid, "renamed.txt");
+    commit_all(&c.a_path, "replace and rename");
+    assert!(!pull(&c.b_path));
+    sync_clean(&c.b);
+    assert_eq!(state(&c.a, &id), state(&c.b, &id));
+    assert_agree(&c.b, &id);
+    assert_eq!(
+        std::fs::read(file_path(&c.b, &id, "renamed.txt")).expect("bytes"),
+        b"two"
+    );
+    assert!(!file_path(&c.b, &id, "shot.txt").exists());
+    let versions = |resolved: &ResolvedProject| {
+        ticket::assets::versions_with(resolved, &id, &aid)
+            .expect("versions")
+            .markdown
+    };
+    assert_eq!(versions(&c.a), versions(&c.b));
+    let by_name =
+        c.b.store
+            .asset_by_name(&id, "shot.txt")
+            .expect("former name");
+    assert_eq!(by_name.id, aid);
+    assert_quiet(&c.a, &c.a_path);
+    assert_quiet(&c.b, &c.b_path);
+    // B goes on from there, and A follows.
+    next_second();
+    replace(&mut c.b, &id, &aid, b"three");
+    commit_all(&c.b_path, "replace again");
+    assert!(!pull(&c.a_path));
+    sync_clean(&c.a);
+    assert_eq!(state(&c.a, &id), state(&c.b, &id));
+    assert_eq!(versions(&c.a), versions(&c.b));
     common::assert_fts_consistent(&c.b.store);
 }
 
@@ -506,11 +562,15 @@ fn every_write_leaves_the_rows_and_the_log_agreeing() {
         ["asset.add"],
         "an unchanged caption logs nothing"
     );
-    ticket::assets::set_caption_with(&mut resolved, &id, &aid, None).expect("clear");
+    ticket::assets::update_with(&mut resolved, &id, &aid, Some(None), None).expect("clear");
     assert_agree(&resolved, &id);
     // Byte drift: the file wins, as a version.
     std::fs::write(file_path(&resolved, &id, "shot.txt"), b"two").expect("drift");
     sync_clean(&resolved);
+    assert_agree(&resolved, &id);
+    replace(&mut resolved, &id, &aid, b"three");
+    assert_agree(&resolved, &id);
+    rename(&mut resolved, &id, &aid, "renamed.txt");
     assert_agree(&resolved, &id);
     // An image a question uploads.
     let images = tempfile::tempdir().expect("images");
@@ -531,6 +591,8 @@ fn every_write_leaves_the_rows_and_the_log_agreeing() {
             "asset.add",
             "asset.caption",
             "asset.replace",
+            "asset.replace",
+            "asset.rename",
             "asset.add",
             "asset.remove"
         ]
@@ -538,7 +600,7 @@ fn every_write_leaves_the_rows_and_the_log_agreeing() {
     // A failing command writes nothing.
     let log = read_log(&resolved, &id);
     assert!(ticket::assets::remove_with(&mut resolved, &id, &aid).is_err());
-    assert!(ticket::assets::set_caption_with(&mut resolved, &id, &aid, None).is_err());
+    assert!(ticket::assets::update_with(&mut resolved, &id, &aid, Some(None), None).is_err());
     assert_eq!(read_log(&resolved, &id), log);
     assert_agree(&resolved, &id);
     assert_quiet_sandbox(&resolved);
@@ -690,7 +752,7 @@ fn the_v22_migration_rekeys_aliases_and_writes_the_log_once() {
     assert_eq!(read_log(&resolved, &id), log);
 
     // Legacy ids work on every core, any case.
-    let out = ticket::assets::set_caption_with(&mut resolved, &id, "A-000006", Some("x".into()))
+    let out = ticket::assets::update_with(&mut resolved, &id, "A-000006", Some(Some("x")), None)
         .expect("caption by legacy id");
     assert_eq!(out.data["asset"]["id"], migrated[5].id);
     let dest = sb.root().join("out.txt");

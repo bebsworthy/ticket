@@ -23,6 +23,17 @@ export function assetBytesUrl(
   return code === undefined ? projectApiPath(path) : projectApiPath(path, code);
 }
 
+/** The URL of the bytes a name refers to (TCK-33rh): the live asset that
+ * has it, else the one that dropped it last. */
+export function assetByNameUrl(
+  ticket: string,
+  name: string,
+  code?: string | null,
+): string {
+  const path = `/api/tasks/${ticket}/assets/by-name/${encodeURIComponent(name)}`;
+  return code === undefined ? projectApiPath(path) : projectApiPath(path, code);
+}
+
 interface EnvelopeLike {
   ok?: boolean;
   data?: unknown;
@@ -57,7 +68,7 @@ export async function assetUpload(
   return unwrapEnvelope(response);
 }
 
-/** `PATCH /api/tasks/{id}/assets/{aid}` — the caption only. */
+/** `PATCH /api/tasks/{id}/assets/{aid}` — here the caption (the route renames too). */
 export async function assetSetCaption(
   ticket: string,
   assetId: string,

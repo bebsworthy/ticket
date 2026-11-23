@@ -44,7 +44,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
-pub use assets::{AssetReplay, MimeOf, NewAsset};
+pub use assets::{AssetRename, AssetReplay, MimeOf, NewAsset, NewBytes};
 pub use comments::CommentFilter;
 pub use discussion::ReplayReport;
 #[cfg(feature = "embeddings")]
@@ -71,6 +71,7 @@ pub use themes::{
     ValidTheme,
 };
 pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
+pub(crate) use tickets::deleted_mutation_error;
 pub use tickets::{
     format_ticket_id, invalid_status, is_lost_claim, stale_revision_error, AdoptTicket,
     BoardPosition, ContentTarget, ContentWrite, DeletedFilter, ListedTicket, NewTicket,

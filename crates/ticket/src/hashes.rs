@@ -199,6 +199,12 @@ pub fn file_hash(bytes: &[u8]) -> String {
     hex(&hasher.finalize())
 }
 
+/// The short form of a sha256 that output prints. Total: a sha that came
+/// from a log line may be shorter than 64 digits.
+pub fn sha8(sha256: &str) -> &str {
+    sha256.get(..8).unwrap_or(sha256)
+}
+
 /// Lowercase hex of a digest.
 fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()

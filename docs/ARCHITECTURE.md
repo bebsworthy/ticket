@@ -106,6 +106,8 @@ Invariants:
   mirror (`<dir>/assets/`); the metadata (id, name, caption, sha256 of every
   version) is an event log like the discussion's (`asset_log.rs`), and the
   database row a cache of its fold. The mime is local, detected from the bytes.
+  A replace or a rename keeps the id; `assets/<name>` resolves current names,
+  then former ones (`FoldState::resolve_name`).
 - **Actor** — who made a write (`actor.rs`): `TICKET_ACTOR`, else `git
   config user.name` (suffixed with the worktree name in a linked worktree).
   An agent's write reads `agent:<name> for <that human>`: the name comes

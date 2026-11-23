@@ -94,6 +94,7 @@
 //! {"type":"question","id":"q-000045","ticket":"TCK-0042","kind":"answered"}
 //! {"type":"theme","id":"feature","kind":"created"}
 //! {"type":"link","kind":"changed","ticket":"TCK-0042"}
+//! {"type":"asset","id":"a-7k2m9xq","ticket":"TCK-0042","kind":"replaced","rev":"<sha256>"}
 //! {"type":"plan","kind":"changed"}            // TCK-0138, id-less
 //! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
 //! ```
@@ -220,7 +221,8 @@ pub(crate) enum ChangeType {
     Question,
     Theme,
     Link,
-    /// TCK-0087: asset mutations (add/remove/caption, and the external-CLI
+    /// TCK-0087: asset mutations (add/remove/restore/caption/rename, a
+    /// replace with the new sha256 as its `rev`, and the external-CLI
     /// synthetics from the asset fingerprint). The id-less aggregate
     /// cannot name WHICH asset moved on the synthetic path; clients
     /// refetch the ticket family.
@@ -314,8 +316,9 @@ impl Change {
         }
     }
 
-    /// An asset event (`created|updated|deleted`) naming its ticket —
-    /// the in-process twins carry the asset id.
+    /// An asset event (`created|updated|deleted|restored`) naming its
+    /// ticket — the in-process twins carry the asset id. `updated` is a
+    /// caption or a name; moved bytes are [`Change::asset_replaced`].
     pub fn asset(kind: &'static str, id: &str, ticket: &str) -> Self {
         Change {
             ty: ChangeType::Asset,
@@ -324,6 +327,15 @@ impl Change {
             ticket: Some(ticket.to_string()),
             rev: None,
             summary: None,
+        }
+    }
+
+    /// The asset's bytes moved (TCK-33rh, kind `replaced`): `rev` is the
+    /// new sha256.
+    pub fn asset_replaced(asset: &crate::model::Asset) -> Self {
+        Change {
+            rev: Some(asset.sha256.clone()),
+            ..Change::asset("replaced", &asset.id, &asset.ticket)
         }
     }
 
@@ -1652,9 +1664,10 @@ impl QuestionPrint {
 /// row the diff can see (the revision deliberately excludes siblings), so
 /// this aggregate is what lets the reconcile announce external CLI asset
 /// writes at all. Count plus an order-independent mass (FNV-1a over
-/// id·filename·sha256·caption·tombstone) — add/remove/caption/byte
-/// re-import all move it; the synthetic is id-less and the client
-/// refetches the ticket family, exactly the link aggregate's residue.
+/// id·filename·sha256·caption·version·tombstone) — every op moves it, a
+/// replace and back inside one window too (the version only grows); the
+/// synthetic is id-less and the client refetches the ticket family, exactly
+/// the link aggregate's residue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct AssetPrint {
     count: i64,
@@ -1673,7 +1686,7 @@ fn scan_asset_prints(conn: &Connection) -> HashMap<String, AssetPrint> {
     let mut prints: HashMap<String, AssetPrint> = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT ticket, id, filename, sha256, COALESCE(caption, ''), \
-         COALESCE(deleted_at, '') FROM assets",
+         CAST(version AS TEXT), COALESCE(deleted_at, '') FROM assets",
     ) else {
         return prints;
     };
@@ -1685,14 +1698,15 @@ fn scan_asset_prints(conn: &Connection) -> HashMap<String, AssetPrint> {
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
         ))
     }) else {
         return prints;
     };
     for row in rows.flatten() {
-        let (ticket, id, filename, sha256, caption, deleted) = row;
+        let (ticket, id, filename, sha256, caption, version, deleted) = row;
         let mut mass: u64 = 0xcbf2_9ce4_8422_2325;
-        for field in [&id, &filename, &sha256, &caption, &deleted] {
+        for field in [&id, &filename, &sha256, &caption, &version, &deleted] {
             for byte in field.as_bytes() {
                 mass ^= u64::from(*byte);
                 mass = mass.wrapping_mul(0x0000_0100_0000_01b3);
@@ -2595,7 +2609,9 @@ mod tests {
     use super::*;
     use crate::comments::Anchor;
     use crate::model::TicketStatus;
-    use crate::store::{ContentTarget, NewQuestion, NewTicket, Store, TicketPatch};
+    use crate::store::{
+        ContentTarget, NewAsset, NewBytes, NewQuestion, NewTicket, Store, TicketPatch,
+    };
 
     /// Payloads carry identity, present fields only.
     /// TCK-0106: a reopen announces `reopened` alone — its resolved →
@@ -3037,6 +3053,53 @@ mod tests {
             0,
             0,
         ));
+    }
+
+    /// TCK-33rh: the asset aggregate moves with the version alone — bytes
+    /// replaced and put back between two scans.
+    #[test]
+    fn the_asset_fingerprint_moves_with_the_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store");
+        let ticket = store
+            .create_ticket(
+                "TCK",
+                NewTicket {
+                    title: "t".into(),
+                    status: TicketStatus::Todo,
+                    theme: None,
+                    release: None,
+                },
+            )
+            .expect("ticket");
+        let bytes = |sha256: &'static str| NewBytes {
+            mime: "text/plain",
+            size: 1,
+            sha256,
+            path: "assets/a.txt",
+        };
+        let first = bytes("aa");
+        let asset = store
+            .add_asset(
+                &ticket.id,
+                NewAsset {
+                    filename: "a.txt".into(),
+                    mime: first.mime.into(),
+                    size: first.size,
+                    sha256: first.sha256.into(),
+                    caption: None,
+                },
+            )
+            .expect("asset");
+        let conn =
+            Connection::open(dir.path().join(TICKET_DIR_NAME).join(TICKET_DB_FILE)).expect("conn");
+        let before = scan_asset_prints(&conn)[&ticket.id];
+        for bytes in [bytes("bb"), first] {
+            store
+                .replace_asset(&ticket.id, &asset.id, &bytes)
+                .expect("replace");
+        }
+        assert!(scan_asset_prints(&conn)[&ticket.id].changed(&before));
     }
 
     /// External (other-connection) comment/question MUTATIONS surface as

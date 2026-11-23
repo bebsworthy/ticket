@@ -271,6 +271,12 @@ fn writes(id: &str, asset: &str) -> Vec<(&'static str, String, &'static str, &'s
             text,
             b"## A\n\nnothing yet\n",
         ),
+        (
+            "PUT",
+            format!("{task}/assets/{asset}"),
+            text,
+            b"planted bytes",
+        ),
         ("DELETE", format!("{task}/assets/{asset}"), json, b""),
         ("DELETE", task, json, b""),
     ]

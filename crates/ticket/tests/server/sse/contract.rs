@@ -288,3 +288,75 @@ fn unknown_project_is_the_house_not_found() {
         .expect("message")
         .contains("NOPE"));
 }
+
+/// TCK-33rh: each asset op the server makes is announced by its kind, with the asset's id; a replace carries the new sha256, so a
+/// client can tell whether it already shows those bytes.
+#[test]
+fn asset_edits_are_announced_by_kind() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    common::learn::create(server.port, "Asset edits");
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+
+    let ticket = r("TCK-0001");
+    let assets = format!("/api/projects/TCK/tasks/{ticket}/assets");
+    let send = |method: &str, path: &str, body: &str| {
+        let reply = request(server.port, method, path, &[], Some(body));
+        assert_eq!(reply.status, 200, "{method} {path}: {}", reply.body_str());
+        reply.json()["data"].clone()
+    };
+    let mut announced = |kind: &str| {
+        loop {
+            let frame = client
+                .next_named("asset", EXPECT)
+                .unwrap_or_else(|| panic!("no asset event of kind {kind}"));
+            let data = frame.data_json();
+            // The fingerprint's id-less echo of the same write.
+            if data["kind"] == "changed" {
+                continue;
+            }
+            assert_eq!(data["kind"], kind);
+            assert_eq!(data["ticket"], json!(ticket));
+            return data;
+        }
+    };
+
+    let added = send("POST", &format!("{assets}?filename=a.txt"), "one");
+    let aid = added["asset"]["id"].as_str().expect("id").to_string();
+    let one = format!("{assets}/{aid}");
+    assert_eq!(announced("created")["id"], json!(aid));
+
+    let replaced = send("PUT", &one, "two");
+    let event = announced("replaced");
+    assert_eq!(event["id"], json!(aid));
+    assert_eq!(event["rev"], replaced["asset"]["sha256"]);
+
+    send("PATCH", &one, r#"{"filename":"b.txt","caption":"x"}"#);
+    let event = announced("updated");
+    assert_eq!(event["id"], json!(aid));
+    assert!(event.get("rev").is_none());
+
+    // Nothing moved, nothing announced.
+    send("PUT", &one, "two");
+    send("PATCH", &one, r#"{"filename":"b.txt","caption":"x"}"#);
+
+    send("DELETE", &one, "");
+    assert_eq!(announced("deleted")["id"], json!(aid));
+
+    // Another file lands under the removed name; the human keeps it.
+    let file = server
+        .root
+        .join(added["path"].as_str().expect("path"))
+        .with_file_name("b.txt");
+    std::fs::write(file, b"three").expect("file");
+    let rel = added["path"]
+        .as_str()
+        .expect("path")
+        .replace("a.txt", "b.txt");
+    send(
+        "POST",
+        "/api/projects/TCK/sync",
+        &json!({ "keep_file": rel }).to_string(),
+    );
+    assert_eq!(announced("restored")["id"], json!(aid));
+}

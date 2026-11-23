@@ -447,7 +447,7 @@ fn external_asset_writes_reach_connected_views() {
     // nothing here).
     assert_quiet(&mut client, &server, &sentinel);
 
-    // The caption edit (API-only surface) moves the aggregate too.
+    // An in-process write is announced by itself, with its own kind.
     let reply = request(
         server.port,
         "PATCH",
@@ -460,6 +460,23 @@ fn external_asset_writes_reach_connected_views() {
         .next_named("asset", EXPECT)
         .expect("asset event for the caption edit");
     assert_eq!(frame.data_json()["kind"], "updated");
+
+    // External edits: new bytes, then a new name.
+    let next = server.root.join("next.png");
+    std::fs::write(&next, b"\x89PNG\r\n\x1a\nnext-bytes").expect("write next source");
+    let replace = ["replace", "a-000001", next.to_str().expect("utf8")];
+    let rename = ["update", "a-000001", "--name", "renamed.png"];
+    for edit in [replace.as_slice(), &rename] {
+        let ticket = r("TCK-0001");
+        let args = [&["task", ticket.as_str(), "asset"], edit].concat();
+        cli(&server, &args, None);
+        let frame = client
+            .next_named("asset", EXPECT)
+            .expect("asset event for the external edit");
+        assert_eq!(frame.data_json()["kind"], "changed", "{edit:?}");
+        assert!(frame.data_json().get("rev").is_none());
+        assert_quiet(&mut client, &server, &sentinel);
+    }
 
     cli(
         &server,

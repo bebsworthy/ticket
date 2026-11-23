@@ -201,7 +201,7 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
       page.waitForEvent("download"),
       viewer(page).getByTestId("asset-viewer-download").click(),
     ]);
-    expect(download.url()).toMatch(new RegExp(`/assets/${id}\\?download=1$`));
+    expect(download.url()).toMatch(new RegExp(`/assets/${id}\\?v=[0-9a-f]{8}&download=1$`));
     expect(download.suggestedFilename()).toBe("notes.md");
   });
 
@@ -257,7 +257,7 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
     const target = new Set<string>();
     let received = 0;
     cdp.on("Network.requestWillBeSent", (event) => {
-      if (event.request.url.endsWith(`/assets/${id}`)) target.add(event.requestId);
+      if (new URL(event.request.url).pathname.endsWith(`/assets/${id}`)) target.add(event.requestId);
     });
     cdp.on("Network.dataReceived", (event) => {
       if (target.has(event.requestId)) received += event.encodedDataLength || event.dataLength;

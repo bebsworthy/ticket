@@ -177,10 +177,19 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::get(assets_list).post(asset_upload),
         )
         .route(
+            "/tasks/{id}/assets/by-name/{file}",
+            axum::routing::get(asset_bytes_by_name),
+        )
+        .route(
             "/tasks/{id}/assets/{aid}",
             axum::routing::get(asset_bytes)
-                .patch(asset_caption)
+                .put(asset_replace)
+                .patch(asset_update)
                 .delete(asset_delete),
+        )
+        .route(
+            "/tasks/{id}/assets/{aid}/versions",
+            axum::routing::get(asset_versions),
         )
         .route("/tasks/{id}/chain", axum::routing::get(task_chain))
         .route("/tasks/{id}/brief", axum::routing::get(task_brief))
@@ -1996,7 +2005,7 @@ pub const ASSET_CSP_INERT: &str = "sandbox; default-src 'none'";
 pub const ASSET_CSP_PDF: &str = "frame-ancestors 'self'";
 
 /// The byte route's per-kind response headers (TCK-4wqq, SPEC §7) — the one
-/// place they are decided (TCK-33rh's by-name route calls it unchanged).
+/// place they are decided (the `{aid}` and the by-name route share it).
 /// `Content-Type`, `Content-Disposition` and `Content-Security-Policy` per
 /// kind, plus the headers every 200 carries (`nosniff`, `no-store`,
 /// `no-referrer`, same-origin CORP). The caller adds the `ETag`.
@@ -2084,7 +2093,45 @@ async fn asset_bytes(
     uri: Uri,
     axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
 ) -> Response {
-    let download = match parse_query(&uri).and_then(|query| query.one("download")) {
+    serve_asset(project, &headers, &uri, id, AssetPick::Id(aid)).await
+}
+
+/// `GET /api/projects/{code}/tasks/{id}/assets/by-name/{file}` — [`asset_bytes`]
+/// of the asset a reference `assets/<file>` means ([`crate::store::Store::asset_by_name`]:
+/// a current name, else a former one). `file` is one percent-decoded
+/// segment; what could not be an asset's name is 400.
+async fn asset_bytes_by_name(
+    ProjectPath(project): ProjectPath,
+    headers: HeaderMap,
+    uri: Uri,
+    axum::extract::Path((_, id, file)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    if !crate::asset_log::is_safe_name(&file) || file.contains('\\') {
+        return raw_error_response(
+            StatusCode::BAD_REQUEST,
+            ErrorKind::Invalid.code(),
+            "not an asset's file name — one path segment, no `/`, `\\` or leading dot".to_string(),
+            json!({}),
+        );
+    }
+    serve_asset(project, &headers, &uri, id, AssetPick::Name(file)).await
+}
+
+/// How a byte route names its asset.
+enum AssetPick {
+    Id(String),
+    Name(String),
+}
+
+/// The byte routes' one core.
+async fn serve_asset(
+    project: SharedProject,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: String,
+    pick: AssetPick,
+) -> Response {
+    let download = match parse_query(uri).and_then(|query| query.one("download")) {
         Ok(value) => value.as_deref() == Some("1"),
         Err(err) => return error_response(err),
     };
@@ -2099,13 +2146,19 @@ async fn asset_bytes(
     let loaded = run_core(project, move |resolved| {
         asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
         let id = resolved.store.resolve_ticket_id(&id)?; // TCK-0128 alias
-        let asset = resolved.store.get_asset(&id, &aid)?;
+        let asset = match pick {
+            AssetPick::Id(aid) => resolved.store.get_asset(&id, &aid)?,
+            AssetPick::Name(file) => resolved.store.asset_by_name(&id, &file)?,
+        };
         crate::mirror::ensure_unique_dir(resolved, &id)?; // TCK-0103: no silent pick
         let mirror = crate::mirror::locate_ticket(resolved, &id)?;
         let rel_dir = mirror.rel_dir.ok_or_else(|| {
             TicketError::new(
                 ErrorKind::Conflict,
-                format!("asset {aid} has no mirror directory — run `ticket sync`"),
+                format!(
+                    "asset {} has no mirror directory — run `ticket sync`",
+                    asset.id
+                ),
             )
         })?;
         let rel_path = format!("{rel_dir}/{}/{}", asset_core::ASSET_DIR, asset.filename);
@@ -2164,10 +2217,84 @@ async fn asset_bytes(
     (StatusCode::OK, response_headers, asset.bytes).into_response()
 }
 
-/// `PATCH /api/projects/{code}/tasks/{id}/assets/{aid}` — the caption only; strict JSON
-/// `{"caption": "<text>"}` (`null` clears). The caption core is the CLI
-/// twin's seam, so the events and the drift guard ride along.
-async fn asset_caption(
+/// `PUT /api/projects/{code}/tasks/{id}/assets/{aid}` — the CLI `asset replace` core: the
+/// body IS the new bytes. With `If-Match: "<sha256>"` a write over other
+/// bytes than those is refused: 412 with `current_sha256` in the details,
+/// nothing written.
+async fn asset_replace(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let expected = if_match(request.headers());
+    let bytes = match read_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return error_response(err),
+    };
+    let replaced = run_core(project, move |resolved| {
+        asset_core::replace_with(resolved, &id, &aid, bytes.as_slice(), expected.as_deref())
+    })
+    .await;
+    match replaced {
+        Ok(out) => output_response(&out),
+        Err(err) if err.details.get("current_sha256").is_some() => raw_error_response(
+            StatusCode::PRECONDITION_FAILED,
+            err.kind.code(),
+            err.message,
+            err.details,
+        ),
+        Err(err) => error_response(err),
+    }
+}
+
+/// The sha256s `If-Match` allows; `None` when it allows any bytes (absent,
+/// or `*`). A tag no asset can have — weak, unquoted, not a sha256 — is left
+/// out, so a header of only those matches nothing.
+fn if_match(headers: &HeaderMap) -> Option<Vec<String>> {
+    let tags: Vec<&str> = headers
+        .get_all(header::IF_MATCH)
+        .iter()
+        .flat_map(|value| value.to_str().unwrap_or_default().split(','))
+        .map(str::trim)
+        .collect();
+    if tags.is_empty() || tags.contains(&"*") {
+        return None;
+    }
+    let sha256s = tags
+        .iter()
+        .filter_map(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
+        .filter(|sha| sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    Some(sha256s)
+}
+
+/// `GET /api/projects/{code}/tasks/{id}/assets/{aid}/versions` — the CLI `asset versions`
+/// core (metadata only: the old bytes are in git history).
+async fn asset_versions(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    respond_with(project, move |resolved| {
+        asset_core::versions_with(resolved, &id, &aid)
+    })
+    .await
+}
+
+/// A PATCH field that is there, `null` included (an absent one is the
+/// `default` `None`).
+fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// `PATCH /api/projects/{code}/tasks/{id}/assets/{aid}` — strict JSON
+/// `{caption?, filename?}` through the CLI `asset update` core: a `null`
+/// caption clears it, an absent field stays as it is (`{}` changes nothing).
+async fn asset_update(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id, aid)): axum::extract::Path<(String, String, String)>,
     request: Request,
@@ -2176,16 +2303,26 @@ async fn asset_caption(
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    #[derive(serde::Deserialize)]
-    struct CaptionPatch {
-        caption: Option<String>,
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AssetPatch {
+        #[serde(default, deserialize_with = "present")]
+        caption: Option<Option<String>>,
+        #[serde(default, deserialize_with = "present")]
+        filename: Option<String>,
     }
-    let patch: CaptionPatch = match strict_json(&bytes, "the caption patch") {
+    let patch: AssetPatch = match strict_json(&bytes, "the asset patch") {
         Ok(patch) => patch,
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        asset_core::set_caption_with(resolved, &id, &aid, patch.caption)
+        asset_core::update_with(
+            resolved,
+            &id,
+            &aid,
+            patch.caption.as_ref().map(Option::as_deref),
+            patch.filename.as_deref(),
+        )
     })
     .await
 }

@@ -174,6 +174,12 @@ discover a new gotcha, add it here under its area.
   Asset ids are random: take them from the output, or seed
   `Store::set_id_seed` where a golden prints one. An adopted file's id is
   `asset_log::derive_id`.
+- An asset's file moves before its row (TCK-33rh): a step that fails after
+  the file moved puts the file back. Renaming onto an existing path needs
+  `refuse_taken_path`: `rename(2)` overwrites, and on macOS `a.png` exists
+  when only `a.PNG` does.
+- An asset's bytes are served by one core (`serve_asset` in `server/api.rs`);
+  a new route to them goes through it, or its headers drift.
 - A ticket's first comment can trip git's `CONFLICT (file location)` when
   the other clone renamed the directory: git already moved the file; `git
   add` and commit is the fix.

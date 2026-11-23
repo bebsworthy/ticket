@@ -284,7 +284,7 @@ describe("markdown images (TCK-hg07)", () => {
           mime: "image/png",
           kind: "image",
           size: 1,
-          sha256: "",
+          sha256: "0c1d2e3f".padEnd(64, "0"),
           caption: null,
           reference: "![c.png](assets/c.png)",
           version: 1,
@@ -297,7 +297,7 @@ describe("markdown images (TCK-hg07)", () => {
     });
     expect(root.querySelector("button.md-remote-img")?.getAttribute("data-host")).toBe("x.example");
     const srcs = [...root.querySelectorAll("img")].map((img) => img.getAttribute("src"));
-    expect(srcs).toEqual(["b.png", "/api/projects/KITE/tasks/T-1/assets/a-000001"]);
+    expect(srcs).toEqual(["b.png", "/api/projects/KITE/tasks/T-1/assets/a-000001?v=0c1d2e3f"]);
   });
 
   it("clicking an image or a diagram opens the lightbox; Escape closes it", async () => {

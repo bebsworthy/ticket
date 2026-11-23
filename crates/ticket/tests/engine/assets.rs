@@ -5,7 +5,8 @@
 //! get / remove, the reconcile semantics (orphan adoption, byte drift
 //! import, missing-file conflict, removal-window finishes, existential
 //! conflicts), the directory-rename state remap, purge cascade, the `##
-//! Assets` show section, and FTS reachability. The spawned-binary poison
+//! Assets` show section, FTS reachability, and the edits (TCK-33rh:
+//! replace, update, versions, former names). The spawned-binary poison
 //! windows live in `kill_points.rs`; the shell-level clone→adopt walk in
 //! `scripts/e2e-loop.sh`.
 
@@ -17,9 +18,14 @@ use std::path::Path;
 use common::Fixture;
 use ticket::assets::{
     add_with, asset_reference, detect_mime, doc_references_asset, list_with, remove_with,
+    replace_with, update_with, versions_with,
 };
+use ticket::consts::ASSET_MAX_BYTES;
+use ticket::error::ErrorKind;
+use ticket::hashes::file_hash;
 use ticket::mirror;
-use ticket::model::AssetKind;
+use ticket::model::{Asset, AssetKind};
+use ticket::project::resolution::ResolvedProject;
 use ticket::task::show_with;
 
 const PNG_BYTES: &[u8] = &[
@@ -28,18 +34,14 @@ const PNG_BYTES: &[u8] = &[
 ];
 
 /// The mirror file path of `filename` under `id`'s located directory.
-fn asset_path(
-    resolved: &ticket::project::resolution::ResolvedProject,
-    id: &str,
-    filename: &str,
-) -> Option<std::path::PathBuf> {
+fn asset_path(resolved: &ResolvedProject, id: &str, filename: &str) -> Option<std::path::PathBuf> {
     let mirror = mirror::locate_ticket(resolved, id).ok()?;
     mirror
         .rel_dir
         .map(|dir| resolved.root.join(format!("{dir}/assets/{filename}")))
 }
 
-fn first_asset_id(resolved: &ticket::project::resolution::ResolvedProject, id: &str) -> String {
+fn first_asset_id(resolved: &ResolvedProject, id: &str) -> String {
     resolved
         .store
         .list_assets(id, false)
@@ -926,13 +928,7 @@ fn readd_over_removed_name(
 }
 
 /// The live file, its row and its `mirror_state` row all survive.
-fn assert_live_x_intact(
-    resolved: &ticket::project::resolution::ResolvedProject,
-    id: &str,
-    live: &str,
-    path: &Path,
-    rel: &str,
-) {
+fn assert_live_x_intact(resolved: &ResolvedProject, id: &str, live: &str, path: &Path, rel: &str) {
     assert_eq!(
         std::fs::read(path).expect("live file kept"),
         b"second bytes"
@@ -1155,7 +1151,7 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
 /// Give every fixture ticket its mirror directory (the fixture starts
 /// dirs-free — mirror-less tickets audit as "missing", which would swamp
 /// whole-sync assertions with unrelated noise).
-fn regenerate_all(fx: &Fixture, resolved: &ticket::project::resolution::ResolvedProject) {
+fn regenerate_all(fx: &Fixture, resolved: &ResolvedProject) {
     for id in fx.ids.all() {
         mirror::regenerate_ticket(resolved, &id).expect("regen");
     }
@@ -1265,4 +1261,684 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
     );
     assert!(stdout.contains(&derived), "{stdout}");
     common::assert_fts_consistent_at(root);
+}
+
+// --- replace / update / versions (TCK-33rh) ------------------------------------------
+
+/// A fixture ticket with one asset, and a clean sync behind it.
+struct Edit {
+    _fx: Fixture,
+    resolved: ResolvedProject,
+    id: String,
+    aid: String,
+}
+
+impl Edit {
+    fn new(filename: &str, bytes: &[u8], caption: Option<&str>) -> Edit {
+        let fx = Fixture::new();
+        let mut resolved = fx.resolved();
+        regenerate_all(&fx, &resolved);
+        let id = fx.ids.real("TCK-0005");
+        add_with(&mut resolved, &id, Cursor::new(bytes), filename, caption).expect("add");
+        let aid = first_asset_id(&resolved, &id);
+        let edit = Edit {
+            _fx: fx,
+            resolved,
+            id,
+            aid,
+        };
+        edit.sync_clean();
+        edit
+    }
+
+    fn sync_clean(&self) {
+        let out = ticket::sync::sync_with(&self.resolved, false, false, false).expect("sync");
+        assert!(!out.needs_attention_code(), "{}", out.markdown);
+        assert_eq!(
+            out.data["imports"],
+            serde_json::json!([]),
+            "{}",
+            out.markdown
+        );
+    }
+
+    fn replace(&mut self, bytes: &[u8]) -> ticket::envelope::Output {
+        replace_with(
+            &mut self.resolved,
+            &self.id,
+            &self.aid,
+            Cursor::new(bytes),
+            None,
+        )
+        .expect("replace")
+    }
+
+    fn rename(&mut self, name: &str) -> ticket::envelope::Output {
+        update_with(&mut self.resolved, &self.id, &self.aid, None, Some(name)).expect("rename")
+    }
+
+    fn asset(&self) -> Asset {
+        self.resolved
+            .store
+            .get_asset(&self.id, &self.aid)
+            .expect("asset")
+    }
+
+    fn path(&self, filename: &str) -> std::path::PathBuf {
+        asset_path(&self.resolved, &self.id, filename).expect("dir")
+    }
+
+    fn bytes(&self, filename: &str) -> Vec<u8> {
+        std::fs::read(self.path(filename)).expect("asset file")
+    }
+
+    /// The recorded hash of the asset file `filename`.
+    fn recorded(&self, filename: &str) -> Option<String> {
+        let path = self.path(filename);
+        let rel = path.strip_prefix(&self.resolved.root).expect("relative");
+        self.resolved
+            .store
+            .mirror_states()
+            .expect("states")
+            .into_iter()
+            .find(|state| Path::new(&state.path) == rel)
+            .map(|state| state.hash)
+    }
+
+    fn archived(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.resolved.root.join(".ticket/lost+found")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn modified_at(&self) -> String {
+        let ticket = self.resolved.store.get_ticket(&self.id).expect("ticket");
+        ticket.expect("exists").modified_at
+    }
+
+    fn ops(&self) -> Vec<&'static str> {
+        let events = self.resolved.store.asset_events(&self.id).expect("events");
+        events.iter().map(|event| event.op.name()).collect()
+    }
+
+    /// The database, the mirror and lost+found — everything a failing
+    /// command must leave alone.
+    fn world(&self) -> (String, String, Vec<String>) {
+        (
+            common::api::dump_db_raw(&self.resolved.root),
+            common::api::dump_mirror_tree(&self.resolved.task_dir),
+            self.archived(),
+        )
+    }
+
+    /// From here on, recording an asset event fails — after the file moved.
+    fn fail_rows(&self) {
+        rusqlite::Connection::open(self.resolved.root.join(".ticket/ticket.db"))
+            .expect("open db")
+            .execute_batch(
+                "CREATE TRIGGER fail_rows BEFORE INSERT ON asset_events \
+                 BEGIN SELECT RAISE(ABORT, 'no room'); END",
+            )
+            .expect("trigger");
+    }
+}
+
+#[test]
+fn replace_keeps_the_id_and_the_name_and_the_old_bytes() {
+    let mut edit = Edit::new("shot.png", PNG_BYTES, Some("cap"));
+    let before = edit.asset();
+    let revision = edit
+        .resolved
+        .store
+        .get_ticket(&edit.id)
+        .unwrap()
+        .unwrap()
+        .revision;
+    // Nothing here was ever committed: the copy is all there is of it.
+    let out = edit.replace(b"<!doctype html><p>not a png");
+    let after = edit.asset();
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.filename, "shot.png");
+    assert_eq!(after.caption.as_deref(), Some("cap"));
+    assert_eq!(after.version, 2);
+    assert_eq!(after.sha256, file_hash(b"<!doctype html><p>not a png"));
+    assert_eq!(after.kind, AssetKind::Other, "the type is detected again");
+    assert_eq!(edit.bytes("shot.png"), b"<!doctype html><p>not a png");
+    assert_eq!(edit.recorded("shot.png"), Some(after.sha256.clone()));
+
+    let copy = out.data["archived"].as_str().expect("archived").to_string();
+    assert!(copy.starts_with(".ticket/lost+found/"), "{copy}");
+    assert_eq!(
+        std::fs::read(edit.resolved.root.join(&copy)).expect("copy"),
+        PNG_BYTES
+    );
+    assert!(out.markdown.contains(&copy), "{}", out.markdown);
+    assert!(out.markdown.contains(" · v2\n"), "{}", out.markdown);
+    assert_eq!(out.data["previous"]["sha256"], before.sha256.as_str());
+    assert_eq!(out.data["asset"]["version"], 2);
+    // Sibling invariance: only the stamp moved.
+    let ticket = edit.resolved.store.get_ticket(&edit.id).unwrap().unwrap();
+    assert_eq!(ticket.revision, revision);
+    assert_eq!(edit.ops(), ["asset.add", "asset.replace"]);
+
+    let out = versions_with(&edit.resolved, &edit.id, &edit.aid).expect("versions");
+    let versions = out.data["versions"].as_array().expect("versions").clone();
+    let listed: Vec<(i64, &str, &str)> = versions
+        .iter()
+        .map(|v| {
+            (
+                v["n"].as_i64().unwrap(),
+                v["sha256"].as_str().unwrap(),
+                v["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (2, after.sha256.as_str(), "shot.png"),
+            (1, before.sha256.as_str(), "shot.png")
+        ]
+    );
+    assert!(
+        out.markdown.contains(&before.sha256[..8]),
+        "{}",
+        out.markdown
+    );
+    edit.sync_clean();
+    common::assert_fts_consistent(&edit.resolved.store);
+}
+
+#[test]
+fn replace_with_the_current_bytes_changes_nothing() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    let before = edit.world();
+    let out = edit.replace(b"one");
+    assert!(out.markdown.contains("unchanged"), "{}", out.markdown);
+    assert!(out.data["archived"].is_null());
+    assert_eq!(edit.world(), before);
+}
+
+/// A hand edit is a version of its own, and what the copy then holds.
+#[test]
+fn replace_imports_a_hand_edit_first() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    std::fs::write(edit.path("a.txt"), b"by hand").expect("hand edit");
+    let out = edit.replace(b"three");
+    assert_eq!(edit.asset().version, 3, "the hand edit is a version");
+    let copy = out.data["archived"].as_str().expect("archived");
+    assert_eq!(
+        std::fs::read(edit.resolved.root.join(copy)).expect("copy"),
+        b"by hand"
+    );
+}
+
+#[test]
+fn replace_checks_the_bytes_the_caller_saw() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    let sha = edit.asset().sha256;
+    let mut replace = |bytes: &[u8], expected: &[&str]| {
+        let expected: Vec<String> = expected.iter().map(|sha| sha.to_string()).collect();
+        replace_with(
+            &mut edit.resolved,
+            &edit.id,
+            &edit.aid,
+            Cursor::new(bytes.to_vec()),
+            Some(&expected),
+        )
+    };
+    let err = replace(b"two", &["beef"]).expect_err("stale");
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert_eq!(err.details["current_sha256"], sha.as_str());
+    assert!(
+        replace(b"two", &[]).is_err(),
+        "no usable sha matches nothing"
+    );
+    replace(b"two", &["beef", &sha[..4]]).expect("a prefix of the current sha");
+    assert_eq!(edit.asset().version, 2);
+}
+
+#[test]
+fn a_refused_replace_writes_nothing() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    let before = edit.world();
+    let over = vec![b'x'; ASSET_MAX_BYTES + 1];
+    let aid = edit.aid.clone();
+    let mut refused = |aid: &str, bytes: &[u8], expected: Option<&[String]>, needle: &str| {
+        let bytes = Cursor::new(bytes);
+        let err =
+            replace_with(&mut edit.resolved, &edit.id, aid, bytes, expected).expect_err(needle);
+        assert!(err.message.contains(needle), "{}", err.message);
+        assert_eq!(edit.world(), before, "{needle}");
+    };
+    refused(&aid, b"", None, "empty asset input");
+    refused(&aid, &over, None, "exceeds");
+    refused("a-009999", b"two", None, "not found");
+    refused(&aid, b"two", Some(&[]), "changed");
+
+    // The row fails after the file moved: the old bytes are back, and the
+    // copy went with them.
+    edit.fail_rows();
+    let err = replace_with(
+        &mut edit.resolved,
+        &edit.id,
+        &edit.aid,
+        Cursor::new(b"two"),
+        None,
+    )
+    .expect_err("row");
+    assert!(err.message.contains("no room"), "{}", err.message);
+    assert_eq!(edit.world(), before);
+    assert_eq!(edit.bytes("a.txt"), b"one");
+
+    // No file to keep a copy of.
+    std::fs::remove_file(edit.path("a.txt")).expect("hand delete");
+    let before = edit.world();
+    let err = replace_with(
+        &mut edit.resolved,
+        &edit.id,
+        &edit.aid,
+        Cursor::new(b"two"),
+        None,
+    )
+    .expect_err("missing");
+    assert!(err.message.contains("is missing"), "{}", err.message);
+    assert_eq!(edit.world(), before);
+}
+
+#[test]
+fn edits_refuse_a_deleted_ticket_before_they_touch_the_file() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    ticket::task::delete_with(
+        &mut edit.resolved,
+        &edit.id,
+        false,
+        false,
+        false,
+        &mut || Ok(String::new()),
+    )
+    .expect("delete");
+    let before = edit.world();
+    let err = replace_with(
+        &mut edit.resolved,
+        &edit.id,
+        &edit.aid,
+        Cursor::new(b"two"),
+        None,
+    )
+    .expect_err("replace");
+    assert!(err.message.contains("is deleted"), "{}", err.message);
+    for (caption, name) in [(None, Some("b.txt")), (Some(Some("x")), None)] {
+        let err = update_with(&mut edit.resolved, &edit.id, &edit.aid, caption, name)
+            .expect_err("update");
+        assert!(err.message.contains("is deleted"), "{}", err.message);
+    }
+    assert_eq!(edit.world(), before);
+    // Its versions stay readable.
+    versions_with(&edit.resolved, &edit.id, &edit.aid).expect("versions");
+}
+
+#[test]
+fn rename_moves_the_file_the_row_and_the_log() {
+    let mut edit = Edit::new("notes", b"# Notes\n", Some("cap"));
+    let before = edit.asset();
+    assert_eq!(before.kind, AssetKind::Text);
+    let out = edit.rename("docs/My notes (2).md");
+    let after = edit.asset();
+    assert_eq!(after.id, before.id);
+    assert_eq!(
+        after.filename, "My notes (2).md",
+        "sanitized to the basename"
+    );
+    assert_eq!(after.former_names, ["notes"]);
+    assert_eq!(after.version, 1, "a rename is no version");
+    assert_eq!(after.sha256, before.sha256);
+    assert_eq!(after.caption.as_deref(), Some("cap"));
+    assert_eq!(
+        after.kind,
+        AssetKind::Markdown,
+        "the type is detected again"
+    );
+    assert!(!edit.path("notes").exists());
+    assert_eq!(edit.bytes("My notes (2).md"), b"# Notes\n");
+    assert_eq!(edit.recorded("notes"), None);
+    assert_eq!(edit.recorded("My notes (2).md"), Some(after.sha256.clone()));
+    assert_eq!(edit.ops(), ["asset.add", "asset.rename"]);
+    assert!(
+        out.markdown
+            .contains("reference: [cap](assets/My%20notes%20%282%29.md)"),
+        "{}",
+        out.markdown
+    );
+    assert!(
+        out.markdown.contains("renamed: notes → My notes (2).md"),
+        "{}",
+        out.markdown
+    );
+    edit.sync_clean();
+    common::assert_fts_consistent(&edit.resolved.store);
+
+    // The old name resolves to it, the version list keeps the name of its
+    // time, and a replace goes on under the new one.
+    let found = edit
+        .resolved
+        .store
+        .asset_by_name(&edit.id, "notes")
+        .expect("former");
+    assert_eq!(found.id, edit.aid);
+    edit.replace(b"# Notes 2\n");
+    let out = versions_with(&edit.resolved, &edit.id, &edit.aid).expect("versions");
+    assert_eq!(out.data["versions"][0]["name"], "My notes (2).md");
+    assert_eq!(out.data["versions"][1]["name"], "notes");
+    // And back: the current name is no former one.
+    edit.rename("notes");
+    assert_eq!(edit.asset().former_names, ["My notes (2).md"]);
+    edit.sync_clean();
+}
+
+#[test]
+fn rename_counts_the_references_that_spell_the_old_name() {
+    let mut edit = Edit::new("a b.txt", b"one", None);
+    let id = edit.id.clone();
+    ticket::task::content_with(
+        &mut edit.resolved,
+        &id,
+        ticket::store::ContentTarget::Desc,
+        ticket::task::ContentOp::Set,
+        "See [x](assets/a%20b.txt) and <assets/a b.txt>, not assets/a b.txt.bak\n".as_bytes(),
+        false,
+    )
+    .expect("desc");
+    ticket::comments::add_with(
+        &mut edit.resolved,
+        &id,
+        "desc",
+        "L1-C1",
+        "L1-C3",
+        None,
+        "look at assets/a%20b.txt",
+    )
+    .expect("comment");
+    let cwd = edit.resolved.root.clone();
+    ticket::questions::add_with(
+        &mut edit.resolved,
+        &id,
+        "{\"question\": \"Is assets/a%20b.txt right?\", \"context\": \"assets/a b.txt\", \
+         \"suggestions\": [{\"text\": \"Yes, (assets/a%20b.txt)\"}, {\"text\": \"No\"}]}",
+        ticket::questions::LocalFiles::Cwd(cwd),
+    )
+    .expect("question");
+    let out = edit.rename("c.txt");
+    assert_eq!(out.data["old_references"]["description"], 2);
+    assert_eq!(out.data["old_references"]["comments"], 1);
+    assert_eq!(out.data["old_references"]["questions"], 3);
+    assert_eq!(out.data["old_references"]["total"], 6);
+    assert!(
+        out.markdown.contains(
+            "references still spelling assets/a b.txt: 6 (description 2, comments 1, questions 3)"
+        ),
+        "{}",
+        out.markdown
+    );
+    let ticket = edit.resolved.store.get_ticket(&id).unwrap().unwrap();
+    assert!(
+        ticket.description.contains("a%20b.txt"),
+        "nothing is rewritten"
+    );
+}
+
+#[test]
+fn update_changes_a_caption_and_only_what_it_names() {
+    let mut edit = Edit::new("a.txt", b"one", Some("first"));
+    let mut update = |caption: Option<Option<&str>>, name: Option<&str>| {
+        update_with(&mut edit.resolved, &edit.id, &edit.aid, caption, name).expect("update");
+        let asset = edit.resolved.store.get_asset(&edit.id, &edit.aid).unwrap();
+        (asset.filename, asset.caption)
+    };
+    let named = |name: &str, caption: Option<&str>| (name.to_string(), caption.map(str::to_string));
+    assert_eq!(
+        update(Some(Some("second")), None),
+        named("a.txt", Some("second"))
+    );
+    assert_eq!(
+        update(Some(Some("")), None),
+        named("a.txt", None),
+        "'' clears"
+    );
+    assert_eq!(
+        update(Some(Some("third")), Some("b.txt")),
+        named("b.txt", Some("third"))
+    );
+    assert_eq!(update(Some(None), None), named("b.txt", None));
+    assert_eq!(
+        edit.ops(),
+        [
+            "asset.add",
+            "asset.caption",
+            "asset.caption",
+            "asset.rename",
+            "asset.caption",
+            "asset.caption"
+        ]
+    );
+    // What is already so changes nothing.
+    let before = edit.world();
+    let modified_at = edit.modified_at();
+    for (caption, name) in [
+        (None, None),
+        (Some(None), None),
+        (None, Some("b.txt")),
+        (Some(Some("")), Some("b.txt")),
+    ] {
+        update_with(&mut edit.resolved, &edit.id, &edit.aid, caption, name).expect("no-op");
+        assert_eq!(edit.world(), before);
+    }
+    assert_eq!(edit.modified_at(), modified_at);
+    common::assert_fts_consistent(&edit.resolved.store);
+}
+
+#[test]
+fn a_refused_update_writes_nothing() {
+    let mut edit = Edit::new("a.txt", b"one", Some("cap"));
+    let id = edit.id.clone();
+    add_with(&mut edit.resolved, &id, Cursor::new(b"two"), "b.txt", None).expect("add");
+    // On disk, but no live asset's file: never overwritten.
+    std::fs::create_dir(edit.path("dir.txt")).expect("dir");
+    edit.sync_clean();
+    let before = edit.world();
+    for (name, kind, needle) in [
+        ("b.txt", ErrorKind::Conflict, "is the name of asset"),
+        ("dir.txt", ErrorKind::Conflict, "already exists"),
+        ("...", ErrorKind::Invalid, "sanitizes to nothing"),
+    ] {
+        // One operation: the valid caption beside it is not written either.
+        let err = update_with(
+            &mut edit.resolved,
+            &id,
+            &edit.aid,
+            Some(Some("other")),
+            Some(name),
+        )
+        .expect_err(name);
+        assert_eq!(err.kind, kind, "{name}: {}", err.message);
+        assert!(err.message.contains(needle), "{name}: {}", err.message);
+        assert_eq!(edit.world(), before, "{name}");
+        assert_eq!(edit.bytes("a.txt"), b"one");
+    }
+    // The row fails after the file moved: the file moves back.
+    edit.fail_rows();
+    let err = update_with(
+        &mut edit.resolved,
+        &id,
+        &edit.aid,
+        Some(Some("other")),
+        Some("c.txt"),
+    )
+    .expect_err("row");
+    assert!(err.message.contains("no room"), "{}", err.message);
+    assert_eq!(edit.world(), before);
+    assert!(!edit.path("c.txt").exists());
+    // No file to rename.
+    std::fs::remove_file(edit.path("a.txt")).expect("hand delete");
+    let before = edit.world();
+    let err =
+        update_with(&mut edit.resolved, &id, &edit.aid, None, Some("c.txt")).expect_err("missing");
+    assert!(err.message.contains("is missing"), "{}", err.message);
+    assert_eq!(edit.world(), before);
+}
+
+/// An orphan the import cannot adopt (the log is broken) keeps its bytes; an
+/// adoptable one is adopted first and then holds its name.
+#[test]
+fn rename_never_overwrites_an_orphan_file() {
+    let mut edit = Edit::new("a.txt", b"one", None);
+    std::fs::write(edit.path("orphan.txt"), b"orphan").expect("orphan");
+    let err = update_with(
+        &mut edit.resolved,
+        &edit.id,
+        &edit.aid,
+        None,
+        Some("orphan.txt"),
+    )
+    .expect_err("adopted");
+    assert!(
+        err.message.contains("is the name of asset"),
+        "{}",
+        err.message
+    );
+
+    let log = edit
+        .path("a.txt")
+        .parent()
+        .and_then(Path::parent)
+        .expect("ticket dir")
+        .join("assets.jsonl");
+    let mut text = std::fs::read_to_string(&log).expect("log");
+    text.push_str("not json\n");
+    std::fs::write(&log, text).expect("break the log");
+    std::fs::write(edit.path("stray.txt"), b"stray").expect("stray");
+    let err = update_with(
+        &mut edit.resolved,
+        &edit.id,
+        &edit.aid,
+        None,
+        Some("stray.txt"),
+    )
+    .expect_err("on disk");
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert!(err.message.contains("already exists"), "{}", err.message);
+    assert_eq!(edit.bytes("stray.txt"), b"stray");
+    assert_eq!(edit.bytes("a.txt"), b"one");
+}
+
+/// A spelling of its own name — on a file system that ignores case, the
+/// target path "exists" already.
+#[test]
+fn rename_can_change_only_the_case() {
+    let mut edit = Edit::new("Shot.PNG", PNG_BYTES, None);
+    edit.rename("shot.png");
+    let dir = edit
+        .path("shot.png")
+        .parent()
+        .expect("assets")
+        .to_path_buf();
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("assets")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["shot.png"]);
+    assert_eq!(edit.bytes("shot.png"), PNG_BYTES);
+    assert_eq!(edit.asset().former_names, ["Shot.PNG"]);
+    assert_eq!(edit.recorded("Shot.PNG"), None);
+    edit.sync_clean();
+
+    // Another asset's spelling is not its own.
+    let id = edit.id.clone();
+    add_with(
+        &mut edit.resolved,
+        &id,
+        Cursor::new(b"two"),
+        "other.txt",
+        None,
+    )
+    .expect("add");
+    let result = update_with(&mut edit.resolved, &id, &edit.aid, None, Some("OTHER.txt"));
+    if edit.path("OTHER.TXT").exists() {
+        let err = result.expect_err("the file system ignores case");
+        assert_eq!(err.kind, ErrorKind::Conflict);
+    } else {
+        result.expect("a name of its own");
+    }
+    assert_eq!(edit.bytes("other.txt"), b"two");
+}
+
+#[test]
+fn a_name_resolves_to_its_holder_then_to_the_last_to_drop_it() {
+    let mut edit = Edit::new("x.txt", b"one", None);
+    let id = edit.id.clone();
+    let by_name = |edit: &Edit, name: &str| {
+        edit.resolved
+            .store
+            .asset_by_name(&id, name)
+            .map(|asset| asset.id)
+    };
+    edit.rename("y.txt");
+    assert_eq!(by_name(&edit, "x.txt").expect("former"), edit.aid);
+    // A new asset takes the name: current names win.
+    ticket::clock::advance_for_tests(2);
+    let out = add_with(&mut edit.resolved, &id, Cursor::new(b"two"), "x.txt", None).expect("add");
+    let second = out.data["asset"]["id"].as_str().expect("id").to_string();
+    assert_eq!(by_name(&edit, "x.txt").expect("current"), second);
+    // It drops it too: the last to drop it.
+    update_with(&mut edit.resolved, &id, &second, None, Some("z.txt")).expect("rename");
+    assert_eq!(by_name(&edit, "x.txt").expect("latest"), second);
+    // Removed: the first again.
+    remove_with(&mut edit.resolved, &id, &second).expect("remove");
+    assert_eq!(by_name(&edit, "x.txt").expect("live"), edit.aid);
+    for gone in ["z.txt", "never.txt"] {
+        let err = by_name(&edit, gone).expect_err(gone);
+        assert_eq!(err.kind, ErrorKind::NotFound);
+    }
+}
+
+#[test]
+fn the_brief_links_an_asset_by_a_former_name_that_still_means_it() {
+    let mut edit = Edit::new("x.html", b"<p>x", None);
+    let id = edit.id.clone();
+    ticket::task::content_with(
+        &mut edit.resolved,
+        &id,
+        ticket::store::ContentTarget::Spec,
+        ticket::task::ContentOp::Set,
+        "Build [x](assets/x.html).\n".as_bytes(),
+        false,
+    )
+    .expect("spec");
+    edit.rename("y.html");
+    let line = |edit: &mut Edit, aid: &str| {
+        let out = ticket::brief::brief_with(&mut edit.resolved, &id).expect("brief");
+        let line = out.markdown.lines().find(|line| line.contains(aid));
+        line.expect("asset line").to_string()
+    };
+    let first = edit.aid.clone();
+    assert!(line(&mut edit, &first).ends_with("· linked from spec"));
+    // The name goes to another asset: the reference means that one now.
+    let out = add_with(
+        &mut edit.resolved,
+        &id,
+        Cursor::new(b"<p>2"),
+        "x.html",
+        None,
+    )
+    .expect("add");
+    let second = out.data["asset"]["id"].as_str().expect("id").to_string();
+    assert!(line(&mut edit, &second).ends_with("· linked from spec"));
+    assert!(!line(&mut edit, &first).contains("linked from"));
 }

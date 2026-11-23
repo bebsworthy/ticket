@@ -4,9 +4,9 @@
 
 use clap::Parser;
 use ticket::cli::{
-    try_parse_task_target, Cli, Commands, CommentCommand, DescCommand, LinkCommand, OrderCommand,
-    PlanCommand, ProjectCommand, QuestionCommand, SkillCommand, SpecCommand, TaskCommand,
-    TaskIdCommand, TaskTarget, ThemeCommand,
+    try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, LinkCommand,
+    OrderCommand, PlanCommand, ProjectCommand, QuestionCommand, SkillCommand, SpecCommand,
+    TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -474,6 +474,35 @@ fn task_id_link_commands_parse() {
     assert!(matches!(
         parse_task(&["PRJ-0001", "links"]).command,
         Some(TaskIdCommand::Links)
+    ));
+}
+
+#[test]
+fn asset_edit_subcommands_parse_with_all_flags() {
+    let asset = |tokens: &[&str]| {
+        let args = [&["PRJ-0001", "asset"], tokens].concat();
+        match parse_task(&args).command {
+            Some(TaskIdCommand::Asset { command }) => command,
+            _ => panic!("not an asset command: {tokens:?}"),
+        }
+    };
+    assert!(matches!(
+        asset(&["replace", "a-7k2m9xq", "-", "--if-sha", "0c1d2e3f"]),
+        AssetCommand::Replace { asset, path, if_sha: Some(sha) }
+            if asset == "a-7k2m9xq" && path == "-" && sha == "0c1d2e3f"
+    ));
+    assert!(matches!(
+        asset(&["replace", "a-7k2m9xq", "next.png"]),
+        AssetCommand::Replace { if_sha: None, .. }
+    ));
+    assert!(matches!(
+        asset(&["update", "a-7k2m9xq", "--name", "b.png", "--caption", ""]),
+        AssetCommand::Update { asset, name: Some(name), caption: Some(caption) }
+            if asset == "a-7k2m9xq" && name == "b.png" && caption.is_empty()
+    ));
+    assert!(matches!(
+        asset(&["versions", "a-7k2m9xq"]),
+        AssetCommand::Versions { asset } if asset == "a-7k2m9xq"
     ));
 }
 

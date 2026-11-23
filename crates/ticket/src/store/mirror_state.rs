@@ -134,6 +134,21 @@ impl Store {
         Ok(removed > 0)
     }
 
+    /// Re-point the row for ONE exact path (TCK-33rh: an asset rename moves
+    /// its file). A row already at `new` goes: the file that moved there is
+    /// what the path holds now. No row at `old` is fine — the reconcile
+    /// records the file.
+    pub fn mirror_move_path(&self, old: &str, new: &str) -> Result<(), TicketError> {
+        if old != new {
+            self.mirror_delete_path(new)?;
+        }
+        self.conn.execute(
+            "UPDATE mirror_state SET path = ?2 WHERE path = ?1",
+            params![old, new],
+        )?;
+        Ok(())
+    }
+
     /// Re-point every row under `old_dir` at `new_dir` (TCK-0086): a ticket
     /// directory rename moves the whole directory — `assets/` children
     /// included — but the ordinary regeneration only re-records the three

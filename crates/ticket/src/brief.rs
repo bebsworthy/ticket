@@ -79,6 +79,16 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
     // leads (the list is in creation order; ids do not sort by age).
     let mut assets = resolved.store.list_assets(id, false)?;
     assets.reverse();
+    // TCK-33rh: a former name links the asset it still resolves to.
+    for asset in &mut assets {
+        let mut resolving = Vec::new();
+        for name in std::mem::take(&mut asset.former_names) {
+            if resolved.store.asset_by_name(id, &name)?.id == asset.id {
+                resolving.push(name);
+            }
+        }
+        asset.former_names = resolving;
+    }
     // The mirror line: project-relative task dir + the `<ID>-<slug>` name
     // regeneration would create — sync's logic, never re-derived.
     let mirror_dir = format!(

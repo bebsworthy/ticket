@@ -9,6 +9,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assets;
 mod checkout;
 mod claim;
 mod comments;
