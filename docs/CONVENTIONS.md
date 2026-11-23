@@ -282,6 +282,41 @@ discover a new gotcha, add it here under its area.
   `build.rs`'s `TICKET_SPA_STAMP` fixes rebuilds (a changed dist recompiles
   the crate), `TICKET_REQUIRE_SPA=1` catches it.
 
+## macOS menubar app
+
+- **launchctl's exit codes say little.** `bootstrap` fails with 5 for "already
+  loaded", a bad plist and a missing one alike, and succeeds for a missing
+  *program* (which then fails with exit code 78); `bootout` of what is not
+  loaded is 3, `print` of it 113. Ask `print` what is so, and read an
+  unknown answer as unknown.
+- **`bootout` returns before the process is gone.** Stopped means: not loaded
+  *and* the pid is dead. Until then the old server still answers on the port
+  and looks like a foreign one.
+- **Whose server it is** is a fact about sockets (libproc: does the job's pid
+  hold the listener?), never an inference from timing.
+- **`last exit code` disappears after a signal:** `print` then has `last
+  terminating signal` instead. `runs` counts launches, so it also shows those
+  between two looks.
+- **`SuccessfulExit` implies `RunAtLoad`**; the plist's directory is the login
+  switch. The running job does not care where the file went.
+- **launchd's environment has no shell exports** and PATH
+  `/usr/bin:/bin:/usr/sbin:/sbin`; its soft limit of open files is 256.
+  `TICKET_PROJECT=""` is an error in `ticket`, so a variable set with
+  `launchctl setenv` is removed with `/usr/bin/env -u`, not blanked.
+- **launchd opens the log with `O_APPEND`**, so truncating it in place is
+  safe; renaming it is only safe while the agent is not loaded.
+- **Staleness by inode:** `cargo install` replaces the file, whose mtime can be
+  older than the server's start. `PROC_PIDREGIONPATHINFO` names the file a
+  process runs even after that.
+- **`MenuBarExtra`** drops its label's accessibility modifiers and has no
+  tooltip: both go on the `NSStatusBarButton` (the label on its *cell*).
+  Menu `Section`s draw a separator on each side, two in a row draw two.
+- **`.terminateLater` waits in a nested run loop**, which serves no main-queue
+  block (so no main-actor task) when it was entered from one: terminate from
+  `RunLoop.main.perform`.
+- **`URLSession.shared` writes caches** under the real `~/Library` even from a
+  test: ephemeral sessions only.
+
 ## Environment
 
 - `~/.cargo/bin` is not on the non-interactive PATH:

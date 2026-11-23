@@ -163,6 +163,22 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | `src/design/markdown-media.css` | markdown images, remote-image placeholders and diagrams, shared by every markdown host |
 | `e2e/` | Playwright specs (served from a hermetic seeded world) |
 
+macOS menubar app, `macos/` (SwiftPM, TCK-s5yr; optional, its own gate). It
+runs the installed `ticket` and talks to it over HTTP only:
+
+| Target | Purpose |
+|---|---|
+| `Core` | everything that decides, without AppKit or SwiftUI: `Machine` (the server state machine, a pure reducer over `Observation`s; its effects are a bootstrap or a bootout of its own label, nothing else) · `Engine` (the actor that looks, performs effects one at a time, follows the feed and publishes `Snapshot`s) · `Launchctl`, `LaunchAgent`, `ProcessRunner` (the plist and `launchctl`) · `SystemProbe` (libproc: who holds the port, which file a process runs) · `ServerClient`, `ServerSentEvents`, `Inbox` (HTTP, tolerant decoding) · `MenuModel`, `Appearance` (what the menu and the icon say) · `AppConfig`, `Settings`, `Binary`, `LogFile`, `InstanceLock` |
+| `MenubarUI` | `AppModel` (snapshots and settings for the views), menu, status label, settings window, login item |
+| `TicketMenubar` | the app: startup, quit, wake |
+| `menubar-tests` | the test runner: unit suites on a stub HTTP server, and `integration` on a real launchd agent |
+| `menubar-render` | draws icons, menu and settings to PNGs |
+
+The rules that keep it safe: a server is ours only when the launchd job's
+process holds the listening socket; a foreign one is never stopped; only Start
+and Restart lead to a bootstrap; a look that began before the last command is
+discarded (`Machine.epoch`).
+
 ## 3. Key flows
 
 **Write path.** clap parse → command → `*_with` core → take the mirror
@@ -306,6 +322,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | SPA: types, vitest, build, bundle budget | `just check-spa` |
 | Browser e2e | `just e2e` |
 | Perf budgets | `cargo test --release perf_ -- --ignored --test-threads=1` |
+| macOS menubar app (Swift; not in `just check`) | `just menubar-test` · `just menubar-test integration` |
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
 | Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, plan; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test engine fuzz::` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
 

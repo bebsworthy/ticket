@@ -49,3 +49,12 @@ TCK-s46e → TCK-ej25 → TCK-st5d → v1. Split v1 into child tickets once the 
 
 ## Tests
 Unit tests for the server state machine (stopped, starting, running, foreign, port conflict, crashed) and API decoding, against a stub HTTP server. Manual runs use a hermetic world and a spare port, never the dogfood project or the real registry.
+
+
+## As built (2026-11-23)
+- `macos/`: `Core` (pure `Machine` reducer, `Engine`, launchd, HTTP), `MenubarUI`, `TicketMenubar`, `menubar-tests`, `menubar-render`. Recipes `menubar-test [integration]`, `menubar`, `install-menubar`, `uninstall-menubar` (`scripts/menubar.sh`). Docs: docs/build.md (what it writes), docs/DEVELOPMENT.md (hermetic runs), docs/CONVENTIONS.md (gotchas). No CLI, API or storage change; SPEC 0.9.39 only names the app as a second client of the JSON API.
+- **Ownership** is a socket fact (libproc: the job's pid holds the listener). The only effects are a bootstrap and a bootout of our own label.
+- **Stale binary** is decided by inode, not modification time: `cargo install` replaces the file and its mtime can predate the server. No contract change needed.
+- **Actor:** launchd resolves `git config user.name` as a terminal does. A shell-exported `TICKET_ACTOR` is not visible to launchd; the hidden default `serverEnvironment` passes one on (docs/build.md).
+- **Choices made while building, not ruled on by the human:** an own settings window instead of the `Settings` scene; menu headings as disabled text (two `Section`s draw double separators); tooltip and VoiceOver label set on the `NSStatusBarButton`; "open at login" only from `/Applications` or `~/Applications`; `NumberOfFiles` 8192; `env -u` for `TICKET_PROJECT`/`TICKET_WORKTREE` when set with `launchctl setenv`; one log kept, cut at 4 MB.
+- **Not verified:** a real login; registering the login item and its approval state; sleep/wake; the open panel; macOS 13 itself; the privacy prompts for a project under Documents, Desktop or iCloud Drive (the trap above is still open).

@@ -153,6 +153,47 @@ engine fuzz::`). The private parsers carry in-crate `fuzz_props` modules
 - **SPA build** is byte-deterministic (CI builds twice and diffs); release
   builds set `TICKET_REQUIRE_SPA=1` so the placeholder is never embedded.
 
+## macOS menubar app
+
+`macos/` is a SwiftPM package with its own gate; `cargo build` and `just
+check` never need Swift. Its recipes fail with one line elsewhere than on
+macOS.
+
+```sh
+just menubar-test               # unit tests (about 15 s); `just menubar-test engine` runs those that match
+just menubar-test integration   # a real launchd agent, throwaway label, hermetic world (about 1 min)
+just menubar                    # macos/build/Ticket.app
+scripts/menubar.sh render DIR   # PNGs of the icons, the menu and the settings window
+```
+
+- **It must build with the Command Line Tools alone.** Their SDK has no macro
+  plugins, so no `@State`, `@Observable`, `#Preview`; no XCTest or Swift
+  Testing (the runner is `Sources/menubar-tests/Harness.swift`); no package
+  resources (`actool`). Check both toolchains before a commit:
+  `DEVELOPER_DIR=/Library/Developer/CommandLineTools just menubar-test`.
+- **Never run the app or its tests against the real label.** The integration
+  run makes its own world. To run the built app by hand, set *all* of these
+  (a half-set override is refused) and start the executable, not `open`:
+
+  | Variable | Replaces |
+  |---|---|
+  | `TICKET_MENUBAR_LABEL` | the launchd label (not `dev.ticket.serve`) |
+  | `TICKET_MENUBAR_PORT` | the default port |
+  | `TICKET_MENUBAR_SUPPORT_DIR` | `~/Library/Application Support/dev.ticket.menubar` (the plist while "start at login" is off, the lock) |
+  | `TICKET_MENUBAR_LAUNCH_AGENTS_DIR` | `~/Library/LaunchAgents` |
+  | `TICKET_MENUBAR_LOG_DIR` | `~/Library/Logs/ticket` |
+  | `TICKET_MENUBAR_DEFAULTS` | the user defaults: a property list file |
+  | `TICKET_MENUBAR_SERVER_ENV` | JSON object, the server's extra environment; must set `HOME` and `TICKET_REGISTRY` |
+
+  Also set `CFFIXED_USER_HOME` to the temporary home, so AppKit keeps its own
+  preferences there. Afterwards `launchctl list | grep dev.ticket` must show
+  nothing of yours; `launchctl bootout gui/$(id -u)/<label>` removes it.
+- **Trying the install script:** `HOME=<tmp> MENUBAR_LABEL=<throwaway>
+  scripts/menubar.sh install`. It refuses a foreign `HOME` without a label.
+- **Logs:** `log stream --predicate 'subsystem == "dev.ticket.menubar"'
+  --level info` shows every state change and the look it came from; the
+  server's own output is `~/Library/Logs/ticket/serve.log`.
+
 ## Other recipes
 
 | Recipe | Does |
@@ -160,6 +201,7 @@ engine fuzz::`). The private parsers carry in-crate `fuzz_props` modules
 | `just build` | SPA build, then `cargo build --all-targets` |
 | `just install` | `build`, then `cargo install --path crates/ticket --locked --force --features embeddings` |
 | `just test` / `clippy` / `fmt` / `check-goldens` | the individual gates |
+| `just menubar` / `install-menubar` / `uninstall-menubar` | build, install, remove the macOS menubar app (docs/build.md) |
 | `just fuzz-build` / `just fuzz <target> [secs]` | cargo-fuzz build / run (nightly; see Fuzzing) |
 
 `scripts/seed-history-from-git.py` is a one-off tool: it writes a

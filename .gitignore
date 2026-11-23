@@ -19,3 +19,7 @@ fuzz/corpus/
 fuzz/artifacts/
 fuzz/target/
 spa/test-results/
+
+# macOS menubar app
+macos/.build/
+macos/build/

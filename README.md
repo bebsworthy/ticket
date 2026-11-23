@@ -161,6 +161,18 @@ under `/api/projects/<CODE>/…` (no default project), plus the global
 `/api/projects`, `/api/health`, `/api/questions` and `/api/events`. It binds
 loopback only and has no auth.
 
+### macOS menubar app
+
+```sh
+just install-menubar    # builds Ticket.app into ~/Applications
+```
+
+Keeps `ticket serve` running in the background (launchd, restarted after a
+crash) and shows in the menu bar how many questions wait for you across all
+projects, with a link to each. Nothing starts by itself until you choose so
+in its settings. Needs macOS 13 and Apple's Command Line Tools;
+`just uninstall-menubar` removes it. Details: [docs/build.md](docs/build.md).
+
 ## Agent skill
 
 `ticket skill install` writes a `SKILL.md` for the detected agent

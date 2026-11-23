@@ -106,6 +106,49 @@ diagram pass catches the failed import, keeps the fence's source visible
 and warns `diagram renderer failed to load — reload the page`; a reload
 fixes it.
 
+## The macOS menubar app
+
+`macos/` (SwiftPM, no dependencies) builds apart from everything above: no
+Rust build, gate or CI job needs Swift, and nothing of it is embedded in the
+binary. `scripts/menubar.sh` is behind the recipes.
+
+- `just menubar` builds `--release`, assembles `macos/build/Ticket.app` by
+  hand (`macos/Info.plist` with `LSUIElement`, the executable, the five
+  agreed `menubar-*.svg` from `macos/Resources/` as they are) and signs it
+  ad hoc. `macos/.build/{xcode,clt}` keeps the two toolchains' products
+  apart; both directories are gitignored.
+- Either toolchain works; `DEVELOPER_DIR` picks one. Under the Command Line
+  Tools SwiftPM prints `ld: warning: search path … not found` (XCTest's, which
+  they lack): its own, and harmless.
+- `just install-menubar` replaces `~/Applications/Ticket.app`. A running copy
+  is ended with SIGTERM, which skips its quit handling, so the server goes
+  on; then it is reopened.
+- `just uninstall-menubar` ends the app, takes it off the login items, boots
+  out `dev.ticket.serve`, waits until it is gone and removes the plist and the
+  app. The logs and the settings stay; it says where.
+
+What the app writes, and nothing else:
+
+| Path | What |
+|---|---|
+| `~/Library/LaunchAgents/dev.ticket.serve.plist` | the agent, while "start the server at login" is on |
+| `~/Library/Application Support/dev.ticket.menubar/` | the same file while it is off; the single-instance lock |
+| `~/Library/Logs/ticket/serve.log`, `serve.1.log` | the server's output: a new file per start, one kept, cut to 256 KB above 4 MB |
+| user defaults `dev.ticket.menubar` | port, program, "stop when quitting" |
+
+The server it starts is `ticket serve --no-open --port <N>` with working
+directory `/`, launchd's environment and a PATH that includes Homebrew's.
+Its writes have the actor of a server started in a terminal as long as that
+comes from `git config user.name`, which git resolves in each project's root
+either way. An exported `TICKET_ACTOR` (or `TICKET_REGISTRY`) is a shell
+setting that launchd does not have; give it to the server with
+
+```sh
+defaults write dev.ticket.menubar serverEnvironment -dict TICKET_ACTOR "Ada"
+```
+
+and restart the app and the server.
+
 ## CI
 
 `.github/workflows/ci.yml`:

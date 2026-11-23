@@ -108,3 +108,22 @@ fuzz-build:
 # Run one fuzz target for `secs` seconds (writable corpus + committed seeds)
 fuzz target secs="60":
 	cd fuzz && mkdir -p corpus/{{target}} && cargo +nightly fuzz run {{target}} corpus/{{target}} seeds/{{target}} -- -max_total_time={{secs}}
+
+# macOS menubar app (TCK-s5yr, docs/build.md): a SwiftPM package in macos/,
+# apart from `check` and `cargo build`. Needs only the Command Line Tools.
+# Its tests; `just menubar-test integration` drives a real launchd agent
+# under a throwaway label (about a minute)
+menubar-test *args:
+	@scripts/menubar.sh test {{args}}
+
+# Build macos/build/Ticket.app, ad-hoc signed
+menubar:
+	@scripts/menubar.sh build
+
+# Build and install to ~/Applications; a running copy is replaced, the server left alone
+install-menubar:
+	@scripts/menubar.sh install
+
+# Remove the app and its launchd agent (stops the server it runs); logs stay
+uninstall-menubar:
+	@scripts/menubar.sh uninstall

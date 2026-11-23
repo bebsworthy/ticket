@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-s5yr — A macOS menubar app.** `just install-menubar` builds
+  `Ticket.app` from `macos/` (native Swift, nothing but the Command Line
+  Tools needed) into `~/Applications`. It starts, stops and restarts `ticket
+  serve` as a launchd agent that comes back after a crash, shows in the menu
+  bar whether the server is up and how many questions wait for you, lists
+  them by project with a click to each, opens any project's board, and offers
+  a restart when a newer `ticket` was installed. A server you started in a
+  terminal is used and never stopped. Settings, all off by default: start the
+  server at login, open the app at login, stop the server when quitting.
+  `just uninstall-menubar` takes it all away again. No CLI change.
 - **TCK-st5d — Every project's questions in one place.** `/q` is the
   questions inbox over every project: same list, panel and keys, a chip per
   project to filter, live, and each answer goes to its own project (so does

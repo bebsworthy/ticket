@@ -3,9 +3,9 @@ id: TCK-s5yr
 
 title: 'macOS menubar app: run the server and show what needs you'
 
-status: backlog
-closed:
-status_changed: 2026-11-23T09:04:51Z
+status: done
+closed: 2026-11-23T13:08:36Z
+status_changed: 2026-11-23T13:08:36Z
 
 theme: core
 
@@ -19,7 +19,9 @@ related: [TCK-vrm8]
 
 parent:
 
-rank: 3523584
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description
