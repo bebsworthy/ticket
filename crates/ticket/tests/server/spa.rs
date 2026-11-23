@@ -201,6 +201,34 @@ fn the_real_stylesheet_carries_the_design_tokens() {
     );
 }
 
+#[test]
+fn the_real_icons_are_served_as_images() {
+    if !real_spa_built() {
+        return;
+    }
+    let server = serve_dist();
+    let index = http_get(server.port, "/").body_str();
+    for (name, mime) in [
+        ("favicon.svg", "image/svg+xml"),
+        ("favicon.png", "image/png"),
+        ("apple-touch-icon.png", "image/png"),
+    ] {
+        assert!(
+            index.contains(&format!("href=\"/{name}\"")),
+            "{name} is not linked in: {index}"
+        );
+        let reply = http_get(server.port, &format!("/{name}"));
+        assert_eq!(reply.status, 200, "{name}");
+        assert_eq!(reply.header("content-type"), mime, "{name}");
+        // Unhashed: short-lived, so a new icon arrives.
+        assert_eq!(
+            reply.header("cache-control"),
+            "public, max-age=300",
+            "{name}"
+        );
+    }
+}
+
 // --- the placeholder (dist absent) ---------------------------------------------------
 
 #[test]

@@ -186,8 +186,24 @@ class Router {
 
   /** Programmatic navigation (pushState + notify). */
   go(path: string): void {
+    this.push(path, null);
+  }
+
+  /** TCK-r08t: the project picker, asked for. The history entry says so,
+   * and keeps saying it across a reload and Back: `/` by itself redirects
+   * to the boot project's board, this one does not. */
+  goToPicker(): void {
+    this.push("/", { picker: true });
+  }
+
+  /** Whether the current `/` is `goToPicker`'s. */
+  pickerAskedFor(): boolean {
+    return (history.state as { picker?: unknown } | null)?.picker === true;
+  }
+
+  private push(path: string, state: unknown): void {
     if (this.leaveGuard !== null && !this.leaveGuard()) return;
-    history.pushState(null, "", path);
+    history.pushState(state, "", path);
     this.route = current();
   }
 

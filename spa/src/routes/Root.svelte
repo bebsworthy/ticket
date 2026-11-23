@@ -6,11 +6,13 @@
   // none (`served: null`, TCK-ej25): no redirect, this page IS the answer.
   // Q2 (TCK-0036): when a human lands here the picker is a welcome panel —
   // project cards with counts, the init hint for new ones. A failed health
-  // check falls back to this listing too.
+  // check falls back to this listing too, and so does the header's mark
+  // (TCK-r08t): whoever asked for the picker gets it, boot project or not.
   import { health, projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import AllQuestionsLine from "../components/AllQuestionsLine.svelte";
+  import TicketMark from "../components/TicketMark.svelte";
   import type { HealthData, ProjectRow } from "../api/types.ts";
 
   // Registry/server-wide queries (NOT project-scoped — deliberately
@@ -27,11 +29,13 @@
     };
   });
 
+  const asked = router.pickerAskedFor(); // per visit: the route remounts
+
   // Redirect once the primary resolves, when there is one (replace, not
   // push — "/" is not a state the user should be able to go "back" into
   // mid-redirect).
   $effect(() => {
-    if (status.data?.served) router.replace(`/${status.data.served}`);
+    if (!asked && status.data?.served) router.replace(`/${status.data.served}`);
   });
 
   function go(code: string): void {
@@ -40,7 +44,7 @@
 </script>
 
 <section class="root" data-testid="root">
-  <h1 class="tk-page-title">ticket</h1>
+  <h1 class="tk-page-title"><TicketMark size={26} />ticket</h1>
   <p class="tagline" data-testid="root-tagline">Pick a project</p>
   {#if status.data?.served}
     {@const served = (projects.data ?? []).find((row) => row.shortcode === status.data?.served)}
@@ -50,7 +54,7 @@
   {:else if status.error}
     <p class="error" data-testid="root-error">{(status.error as Error).message}</p>
   {/if}
-  {#if status.error || (status.data && !status.data.served)}
+  {#if asked || status.error || (status.data && !status.data.served)}
     <AllQuestionsLine />
   {/if}
   <ul data-testid="project-list">
@@ -80,6 +84,9 @@
   /* TCK-0101: type from .tk-page-title; "ticket" is the product's
      lowercase wordmark (authored that way — no text-transform). */
   h1 {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-2);
     letter-spacing: 0.02em;
     margin: var(--tk-space-4) 0 0;
   }

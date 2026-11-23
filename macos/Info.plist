@@ -8,6 +8,8 @@
 	<string>Ticket</string>
 	<key>CFBundleExecutable</key>
 	<string>TicketMenubar</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.ticket.menubar</string>
 	<key>CFBundleInfoDictionaryVersion</key>

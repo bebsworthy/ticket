@@ -15,7 +15,7 @@ created: 2026-11-23T09:04:51Z
 
 blocks: []
 
-related: [TCK-vrm8]
+related: [TCK-r08t, TCK-vrm8]
 
 parent:
 

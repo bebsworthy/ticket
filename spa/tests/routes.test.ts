@@ -338,6 +338,45 @@ describe("App route smoke (jsdom)", () => {
     expect(location.pathname).toBe("/TCK");
   });
 
+  it("TCK-r08t: the header's mark opens the picker itself, boot project or not, and Back keeps it", async () => {
+    await goto("/TCK");
+    const target = mountApp();
+    await waitForNode('[data-testid="ticket-card"]');
+    const mark = target.querySelector<HTMLAnchorElement>('[data-testid="nav-home"]')!;
+    expect(mark.getAttribute("href")).toBe("/"); // ⌘-click: a new tab on the server's own home
+    expect(mark.getAttribute("aria-label")).toBe("All projects");
+    expect(mark.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    mark.click();
+    await waitForCount('[data-testid="project-list"]', '[data-testid="project-card"]', 2);
+    const note = await waitForNode('[data-testid="root-primary"]'); // health answered: no redirect
+    expect(note.textContent).toContain("Serving TCK");
+    expect(location.pathname).toBe("/");
+    expect(target.querySelector("h1")?.textContent).toBe("ticket");
+    // A reload keeps the entry's state, so a fresh app on it stays too.
+    cleanup?.();
+    cleanup = null;
+    resetQueries();
+    mountApp();
+    await waitForNode('[data-testid="root-primary"]');
+    expect(location.pathname).toBe("/");
+  });
+
+  it("TCK-r08t: a modified click on the mark is the browser's", async () => {
+    await goto("/TCK");
+    const target = mountApp();
+    await waitForNode('[data-testid="ticket-card"]');
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true });
+    let prevented = true;
+    const seen = (e: Event): void => {
+      prevented = e.defaultPrevented;
+      e.preventDefault(); // jsdom does not navigate
+    };
+    window.addEventListener("click", seen, { once: true });
+    target.querySelector('[data-testid="nav-home"]')!.dispatchEvent(event);
+    expect(prevented).toBe(false);
+    expect(location.pathname).toBe("/TCK");
+  });
+
   it("no boot project and an empty registry: the init hint", async () => {
     served = null;
     projectsOverride = () => ok([]);

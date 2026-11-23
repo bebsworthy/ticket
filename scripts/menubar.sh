@@ -59,7 +59,7 @@ cmd_build() {
     rm -rf "$next"
     mkdir -p "$next/Contents/MacOS" "$next/Contents/Resources"
     cp "$package/Info.plist" "$next/Contents/Info.plist"
-    cp "$package"/Resources/menubar-*.svg "$next/Contents/Resources/"
+    cp "$package"/Resources/menubar-*.svg "$package/Resources/AppIcon.icns" "$next/Contents/Resources/"
     cp "$(built -c release)/TicketMenubar" "$next/$executable"
     codesign --force --sign - "$next" 2>/dev/null || die "codesign failed"
     codesign --verify --strict "$next" || die "the signature does not verify"

@@ -98,7 +98,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     const header = await page.locator("header.top").boundingBox();
     expect(header).not.toBeNull();
     expect(header!.height).toBeLessThan(64);
-    for (const id of ["project-switcher", "nav-new-ticket", "nav-menu"]) {
+    for (const id of ["nav-home", "project-switcher", "nav-new-ticket", "nav-menu"]) {
       const box = await page.getByTestId(id).boundingBox();
       expect(box, id).not.toBeNull();
       expect(box!.x + box!.width, id).toBeLessThanOrEqual(360);

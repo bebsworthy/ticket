@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-r08t — The ticket icon.** `Ticket.app` has an icon (a white ticket on
+  the accent blue), and the website a favicon, the mark beside "ticket" on the
+  project picker and at the start of the header. The header's mark opens the
+  picker, also when the server was started inside a project.
 - **TCK-7msp — A flaky mirror-lock test, fixed.** The test killed a lock
   holder while it was starting `git config user.name`, whose child has a copy
   of the lock for a few milliseconds. It now waits for the holder to be

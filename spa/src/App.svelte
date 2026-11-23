@@ -14,6 +14,7 @@
   import CommandPalette from "./components/CommandPalette.svelte";
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
   import ThemeToggle from "./components/ThemeToggle.svelte";
+  import TicketMark from "./components/TicketMark.svelte";
   import { requestNewTicket } from "./lib/newTicket.svelte.ts";
   import { togglePalette } from "./lib/palette.svelte.ts";
   import { help } from "./lib/help.svelte.ts";
@@ -85,6 +86,13 @@
     router.go(path);
   }
 
+  /** TCK-r08t: the picker itself, whichever project the server booted in. */
+  function followToPicker(event: MouseEvent): void {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    router.goToPicker();
+  }
+
   function openPalette(): void {
     menuOpen = false;
     togglePalette();
@@ -132,6 +140,9 @@
 <div class="app">
   {#if code || everyProject}
     <header class="top">
+      <a class="home" href="/" aria-label="All projects" title="All projects" data-testid="nav-home" onclick={followToPicker}>
+        <TicketMark size={22} />
+      </a>
       <ProjectSwitcher {code} />
       <!-- TCK-0100: ONE tab style for the views (links — ⌘-click opens a
            new tab), the tools on the right, `+ New` the single primary
@@ -301,7 +312,7 @@
               Back to the {route.code} board
             </a>
           {:else}
-            <a class="tk-btn tk-btn-secondary" href="/" data-testid="notfound-back" onclick={(event) => follow(event, "/")}>
+            <a class="tk-btn tk-btn-secondary" href="/" data-testid="notfound-back" onclick={followToPicker}>
               Pick a project
             </a>
           {/if}
@@ -336,6 +347,21 @@
     padding: calc(var(--tk-space-2) + env(safe-area-inset-top, 0px))
       calc(var(--tk-space-4) + env(safe-area-inset-right, 0px)) var(--tk-space-2)
       calc(var(--tk-space-4) + env(safe-area-inset-left, 0px));
+  }
+  .home {
+    align-items: center;
+    border-radius: var(--tk-radius);
+    display: inline-flex;
+    justify-content: flex-start;
+    /* A bigger target than the mark, which keeps its place. */
+    margin: calc(-1 * var(--tk-space-1));
+    padding: var(--tk-space-1);
+  }
+  @media (pointer: coarse) {
+    .home {
+      min-height: 2.25rem;
+      min-width: 2.25rem;
+    }
   }
   .menu {
     align-items: center;
@@ -393,6 +419,13 @@
   @media (pointer: coarse) {
     .search kbd {
       display: none; /* no keyboard to press it on */
+    }
+  }
+  /* TCK-r08t: just above phone width the mark's place comes out of the
+     search field. */
+  @media (max-width: 60rem) {
+    .search {
+      min-width: 0;
     }
   }
   .menu-toggle {

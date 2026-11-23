@@ -58,6 +58,31 @@ test.describe("SPA smoke (ticket serve + built dist)", () => {
     await expect(page.getByTestId("board")).toBeVisible();
   });
 
+  test("the header's mark opens the picker, Back and a reload keep it (TCK-r08t)", async ({ page, request }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("board")).toBeVisible();
+    await page.getByTestId("nav-home").click();
+    await expect(page.getByTestId("project-card").first()).toBeVisible();
+    await expect(page.getByTestId("root-primary")).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId("root-primary")).toBeVisible();
+    await page.getByTestId("project-card").first().click();
+    await expect(page.getByTestId("board")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("project-card").first()).toBeVisible();
+    // Every icon the page names is served as what it is.
+    for (const [rel, type] of [
+      ['link[rel="icon"][sizes="any"]', "image/svg+xml"],
+      ['link[rel="icon"][sizes="32x32"]', "image/png"],
+      ['link[rel="apple-touch-icon"]', "image/png"],
+    ] as const) {
+      const href = await page.locator(rel).getAttribute("href");
+      const reply = await request.get(href!);
+      expect(reply.status(), href!).toBe(200);
+      expect(reply.headers()["content-type"], href!).toBe(type);
+    }
+  });
+
   test("board renders the project's tickets in status columns", async ({ page, request }) => {
     const code = (await firstTask(request)).id.split("-")[0]!;
     await page.goto(`/${code}`);

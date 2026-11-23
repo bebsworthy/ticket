@@ -40,6 +40,11 @@ check-spa:
 spa:
 	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && npm ci && npm run build
 
+# Redraw the committed raster icons from their SVG sources (docs/build.md;
+# macOS, needs Playwright's chromium)
+icons:
+	cd spa && source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm use default --silent && node scripts/render-icons.mjs
+
 # `just spa` only when the dist was never built (a fresh clone) — keeps
 # `just dev` restarts fast.
 spa-ensure:

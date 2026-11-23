@@ -19,6 +19,13 @@ project and is a **gitignored build artifact** (ADR 0004):
   run `just spa` once (`just dev` does it when the dist is missing;
   `just check`, `just build`, `just install` and `just e2e*` always rebuild
   it first).
+- **Icons** (TCK-r08t): the sources are `macos/Resources/AppIcon.svg`,
+  `AppIcon-small.svg` (32 pixels and less) and `spa/public/favicon.svg`.
+  `just icons` draws `AppIcon.icns`, `apple-touch-icon.png` and `favicon.png`
+  from them (Playwright's chromium and macOS's `iconutil`); the results are
+  committed, so no build draws anything. Vite copies `spa/public/` into the
+  dist unhashed. The mark inside the app is `components/TicketMark.svelte`,
+  the same path.
 - The initial-JS budget is **≤ 300 KB gzip**, enforced by
   `spa/scripts/check-bundle-budget.mjs` (`npm run check:bundle`). See
   "Lazy chunks and the bundle gate" below.
@@ -114,8 +121,8 @@ binary. `scripts/menubar.sh` is behind the recipes.
 
 - `just menubar` builds `--release`, assembles `macos/build/Ticket.app` by
   hand (`macos/Info.plist` with `LSUIElement`, the executable, the five
-  agreed `menubar-*.svg` from `macos/Resources/` as they are) and signs it
-  ad hoc. `macos/.build/{xcode,clt}` keeps the two toolchains' products
+  agreed `menubar-*.svg` and `AppIcon.icns` from `macos/Resources/` as they
+  are) and signs it ad hoc. `macos/.build/{xcode,clt}` keeps the two toolchains' products
   apart; both directories are gitignored.
 - Either toolchain works; `DEVELOPER_DIR` picks one. Under the Command Line
   Tools SwiftPM prints `ld: warning: search path … not found` (XCTest's, which

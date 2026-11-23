@@ -318,6 +318,9 @@ discover a new gotcha, add it here under its area.
 - **`.terminateLater` waits in a nested run loop**, which serves no main-queue
   block (so no main-actor task) when it was entered from one: terminate from
   `RunLoop.main.perform`.
+- **Do not judge an `.icns` by `iconutil -c iconset`:** that direction gets the
+  colour of half-transparent pixels wrong at 16 and 32 px (a bright rim). Draw
+  it with AppKit instead.
 - **`URLSession.shared` writes caches** under the real `~/Library` even from a
   test: ephemeral sessions only.
 

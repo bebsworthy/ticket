@@ -51,6 +51,10 @@ test.describe("embedded SPA (release binary, no TICKET_SPA_DIR)", () => {
     const style = await request.get(`/${css}`);
     expect(style.status(), css).toBe(200);
     expect(style.headers()["content-type"]).toBe("text/css");
+
+    const icon = await request.get("/favicon.svg");
+    expect(icon.status()).toBe(200);
+    expect(icon.headers()["content-type"]).toBe("image/svg+xml");
   });
 });
 
