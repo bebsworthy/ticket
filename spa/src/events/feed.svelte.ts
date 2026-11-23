@@ -29,8 +29,8 @@
 // first `hello` instead, since there is no id to resume from.
 //
 // Invalidation map (journal): task -> the ticket family + the board list
-// (+ the registry counts on created/deleted/restored, TCK-0053: the
-// switcher's /api/projects rows carry per-project ticket totals, which a status move does not change); comment -> the
+// + the registry counts (TCK-0053, TCK-590a: the switcher's /api/projects rows
+// carry open-ticket counts, which a status move changes); comment -> the
 // ticket family; question -> the ticket family + the board lists + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
 // TCK-0027); theme -> themes; link -> the ticket family + board;
@@ -132,6 +132,37 @@ export interface FeedOptions {
 
 const DEFAULT_POLL_MS = 10_000;
 const DEFAULT_RETRY_MS = 3_000;
+
+/** Invalidates one resource for a burst of events: one refetch in flight, at
+ * most one more behind it. */
+class SharedRefetch {
+  private readonly prefix: string;
+  private running = false;
+  private again = false;
+
+  constructor(prefix: string) {
+    this.prefix = prefix;
+  }
+
+  run(): void {
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    this.running = true;
+    void invalidate(this.prefix).then(() => {
+      this.running = false;
+      if (!this.again) return;
+      this.again = false;
+      this.run();
+    });
+  }
+
+  /** Drop the refetch waiting behind the one in flight. */
+  cancel(): void {
+    this.again = false;
+  }
+}
 
 /** One SSE connection + its fallback lifecycle, shared by the project feed
  * and the global one: retry, the paused banner, polling, hidden tabs. */
@@ -305,6 +336,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
   /** The last sync event's summary (App banner), null until one arrives. */
   syncNotice = $state<SyncNotice | null>(null);
 
+  private readonly projects = new SharedRefetch("/api/projects");
   private readonly onEvent?: (event: SseEvent) => void;
   // Live-view observers (TCK-0025: the editor's external-change etiquette
   // needs the raw identity events for the open ticket, which invalidation
@@ -366,16 +398,11 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // TCK-7v8m: inbox rows and the question page carry the ticket's
         // title, status, theme and description excerpt.
         invalidate("/api/questions");
-        // Project counts (TCK-0053): the switcher's registry rows and Root's
-        // health carry per-project ticket totals — created/deleted/restored
-        // change them; a status move does not. /api/projects opens every
-        // registered project's DB to count, so keep drags (kind "updated")
-        // out of it. The CLI-subprocess watcher synthesizes the same kind
-        // vocabulary (created/deleted/restored/updated) — revisit this gate
-        // if a new kind is ever added.
-        if (event.kind === "created" || event.kind === "deleted" || event.kind === "restored") {
-          invalidate("/api/projects");
-        }
+        // Project counts (TCK-0053): the switcher's registry rows carry each
+        // project's open tickets (TCK-590a), so a status move changes them
+        // too, and its event says only "updated". /api/projects opens every
+        // registered project's DB to count: a burst of events shares it.
+        this.projects.run();
         break;
       case "comment":
       case "question":
@@ -436,9 +463,7 @@ export type GlobalEvent =
  */
 export class GlobalFeed extends EventFeed<GlobalEvent> {
   private greeted = false;
-  /** One questions refetch in flight, at most one more behind it. */
-  private refetching = false;
-  private again = false;
+  private readonly questions = new SharedRefetch("/api/questions");
 
   start(): void {
     this.open("/api/events");
@@ -447,7 +472,7 @@ export class GlobalFeed extends EventFeed<GlobalEvent> {
   override stop(): void {
     super.stop();
     this.greeted = false;
-    this.again = false;
+    this.questions.cancel();
   }
 
   protected hello(): void {
@@ -463,26 +488,12 @@ export class GlobalFeed extends EventFeed<GlobalEvent> {
         break;
       case "project":
         invalidateProject(event.project);
-        this.refetchQuestions();
+        this.questions.run();
         break;
       case "projects":
         invalidate("/api/projects");
-        this.refetchQuestions();
+        this.questions.run();
         break;
     }
-  }
-
-  private refetchQuestions(): void {
-    if (this.refetching) {
-      this.again = true;
-      return;
-    }
-    this.refetching = true;
-    void invalidate("/api/questions").then(() => {
-      this.refetching = false;
-      if (!this.again) return;
-      this.again = false;
-      this.refetchQuestions();
-    });
   }
 }

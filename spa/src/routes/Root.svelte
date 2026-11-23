@@ -5,7 +5,7 @@
   // has no default project). A server started outside any project serves
   // none (`served: null`, TCK-ej25): no redirect, this page IS the answer.
   // Q2 (TCK-0036): when a human lands here the picker is a welcome panel —
-  // project cards with counts, the init hint for new ones. A failed health
+  // project cards with their open-ticket counts (TCK-590a), the init hint for new ones. A failed health
   // check falls back to this listing too, and so does the header's mark
   // (TCK-r08t): whoever asked for the picker gets it, boot project or not.
   import { health, projectsList } from "../api/registry.ts";
@@ -49,7 +49,7 @@
   {#if status.data?.served}
     {@const served = (projects.data ?? []).find((row) => row.shortcode === status.data?.served)}
     <p class="primary-note" data-testid="root-primary">
-      Serving <strong>{status.data.served}</strong>{#if served && served.tickets !== null}{" "}· {served.tickets} tickets{/if}
+      Serving <strong>{status.data.served}</strong>{#if served && served.open_tickets !== null}{" "}· {served.open_tickets} open{/if}
     </p>
   {:else if status.error}
     <p class="error" data-testid="root-error">{(status.error as Error).message}</p>
@@ -63,7 +63,7 @@
         <button type="button" data-testid="project-card" onclick={() => go(project.shortcode)}>
           <span class="code mono">{project.shortcode}</span>
           <span class="meta">
-            {project.tickets === null ? "(unavailable)" : `${project.tickets} tickets`}
+            {project.open_tickets === null ? "(unavailable)" : `${project.open_tickets} open`}
           </span>
         </button>
       </li>

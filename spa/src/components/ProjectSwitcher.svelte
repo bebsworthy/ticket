@@ -9,7 +9,7 @@
   // renders blank. The visible "Project" label is gone (the select names
   // itself); the accessible name stays. TCK-st5d: `All questions` (every
   // project's inbox, `/q`) is the last option, and the current one there
-  // (`code` null).
+  // (`code` null). TCK-590a: the count beside a project is its open tickets.
   import { projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -52,7 +52,7 @@
     {/if}
     {#each rows as project (project.shortcode)}
       <option value={project.shortcode}>
-        {project.shortcode}{project.tickets === null ? " (unavailable)" : ` · ${project.tickets}`}
+        {project.shortcode}{project.open_tickets === null ? " (unavailable)" : ` · ${project.open_tickets}`}
       </option>
     {/each}
     <option value={ALL_QUESTIONS}>All questions</option>

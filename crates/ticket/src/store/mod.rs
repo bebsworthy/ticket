@@ -377,6 +377,18 @@ impl Store {
         Ok(count)
     }
 
+    /// Count live tickets that are not closed: what the web UI shows for a
+    /// project (TCK-590a).
+    pub fn open_ticket_count(&self) -> Result<i64, TicketError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets \
+             WHERE deleted_at IS NULL AND status NOT IN ('done','canceled')",
+            (),
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// Count themes in the registry (used by `project show`).
     pub fn theme_count(&self) -> Result<i64, TicketError> {
         let count: i64 = self

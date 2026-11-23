@@ -599,21 +599,21 @@ struct ListRow {
 
 /// `project list` — markdown table (shortcode, path, #tickets) / JSON rows.
 /// Ticket counts read each project's database when present; `null`/`-`
-/// when the database is missing or unopenable (e.g. a stale entry). Counts
-/// stay 0 until ticket CRUD lands (TCK-0004) — the column is wired now so
-/// the table shape does not churn later.
+/// when the database is missing or unopenable (e.g. a stale entry). The
+/// JSON rows also carry `open_tickets`, the count without closed tickets
+/// that the web UI shows (TCK-590a); the table is a frozen contract.
 pub fn list_with(registry: &Registry) -> Result<Output, TicketError> {
     let rows: Vec<ListRow> = registry
         .entries()
         .iter()
         .map(|entry| {
-            let tickets = if database_path(&entry.path).exists() {
-                Store::open(&entry.path)
-                    .ok()
-                    .and_then(|store| store.ticket_count().ok())
+            let store = if database_path(&entry.path).exists() {
+                Store::open(&entry.path).ok()
             } else {
                 None
             };
+            let tickets = store.as_ref().and_then(|s| s.ticket_count().ok());
+            let open_tickets = store.as_ref().and_then(|s| s.open_ticket_count().ok());
             ListRow {
                 json: json!({
                     "shortcode": entry.shortcode,
@@ -621,6 +621,7 @@ pub fn list_with(registry: &Registry) -> Result<Output, TicketError> {
                     "task_dir": entry.task_dir,
                     "registered_at": entry.registered_at,
                     "tickets": tickets,
+                    "open_tickets": open_tickets,
                 }),
                 shortcode: entry.shortcode.clone(),
                 path: entry.path.display().to_string(),

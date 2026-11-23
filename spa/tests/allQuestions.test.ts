@@ -108,7 +108,7 @@ function fakeServer(rows: GlobalInboxRow[], codes = ["TCK", "ALP"]) {
         return ok({ projects, rows: of, total: of.length, shown: of.length });
       }
       if (path === "/api/projects") {
-        return ok(server.codes.map((shortcode) => ({ shortcode, root: `/${shortcode}`, tickets: 1 })));
+        return ok(server.codes.map((shortcode) => ({ shortcode, root: `/${shortcode}`, tickets: 1, open_tickets: 1 })));
       }
       if (path === "/api/health") return ok({ status: "ok", served: server.served });
       const inProject = /^\/api\/projects\/([^/]+)\/(.*)$/.exec(path);

@@ -62,10 +62,11 @@ describe("createSseParser", () => {
 });
 
 /** A mounted query whose fetcher counts calls (the invalidation probe). */
-function probe(key: string): { calls: () => number } {
+function probe(key: string, answerMs = 0): { calls: () => number } {
   let count = 0;
   const q = useQuery(key, async () => {
     count += 1;
+    if (answerMs > 0) await new Promise((resolve) => setTimeout(resolve, answerMs));
     return { key, count };
   });
   trackMounted(q, true);
@@ -310,7 +311,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(board.calls()).toBe(2);
-    // The switcher's registry rows carry per-project ticket totals; health
+    // The switcher's registry rows carry per-project open counts; health
     // is global since TCK-nmah (no counts) and themes is unrelated.
     expect(projects.calls()).toBe(2);
     expect(health.calls()).toBe(1);
@@ -318,7 +319,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("task updated (a drag/status move) leaves the registry counts alone", async () => {
+  it("task updated (a status move closes or reopens) refetches the registry counts (TCK-590a)", async () => {
     const board = probe("/api/tasks");
     const projects = probe("/api/projects");
     const health = probe("/api/health");
@@ -329,10 +330,23 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
     expect(board.calls()).toBe(2);
-    // /api/projects opens every registered project's DB to count — a
-    // status move must not pay for it.
-    expect(projects.calls()).toBe(1);
+    expect(projects.calls()).toBe(2);
     expect(health.calls()).toBe(1);
+    feed.stop();
+  });
+
+  it("a burst of task events shares the registry counts' refetch: one in flight, one behind it", async () => {
+    const projects = probe("/api/projects", 100);
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      ...[1, 2, 3, 4, 5, 6].map((n) => frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, n)),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    // /api/projects opens every registered project's DB to count.
+    expect(projects.calls()).toBe(2); // initial + the one in flight
+    await vi.advanceTimersByTimeAsync(500);
+    expect(projects.calls()).toBe(3); // + one for all that came meanwhile
     feed.stop();
   });
 

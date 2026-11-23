@@ -428,10 +428,17 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(title).toBeFocused(); // the composer IS intent — typing starts immediately
     // TCK-0053 ride-along: the switcher's registry count goes stale exactly
     // here (the ticket's birth is what it must track). The fixture registry
-    // holds the single BRD project at 5 tickets; target the counted option
-    // (the loading placeholder reads bare "BRD", no `·`).
+    // holds the single BRD project; target the counted option (the loading
+    // placeholder reads bare "BRD", no `·`). TCK-590a: it counts open
+    // tickets only, so fewer than the project's 5.
+    const openCount = async (): Promise<number> => {
+      const body = await (await request.get(`${p.base}/api/projects/BRD/tasks?status=open&limit=0`)).json();
+      return body.data.total;
+    };
+    const open = await openCount();
+    expect(open).toBeLessThan(5);
     const brdOption = page.getByTestId("project-switcher").locator("option", { hasText: "·" });
-    await expect(brdOption).toHaveText(/BRD · 5/);
+    await expect(brdOption).toHaveText(`BRD · ${open}`);
     await title.fill("Composer-born ticket");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
@@ -446,8 +453,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0006");
     await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0006"]'))).toBeVisible();
     // The create's SSE push refetches /api/projects, so the switcher bumps
-    // to 6 with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
-    await expect(brdOption).toHaveText(/BRD · 6/, { timeout: 1500 });
+    // with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
+    await expect(brdOption).toHaveText(`BRD · ${open + 1}`, { timeout: 1500 });
+    // TCK-590a: a close takes it out of the count, live, and a reopen back.
+    const move = (status: string) =>
+      request.patch(r(`${p.base}/api/projects/BRD/tasks/BRD-0006`), { data: { status } });
+    expect((await move("done")).status()).toBe(200);
+    await expect(brdOption).toHaveText(`BRD · ${open}`, { timeout: 1500 });
+    expect((await move("todo")).status()).toBe(200);
+    await expect(brdOption).toHaveText(`BRD · ${open + 1}`, { timeout: 1500 });
     // Exactly ONE ticket: the explicit keydown submit must suppress the
     // form's implicit Enter submission, or BRD-0007 would be minted too.
     await expect

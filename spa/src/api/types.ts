@@ -443,7 +443,11 @@ export interface ProjectRow {
   path: string;
   task_dir: string;
   registered_at: string;
+  /** Every live ticket, closed ones included. */
   tickets: number | null;
+  /** The ones not closed (TCK-590a): the count the UI shows. `null` when the
+   * project's database cannot be opened. */
+  open_tickets: number | null;
 }
 
 /** `GET /api/health` data — global since TCK-nmah: the versions plus

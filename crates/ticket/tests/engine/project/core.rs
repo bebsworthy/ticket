@@ -968,6 +968,7 @@ fn list_with_outputs_table_and_json_rows() {
     let row = &out.data[0];
     assert_eq!(row["shortcode"], "TCK");
     assert_eq!(row["tickets"], 0);
+    assert_eq!(row["open_tickets"], 0);
 
     // A stale entry (db missing) renders '-' / null instead of failing.
     env.registry
@@ -981,6 +982,7 @@ fn list_with_outputs_table_and_json_rows() {
     assert!(out.markdown.contains("| STALE |"));
     assert!(out.markdown.contains("| - |"));
     assert_eq!(out.data[1]["tickets"], serde_json::Value::Null);
+    assert_eq!(out.data[1]["open_tickets"], serde_json::Value::Null);
 }
 
 // --- concurrency (TCK-0003 Run 3: registry merge + same-dir race) -------------

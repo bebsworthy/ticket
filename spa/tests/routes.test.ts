@@ -121,8 +121,8 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
   if (path === "/api/projects") {
     if (projectsOverride) return Promise.resolve(projectsOverride());
     return respond([
-      { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 4 },
-      { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null },
+      { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 4, open_tickets: 3 },
+      { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null, open_tickets: null },
     ]);
   }
   if (path === "/api/tasks") {
@@ -321,6 +321,9 @@ describe("App route smoke (jsdom)", () => {
     expect(labels.join()).toContain("TCK");
     expect(labels.join()).toContain("ALP");
     expect(labels.join()).toContain("unavailable"); // ALP is closed (null count)
+    // TCK-590a: the open tickets (3 of 4), not all of them.
+    expect(labels.join()).toContain("3 open");
+    expect(labels.join()).not.toContain("4");
   });
 
   it("no boot project (served: null): the picker, no redirect, no Serving note; a card opens its board", async () => {
@@ -349,7 +352,7 @@ describe("App route smoke (jsdom)", () => {
     mark.click();
     await waitForCount('[data-testid="project-list"]', '[data-testid="project-card"]', 2);
     const note = await waitForNode('[data-testid="root-primary"]'); // health answered: no redirect
-    expect(note.textContent).toContain("Serving TCK");
+    expect(note.textContent?.trim()).toBe("Serving TCK · 3 open");
     expect(location.pathname).toBe("/");
     expect(target.querySelector("h1")?.textContent).toBe("ticket");
     // A reload keeps the entry's state, so a fresh app on it stays too.
@@ -642,8 +645,8 @@ describe("App route smoke (jsdom)", () => {
       }
       if (url.pathname === "/api/projects") {
         return respond([
-          { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1 },
-          { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1 },
+          { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1, open_tickets: 1 },
+          { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 1, open_tickets: 1 },
         ]);
       }
       return Promise.resolve(ok({ unexpected: url.pathname }));
@@ -847,6 +850,13 @@ describe("App route smoke (jsdom)", () => {
     const options = [...select.querySelectorAll("option")].map((o) => o.getAttribute("value"));
     expect(options).toEqual(["ZED", "TCK", "ALP", "q"]);
     expect((select as HTMLSelectElement).value).toBe("ZED");
+    // TCK-590a: the count is the open tickets (3 of 4).
+    expect([...select.querySelectorAll("option")].map((o) => o.textContent?.trim())).toEqual([
+      "ZED",
+      "TCK · 3",
+      "ALP (unavailable)",
+      "All questions",
+    ]);
     // No visible "Project" label — the accessible name stays.
     expect(target.querySelector(".switcher")?.textContent?.trim()).toMatch(/^Project/);
     expect(target.querySelector(".switcher .sr")?.textContent).toBe("Project");

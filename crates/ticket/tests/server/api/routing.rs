@@ -120,6 +120,35 @@ fn the_path_selects_the_project_with_no_header_and_no_default() {
     assert!(info["schema"].is_number(), "{info}");
     assert!(info["root"].is_string() && info["task_dir"].is_string());
 
+    // TCK-590a: the listing's `open_tickets` leaves out closed and deleted
+    // tickets; `tickets` counts the closed ones.
+    for (title, status) in [("Shipped", "done"), ("Dropped", "canceled")] {
+        let body = json!({ "title": title, "status": status }).to_string();
+        ok(port, "POST", "/api/projects/ALP/tasks", Some(&body));
+    }
+    let gone = ok(
+        port,
+        "POST",
+        "/api/projects/ALP/tasks",
+        Some(r#"{"title":"Deleted"}"#),
+    );
+    let gone = gone["ticket"]["id"].as_str().expect("id");
+    ok(
+        port,
+        "DELETE",
+        &format!("/api/projects/ALP/tasks/{gone}"),
+        None,
+    );
+    let projects = ok(port, "GET", "/api/projects", None);
+    let alp = projects
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["shortcode"] == "ALP")
+        .expect("ALP row");
+    assert_eq!(alp["tickets"], json!(3), "{alp}");
+    assert_eq!(alp["open_tickets"], json!(1), "{alp}");
+
     // The ALP mirror landed in the ALP project dir, not the boot project's.
     let alp_root = other.expect("alp root");
     assert!(alp_root

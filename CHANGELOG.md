@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-590a — Project counts leave out closed tickets.** The project
+  switcher and the project picker show how many tickets are open, and the
+  number follows a ticket that closes or reopens. `ticket project list --json`
+  and `/api/projects` gain `open_tickets`; the CLI table is unchanged.
 - **TCK-r08t — The ticket icon.** `Ticket.app` has an icon (a white ticket on
   the accent blue), and the website a favicon, the mark beside "ticket" on the
   project picker and at the start of the header. The header's mark opens the

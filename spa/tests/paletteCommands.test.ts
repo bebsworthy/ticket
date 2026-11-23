@@ -21,8 +21,8 @@ import { mountInto, navigate, ok, apiUrl } from "./helpers.ts";
 // --- the mocked world ---------------------------------------------------------------
 
 const PROJECTS = [
-  { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 2 },
-  { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null },
+  { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 2, open_tickets: 2 },
+  { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null, open_tickets: null },
 ];
 
 const THEMES = [
