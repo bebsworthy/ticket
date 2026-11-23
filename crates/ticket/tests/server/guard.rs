@@ -1,0 +1,408 @@
+//! TCK-s46e: the request boundary (SPEC §7 "Request boundary"). Every
+//! request carries its own header lines here (`request_exact`: no default
+//! `Host`), so each test reads as what a browser, curl or a hostile page
+//! puts on the wire. The parser's own table is the unit tests in
+//! `src/server/guard.rs`; this suite pins that the check stands in front
+//! of every route, and that a refused write changes nothing.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+use crate::common;
+use common::api::{dump_db_raw, dump_mirror_tree};
+use common::serve::{request_exact, Reply, ServeOpts, Server};
+use serde_json::json;
+
+type Headers<'a> = &'a [(&'a str, &'a str)];
+
+/// One of each kind of route: static, SPA deep link, global API, project
+/// API, the SSE feed, and both routing misses.
+const PATHS: &[&str] = &[
+    "/",
+    "/TCK/t/TCK-k3v9",
+    "/missing.png",
+    "/api/health",
+    "/api/projects",
+    "/api/projects/TCK",
+    "/api/projects/TCK/tasks",
+    "/api/projects/TCK/events",
+    "/api/nope",
+    "/api",
+];
+
+fn get(server: &Server, target: &str, headers: Headers) -> Reply {
+    request_exact(server.port, "GET", target, headers, None)
+}
+
+/// The refusal: the 403 envelope naming the header, and nothing else.
+fn assert_refused(reply: &Reply, header: &str, context: &str) {
+    assert_eq!(reply.status, 403, "{context}: {}", reply.body_str());
+    assert_eq!(
+        reply.header("content-type"),
+        "application/json",
+        "{context}"
+    );
+    assert_eq!(reply.header("cache-control"), "no-store", "{context}");
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        "",
+        "{context}: never a CORS grant"
+    );
+    let body = reply.json();
+    assert_eq!(body["ok"], json!(false), "{context}");
+    assert_eq!(body["error"]["code"], json!("forbidden"), "{context}");
+    assert_eq!(body["error"]["details"]["header"], json!(header));
+    let message = body["error"]["message"].as_str().expect("message");
+    assert!(
+        message.starts_with(&format!("refused: the `{header}` header")),
+        "{context}: {message}"
+    );
+}
+
+#[test]
+fn foreign_hosts_are_refused_on_every_route() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    let port = server.port;
+    let rebound = format!("evil.example:{port}");
+    for path in PATHS {
+        for method in ["GET", "HEAD", "OPTIONS", "POST", "DELETE"] {
+            let reply = request_exact(port, method, path, &[("Host", &rebound)], None);
+            if method == "HEAD" {
+                assert_eq!(reply.status, 403, "HEAD {path}");
+                assert!(reply.body.is_empty(), "HEAD {path}");
+            } else {
+                assert_refused(&reply, "Host", &format!("{method} {path}"));
+            }
+        }
+        assert_refused(&get(&server, path, &[]), "Host", path);
+    }
+    let body = get(&server, "/api/health", &[("Host", &rebound)]).json();
+    assert_eq!(
+        body["error"]["details"],
+        json!({
+            "header": "Host",
+            "got": [rebound],
+            "accepted": ["127.0.0.1", "localhost", "[::1]"],
+        })
+    );
+}
+
+#[test]
+fn look_alike_and_ambiguous_hosts_are_refused() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    let own = format!("127.0.0.1:{}", server.port);
+    let own_host = ("Host", own.as_str());
+    let targets = [
+        "/",
+        "/api/health",
+        "/api/projects/TCK",
+        "/api/projects/TCK/events",
+    ];
+    for target in targets {
+        for host in [
+            "",
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+            "localhost@evil.example",
+            "127.0.0.1:80@evil.example",
+            "evil@127.0.0.1",
+            "evil.localhost",
+            "localhost.",
+            "127.0.0.1.",
+            "127.0.0.2",
+            "127.1",
+            "0.0.0.0",
+            "::1",
+            "[::ffff:127.0.0.1]",
+            "localhost:",
+            "localhost:x",
+            "localhost:65536",
+            "127.0.0.1, evil.example",
+        ] {
+            let reply = get(&server, target, &[("Host", host)]);
+            assert_refused(&reply, "Host", &format!("{target} {host:?}"));
+        }
+        let evil = ("Host", "evil.example");
+        for headers in [
+            [own_host, evil],
+            [evil, own_host],
+            // RFC 9112 §3.2: malformed even when both lines agree.
+            [own_host, own_host],
+            // A forwarding header never stands in for `Host`.
+            [evil, ("X-Forwarded-Host", own.as_str())],
+            [evil, ("Forwarded", "host=127.0.0.1")],
+        ] {
+            let reply = get(&server, target, &headers);
+            assert_refused(&reply, "Host", &format!("{target} {headers:?}"));
+        }
+        // Absolute-form: the request target names the server too.
+        for authority in ["evil.example", "localhost@evil.example", "127.0.0.1:1"] {
+            let absolute = format!("http://{authority}{target}");
+            assert_refused(&get(&server, &absolute, &[own_host]), "Host", &absolute);
+        }
+    }
+    let absolute = format!("http://{own}/api/health");
+    assert_eq!(get(&server, &absolute, &[own_host]).status, 200);
+    // CONNECT carries an authority and no path.
+    let reply = request_exact(
+        server.port,
+        "CONNECT",
+        "evil.example:443",
+        &[own_host],
+        None,
+    );
+    assert_refused(&reply, "Host", "CONNECT");
+}
+
+#[test]
+fn loopback_hosts_are_accepted_with_any_port() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    for name in ["127.0.0.1", "localhost", "LocalHost", "[::1]"] {
+        let real = format!("{name}:{}", server.port);
+        // 5173: the Vite dev proxy; an SSH forward picks any other.
+        for host in [name, real.as_str(), &format!("{name}:5173")] {
+            for path in ["/", "/TCK", "/api/health", "/api/projects/TCK/tasks"] {
+                let reply = get(&server, path, &[("Host", host)]);
+                assert_eq!(reply.status, 200, "{host} {path}: {}", reply.body_str());
+            }
+            assert_eq!(sse_status(&server, host), 200, "{host} events");
+        }
+    }
+}
+
+/// The status of an SSE request (the reply never ends: read one line).
+fn sse_status(server: &Server, host: &str) -> u16 {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let head = format!("GET /api/projects/TCK/events HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    stream.write_all(head.as_bytes()).expect("write head");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("status line");
+    line.split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line: {line:?}"))
+}
+
+/// The reads are not the boundary's job beyond `Host`: without a CORS
+/// grant a cross-site page cannot see the answer.
+#[test]
+fn origin_is_not_checked_on_reads() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    let headers = [
+        ("Host", "127.0.0.1"),
+        ("Origin", "http://evil.example"),
+        ("Sec-Fetch-Site", "cross-site"),
+    ];
+    let reply = get(&server, "/api/projects/TCK/tasks", &headers);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("access-control-allow-origin"), "");
+    let reply = request_exact(server.port, "HEAD", "/api/health", &headers, None);
+    assert_eq!(reply.status, 200);
+    // A preflight still finds no CORS route.
+    let tasks = "/api/projects/TCK/tasks";
+    let reply = request_exact(server.port, "OPTIONS", tasks, &headers, None);
+    assert_eq!(reply.status, 405);
+    assert_eq!(reply.header("access-control-allow-origin"), "");
+}
+
+/// One write of each method and body kind: `(method, path, content type,
+/// body)` on ticket `id` with asset `asset`.
+fn writes(id: &str, asset: &str) -> Vec<(&'static str, String, &'static str, &'static [u8])> {
+    let json = "application/json";
+    // No CORS preflight for a cross-site page sending this one.
+    let text = "text/plain";
+    let tasks = "/api/projects/TCK/tasks";
+    let task = format!("{tasks}/{id}");
+    vec![
+        (
+            "PATCH",
+            task.clone(),
+            json,
+            br#"{"title":"Renamed"}"#.as_slice(),
+        ),
+        (
+            "PUT",
+            format!("{task}/desc"),
+            json,
+            br#"{"content":"new\n"}"#,
+        ),
+        (
+            "POST",
+            tasks.to_string(),
+            text,
+            br#"{"title":"Planted"}"#.as_slice(),
+        ),
+        (
+            "POST",
+            format!("{task}/questions"),
+            text,
+            br#"{"question":"Planted?"}"#,
+        ),
+        (
+            "POST",
+            format!("{task}/assets?filename=raw.bin"),
+            text,
+            b"\x00\xff raw \r\n\r\n bytes",
+        ),
+        ("POST", "/api/projects/TCK/sync".to_string(), text, b""),
+        (
+            "PUT",
+            "/api/projects/TCK/plan".to_string(),
+            text,
+            b"## A\n\nnothing yet\n",
+        ),
+        ("DELETE", format!("{task}/assets/{asset}"), json, b""),
+        ("DELETE", task, json, b""),
+    ]
+}
+
+/// A served project with one ticket and one asset; their ids.
+fn seeded() -> (Server, String, String) {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    let host = [("Host", "127.0.0.1")];
+    let created = request_exact(
+        server.port,
+        "POST",
+        "/api/projects/TCK/tasks",
+        &host,
+        Some(br#"{"title":"Original"}"#),
+    );
+    assert_eq!(created.status, 200, "{}", created.body_str());
+    let id = created.json()["data"]["ticket"]["id"]
+        .as_str()
+        .expect("ticket id")
+        .to_string();
+    let upload = request_exact(
+        server.port,
+        "POST",
+        &format!("/api/projects/TCK/tasks/{id}/assets?filename=seed.txt"),
+        &host,
+        Some(b"seed"),
+    );
+    assert_eq!(upload.status, 200, "{}", upload.body_str());
+    let asset = upload.json()["data"]["asset"]["id"]
+        .as_str()
+        .expect("asset id")
+        .to_string();
+    (server, id, asset)
+}
+
+fn dump(server: &Server) -> (String, String) {
+    (
+        dump_db_raw(&server.root),
+        dump_mirror_tree(&server.root.join("docs/tasks")),
+    )
+}
+
+#[test]
+fn foreign_origin_writes_are_refused_and_write_nothing() {
+    let (server, id, asset) = seeded();
+    let host = format!("127.0.0.1:{}", server.port);
+    let own = format!("http://{host}");
+    let https = format!("https://{host}");
+    let same_port_other_name = format!("http://localhost:{}", server.port);
+    let before = dump(&server);
+    for (method, path, content_type, body) in writes(&id, &asset) {
+        for origin in [
+            "http://evil.example",
+            "null",
+            "",
+            // Another local app: same-site, not same-origin.
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1",
+            &same_port_other_name,
+            &https,
+            &format!("{own}.evil.example"),
+            &format!("{own}/"),
+        ] {
+            let headers = [
+                ("Host", host.as_str()),
+                ("Origin", origin),
+                ("Content-Type", content_type),
+            ];
+            let reply = request_exact(server.port, method, &path, &headers, Some(body));
+            assert_refused(&reply, "Origin", &format!("{method} {path} {origin:?}"));
+            assert_eq!(reply.json()["error"]["details"]["accepted"], json!([own]));
+        }
+        // Ambiguous: two `Origin` lines, even when one or both are ours.
+        for other in ["http://evil.example", &own] {
+            let headers = [
+                ("Host", host.as_str()),
+                ("Origin", own.as_str()),
+                ("Origin", other),
+            ];
+            let reply = request_exact(server.port, method, &path, &headers, Some(body));
+            assert_refused(&reply, "Origin", &format!("{method} {path} twice"));
+        }
+        // DNS rebinding: same-origin, under the page's own name.
+        let rebound = format!("evil.example:{}", server.port);
+        let rebound_origin = format!("http://{rebound}");
+        let headers = [
+            ("Host", rebound.as_str()),
+            ("Origin", rebound_origin.as_str()),
+        ];
+        let reply = request_exact(server.port, method, &path, &headers, Some(body));
+        assert_refused(&reply, "Host", &format!("{method} {path} rebound"));
+    }
+    let after = dump(&server);
+    assert_eq!(after.0, before.0, "database");
+    assert_eq!(after.1, before.1, "mirror");
+}
+
+#[test]
+fn own_origin_and_originless_writes_are_accepted() {
+    let (server, ..) = seeded();
+    for (host, origin) in [
+        // curl and scripts: no Origin.
+        (format!("127.0.0.1:{}", server.port), None),
+        // The SPA, under each name it can be opened by.
+        (format!("127.0.0.1:{}", server.port), Some("http://")),
+        (format!("localhost:{}", server.port), Some("http://")),
+        (format!("[::1]:{}", server.port), Some("http://")),
+        // An SSH forward, the Vite proxy; a forward from port 80.
+        ("localhost:5173".to_string(), Some("http://")),
+        ("localhost".to_string(), Some("http://")),
+    ] {
+        let origin = origin.map(|scheme| format!("{scheme}{host}"));
+        let mut headers = vec![("Host", host.as_str())];
+        headers.extend(origin.as_deref().map(|value| ("Origin", value)));
+        let send = |method: &str, path: &str, body: &[u8]| {
+            let reply = request_exact(server.port, method, path, &headers, Some(body));
+            let context = format!("{method} {path} {headers:?}");
+            assert_eq!(reply.status, 200, "{context}: {}", reply.body_str());
+            reply
+        };
+        let tasks = "/api/projects/TCK/tasks";
+        let created = send("POST", tasks, br#"{"title":"Mine"}"#).json();
+        let id = created["data"]["ticket"]["id"].as_str().expect("id");
+        let upload = send(
+            "POST",
+            &format!("{tasks}/{id}/assets?filename=seed.txt"),
+            b"seed",
+        )
+        .json();
+        let asset = upload["data"]["asset"]["id"].as_str().expect("asset id");
+        for (method, path, _, body) in writes(id, asset) {
+            send(method, &path, body);
+        }
+        // The raw bytes arrive untouched.
+        let list = send("GET", &format!("{tasks}/{id}/assets"), b"").json();
+        let raw = list["data"]["assets"]
+            .as_array()
+            .expect("assets")
+            .iter()
+            .find(|row| row["filename"] == json!("raw.bin"))
+            .and_then(|row| row["id"].as_str())
+            .unwrap_or_else(|| panic!("no raw.bin in {list}"))
+            .to_string();
+        let bytes = send("GET", &format!("{tasks}/{id}/assets/{raw}"), b"");
+        assert_eq!(bytes.body, b"\x00\xff raw \r\n\r\n bytes");
+    }
+}

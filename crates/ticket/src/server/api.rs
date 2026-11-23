@@ -37,7 +37,8 @@
 //!   flags; logged choice).
 //! - Routing misses inside `/api`: unknown path → envelope 404, known
 //!   path + wrong method → envelope 405 (`method_not_allowed_fallback`)
-//!   — the SPA never sees a raw axum error shape.
+//!   — the SPA never sees a raw axum error shape. A request refused at the
+//!   boundary is the envelope 403 `forbidden` ([`super::guard`], TCK-s46e).
 
 use std::sync::{Arc, Mutex};
 
@@ -253,9 +254,14 @@ pub(super) fn error_response(err: TicketError) -> Response {
     json_response(status, envelope::error_json(&err))
 }
 
-/// A raw-parts error envelope (routing 404/405 — codes with no
-/// `ErrorKind` twin).
-fn raw_error_response(status: StatusCode, code: &str, message: String, details: Value) -> Response {
+/// A raw-parts error envelope (routing 404/405 and the request boundary's
+/// 403, [`super::guard`] — codes with no `ErrorKind` twin).
+pub(super) fn raw_error_response(
+    status: StatusCode,
+    code: &str,
+    message: String,
+    details: Value,
+) -> Response {
     json_response(status, envelope::error_json_raw(code, &message, &details))
 }
 

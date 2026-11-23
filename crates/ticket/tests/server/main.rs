@@ -13,7 +13,8 @@
 //!   test), the 16 MiB body cap, asset caption/delete shapes.
 //! - `sse::{contract, external, dedupe, resume, git}` — TCK-0021's feed.
 //! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
-//!   lifecycle), `spa` (SPA asset serving).
+//!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
+//!   and `Origin` checks in front of every route).
 //!
 //! Filter by area: `cargo test --test server sse::dedupe::`.
 
@@ -21,6 +22,7 @@
 mod common;
 
 mod api;
+mod guard;
 mod parity;
 mod plan;
 mod serve;

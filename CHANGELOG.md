@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-s46e — `ticket serve` refuses cross-site requests.** The server
+  has no auth, so a web page open in your browser could create tickets
+  through a cross-site POST, or read and change everything through DNS
+  rebinding. Every request must now name the server by a loopback name
+  (`127.0.0.1`, `localhost` or `[::1]`, any port), and a write that
+  carries an `Origin` must carry the server's own; anything else is a 403
+  that writes nothing. The web UI, SSH port forwards, curl and scripts
+  work as before. **Behavior change:** a reverse proxy or tunnel that
+  forwards its own hostname (Tailscale serve, caddy) now gets 403 until
+  TCK-vrm8 brings an allowlist.
 - **TCK-6bqf — Plan page reads top to bottom.** The Plan tab no longer
   scrolls sideways: "Ready now" lists every stream that can start (or is
   in progress), then "Then" steps for the waiting ones, with streams

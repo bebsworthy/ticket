@@ -143,7 +143,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations |
-| `server/` | `mod.rs` (serve, port, browser open) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -214,7 +214,9 @@ the hidden `ticket merge-file` with no project and no database: it merges
 is just a hand edit the next import applies. `history.log`,
 `discussion.jsonl` and `_purged.log` use git's built-in `merge=union`.
 
-**Serve and live updates.** `ticket serve` binds 127.0.0.1. The project
+**Serve and live updates.** `ticket serve` binds 127.0.0.1, and
+`server/guard.rs` refuses a foreign `Host` or a foreign `Origin` on a
+write before any handler runs (403, SPEC §7 "Request boundary"). The project
 is in the URL: every project-scoped route, SSE included, is
 `/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
 (`server/api.rs`) into `AppState::project`'s per-shortcode cache; only
@@ -324,7 +326,7 @@ one module per area, so test names are `<area>::<file>::<test>`:
 |---|---|---|
 | `engine` | in-process library suites: `store::*` (one per entity), `commands::*`, `mirror::*`, `sync::*`, `project::*`, plus `parents`, `search`, `assets`, `reanchor`, `skill`, `fuzz` | `cargo test --test engine sync::core::` |
 | `cli` | every suite that spawns the binary, one module per command (`task`, `sync`, …) plus `exec`, `errors`, `checkout`, `merge_driver`, `e2e_loop`, …; `embed`/`similar` vs `index`/`similar_stub` are `#[cfg]`-gated on `embeddings` | `cargo test --test cli merge_driver::` |
-| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa` | `cargo test --test server sse::dedupe::` |
+| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary) | `cargo test --test server sse::dedupe::` |
 | `contract` | frozen contracts: `render_golden`, `cli_tree`, `envelope` (data in `tests/golden/`) | `cargo test --test contract cli_tree::` |
 | `crash` | `kill_points` (SIGKILL in every crash window, healed by `sync`), `mirror_lock` — kept apart from the CPU-heavy targets | `cargo test --test crash kill_points::` |
 | `perf` | `tests/perf.rs`, the `#[ignore]`d budgets (incl. `perf_sse_*`) | `cargo test --release perf_ -- --ignored --test-threads=1` |

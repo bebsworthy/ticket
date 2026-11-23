@@ -251,6 +251,10 @@ discover a new gotcha, add it here under its area.
 - Every project-scoped SPA query key goes through `projectKey(code, path)`
   (`spa/src/state/queries.svelte.ts`); a key that bypasses it passes
   cold-load tests and shows another project's rows after a warm switch.
+- A hand-written HTTP client must send `Host: 127.0.0.1` (`server/guard.rs`
+  refuses a request without one). Vite's string proxy shorthand
+  (`'/api': 'http://…'`) implies `changeOrigin: true`, which rewrites `Host`
+  but not `Origin`, so every write through it is a 403: keep the object form.
 - When a view is stale because the server announced nothing, extend the
   server's watcher fingerprints rather than adding client polling.
 - Copy is sentence case; buttons use `.tk-btn` plus one variant

@@ -1,7 +1,10 @@
 // The SPA build (TCK-0023).
 //
 // - Dev: `/api` proxies to `ticket serve` on 127.0.0.1:7878 (TCK-0019's
-//   dev loop — vite hot-reload against the real API).
+//   dev loop — vite hot-reload against the real API). `changeOrigin` must
+//   stay false: the server compares a write's `Origin` with its `Host`
+//   (TCK-s46e), so both have to name the dev server. The string shorthand
+//   (`'/api': 'http://…'`) turns it on.
 // - Build: output goes STRAIGHT into the rust-embed folder
 //   `crates/ticket/spa/dist` — a gitignored build artifact (TCK-n1kg,
 //   ADR 0004). `emptyOutDir` clears the old tree first, so nothing else is
@@ -31,7 +34,7 @@ export default defineConfig({
   resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:7878',
+      '/api': { target: 'http://127.0.0.1:7878', changeOrigin: false },
     },
   },
   build: {

@@ -3,9 +3,9 @@ id: TCK-s46e
 
 title: 'ticket serve accepts cross-site writes: check Host and Origin'
 
-status: doing
-closed:
-status_changed: 2026-11-23T09:15:11Z
+status: done
+closed: 2026-11-23T09:51:54Z
+status_changed: 2026-11-23T09:51:54Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-ej25, TCK-vrm8]
 
 parent:
 
-rank: 65536
+rank:
 
 assignee: claude-orchestrator
 ---

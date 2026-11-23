@@ -23,3 +23,9 @@ SPEC §7 (new paragraph) with a version bump and a CHANGELOG line in the same co
 
 ## Done
 `just check`, `cargo test --features embeddings` and `just e2e` green.
+
+
+## As built (2026-11-23)
+- `server/guard.rs`, outermost layer. Code `forbidden` (HTTP-only). Repeated `Host` or `Origin`, and a request target naming another server, are refused.
+- The Vite assumption above was wrong: the string shorthand implies `changeOrigin: true`, which made every dev-server write a 403. `spa/vite.config.ts` now sets it to false; checked in Chromium.
+- Checked in real Chromium: cross-site POST and a rebinding page planted tickets on the old binary, none on the new one. Safari and Firefox not tried.

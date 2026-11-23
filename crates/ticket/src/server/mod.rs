@@ -4,13 +4,16 @@
 //! shares one SQLite connection with the same write semantics the CLI
 //! uses. The JSON API is [`api`]: global `/api/health` and `/api/projects`,
 //! everything else under `/api/projects/{CODE}/` (TCK-nmah); the SSE
-//! change feed is [`events`] (`/api/projects/{CODE}/events`).
+//! change feed is [`events`] (`/api/projects/{CODE}/events`). Loopback is
+//! the boundary, so every request first passes [`guard`]'s `Host` and
+//! `Origin` checks (TCK-s46e).
 //!
 //! Process shape (spec):
 //!
 //! ```text
 //! Router::new().nest("/api", api_router()).fallback(static_handler)
 //!              .with_state(AppState { store: Arc<Mutex<Store>>, … })
+//!              .layer(guard)
 //! ```
 //!
 //! Lifecycle: startup log (`ticket serve · TCK · http://127.0.0.1:7878` +
@@ -31,6 +34,7 @@ mod assets;
 /// post-commit [`events::emit`] hook — the server-side no-op-that-wakes
 /// the same cores the CLI runs headless.
 pub(crate) mod events;
+mod guard;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -172,12 +176,14 @@ impl AppState {
     }
 }
 
-/// Assemble the application router (spec "Process shape").
+/// Assemble the application router (spec "Process shape"). The [`guard`]
+/// layer is outermost: it wraps every route and fallback.
 pub fn router(state: AppState) -> axum::Router {
     axum::Router::new()
         .nest("/api", api::api_router())
         .fallback(static_handler)
         .with_state(state)
+        .layer(axum::middleware::from_fn(guard::guard))
 }
 
 /// The static+SPA fallback handler (spec "Process shape"):
