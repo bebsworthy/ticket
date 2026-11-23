@@ -6,6 +6,7 @@
 //! <root>/home/                    $HOME (created eagerly)
 //! <root>/registry/projects.toml   $TICKET_REGISTRY
 //! <root>/models/                  $TICKET_EMBED_MODELS_DIR (not created)
+//! <root>/gitconfig                $GIT_CONFIG_GLOBAL ([`GIT_CONFIG`])
 //! <root>/<name>/                  World::dir(name): projects, clones, scratch
 //! <root>/.ticket-test-world       marker: path-only helpers find the world
 //! ```
@@ -15,6 +16,12 @@
 //! child — no `TICKET_*` (actor, project, worktree, poison hooks), no
 //! `XDG_*`, no git identity, no `RUST_LOG`/`EDITOR`. A suite that needs a
 //! variable opts in with an explicit `.env()`; the allowlist never widens.
+//!
+//! TCK-59dk: the git settings of a world live in its global config file
+//! ([`GIT_CONFIG`]), so every git below a world child has them, whoever
+//! spawned it: a suite's own helper, a shell script, the `ticket` binary,
+//! or the `receive-pack` of a local push (git strips `-c` settings and
+//! `GIT_CONFIG_COUNT` from that one, but keeps `GIT_CONFIG_GLOBAL`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -37,8 +44,16 @@ pub const ALLOWLIST: &[&str] = &[
     "LC_ALL",
 ];
 
+/// A world's global git config. No background maintenance (TCK-y2h2,
+/// TCK-59dk): otherwise `git commit`, `fetch`, `merge` and a receiving
+/// `push` end by spawning a detached `git maintenance run --auto`, which
+/// can outlive the command and repack the repository while the test goes
+/// on. Its temp files then show up in a snapshot of the repository, and a
+/// `git clone` of it dies on a loose object removed under the copy.
+pub const GIT_CONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+
 /// Names [`World::dir`] refuses: they are the world's own plumbing.
-const RESERVED: &[&str] = &["home", "registry", "models"];
+const RESERVED: &[&str] = &["home", "registry", "models", "gitconfig"];
 
 /// The marker file at every world root (TCK-bwvx): helpers that only get
 /// a path (`common::git`) walk up to it to spawn inside that world.
@@ -62,6 +77,7 @@ impl World {
         std::fs::create_dir_all(root.path().join("home")).expect("world home");
         std::fs::create_dir_all(root.path().join("registry")).expect("world registry dir");
         std::fs::write(root.path().join(MARKER), "").expect("world marker");
+        std::fs::write(root.path().join("gitconfig"), GIT_CONFIG).expect("world gitconfig");
         World { root }
     }
 
@@ -135,7 +151,7 @@ pub fn command_at(root: &Path, program: impl AsRef<OsStr>) -> Command {
             root.join("registry").join("projects.toml"),
         )
         .env("TICKET_EMBED_MODELS_DIR", root.join("models"))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", root.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("LC_ALL", "C")
         .current_dir(root);

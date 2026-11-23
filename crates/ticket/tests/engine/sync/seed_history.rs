@@ -10,18 +10,14 @@
 use crate::common;
 
 use std::path::Path;
-use std::process::Command;
 
-use tempfile::tempdir;
 use ticket::mirror::import::parse_ticket_md;
 use ticket::model::fold_status_history;
 
-fn git(root: &Path, args: &[&str], date: Option<&str>) {
-    let mut cmd = Command::new("git");
+fn git(world: &common::World, root: &Path, args: &[&str], date: Option<&str>) {
+    let mut cmd = world.command("git");
     cmd.arg("-C").arg(root).args(args);
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
+    cmd.env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
@@ -60,9 +56,10 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
     if !common::require_tool("git") || !common::require_tool("python3") {
         return;
     }
-    let tmp = tempdir().unwrap();
-    let root = tmp.path();
-    git(root, &["init", "-q", "-b", "main"], None);
+    let world = common::World::new();
+    let root = &world.dir("repo");
+    let git = |args: &[&str], date: Option<&str>| git(&world, root, args, date);
+    git(&["init", "-q", "-b", "main"], None);
 
     // A ticket git only ever sees closed (filed and closed in one commit):
     // the seed must leave it alone.
@@ -75,23 +72,15 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         "TCK-0001-First",
         &ticket_md("First", "todo", "", None),
     );
-    git(root, &["add", "-A"], None);
-    git(
-        root,
-        &["commit", "-qm", "v1"],
-        Some("2026-08-20T12:00:00+02:00"),
-    );
+    git(&["add", "-A"], None);
+    git(&["commit", "-qm", "v1"], Some("2026-08-20T12:00:00+02:00"));
     // v2 (still no stamp): moved to doing — the commit time is the move.
     write(
         root,
         "TCK-0001-First",
         &ticket_md("First", "doing", "", None),
     );
-    git(
-        root,
-        &["commit", "-qam", "v2"],
-        Some("2026-08-21T09:30:00+02:00"),
-    );
+    git(&["commit", "-qam", "v2"], Some("2026-08-21T09:30:00+02:00"));
     // v3: retitled (the directory renames), status unchanged, stamped.
     std::fs::remove_dir_all(root.join("docs/tasks/TCK-0001-First")).unwrap();
     write(
@@ -99,8 +88,8 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
         "TCK-0001-Renamed",
         &ticket_md("Renamed", "doing", "", Some("2026-08-21T07:30:00Z")),
     );
-    git(root, &["add", "-A"], None);
-    git(root, &["commit", "-qm", "v3"], Some("2026-08-22T09:00:00Z"));
+    git(&["add", "-A"], None);
+    git(&["commit", "-qm", "v3"], Some("2026-08-22T09:00:00Z"));
     // v4: closed, stamped — the stamp (not the commit time) is the move.
     write(
         root,
@@ -112,11 +101,7 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
             Some("2026-08-23T15:00:00Z"),
         ),
     );
-    git(
-        root,
-        &["commit", "-qam", "v4"],
-        Some("2026-08-24T08:00:00Z"),
-    );
+    git(&["commit", "-qam", "v4"], Some("2026-08-24T08:00:00Z"));
     // Working tree (uncommitted): reopened.
     write(
         root,
@@ -126,7 +111,8 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
 
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/seed-history-from-git.py");
-    let dry = Command::new("python3")
+    let dry = world
+        .command("python3")
         .arg(&script)
         .arg(root)
         .output()
@@ -141,7 +127,8 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
     let md_before = std::fs::read(&path).unwrap();
     assert!(!log.exists(), "the dry run writes nothing");
 
-    let out = Command::new("python3")
+    let out = world
+        .command("python3")
         .arg(&script)
         .arg(root)
         .arg("--write")
@@ -197,7 +184,8 @@ fn the_git_seed_rebuilds_the_transitions_across_a_rename() {
             "status_changed: 2026-08-21T07:30:00Z\nhistory:\n- doing@2026-08-21T07:30:00Z\n",
         );
     write(root, "TCK-0003-Legacy", &legacy);
-    let again = Command::new("python3")
+    let again = world
+        .command("python3")
         .arg(&script)
         .arg(root)
         .arg("--write")

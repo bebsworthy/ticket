@@ -41,7 +41,11 @@ echo '<html>spa</html>' > "$SPA/index.html"
 export HOME=$(cd "$HOME_DIR" && pwd)
 export TICKET_REGISTRY=$REG
 export TICKET_EMBED_MODELS_DIR="$HOME_DIR/models"
-export GIT_CONFIG_GLOBAL=/dev/null
+# No background git maintenance (TCK-59dk): a detached repack must not run
+# under a later clone. A config file, not `-c`: a push's receive-pack and
+# the binary's own git read it too.
+printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n' > "$WORK/gitconfig"
+export GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 export GIT_CONFIG_NOSYSTEM=1
 unset TICKET_PROJECT TICKET_ACTOR TICKET_WORKTREE XDG_CONFIG_HOME || true
 # A per-call actor (the claim races); never inherited from the caller.
@@ -432,8 +436,7 @@ cd "$PROJ" || die "cannot re-enter $PROJ"
 # except under CI (where a missing git fails the run).
 if command -v git >/dev/null 2>&1; then
     G() {
-        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-            GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid \
+        GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid \
             GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.invalid \
             git "$@" >> "$LOG" 2>&1 || die "git $*"
     }

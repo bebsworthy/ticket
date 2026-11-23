@@ -16,7 +16,7 @@
 //!
 //! Hermetic (TCK-46ek): every spawn runs through a `common::World` — an
 //! empty env plus the world's HOME, registry and model dir and
-//! `GIT_CONFIG_NOSYSTEM=1`/`GIT_CONFIG_GLOBAL=/dev/null`; no
+//! `GIT_CONFIG_NOSYSTEM=1`/the world's `GIT_CONFIG_GLOBAL`; no
 //! `TICKET_ACTOR` leaks in; every CWD is inside the world.
 
 use crate::common;

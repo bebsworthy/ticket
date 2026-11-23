@@ -20,7 +20,7 @@
 //! A missing `git` fails the run (`common::require_git`). Hermetic (TCK-46ek): each
 //! clone lives in its own `common::World` (own HOME, registry and model
 //! dir); ticket and git spawn from the world's empty env
-//! (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, no `GIT_*`
+//! (`GIT_CONFIG_NOSYSTEM=1`, the world's `GIT_CONFIG_GLOBAL`, no `GIT_*`
 //! overrides, no identity); every binary and git CWD lies inside it. Git writes mtime = now
 //! and the check pass only reads files touched more than two seconds after
 //! their generation, so [`Side::git_out`] forwards every mirror mtime after

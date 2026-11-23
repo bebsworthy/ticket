@@ -87,12 +87,19 @@ discover a new gotcha, add it here under its area.
   inside the world) runs `ticket`, `world.command(prog)` any other child
   (`sh`, `script`, git). The child env is `env_clear()` plus an allowlist
   (`PATH`, `TMPDIR`, `HOME`, `TICKET_REGISTRY`, `TICKET_EMBED_MODELS_DIR`,
-  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `LC_ALL=C`), so no
-  actor, git identity, `TICKET_*` or `XDG_*` leaks in. Anything else is an
-  explicit opt-in (`.actor()`, `.env()`: poison hooks, `TICKET_WORKTREE`,
-  `TICKET_PROJECT`); never widen the allowlist. Guards in `cli_exec.rs` pin
-  the env and forbid naming the binary outside `common/`. In-process tests
-  resolve through `resolve_with`, which has no actor.
+  `GIT_CONFIG_GLOBAL=<root>/gitconfig`, `GIT_CONFIG_NOSYSTEM=1`,
+  `LC_ALL=C`), so no actor, git identity, `TICKET_*` or `XDG_*` leaks in.
+  Anything else is an explicit opt-in (`.actor()`, `.env()`: poison hooks,
+  `TICKET_WORKTREE`, `TICKET_PROJECT`); never widen the allowlist. Guards in
+  `tests/cli/exec.rs` pin the env and forbid naming the binary or starting
+  git outside `common/`. In-process tests resolve through `resolve_with`,
+  which has no actor.
+- Git runs a detached `git maintenance run --auto` after `commit`, `fetch`,
+  `merge` and a received push. Its repack races whatever the test does next
+  (a `git clone` of the repository dies with "failed to copy file"). Every
+  world's `gitconfig` turns it off; new git settings for tests go there, not
+  into a helper's `-c` flags, which a push's `receive-pack` never sees
+  (TCK-y2h2, TCK-59dk).
 - No network in tests. The embedding download is mocked locally.
 
 ## Tests

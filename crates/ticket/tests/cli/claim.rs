@@ -16,7 +16,7 @@
 //!
 //! Hermetic (TCK-46ek): every spawn (ticket and git) runs through a
 //! `common::World` — an empty env plus the world's HOME, registry and
-//! model dir, `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`;
+//! model dir, `GIT_CONFIG_NOSYSTEM=1` and the world's `GIT_CONFIG_GLOBAL`;
 //! every CWD is inside the world. The only identity a child sees is the
 //! one a test sets (`TICKET_ACTOR` or a repo-local `user.name`).
 

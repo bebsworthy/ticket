@@ -342,14 +342,57 @@ fn cli_without_actor_has_no_identity() {
         .ok();
 }
 
-/// Every binary spawn goes through `tests/common/` (World + Cli): outside
-/// it no suite names the binary directly.
+/// No git below a world child leaves background maintenance behind
+/// (TCK-59dk): not the command itself, not the `receive-pack` of a local
+/// push (which drops `-c` settings). `GIT_TRACE` names every child git runs.
 #[test]
-fn no_suite_spawns_the_binary_outside_common() {
+fn world_git_never_spawns_background_maintenance() {
+    if !common::require_git() {
+        return;
+    }
+    let world = common::World::new();
+    let origin = world.dir("origin.git");
+    let repo = world.dir("repo");
+    let trace = world.root().join("trace");
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = world
+            .command("git")
+            .current_dir(cwd)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_TRACE", &trace)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&origin, &["init", "-q", "--bare"]);
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let url = origin.to_str().expect("utf8 path");
+    git(&repo, &["push", "-q", url, "HEAD:refs/heads/main"]);
+    git(&repo, &["fetch", "-q", url, "main"]);
+    git(&repo, &["merge", "-q", "FETCH_HEAD"]);
+    let trace = std::fs::read_to_string(&trace).expect("trace");
+    assert!(
+        trace.contains("receive-pack"),
+        "the push is traced:\n{trace}"
+    );
+    for word in ["maintenance", "git gc", "repack"] {
+        assert!(!trace.contains(word), "git ran `{word}`:\n{trace}");
+    }
+}
+
+/// Every binary spawn and every git goes through `tests/common/` (World +
+/// Cli): outside it no suite names the binary or starts its own git.
+#[test]
+fn no_suite_spawns_the_binary_or_git_outside_common() {
     // Built by concatenation so this file does not match itself.
     let needles = [
         concat!("cargo", "_bin("),
         concat!("CARGO_BIN", "_EXE_ticket"),
+        // TCK-59dk: a git spawned outside a World runs with the developer's
+        // config and background maintenance.
+        concat!("Command::new(", "\"git\")"),
     ];
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut stack = vec![tests.clone()];
@@ -374,7 +417,7 @@ fn no_suite_spawns_the_binary_outside_common() {
     offenders.sort();
     assert!(
         offenders.is_empty(),
-        "spawn the binary through common::World / common::cli instead:\n{}",
+        "spawn the binary and git through common::World / common::cli instead:\n{}",
         offenders.join("\n")
     );
 }

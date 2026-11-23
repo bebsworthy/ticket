@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-59dk — A flaky checkout test, fixed.** Git's detached maintenance
+  could repack a test's repository while the test cloned it. Every git below
+  a test world now runs without it, through the world's git config. Tests
+  only.
 - **TCK-590a — Project counts leave out closed tickets.** The project
   switcher and the project picker show how many tickets are open, and the
   number follows a ticket that closes or reopens. `ticket project list --json`
