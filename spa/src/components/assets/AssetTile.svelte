@@ -3,10 +3,10 @@
   // SVG (`src`; an <img>, never inline markup), else the kind's tinted tile
   // with its icon and short name. A picture that fails to load shows the
   // kind tile.
-  import type { AssetKind, AssetRow } from "../../api/types.ts";
+  import type { AssetRow } from "../../api/types.ts";
   import { kindColor, kindShort } from "../../lib/assetKind.ts";
   import AssetIcon from "./AssetIcon.svelte";
-  import type { AssetIconName } from "./icons.ts";
+  import { KIND_ICONS } from "./icons.ts";
 
   let {
     asset,
@@ -20,18 +20,6 @@
     faded?: boolean;
   } = $props();
 
-  const ICONS: Record<AssetKind, AssetIconName> = {
-    image: "file",
-    svg: "flow",
-    html: "code",
-    markdown: "md",
-    mermaid: "flow",
-    json: "braces",
-    pdf: "doc",
-    text: "doc",
-    other: "file",
-  };
-
   let failed = $state<string | null>(null);
 </script>
 
@@ -41,7 +29,7 @@
   </span>
 {:else}
   <span class="tile kind" data-kind={asset.kind} style:--kc={kindColor(asset.kind)}>
-    <AssetIcon name={ICONS[asset.kind]} size={16} />
+    <AssetIcon name={KIND_ICONS[asset.kind]} size={16} />
     <span class="short">{kindShort(asset)}</span>
   </span>
 {/if}

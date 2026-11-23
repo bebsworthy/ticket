@@ -4,7 +4,8 @@
   // host's list. Hosts load it with `import()` on first open (a lazy
   // chunk). The Detail page owns one instance (its `?asset=<aid>` query);
   // the assets panel (TCK-sf0w) fills `actions` and `caption`, markdown
-  // embeds (TCK-xfx1) reuse it as is.
+  // embeds (TCK-xfx1) open it there, and through AssetViewerHost on the
+  // question surfaces.
   //
   // A Bits UI Dialog (as ShortcutHelp): focus trap, Esc and outside-press
   // dismissal. `onClose` is the host's: it restores focus to its opener.
@@ -83,6 +84,7 @@
       <Dialog.Content
         class="av-overlay"
         data-testid="asset-viewer"
+        data-own-keys
         aria-label={`${asset.filename} preview`}
         onOpenAutoFocus={(event) => {
           // Focus the dialog itself, not its first link: ←/→ work at

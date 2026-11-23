@@ -107,7 +107,9 @@
   import AssetCaption from "../components/assets/AssetCaption.svelte";
   import { theme as colorTheme } from "../lib/theme.svelte.ts";
   import { removals } from "../lib/assetRemoval.svelte.ts";
-  import { assetUrlMap } from "../lib/assetUrls.ts";
+  import { assetIndex, assetUrlMap } from "../lib/assetUrls.ts";
+  import { acceptFiles, insertAtCaret, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
+  import AssetPicker from "../components/AssetPicker.svelte";
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
@@ -322,6 +324,23 @@
     if (!editing && isDocTab(tab) && panes[tab].dirty) editing = true;
   });
 
+  // TCK-xfx1: where an asset inserted into a pane's source lands. An upload
+  // holds its pane: the human may be on the other tab when it is in. Done
+  // editing (or gone), the file just stays attached.
+  let sourceArea = $state<HTMLTextAreaElement | null>(null);
+  let gone = false;
+  $effect(() => () => {
+    gone = true;
+  });
+  const sourceSurface = (pane: EditorPane): InsertSurface => ({
+    code: projectCode,
+    ticket: ticketId,
+    read: () => (gone || !editing || isDeleted ? null : pane.draft),
+    write: (text) => pane.setDraft(text),
+    area: () => (activePane === pane ? sourceArea : null),
+  });
+  const surfaces = { desc: sourceSurface(panes.desc), spec: sourceSurface(panes.spec) };
+
   const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
 
   function switchTab(next: Tab): void {
@@ -512,6 +531,7 @@
 
   async function save(pane: EditorPane): Promise<void> {
     if (saving || !pane.dirty || isDeleted) return;
+    if (!placeholdersConfirmed(pane.draft, pane.base)) return;
     saving = true;
     try {
       let data: ContentSetData;
@@ -582,7 +602,7 @@
 
   // Detail-local floating surfaces own their keys (Esc ladder, `e`).
   const FLOATING =
-    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"], [data-testid="asset-viewer"], [data-testid="asset-editor"], [data-testid="asset-menu"], [data-testid="asset-versions"]';
+    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"], [data-testid="asset-viewer"], [data-testid="asset-editor"], [data-testid="asset-menu"], [data-testid="asset-versions"], [data-testid="asset-picker"]';
 
   /** TCK-0099: open the edit session on the active document and put the
    * caret in the source (the `e` key and the toolbar's Edit). */
@@ -663,13 +683,7 @@
       // Plain textarea floor (spec: mono + tab support): insert a literal
       // tab at the caret; the canonicalizer owns every other byte rule.
       event.preventDefault();
-      const area = event.currentTarget;
-      const start = area.selectionStart;
-      pane.setDraft(area.value.slice(0, start) + "\t" + area.value.slice(area.selectionEnd));
-      requestAnimationFrame(() => {
-        area.selectionStart = start + 1;
-        area.selectionEnd = start + 1;
-      });
+      insertAtCaret(event.currentTarget, "\t", (text) => pane.setDraft(text));
     }
   }
 
@@ -922,13 +936,15 @@
   const openAssetId = $derived(embedded ? localAsset : assetPeek.id);
   const assets = $derived((show.data?.assets ?? []) as AssetRow[]);
   const liveAssets = $derived(assets.filter((row) => !removals.has(projectCode, ticketId, row.id)));
-  const assetIndex = $derived(openAssetId === null ? -1 : liveAssets.findIndex((row) => row.id === openAssetId));
+  /** The embeds' rows (TCK-xfx1). */
+  const assetRows = $derived(assetIndex(liveAssets));
+  const openIndex = $derived(openAssetId === null ? -1 : liveAssets.findIndex((row) => row.id === openAssetId));
   /** The panel: the viewer's header acts through it (TCK-sf0w). */
   let assetsPanel = $state<ReturnType<typeof AssetsPanel>>();
   let assetEditorDirty = $state(false);
   let AssetViewerDialog = $state<typeof import("../components/AssetViewerDialog.svelte").default | null>(null);
 
-  /** Open the viewer on `aid` (the panel's rows; TCK-xfx1's embeds). */
+  /** Open the viewer on `aid` (the panel's rows, the markdown embeds). */
   function openAsset(aid: string): void {
     if (!embedded) {
       assetPeek.show(aid);
@@ -1427,7 +1443,7 @@
               >
               ·
               <span data-testid="decide-banner-title"
-                ><MarkdownView source={displayQuestion(first).title} inline {assetUrls} /></span
+                ><MarkdownView source={displayQuestion(first).title} inline {assetUrls} assets={assetRows} onOpenAsset={openAsset} /></span
               >
             </span>
             <button
@@ -1582,6 +1598,9 @@
                 >
                   Done
                 </button>
+                {#if !isDeleted}
+                  <AssetPicker surface={surfaces[activePane.tab]} testid="editor-asset" />
+                {/if}
                 {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
               {/if}
               {@render commentFilterControl()}
@@ -1622,6 +1641,7 @@
                   <CommentableDoc
                     bind:this={docview}
                     id={ticketId}
+                    code={projectCode}
                     target={activePane.tab}
                     content={activePane.canonical}
                     comments={show.data.comments}
@@ -1630,7 +1650,9 @@
                     showResolved={showResolved}
                     locked={false}
                     readonly={isDeleted}
-                    assetUrls={assetUrls}
+                    {assetUrls}
+                    assets={assetRows}
+                    onOpenAsset={openAsset}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1642,6 +1664,7 @@
                    off). -->
               <div class="split" data-testid="editor-split">
                 <textarea
+                  bind:this={sourceArea}
                   class="source"
                   data-testid="editor-source"
                   data-tab={activePane.tab}
@@ -1650,11 +1673,13 @@
                   value={activePane.draft}
                   oninput={(event) => activePane.setDraft(event.currentTarget.value)}
                   onkeydown={onSourceKeydown}
+                  {@attach acceptFiles(() => (isDeleted || !activePane ? null : surfaces[activePane.tab]))}
                 ></textarea>
                 <div class="preview" data-testid="editor-preview">
                   <CommentableDoc
                     bind:this={docview}
                     id={ticketId}
+                    code={projectCode}
                     target={activePane.tab}
                     content={activePane.canonical}
                     comments={show.data.comments}
@@ -1663,7 +1688,9 @@
                     showResolved={showResolved}
                     locked={activePane.dirty}
                     readonly={isDeleted}
-                    assetUrls={assetUrls}
+                    {assetUrls}
+                    assets={assetRows}
+                    onOpenAsset={openAsset}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1726,7 +1753,7 @@
                       onclick={() => void jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">
-                      <MarkdownView source={row.text} {assetUrls} />
+                      <MarkdownView source={row.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} />
                     </div>
                   </li>
                 {/each}
@@ -1785,7 +1812,7 @@
 
               {#if !isOpen && view.status !== "open"}
                 <!-- TCK-y72z: the outcome on the collapsed card. -->
-                <QuestionOutcome {view} {assetUrls} compact />
+                <QuestionOutcome {view} {assetUrls} assets={assetRows} onOpenAsset={openAsset} compact />
               {/if}
 
               {#if isOpen}
@@ -1796,6 +1823,8 @@
                   view={{ ...view, ticket: ticketId }}
                   code={projectCode}
                   {assetUrls}
+                  assets={assetRows}
+                  onOpenAsset={openAsset}
                   actions={isDeleted ? undefined : questionActions(view)}
                   ticketLine={false}
                   headingLevel={3}
@@ -2082,6 +2111,8 @@
           view={decidePanelView}
           code={projectCode}
           {assetUrls}
+          assets={assetRows}
+          onOpenAsset={openAsset}
           actions={questionActions(decidePanelView)}
           ticketLine={false}
           onclose={closeDecide}
@@ -2117,11 +2148,11 @@
   {/if}
 </section>
 
-{#if AssetViewerDialog && assetIndex >= 0}
+{#if AssetViewerDialog && openIndex >= 0}
   <AssetViewerDialog
     {ticketId}
     assets={liveAssets}
-    bind:index={() => assetIndex, (next: number) => {
+    bind:index={() => openIndex, (next: number) => {
       const row = liveAssets[next];
       if (row) openAsset(row.id);
     }}

@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-xfx1 — Assets in markdown.** A link to an asset on a line of its own
+  shows the asset: a diagram, an image, or a card that opens the viewer; one
+  inside a sentence gets a small kind chip. This holds in descriptions, specs,
+  comments and questions, on the question page and `/q` too. Every editor has
+  an Asset button that lists the ticket's assets and inserts the right
+  reference, and a file pasted into or dropped on the text is attached and
+  linked in place.
 - **TCK-sf0w — A new assets panel.** A ticket's assets are a list with a
   tile per kind, captions and versions. Add files by the button, a drop or a
   paste: each shows its progress and can be cancelled, a failed one stays with

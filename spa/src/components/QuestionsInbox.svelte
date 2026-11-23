@@ -47,6 +47,7 @@
   } from "../api/questions.ts";
   import DecisionPanel from "./DecisionPanel.svelte";
   import NothingToDecide from "./NothingToDecide.svelte";
+  import AssetViewerHost from "./AssetViewerHost.svelte";
   import QuestionOutcome from "./QuestionOutcome.svelte";
   import UndoToast from "./UndoToast.svelte";
   import MarkdownView from "./MarkdownView.svelte";
@@ -74,8 +75,8 @@
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
-  import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
-  import type { QueryEntry } from "../state/queries.svelte.ts";
+  import { assetIndex, assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
+  import { projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import type { AssetRow, GlobalInboxRow, InboxProject } from "../api/types.ts";
 
   let {
@@ -107,7 +108,9 @@
   // TCK-hg07: `assets/<name>` references resolve here too. The inbox has
   // no per-row asset list, so a ticket's list is fetched only when one of
   // its rows' markdown mentions `assets/` (a plain inbox makes no extra
-  // request). One query per ticket, shared by its rows.
+  // request). One query per ticket, shared by its rows; a ticket id names
+  // its ticket only with the project (TCK-st5d).
+  const ticketKey = (row: { project: string; ticket: string }): string => projectKey(row.project, row.ticket);
   let assetQueries = $state<Record<string, QueryEntry<{ assets: AssetRow[] }>>>({});
   $effect(() => {
     const wanted = new Map(
@@ -115,10 +118,10 @@
         .filter((row) =>
           mentionsAssets(row.question, row.context, ...row.suggestions.flatMap((s) => [s.text, s.detail])),
         )
-        .map((row) => [row.ticket, row.project]),
+        .map((row) => [ticketKey(row), row]),
     );
     const next: Record<string, QueryEntry<{ assets: AssetRow[] }>> = {};
-    for (const [ticket, project] of wanted) next[ticket] = untrack(() => useTicketAssets(ticket, project));
+    for (const [key, row] of wanted) next[key] = untrack(() => useTicketAssets(row.ticket, row.project));
     for (const query of Object.values(next)) query.mounted = true;
     assetQueries = next;
     return () => {
@@ -128,10 +131,26 @@
   const assetMaps = $derived(
     new Map(
       rows
-        .filter((row) => assetQueries[row.ticket] !== undefined)
-        .map((row) => [row.ticket, assetUrlMap(row.ticket, row.project, assetQueries[row.ticket]!.data?.assets)]),
+        .filter((row) => assetQueries[ticketKey(row)] !== undefined)
+        .map((row) => {
+          const list = assetQueries[ticketKey(row)]!.data?.assets;
+          return [ticketKey(row), { urls: assetUrlMap(row.ticket, row.project, list), rows: assetIndex(list) }];
+        }),
     ),
   );
+  /** The embed the viewer is open at (TCK-xfx1), by its question's ticket. */
+  let viewing = $state<{ project: string; ticket: string; aid: string } | null>(null);
+
+  /** What a row's markdown needs to show its ticket's assets. */
+  function embeds(row: GlobalInboxRow) {
+    const maps = assetMaps.get(ticketKey(row));
+    const { project, ticket } = row;
+    return {
+      assetUrls: maps?.urls,
+      assets: maps?.rows,
+      onOpenAsset: (aid: string) => (viewing = { project, ticket, aid }),
+    };
+  }
 
   // --- layout ---------------------------------------------------------------------------
 
@@ -352,7 +371,7 @@
   function onInboxKeydown(event: KeyboardEvent): void {
     // The panel handled it (a choice, Decide, a box's Esc).
     if (event.defaultPrevented) return;
-    if (help.open || palette.open) return; // a modal owns the keyboard
+    if (help.open || palette.open || viewing !== null) return; // a modal owns the keyboard
     if (peek?.onEscape(event) || inDrawer(event)) return; // the drawer's keys
     if (typingInto(event) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "u") {
@@ -674,14 +693,14 @@
                   onclick={(event) => onRowClick(event, row)}
                 >
                   <span class="q" data-testid="inbox-row-question"
-                    ><MarkdownView source={displayQuestion(row).title} inline assetUrls={assetMaps.get(row.ticket)} /></span
+                    ><MarkdownView source={displayQuestion(row).title} inline {...embeds(row)} /></span
                   >
                   {#if tab === "decide"}
                     <span class="meta">
                       <span data-testid="inbox-age" title={absoluteStamp(row.date)}>{ageOf(row.date)}</span>
                       {#if row.blocking}<span class="blk" data-testid="inbox-blocking">● blocking</span>{/if}
                       <span class="rec" data-testid="inbox-rec"
-                        >{#if rec.title !== null}→ <MarkdownView source={rec.title} inline />{:else}no recommendation{rec.context
+                        >{#if rec.title !== null}→ <MarkdownView source={rec.title} inline {...embeds(row)} />{:else}no recommendation{rec.context
                             ? ""
                             : " · no context"}{/if}</span
                       >
@@ -702,7 +721,7 @@
                 {#if tab === "waiting"}
                   <div class="extra">
                     {#if row.status === "answered"}
-                      <QuestionOutcome view={row} assetUrls={assetMaps.get(row.ticket)} compact waiting />
+                      <QuestionOutcome view={row} {...embeds(row)} compact waiting />
                     {:else if row.clarify?.note}
                       <p class="clar" data-testid="inbox-clarify-note">{row.clarify.note}</p>
                     {/if}
@@ -773,7 +792,7 @@
           <DecisionPanel
             view={selected}
             code={selected.project}
-            assetUrls={assetMaps.get(selected.ticket)}
+            {...embeds(selected)}
             actions={selected.ticket_deleted ? undefined : rowActions(selected)}
             {nav}
             onopenticket={(ticket, from) => openTicket(selected.project, ticket, from)}
@@ -799,6 +818,17 @@
     />
   {/if}
   <UndoToast onundone={restored} />
+  {#if viewing !== null}
+    {@const { project, ticket } = viewing}
+    <AssetViewerHost
+      ticketId={ticket}
+      code={project}
+      assets={assetQueries[ticketKey(viewing)]?.data?.assets ?? []}
+      aid={viewing.aid}
+      onMove={(aid) => (viewing = { project, ticket, aid })}
+      onClose={() => (viewing = null)}
+    />
+  {/if}
 </section>
 
 <style>

@@ -3,9 +3,9 @@ id: TCK-2fpe
 
 title: 'Asset management overhaul — types, UI, display, linking, embedding, editing, import'
 
-status: doing
-closed:
-status_changed: 2026-11-23T21:28:34Z
+status: done
+closed: 2026-11-23T23:53:32Z
+status_changed: 2026-11-23T23:53:32Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-5kha, TCK-hg07, TCK-nmah]
 
 parent:
 
-rank: 131072
+rank:
 ---
 
 # Description

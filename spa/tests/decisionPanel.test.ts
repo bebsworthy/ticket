@@ -415,6 +415,30 @@ describe("DecisionPanel: layout, links and keys", () => {
     await settled(() => expect(actions.approve).toHaveBeenCalledWith(2));
   });
 
+  it("TCK-xfx1: an asset card in an option opens the asset; click, Enter and Space choose nothing", async () => {
+    const onOpenAsset = vi.fn();
+    const row = {
+      id: "a-1", ticket: "TCK-0001", filename: "data.json", mime: "application/json", kind: "json" as const, size: 3,
+      sha256: "ab".repeat(32), caption: null, reference: "[data.json](assets/data.json)", version: 1, former_names: [],
+      created_at: "2026-11-24T10:00:00Z", updated_at: "2026-11-24T10:00:00Z", deleted_at: null,
+    };
+    const target = mount({
+      view: q({ suggestions: [{ text: "LRU", approved: false, detail: "[the data](assets/data.json)", recommended: false }] }),
+      actions: fakeActions(),
+      keys: true,
+      assets: new Map([["data.json", row]]),
+      assetUrls: new Map([["data.json", "/data.json"]]),
+      onOpenAsset,
+    });
+    await settled(() => expect($(target, "md-asset-card")).not.toBeNull());
+    const asset = $(target, "md-asset-card")!;
+    for (const key of ["Enter", " "]) expect(press(key, {}, asset).defaultPrevented).toBe(false); // the button's
+    asset.click();
+    expect(onOpenAsset).toHaveBeenCalledExactlyOnceWith("a-1");
+    flushSync();
+    expect(card(target, 1).getAttribute("aria-checked")).toBe("false");
+  });
+
   it("without keys, the window keys are left alone", () => {
     const target = mount({ actions: fakeActions() });
     press("1");

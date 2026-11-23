@@ -71,6 +71,13 @@ function safeDecode(text: string): string {
   }
 }
 
+/** Mark an element that resolved through the asset map (TCK-xfx1):
+ * attributes only, the embed pass (embeds.ts) reads them. */
+export function markAsset(el: HTMLElement, file: string): void {
+  el.classList.add("md-asset");
+  el.dataset.asset = file;
+}
+
 /** The host of an absolute http(s) or protocol-relative image URL —
  * `null` for a relative (same-origin, asset-route) one. */
 export function remoteHost(url: string): string | null {
@@ -214,14 +221,19 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
         }
         case "link": {
           let url = node.url ?? "#";
+          let asset: string | null = null;
           // TCK-nmah (q-a513ak4): `[spec.pdf](assets/spec.pdf)` rewrites
           // through the same filename → byte-route map as images (left
           // as written otherwise, so the label still renders as a link).
           const linkRef = /^assets\/([^/?#]+)$/.exec(url);
           const linkName = linkRef?.[1];
           if (linkName !== undefined && options?.assetUrls) {
-            const mapped = options.assetUrls.get(safeDecode(linkName));
-            if (mapped !== undefined && safeUrl(mapped)) url = mapped;
+            const file = safeDecode(linkName);
+            const mapped = options.assetUrls.get(file);
+            if (mapped !== undefined && safeUrl(mapped)) {
+              url = mapped;
+              asset = file;
+            }
           }
           if (safeUrl(url)) {
             const el = document.createElement("a");
@@ -230,6 +242,7 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
             // SPA-side (spec): links open in a new tab, never this app.
             el.target = "_blank";
             el.rel = "noopener";
+            if (asset !== null) markAsset(el, asset);
             parent.appendChild(el);
             renderInline(el, node.children);
           } else {
@@ -245,12 +258,15 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
         }
         case "image": {
           let url = node.url ?? "";
+          let asset: string | null = null;
           const assetRef = /^assets\/([^/]+)$/.exec(url);
           const assetName = assetRef?.[1];
           if (assetRef && assetName !== undefined && options?.assetUrls) {
-            const mapped = options.assetUrls.get(decodeURIComponent(assetName));
+            const file = safeDecode(assetName);
+            const mapped = options.assetUrls.get(file);
             if (mapped !== undefined && safeUrl(mapped)) {
               url = mapped;
+              asset = file;
             } else {
               warnings.push(`unresolved asset reference skipped: ${url}`);
               break;
@@ -264,7 +280,9 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
               // must not leak the viewer's IP/time to a third party).
               parent.appendChild(remotePlaceholder(document, url, node.alt ?? "", host));
             } else {
-              parent.appendChild(markdownImage(document, url, node.alt ?? ""));
+              const el = markdownImage(document, url, node.alt ?? "");
+              if (asset !== null) markAsset(el, asset);
+              parent.appendChild(el);
             }
           } else {
             // Unsafe scheme on an image src: render nothing (an <img> with

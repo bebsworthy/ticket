@@ -1,7 +1,8 @@
 // Asset resolution for every markdown surface (TCK-hg07). The renderer
 // rewrites the canonical `assets/<name>` image/link references through a
-// filename → byte-route map (render.ts `assetUrls`, TCK-0088); these are
-// the two ways a surface gets one:
+// filename → byte-route map (render.ts `assetUrls`, TCK-0088), and the embed
+// pass (markdown/embeds.ts) reads the rows through `assetIndex`; these are
+// the two ways a surface gets its map:
 //
 // - `assetUrlMap` builds it from an asset list the surface already holds
 //   (the detail view's `task show` payload).
@@ -44,6 +45,25 @@ export function assetUrlMap(
     const version = asset.sha256.slice(0, 8);
     return `${assetBytesUrl(ticketId, asset.id, projectCode)}?v=${version}`;
   }
+}
+
+/** name → row, for the surfaces that embed assets (TCK-xfx1): `assetUrlMap`'s
+ * names over the live rows. A former name two assets had is left out — only
+ * the server knows who dropped it last — so such a reference stays the plain
+ * link or image its URL gives. */
+export function assetIndex(assets: readonly AssetRow[] | null | undefined): Map<string, AssetRow> {
+  const live = (assets ?? []).filter((asset) => asset.deleted_at === null);
+  const index = new Map<string, AssetRow>();
+  const shared = new Set<string>();
+  for (const asset of live) {
+    for (const name of asset.former_names) {
+      if (index.has(name)) shared.add(name);
+      index.set(name, asset);
+    }
+  }
+  for (const name of shared) index.delete(name);
+  for (const asset of live) index.set(asset.filename, asset);
+  return index;
 }
 
 /** Does any of these markdown sources reference a ticket asset? */

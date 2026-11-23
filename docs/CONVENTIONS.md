@@ -308,6 +308,15 @@ discover a new gotcha, add it here under its area.
 - A Bits menu trigger opens on a touch's `pointerup`; the tap's `click` then
   hits whatever opened under the finger. A bottom sheet opens on the `click`
   (`AssetMenu.svelte`). Only Playwright's `tap()` shows it, never `click()`.
+- A post-render markdown pass (`mermaid.ts`, `embeds.ts`) adds no text nodes:
+  labels are attributes drawn by CSS (`content: attr(…)`). The leaf map and
+  the comment anchors count every text node.
+- Change a textarea's text through `lib/textInsert.ts` (`execCommand`):
+  assigning `value` drops the native undo stack.
+- An `InsertSurface` names a draft, never a textarea: an upload may finish
+  after the tab changed, and its `read()` is null once the draft is gone.
+- A query entry's `mounted` is one flag per key: only the view that owns the
+  entry sets it. A popover over the same data fetches for itself.
 - `history.back()` is asynchronous: a `pushState` before its `popstate` is
   undone by it. A step that can follow a close waits (`lib/peek.svelte.ts`).
 - A deferred write (an undo window) lives at module level, keyed

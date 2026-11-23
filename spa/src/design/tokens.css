@@ -314,6 +314,12 @@ body {
   }
 }
 
+/* TCK-xfx1: files dragged over a markdown textarea that takes them. */
+.tk-drop-target {
+  outline: 2px dashed var(--tk-accent);
+  outline-offset: -2px;
+}
+
 /*
  * TCK-0101: the heading hierarchy — three levels, defined once.
  *

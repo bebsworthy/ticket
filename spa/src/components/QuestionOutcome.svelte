@@ -9,7 +9,7 @@
   // outcome of kind "none" renders nothing. TCK-t8a2: `waiting` (the
   // inbox's Waiting on agent rows) reads "answered <local date> · waiting
   // <age>" instead — how long the agent has had it.
-  import type { QuestionView } from "../api/types.ts";
+  import type { AssetRow, QuestionView } from "../api/types.ts";
   import { absoluteStamp, ageAgo, ageOf, decisionDate, localDate, outcomeOf } from "../lib/questions.ts";
   import ActorLabel from "./ActorLabel.svelte";
   import MarkdownView from "./MarkdownView.svelte";
@@ -17,11 +17,15 @@
   let {
     view,
     assetUrls,
+    assets,
+    onOpenAsset,
     compact = false,
     waiting = false,
   }: {
     view: QuestionView;
     assetUrls?: Map<string, string>;
+    assets?: Map<string, AssetRow>;
+    onOpenAsset?: (aid: string) => void;
     /** The dense form (the ticket tab's collapsed card). */
     compact?: boolean;
     /** The Waiting on agent form of the meta line. */
@@ -41,7 +45,7 @@
           {#if index > 0}<span class="sep" aria-hidden="true"> + </span>{/if}
           <span class="option" data-testid="q-outcome-option" data-n={option.n}>
             <span class="tick" aria-hidden="true">✓</span>
-            Option {option.n} · <MarkdownView source={option.text} inline {assetUrls} />
+            Option {option.n} · <MarkdownView source={option.text} inline {assetUrls} {assets} {onOpenAsset} />
           </span>
         {/each}
       </p>

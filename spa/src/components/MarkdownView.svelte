@@ -18,21 +18,29 @@
   // re-themes diagrams (from the cache, or one new render). A click on a
   // markdown image or diagram opens the shared Lightbox.
   //
+  // TCK-xfx1: with `assets` a second pass embeds the ticket's assets
+  // (lib/markdown/embeds.ts): chips in the line, cards and diagrams in
+  // block hosts, whose click goes to `onOpenAsset`.
+  //
   // TCK-paa6: opt-in `linkifyIds` turns the current project's ticket ids
   // in the text (outside code and links) into links; a plain click calls
   // `onopen` (default: the router). The comment-anchored renderer
   // (CommentableDoc) never sets it.
   import { renderDocument } from "../lib/markdown/render.ts";
   import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
+  import { hydrateAssetEmbeds } from "../lib/markdown/embeds.ts";
   import { theme } from "../lib/theme.svelte.ts";
   import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
   import { linkifyTicketIds } from "../lib/markdown/linkify.ts";
   import { router } from "../lib/router.svelte.ts";
+  import type { AssetRow } from "../api/types.ts";
   import Lightbox from "./Lightbox.svelte";
 
   let {
     source = "",
     assetUrls,
+    assets,
+    onOpenAsset,
     inline = false,
     linkifyIds,
   }: {
@@ -41,6 +49,10 @@
     inline?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
     assetUrls?: Map<string, string>;
+    /** TCK-xfx1: the rows behind `assetUrls`, for the embeds; a click on one
+     * calls `onOpenAsset`. */
+    assets?: Map<string, AssetRow>;
+    onOpenAsset?: (aid: string) => void;
     /** TCK-paa6: link this project's ticket ids (see the header note). */
     linkifyIds?: { code: string; onopen?: (id: string) => void };
   } = $props();
@@ -69,8 +81,21 @@
     target.replaceChildren(rendered);
     warnings = result.warnings;
     const pass = new AbortController();
-    void hydrateDiagrams(rendered, { scheme, signal: pass.signal }).then((extra) => {
-      if (!pass.signal.aborted && extra.length > 0) warnings = [...result.warnings, ...extra];
+    const passes = [hydrateDiagrams(rendered, { scheme, signal: pass.signal })];
+    if (assets && assetUrls) {
+      passes.push(
+        hydrateAssetEmbeds(rendered, {
+          assets,
+          urls: assetUrls,
+          scheme,
+          signal: pass.signal,
+          inline,
+          onOpen: (aid) => onOpenAsset?.(aid),
+        }),
+      );
+    }
+    void Promise.all(passes).then((extra) => {
+      if (!pass.signal.aborted && extra.flat().length > 0) warnings = [...result.warnings, ...extra.flat()];
     });
     return () => {
       pass.abort();

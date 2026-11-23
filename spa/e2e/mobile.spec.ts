@@ -320,6 +320,21 @@ test.describe("mobile markdown media (spawned server, hermetic temp project)", (
   });
 });
 
+const overflow = (page: Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+/** Every visible control of `scope` is at least 40px in both directions. */
+async function bigTargets(page: Page, scope: string): Promise<void> {
+  const small = await page.locator(scope).evaluate((root) =>
+    [...root.querySelectorAll<HTMLElement>("button, a, [role=menuitem]")]
+      .map((el) => ({ el, box: el.getBoundingClientRect() }))
+      .filter(({ el, box }) => box.width > 0 && getComputedStyle(el).visibility !== "hidden")
+      .filter(({ box }) => box.width < 40 || box.height < 40)
+      .map(({ el, box }) => `${el.dataset.testid ?? el.textContent}: ${box.width}×${box.height}`),
+  );
+  expect(small).toEqual([]);
+}
+
 // TCK-sf0w: the assets panel at phone width — no sideways scroll, 40px
 // targets, the ⋯ menu and the versions as bottom sheets.
 test.describe("mobile assets panel (spawned server, hermetic temp project)", () => {
@@ -333,21 +348,6 @@ test.describe("mobile assets panel (spawned server, hermetic temp project)", () 
     }
   });
   const { cli, r } = p;
-
-  const overflow = (page: Page) =>
-    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-
-  /** Every visible control of `scope` is at least 40px in both directions. */
-  async function bigTargets(page: Page, scope: string): Promise<void> {
-    const small = await page.locator(scope).evaluate((root) =>
-      [...root.querySelectorAll<HTMLElement>("button, a, [role=menuitem]")]
-        .map((el) => ({ el, box: el.getBoundingClientRect() }))
-        .filter(({ el, box }) => box.width > 0 && getComputedStyle(el).visibility !== "hidden")
-        .filter(({ box }) => box.width < 40 || box.height < 40)
-        .map(({ el, box }) => `${el.dataset.testid ?? el.textContent}: ${box.width}×${box.height}`),
-    );
-    expect(small).toEqual([]);
-  }
 
   test("rows, buttons and sheets fit; the sheet's actions work", async ({ page }) => {
     await page.goto(r(`${p.base}/MAP/t/MAP-0001`));
@@ -423,6 +423,66 @@ test.describe("mobile assets panel (spawned server, hermetic temp project)", () 
     });
     expect(drawer).toBeLessThanOrEqual(0);
     await bigTargets(page, '[data-testid="assets-panel"]');
+  });
+});
+
+// TCK-xfx1: the asset picker as a bottom sheet, the embeds at phone width.
+test.describe("mobile assets in markdown (spawned server, hermetic temp project)", () => {
+  const p = useProject("MEM", () => {
+    cli(["task", "new", "Phone embeds", "--status", "todo"]); // MEM-0001
+    const long = "a-very-long-file-name-that-does-not-fit-on-a-phone-screen-at-all-2026-final.json";
+    writeFileSync(join(p.dir, long), "{}\n");
+    writeFileSync(join(p.dir, "wizard.html"), "<!doctype html><h1>Wizard</h1>\n");
+    for (const name of [long, "wizard.html"]) {
+      cli(["task", r("MEM-0001"), "asset", "add", join(p.dir, name), "--caption", "A caption that is rather long for a phone as well"]);
+    }
+    cli(["task", r("MEM-0001"), "desc", "set"], {
+      input: `[Facts](assets/${long})\n\n[Wizard](assets/wizard.html)\n\nSee [Wizard](assets/wizard.html).\n`,
+    });
+  });
+  const { cli, r } = p;
+
+  test("the picker is a sheet: list, filter, insert by tap", async ({ page }) => {
+    await page.goto(r(`${p.base}/MEM/t/MEM-0001?edit=1`));
+    const source = page.getByTestId("editor-source");
+    await source.fill("Intro ");
+    const trigger = page.getByTestId("editor-asset");
+    expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    await trigger.tap();
+    const sheet = page.getByTestId("asset-picker");
+    await expect(sheet).toHaveAttribute("data-sheet");
+    await expect(sheet.getByRole("option")).toHaveCount(2);
+    // The keyboard stays down until the filter is tapped.
+    await expect(page.getByTestId("asset-picker-filter")).not.toBeFocused();
+    const box = (await sheet.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    expect(Math.round(box.x)).toBe(0);
+    expect(Math.round(box.width)).toBe(viewport.width);
+    expect(Math.round(box.y + box.height)).toBe(viewport.height);
+    await bigTargets(page, '[data-testid="asset-picker"]');
+    for (const option of await sheet.getByRole("option").all()) {
+      expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    }
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.getByTestId("asset-picker-filter").fill("wizard");
+    await sheet.getByRole("option").tap();
+    await expect(sheet).toHaveCount(0);
+    await expect(source).toHaveValue("Intro [A caption that is rather long for a phone as well](assets/wizard.html)");
+    await page.getByTestId("editor-revert").tap();
+  });
+
+  test("cards fit and open the viewer by tap", async ({ page }) => {
+    await page.goto(r(`${p.base}/MEM/t/MEM-0001`));
+    const cards = page.getByTestId("editor-read").getByTestId("md-asset-card");
+    await expect(cards).toHaveCount(2);
+    for (const card of await cards.all()) {
+      const box = (await card.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(40);
+      expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    }
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await cards.last().tap();
+    await expect(page.getByTestId("asset-viewer-title")).toHaveText("wizard.html");
   });
 });
 

@@ -1,9 +1,9 @@
-/* Markdown media (TCK-hg07): images, remote-image placeholders and
-   mermaid diagrams, shared by every markdown host (MarkdownView and
-   CommentableDoc both render a `.md-render` root). Global, scoped by the
-   renderer's own classes — one copy instead of one per host. Visible
-   labels are CSS-drawn: the renderer's tracked DOM holds no untracked
-   text (render.ts header). */
+/* Markdown media (TCK-hg07): images, remote-image placeholders, mermaid
+   diagrams and asset embeds (TCK-xfx1, embeds.ts), shared by every markdown
+   host (MarkdownView and CommentableDoc both render a `.md-render` root).
+   Global, scoped by the renderer's own classes — one copy instead of one
+   per host. Visible labels are CSS-drawn: the renderer's tracked DOM holds
+   no untracked text (render.ts header). */
 .md-render img.md-img {
   max-width: 100%;
   height: auto;
@@ -52,4 +52,113 @@
 }
 .md-render pre.md-diagram-source:not(.md-diagram-source-open) {
   display: none;
+}
+
+/* TCK-xfx1: asset embeds. The tile and its colors are AssetTile's. */
+.md-render img.md-embed {
+  display: block;
+  margin: var(--tk-space-3) 0;
+}
+.md-render .md-embed-host {
+  display: none;
+}
+.md-render .md-asset-chip::after {
+  background: color-mix(in srgb, var(--kc) 12%, var(--tk-surface));
+  border: 1px solid color-mix(in srgb, var(--kc) 35%, var(--tk-border));
+  border-radius: 4px;
+  color: var(--kc);
+  content: attr(data-short);
+  display: inline-block;
+  font: 600 9px/1 var(--tk-font-mono);
+  letter-spacing: 0.02em;
+  margin-left: 0.35em;
+  padding: 2px 4px;
+  text-decoration: none;
+  vertical-align: 1px;
+}
+.md-render .md-asset-chip[data-label]::before {
+  content: attr(data-label);
+}
+.md-render .md-asset-card {
+  align-items: center;
+  background: var(--tk-surface);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--tk-text);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  gap: 10px;
+  margin: var(--tk-space-2) 0 var(--tk-space-3);
+  max-width: 26rem;
+  padding: 8px 12px 8px 8px;
+  text-align: left;
+  width: 100%;
+}
+.md-render .md-asset-card:hover {
+  border-color: color-mix(in srgb, var(--kc) 45%, var(--tk-border));
+}
+.md-render .md-asset-card:focus-visible {
+  outline: 2px solid var(--tk-accent);
+  outline-offset: 1px;
+}
+.md-render .md-asset-tile {
+  align-items: center;
+  background: color-mix(in srgb, var(--kc) 12%, var(--tk-surface));
+  border: 1px solid color-mix(in srgb, var(--kc) 35%, var(--tk-border));
+  border-radius: 5px;
+  box-sizing: border-box;
+  color: var(--kc);
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  height: 40px;
+  justify-content: center;
+  width: 40px;
+}
+.md-render .md-asset-tile svg {
+  fill: none;
+  height: 16px;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  width: 16px;
+}
+.md-render .md-asset-card [data-label]::before {
+  content: attr(data-label);
+}
+.md-render .md-asset-short {
+  font: 600 9px/1 var(--tk-font-mono);
+  letter-spacing: 0.02em;
+}
+.md-render .md-asset-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  font-size: var(--tk-font-size-sm);
+  line-height: 1.35;
+  min-width: 0;
+}
+.md-render .md-asset-name,
+.md-render .md-asset-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-render .md-asset-name {
+  font-weight: 500;
+}
+.md-render .md-asset-caption,
+.md-render .md-asset-meta {
+  color: var(--tk-text-muted);
+  font-size: var(--tk-font-size-xs);
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .md-render .md-asset-tile {
+    height: 48px;
+    width: 48px;
+  }
 }

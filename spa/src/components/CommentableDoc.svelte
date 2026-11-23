@@ -29,6 +29,9 @@
   import MarkdownView from "./MarkdownView.svelte";
   import { Popover } from "bits-ui";
   import { renderDocument } from "../lib/markdown/render.ts";
+  import AssetPicker from "./AssetPicker.svelte";
+  import { hydrateAssetEmbeds } from "../lib/markdown/embeds.ts";
+  import { acceptFiles, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
   import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
   import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
   import { theme } from "../lib/theme.svelte.ts";
@@ -42,11 +45,13 @@
     type AnchorSpan,
   } from "../lib/commentDoc.ts";
   import { commentAdd, commentDelete, commentEdit, commentSetStatus } from "../api/comments.ts";
+  import { getActiveProject } from "../api/project.ts";
   import { invalidate } from "../state/queries.svelte.ts";
-  import type { CommentView } from "../api/types.ts";
+  import type { AssetRow, CommentView } from "../api/types.ts";
 
   let {
     id,
+    code = getActiveProject(),
     target,
     content = "",
     comments = [],
@@ -56,11 +61,15 @@
     locked = false,
     readonly = false,
     assetUrls,
+    assets,
+    onOpenAsset,
     onToast = (_text: string) => {},
     onRemoved = (_comment: CommentView) => {},
   }: {
     /** The ticket id — comment mutations post against it. */
     id: string;
+    /** Its project. */
+    code?: string | null;
     /** Which document this instance renders ("desc" | "spec"). */
     target: "desc" | "spec";
     /** The CANONICAL content to render (what a save lands). */
@@ -78,6 +87,10 @@
     readonly?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
     assetUrls?: Map<string, string>;
+    /** TCK-xfx1: the rows behind `assetUrls`, for the embeds; a click on one
+     * calls `onOpenAsset`. */
+    assets?: Map<string, AssetRow>;
+    onOpenAsset?: (aid: string) => void;
     onToast?: (text: string) => void;
     onRemoved?: (comment: CommentView) => void;
   } = $props();
@@ -108,18 +121,26 @@
     // Overlays split text nodes, so selection mapping MUST use the
     // post-overlay context applyOverlays returns (re-registered pieces).
     ctx = locked ? null : applyOverlays(context, document, rows);
-    // TCK-hg07: mermaid fences hydrate AFTER the overlays (the pass adds
-    // no text nodes, so the leaf map above stays valid). This effect
-    // re-runs on every comment change — the diagram cache makes that
-    // free. A dirty pane is the editor preview mid-typing: new renders
+    // TCK-hg07: mermaid fences hydrate AFTER the overlays, and so do the
+    // asset embeds of TCK-xfx1 (the passes add no text nodes, so the leaf
+    // map above stays valid). This effect re-runs on every comment change —
+    // the diagram cache makes that free. A dirty pane is the editor preview mid-typing: new renders
     // wait 300 ms (each keystroke aborts the previous pass).
     const pass = new AbortController();
-    void hydrateDiagrams(result.root, {
-      scheme,
-      signal: pass.signal,
-      delayMs: locked ? 300 : 0,
-    }).then((extra) => {
-      if (!pass.signal.aborted && extra.length > 0) warnings = [...result.warnings, ...extra];
+    const passOptions = { scheme, signal: pass.signal, delayMs: locked ? 300 : 0 };
+    const passes = [hydrateDiagrams(result.root, passOptions)];
+    if (assets && assetUrls) {
+      passes.push(
+        hydrateAssetEmbeds(result.root, {
+          ...passOptions,
+          assets,
+          urls: assetUrls,
+          onOpen: (aid) => onOpenAsset?.(aid),
+        }),
+      );
+    }
+    void Promise.all(passes).then((extra) => {
+      if (!pass.signal.aborted && extra.flat().length > 0) warnings = [...result.warnings, ...extra.flat()];
     });
     return () => {
       pass.abort();
@@ -231,6 +252,7 @@
     if (!composer || composer.saving || locked || readonly) return;
     const text = composer.text;
     if (text.trim().length === 0) return; // the server refuses empty text; keep composing
+    if (!placeholdersConfirmed(text)) return;
     composer.saving = true;
     try {
       const created = await commentAdd(id, buildCommentBody(target, composer.span, text));
@@ -244,6 +266,39 @@
       // The composer may have been closed while the request was in flight.
       if (composer) composer.saving = false;
     }
+  }
+
+  // TCK-xfx1: where an asset inserted into a comment lands. An upload holds
+  // the composer (the thread's edit) it started in: reopened on another
+  // selection, it is another draft.
+  let composerArea = $state<HTMLTextAreaElement | null>(null);
+  function composerSurface(): InsertSurface {
+    const span = composer?.span;
+    const own = (): boolean => composer !== null && composer.span === span;
+    return {
+      code,
+      ticket: id,
+      read: () => (composer !== null && own() ? composer.text : null),
+      write: (text) => {
+        if (composer !== null && own()) composer.text = text;
+      },
+      area: () => (own() ? composerArea : null),
+    };
+  }
+
+  let editArea = $state<HTMLTextAreaElement | null>(null);
+  function editSurface(): InsertSurface {
+    const comment = thread?.id;
+    const own = (): boolean => editing && thread?.id === comment;
+    return {
+      code,
+      ticket: id,
+      read: () => (own() ? editText : null),
+      write: (text) => {
+        if (own()) editText = text;
+      },
+      area: () => (own() ? editArea : null),
+    };
   }
 
   // --- the thread popover -------------------------------------------------------------------
@@ -365,6 +420,7 @@
 
   function saveEdit(): void {
     if (!threadRow || editText.trim().length === 0) return;
+    if (!placeholdersConfirmed(editText, threadRow.text)) return;
     void run(() => commentEdit(id, threadRow!.id, editText));
   }
 
@@ -517,14 +573,17 @@
           {/each}
         </blockquote>
         <textarea
+          bind:this={composerArea}
           data-testid="comment-composer-text"
           placeholder="Comment (markdown)"
           value={composer.text}
           oninput={(event) => {
             composer!.text = event.currentTarget.value;
           }}
+          {@attach acceptFiles(() => (readonly ? null : composerSurface()))}
         ></textarea>
         <div class="cdoc-row">
+          <span class="cdoc-asset"><AssetPicker surface={composerSurface()} testid="comment-composer-asset" /></span>
           <button type="button" class="tk-btn tk-btn-secondary" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
             Cancel
           </button>
@@ -598,13 +657,16 @@
       <blockquote class="cdoc-quote" data-testid="thread-src">{threadRow.src_text}</blockquote>
       {#if editing && !readonly}
         <textarea
+          bind:this={editArea}
           data-testid="thread-edit-text"
           value={editText}
           oninput={(event) => {
             editText = event.currentTarget.value;
           }}
+          {@attach acceptFiles(() => (readonly ? null : editSurface()))}
         ></textarea>
         <div class="cdoc-row">
+          <span class="cdoc-asset"><AssetPicker surface={editSurface()} testid="thread-edit-asset" /></span>
           <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-edit-cancel" onclick={() => (editing = false)}>
             Cancel
           </button>
@@ -620,7 +682,7 @@
         </div>
       {:else}
         <div class="cdoc-thread-text" data-testid="thread-text">
-          <MarkdownView source={threadRow.text} {assetUrls} />
+          <MarkdownView source={threadRow.text} {assetUrls} {assets} {onOpenAsset} />
         </div>
         {#if !threadRow.deleted_at && !readonly}
           <div class="cdoc-row">
@@ -842,6 +904,9 @@
     display: flex;
     gap: var(--tk-space-2);
     justify-content: flex-end;
+  }
+  .cdoc-asset {
+    margin-right: auto;
   }
   /* TCK-0101: the row's buttons are .tk-btn variants (tokens.css). */
   .cdoc-head {

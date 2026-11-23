@@ -143,16 +143,22 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
     await expect(page.locator('img.md-img[src="https://remote.example/far.png"]')).toBeVisible();
     await expect.poll(() => remote.length).toBe(1);
     expect(remote[0]?.referer).toBeUndefined();
+    await page.locator('img.md-img[src="https://remote.example/far.png"]').click();
+    await expect(page.getByTestId("md-lightbox")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("md-lightbox")).toHaveCount(0);
   });
 
-  test("images fit the column; image and diagram clicks open the lightbox", async ({ page }) => {
+  test("images fit the column; an asset opens the viewer, a diagram or remote image the lightbox", async ({ page }) => {
     await page.goto(r(`${p.base}/MDR/t/MDR-0001`));
     const image = page.locator('.cdoc-host img.md-img[alt="probe"]');
     await expect(image).toHaveAttribute("src", r(PNG_URL));
     expect(await image.evaluate((el) => getComputedStyle(el).maxWidth)).toBe("100%");
+    // An asset's image is the asset (TCK-xfx1).
     await image.click();
-    await expect(page.getByTestId("md-lightbox")).toBeVisible();
+    await expect(page.getByTestId("asset-viewer")).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(page.getByTestId("asset-viewer")).toHaveCount(0);
     await expect(page.getByTestId("md-lightbox")).toHaveCount(0);
     await diagramLoaded(page);
     await page.locator('[data-testid="md-diagram"] img').first().click();

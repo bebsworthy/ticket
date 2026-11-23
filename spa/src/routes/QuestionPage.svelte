@@ -58,9 +58,10 @@
   import { pageKey } from "../lib/inboxKeys.ts";
   import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
   import { undo, type UndoOffer } from "../lib/undo.svelte.ts";
-  import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
+  import { assetIndex, assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
+  import AssetViewerHost from "../components/AssetViewerHost.svelte";
   import DecisionPanel from "../components/DecisionPanel.svelte";
   import NothingToDecide from "../components/NothingToDecide.svelte";
   import UndoToast from "../components/UndoToast.svelte";
@@ -137,6 +138,9 @@
   const assetUrls = $derived(
     row && assets ? assetUrlMap(row.ticket, projectCode, assets.data?.assets) : undefined,
   );
+  const assetRows = $derived(assets ? assetIndex(assets.data?.assets) : undefined);
+  /** The embed the viewer is open at (TCK-xfx1). */
+  let viewing = $state<string | null>(null);
 
   // --- walking --------------------------------------------------------------------
 
@@ -317,7 +321,7 @@
 
   function onKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented) return;
-    if (help.open || palette.open) return; // a modal owns the keyboard
+    if (help.open || palette.open || viewing !== null) return; // a modal owns the keyboard
     if (peek.onEscape(event) || inDrawer(event)) return; // the drawer's keys
     if (typingInto(event)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -414,6 +418,8 @@
         view={row}
         code={projectCode}
         {assetUrls}
+        assets={assetRows}
+        onOpenAsset={(aid) => (viewing = aid)}
         actions={readOnly ? undefined : actions}
         {nav}
         onopenticket={(ticket) => openTicket(ticket)}
@@ -428,6 +434,16 @@
     <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} from={row?.id ?? target} docked />
   {/if}
   <UndoToast onundone={restored} />
+  {#if viewing !== null && row}
+    <AssetViewerHost
+      ticketId={row.ticket}
+      code={projectCode}
+      assets={assets?.data?.assets ?? []}
+      aid={viewing}
+      onMove={(aid) => (viewing = aid)}
+      onClose={() => (viewing = null)}
+    />
+  {/if}
 </section>
 
 <style>

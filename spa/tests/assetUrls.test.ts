@@ -2,7 +2,7 @@
 // a current name wins, and the URL changes with the bytes.
 
 import { describe, expect, it } from "vitest";
-import { assetUrlMap } from "../src/lib/assetUrls.ts";
+import { assetIndex, assetUrlMap } from "../src/lib/assetUrls.ts";
 import { renderDocument } from "../src/lib/markdown/render.ts";
 import type { AssetRow } from "../src/api/types.ts";
 
@@ -79,5 +79,35 @@ describe("assetUrlMap", () => {
     expect(root.querySelector("img")?.getAttribute("src")).toBe(url);
     expect(root.querySelector("a")?.getAttribute("href")).toBe(url);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe("assetIndex (TCK-xfx1)", () => {
+  const index = (...assets: AssetRow[]): Record<string, string> =>
+    Object.fromEntries([...assetIndex(assets)].map(([name, row]) => [name, row.id]));
+
+  it("maps current and former names to the row", () => {
+    expect(index(asset("a-1111111", "c.png", ["a.png", "b.png"]))).toEqual({
+      "a.png": "a-1111111",
+      "b.png": "a-1111111",
+      "c.png": "a-1111111",
+    });
+    expect(assetIndex(null).size).toBe(0);
+  });
+
+  it("a current name wins over another asset's former one, whatever the order", () => {
+    const renamed = asset("a-1111111", "new.png", ["shot.png"]);
+    const holder = asset("a-2222222", "shot.png");
+    for (const rows of [[renamed, holder], [holder, renamed]]) {
+      expect(index(...rows)["shot.png"]).toBe("a-2222222");
+    }
+  });
+
+  it("a former name two live assets had is nobody's; a deleted asset has none", () => {
+    const first = asset("a-1111111", "one.png", ["shot.png"]);
+    const second = asset("a-2222222", "two.png", ["shot.png"]);
+    expect(Object.keys(index(first, second)).sort()).toEqual(["one.png", "two.png"]);
+    const gone = { ...second, deleted_at: "2026-11-24T10:00:00Z" };
+    expect(index(first, gone)).toEqual({ "one.png": "a-1111111", "shot.png": "a-1111111" });
   });
 });

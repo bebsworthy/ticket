@@ -1,5 +1,7 @@
-// The assets panel's line icons (TCK-sf0w): 16-unit paths drawn in the
-// text color.
+// The asset line icons (TCK-sf0w), for the panel and the markdown embeds:
+// 16-unit paths drawn in the text color.
+import type { AssetKind } from "../../api/types.ts";
+
 export type AssetIconName =
   | "copy"
   | "more"
@@ -47,4 +49,17 @@ export const ICON_PATHS: Record<AssetIconName, string> = {
   braces: "M5.5 2.5H5a1.5 1.5 0 0 0-1.5 1.5v2.2L2 8l1.5 1.8V12A1.5 1.5 0 0 0 5 13.5h.5M10.5 2.5h.5A1.5 1.5 0 0 1 12.5 4v2.2L14 8l-1.5 1.8V12a1.5 1.5 0 0 1-1.5 1.5h-.5",
   doc: "M9.5 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5zM5 8.5h6M5 11h4",
   md: "M3 3.5h10A1.5 1.5 0 0 1 14.5 5v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 11V5A1.5 1.5 0 0 1 3 3.5ZM4 10V6l2 2 2-2v4M11 6v4M9.5 8.5 11 10l1.5-1.5",
+};
+
+/** The icon on a kind's tile. */
+export const KIND_ICONS: Record<AssetKind, AssetIconName> = {
+  image: "file",
+  svg: "flow",
+  html: "code",
+  markdown: "md",
+  mermaid: "flow",
+  json: "braces",
+  pdf: "doc",
+  text: "doc",
+  other: "file",
 };

@@ -3,9 +3,9 @@ id: TCK-xfx1
 
 title: 'Assets in markdown — editor picker, link syntax and inline embeds on every surface'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-23T23:53:33Z
+status_changed: 2026-11-23T23:53:33Z
 
 theme: web-ui
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 6094848
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

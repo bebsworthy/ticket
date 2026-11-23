@@ -142,7 +142,8 @@ export function sizedSvg(svg: string): string {
   return next + svg.slice(tag.length);
 }
 
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
+/** Resolve after `ms`, or at once when `signal` aborts. */
+export function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (ms <= 0 || signal?.aborted) {
       resolve();
@@ -187,7 +188,7 @@ export interface RenderDiagramOptions {
 }
 
 /** Is `source` already rendered for `scheme` (a cache hit costs nothing)? */
-function isCached(source: string, scheme: DiagramScheme): boolean {
+export function isCached(source: string, scheme: DiagramScheme): boolean {
   return cache.has(`${scheme}\0${source}`);
 }
 

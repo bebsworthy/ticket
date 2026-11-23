@@ -693,7 +693,7 @@ describe("the Detail Questions tab", () => {
       if (!text()) throw new Error("not rendered");
     });
     expect(text()?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000001?v=00000000");
-    expect(text()?.className).toBe("md-img");
+    expect(text()?.className).toBe("md-img md-asset");
     const row = target.querySelector('[data-qid="q-000001"] [data-testid="q-option"][data-idx="0"]')!;
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/api/projects/QA/tasks/QA-0001/assets/a-000002?v=00000000");
   });

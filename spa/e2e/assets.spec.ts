@@ -287,11 +287,12 @@ test.describe("assets panel (spawned server, hermetic temp project)", () => {
     expect((await rows("APN-0001")).map((row) => row.filename).sort()).toEqual(["one.md", "two.txt"]);
   });
 
-  test("paste attaches with a made-up name; a paste into text does not", async ({ page }) => {
+  test("paste attaches with a made-up name; a paste into a text field does not", async ({ page }) => {
     await go(page, "APN-0002");
     const writes = trackWrites(page);
-    await page.getByTestId("editor-edit").click();
-    await page.getByTestId("editor-source").click();
+    // A markdown textarea takes its own files (asset-embeds.spec.ts).
+    await page.getByTestId("meta-release").click();
+    await expect(page.getByTestId("meta-release")).toBeFocused();
     await pasteImage(page);
     await settle(page);
     expect(writes().filter((write) => write.startsWith("POST"))).toEqual([]);

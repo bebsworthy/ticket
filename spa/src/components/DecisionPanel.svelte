@@ -20,7 +20,7 @@
   //   walk several projects' questions), and a write names its question
   //   before it is sent: its result never lands on one selected meanwhile.
   import { tick, untrack } from "svelte";
-  import type { QuestionView } from "../api/types.ts";
+  import type { AssetRow, QuestionView } from "../api/types.ts";
   import {
     choiceLabel,
     decideLabel,
@@ -41,7 +41,9 @@
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
+  import { acceptFiles, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
   import ActorLabel from "./ActorLabel.svelte";
+  import AssetPicker from "./AssetPicker.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   type PanelView = QuestionView & { ticket: string; ticket_title?: string };
@@ -51,6 +53,8 @@
     code,
     actions,
     assetUrls,
+    assets,
+    onOpenAsset,
     nav,
     ticketLine = true,
     onopenticket,
@@ -67,6 +71,9 @@
     /** The writes; absent = read-only (a resolved question, a deleted ticket). */
     actions?: DecisionActions;
     assetUrls?: Map<string, string>;
+    /** The ticket's assets, for the embeds; a click on one asks the host. */
+    assets?: Map<string, AssetRow>;
+    onOpenAsset?: (aid: string) => void;
     /** Top-row prev/next and "N of M"; absent hides them. */
     nav?: { pos: string | null; prev?: () => void; next?: () => void };
     /** The small id + title line above the title. */
@@ -176,6 +183,26 @@
     questionDrafts[draftKey(code, current.id, which)] = text;
   }
 
+  // TCK-xfx1: where an asset inserted into a box lands. The draft outlives
+  // the box and the walk to another question; sent, it is gone.
+  let boxArea = $state<HTMLTextAreaElement | null>(null);
+  function boxSurface(which: DecisionBox): InsertSurface {
+    const { id: qid, ticket } = current;
+    const project = code;
+    const at = key;
+    const draftAt = draftKey(project, qid, which);
+    return {
+      code: project,
+      ticket,
+      read: () => questionDrafts[draftAt] ?? null,
+      write: (text) => {
+        questionDrafts[draftAt] = text;
+      },
+      area: () => (key === at && box === which ? boxArea : null),
+      onError: (message) => (failure = { key: at, message }),
+    };
+  }
+
   async function openBox(which: DecisionBox): Promise<void> {
     box = which;
     failure = null;
@@ -274,6 +301,7 @@
     const at = subject();
     const before = snapshotOf(current);
     const note = draft("note").trim();
+    if (!placeholdersConfirmed(note)) return;
     const after = normalized({ approved: selection, answer: note.length > 0 ? note : before.answer });
     const text = choiceLabel(display, after.approved);
     const changed = planWrites(before, after, multiple).length > 0;
@@ -291,6 +319,7 @@
       at.fail("Write the answer first.");
       return;
     }
+    if (!placeholdersConfirmed(text)) return;
     const before = snapshotOf(current);
     const after = normalized({ approved: [], answer: text });
     if (!(await apply(at, before, after))) return;
@@ -304,6 +333,7 @@
     const at = subject();
     const snapshot = snapshotOf(current);
     const note = draft("clarify").trim();
+    if (!placeholdersConfirmed(note)) return;
     busy = true;
     failure = null;
     try {
@@ -410,6 +440,9 @@
   }
 
   function onCardKeydown(event: KeyboardEvent, n: number): void {
+    // A link or an asset card in the option's text has its own Enter.
+    const inner = (event.target as Element).closest("a, button") !== null;
+    if (inner && (event.key === "Enter" || event.key === " ")) return;
     const action = cardKey(event.key, {
       n,
       count: display.options.length,
@@ -519,7 +552,7 @@
   {/if}
 
   <svelte:element this={hTag} class="qtitle" data-testid="q-question">
-    <MarkdownView source={display.title} inline {assetUrls} linkifyIds={linkify} />
+    <MarkdownView source={display.title} inline {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} />
   </svelte:element>
 
   <p class="asked" data-testid="q-asked">
@@ -593,7 +626,7 @@
   {#if display.context !== null}
     <div class="ctx" data-testid="q-context">
       <svelte:element this={subTag} class="tk-section-label ctx-label">Context</svelte:element>
-      <MarkdownView source={display.context} {assetUrls} linkifyIds={linkify} />
+      <MarkdownView source={display.context} {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} />
       {#if display.contextNote === "split"}
         <p class="splitnote" data-testid="q-split-note">{SPLIT_NOTE}</p>
       {/if}
@@ -654,14 +687,14 @@
             <span class="body">
               <span class="h">
                 <span class="otitle" data-testid="q-option-title"
-                  ><MarkdownView source={option.title} inline {assetUrls} linkifyIds={linkify} /></span
+                  ><MarkdownView source={option.title} inline {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} /></span
                 >
                 {#if option.recommended}<span class="recb" data-testid="q-badge-recommended">Recommended</span>{/if}
                 {#if current.default === n}<span class="defb" data-testid="q-badge-default">Default if unanswered</span>{/if}
               </span>
               {#if option.detail}
                 <span class="d" data-testid="q-option-detail"
-                  ><MarkdownView source={option.detail} {assetUrls} linkifyIds={linkify} /></span
+                  ><MarkdownView source={option.detail} {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} /></span
                 >
               {/if}
             </span>
@@ -683,6 +716,7 @@
       <div class="box" data-testid="q-box" data-box={box}>
         <label for={`q-box-${current.id}`}>{BOX_LABEL[box]}</label>
         <textarea
+          bind:this={boxArea}
           id={`q-box-${current.id}`}
           data-testid="q-box-text"
           rows="3"
@@ -690,6 +724,7 @@
           value={draft(box)}
           oninput={(event) => setDraft(box!, event.currentTarget.value)}
           onkeydown={onBoxKeydown}
+          {@attach acceptFiles(() => (box === null ? null : boxSurface(box)))}
         ></textarea>
         <div class="row2">
           {#if box === "answer"}
@@ -712,6 +747,7 @@
           <button type="button" class="tk-btn tk-btn-secondary" data-testid="q-box-cancel" onclick={closeBox}
             >Cancel <kbd aria-hidden="true">esc</kbd></button
           >
+          <AssetPicker surface={boxSurface(box)} testid="q-box-asset" />
         </div>
       </div>
     {/if}
