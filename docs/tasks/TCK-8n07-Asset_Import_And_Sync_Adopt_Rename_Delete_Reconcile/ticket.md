@@ -28,7 +28,11 @@ rank: 5898240
 
 > 7. **Import / sync.** Hand-added or git-pulled files under `assets/` adopt cleanly, renames/deletes reconcile, conflicts surface with the usual two commands; the merge story for binary assets across branches.
 
-Builds on TCK-33rh: the `assets.jsonl` log, hash ids, versions and former names. Every "event" below is a 33rh op. Builds on **TCK-payc** (a blocker), which fixes defects 1 and 5 below on their own; this ticket does not re-spec them.
+Builds on TCK-5yyv (the `assets.jsonl` log, hash ids) and TCK-33rh (replace, rename, former names). Every "event" below is an op of that log. Builds on **TCK-payc** (a blocker), which fixes defects 1 and 5 below on their own; this ticket does not re-spec them.
+
+## Decided (2026-11-23)
+- **q-xsyca51:** a file that disappears by hand stays a conflict; `--keep-file` accepts the deletion.
+- **q-bfxkbtf:** the managed `.gitattributes` block gains `<task_dir>/**/assets/** -merge`. C4 stays, for markers that come from elsewhere or from before the block.
 
 ## Problem: what the reconcile does today
 
@@ -47,6 +51,8 @@ Every claim below was verified, and the probes ran in a hermetic world.
 
 ### Defects found
 
+Defects 2, 4, 6 and 7 were reproduced again on 2026-11-23 (`e88c722`). Defect 3 was not re-checked.
+
 1. **Data loss (verified; fixed by TCK-payc).** The reconcile iterates rows including tombstones in id order (`mirror/assets.rs:65,88`; `store/assets.rs:102`). Reproduce it with `asset add x.txt`, `asset remove`, `asset add x.txt` (new bytes), then `ticket sync`:
    - The tombstoned `a-000001` "finishes its removal", because the recorded hash for the path is the *new* file's.
    - That deletes the live file, and `a-000002` then reports missing.
@@ -55,7 +61,7 @@ Every claim below was verified, and the probes ran in a hermetic world.
 4. **`--keep-file` on a missing file errors.** It cannot read the file (`sync/resolve.rs:287-292`), although the report prints it as a resolution.
 5. **Resolution picks tombstones (fixed by TCK-payc).** Both resolutions pick a row by filename *including tombstones* (`resolve.rs:309-311,480-484`), so they can act on a tombstone instead of the live row.
 6. **Over-count.** The report said `conflicts: 2` for one asset record in both probes. The likely cause is `uncounted_conflicts` (`sync/mod.rs:770`) counting it again.
-7. **No travel.** Ids and captions never travel (see 33rh). Today's "asset id counter collisions" therefore never surface: ids are clone-local and meaningless across clones.
+7. **No travel.** Ids and captions never travel (see TCK-5yyv). Today's "asset id counter collisions" therefore never surface: ids are clone-local and meaningless across clones.
 
 ## Scope
 
@@ -69,7 +75,7 @@ Every claim below was verified, and the probes ran in a hermetic world.
 
 This runs per ticket, inside `reconcile_one`.
 
-1. Replay `assets.jsonl` (33rh). Other clones' renames, removes and replaces land first.
+1. Replay `assets.jsonl` (TCK-5yyv). Other clones' renames, removes and replaces land first.
 2. **Pair files with assets by name:**
    - Live holders first.
    - A tombstone claims a name only when no live asset holds it. TCK-payc lands this rule; the rewrite here keeps it.
@@ -83,10 +89,10 @@ This runs per ticket, inside `reconcile_one`.
    - A pair is a rename: an `asset.rename{from,file}` event, then the row filename, the `asset_names` former name and the `mirror_state` path move. If the sha is not the head, a `replace` follows.
    - Report: `renamed: <old> → <new>`. This is an `ImportNote` with fields `["renamed"]` (and `--json` `renamed: {from, to, asset}`).
    - Ambiguous pairings never guess. The orphans adopt, the assets stay missing, and the conflict reason names the candidates.
-5. Remaining orphans adopt with 33rh's derived id and an `asset.add` event, so concurrent adoption converges.
+5. Remaining orphans adopt with TCK-5yyv's derived id and an `asset.add` event, so concurrent adoption converges.
 6. **Missing and deleted:**
    - If the fold says removed (another clone ran `asset remove`), there is nothing to do: the deletion arrived with its event.
-   - Otherwise it is conflict C1, pending q-xsyca51.
+   - Otherwise it is conflict C1 (q-xsyca51).
 
 ### Guards
 
@@ -123,7 +129,7 @@ Two branches each add or replace assets on one ticket:
 - **(c) Both sides replace one asset.** git reports a binary modify/modify conflict, and the user picks a side. The kept sha is in the asset's history, so the file wins (`replace` back to it if it is not the fold head). No conflict.
 - **(d) Rename on one side, replace on the other.** git reports modify/delete. Either kept file pairs by version history in step 4.
 - **(e) Remove on one side, replace on the other.** git reports modify/delete. Keeping the file gives C2; deleting it is clean.
-- **(f) Text assets edited on both sides.** git's text merge writes markers into SVG or HTML. That is C4, unless q-bfxkbtf adds `-merge`.
+- **(f) Text assets edited on both sides.** git's text merge writes markers into SVG or HTML. With `-merge` (q-bfxkbtf) git no longer does: it keeps your side and marks the path conflicted. Markers that still arrive are C4.
 - **Worktrees** share the main checkout's database; mirror writes land in M (existing behavior). Branch switches pause as today.
 
 ## Contract impact
@@ -131,17 +137,17 @@ Two branches each add or replace assets on one ticket:
 - **SPEC:**
   - §4.6 and §5.2.1: rewrite the "Assets ride the same engine" paragraph with the order, renames, guards and C1–C5.
   - §10: asset integrity.
-  - §8: the `.gitattributes` block, if q-bfxkbtf is accepted.
+  - §8: the `.gitattributes` block (`-merge`), and its render golden.
   - Bump the SPEC version and add a CHANGELOG line.
-- **Goldens and `MD_FMT_VERSION`:** the sync report gains a `renamed:` line and new reason texts. `MD_FMT_VERSION` takes the next free value at merge (expected 19).
-- **Schema:** no change beyond 33rh.
+- **Goldens and `MD_FMT_VERSION`:** the sync report gains a `renamed:` line and new reason texts. `MD_FMT_VERSION` takes the next free value at merge.
+- **Schema:** no change beyond TCK-5yyv.
 - **CLI tree:** no change.
 
 ## Order and contract numbers
 
-Family merge order, with blockers in brackets: 1 TCK-payc → 2 TCK-4wqq → 3 TCK-5kha [4wqq] → 4 TCK-33rh [4wqq] → 5 TCK-97s7 [4wqq] → 6 TCK-8n07 [payc, 33rh] → 7 TCK-sf0w [33rh, 97s7] → 8 TCK-xfx1 [33rh, 97s7, sf0w]. 97s7 may run in parallel with 5kha and 33rh, and 8n07 in parallel with 97s7 and sf0w.
+Done: TCK-payc, TCK-4wqq, TCK-5kha, TCK-97s7. What is left: TCK-rcvp → TCK-5yyv → TCK-33rh, then TCK-8n07 in parallel with TCK-sf0w → TCK-xfx1. TCK-rcvp goes first because log lines are never rewritten, so the new asset log should name agents correctly from its first line.
 
-Every ticket takes **the next free number at merge**, never one written in a spec: the SPEC version (0.9.25 today), `MD_FMT_VERSION` (15 today, `render/mod.rs:200`) and `STORAGE_SCHEMA_VERSION` (21 today, `consts.rs:41`). This ticket moves the SPEC version and `MD_FMT_VERSION` (expected 0.9.31 and 19); no schema change.
+Every ticket takes **the next free number at merge**, never one written in a spec. On 2026-11-23 they were SPEC 0.9.41, `MD_FMT_VERSION` 18 and `STORAGE_SCHEMA_VERSION` 21. This ticket moves the SPEC version and `MD_FMT_VERSION`; no schema change.
 
 ## Acceptance criteria
 
@@ -175,6 +181,8 @@ Every ticket takes **the next free number at merge**, never one written in a spe
 
 ## Risks and open points
 
-- **q-xsyca51** (hand-deleted file) and **q-bfxkbtf** (`-merge`) are pending. The defaults above are the recommended options.
+- **`-merge` reaches an existing project only once someone re-runs `ticket init` there** and commits the block. Until then git still writes markers: C4.
 - **A hand rename that also edits the bytes** is not detected: it adopts plus C1. `--keep-file` on C1 accepts the deletion, and the caption is lost. A later `asset update <aid> --relink <file>` verb could fix that, but it is out of scope.
 - **Defect 1 is live data loss today.** It is split out as TCK-payc and ships first, with no schema change.
+
+> File and line references date from 2026-11-16 unless they say otherwise; find the symbol, not the line.

@@ -13,7 +13,7 @@ release:
 
 created: 2026-11-16T20:06:49Z
 
-blocks: []
+blocks: [TCK-5yyv]
 
 related: [TCK-3q0b]
 
@@ -27,18 +27,13 @@ rank: 6291456
 ## From the report
 Seen 2026-11-16: every BRL question shows "asked by Boyd". Agents asked all of them, and the API returns `asked_by: "Boyd"` for each. The UI cannot tell an agent's question from the human's, and the decision-queue mockup (TCK-3q0b) needs that distinction. The direction was an actor with a kind (`human:<name>` / `agent:<name>`), kept as plain text in the event, and the same for answers and resolutions. This is a human decision area, so a question comes before implementation.
 
-## Decision pending: q-p5xwwzh (default: option 1)
-"How should ticket record that an agent, not you, asked a question?"
-1. **Auto-detect, plain-text `by` (default, recommended).**
-2. Convention only (`TICKET_ACTOR=agent:<name>` from the skill and AGENTS block).
-3. A structured `agent` key in events (`LOG_VERSION` 3).
-
-This spec is written for the default. If the answer differs, rewrite the Design before implementing.
+## Decided: q-p5xwwzh, option 1 (approved by Boyd, 2026-11-23)
+Auto-detect the agent and keep `by` plain text. Not chosen: convention only, and a structured `agent` key in events.
 
 ## Investigation (verified 2026-11-16)
 - **Resolution** (`crates/ticket/src/actor.rs:3-8, 86-97`): `TICKET_ACTOR` (trimmed, validated by `validate` `:53-84`: one line, no control characters, ≤100 chars), else `git config --get user.name` run in the project root, suffixed `Name (worktree-dir)` inside a linked worktree (`:151-174`), else none.
   - It is cached per root for the process (`:125-149`).
-  - `ActorSource::{Process, Fixed}` (`:42-48`). The CLI uses `Process` (`project/resolution.rs:209`), and so does the server (`server/mod.rs:163`, "served writes take the process's actor, like the CLI").
+  - `ActorSource::{Process, Fixed}` (`:42-48`). The CLI uses `Process` (`project/resolution.rs:224`), and so does the server (`server/mod.rs:221`, "served writes take the process's actor, like the CLI").
 - **Where it lands:**
   - `ResolvedProject::stamp_actor` (`project/resolution.rs:106-112`) is called by every mutation core before it writes.
   - The value goes to the discussion event's `by` key (`discussion.rs:64-73`, a plain `Option<String>`; the key order is `v, eid, at, n, op, id, by`, and `by` is in the eid preimage), to status-history entries, and to `assignee` on `claim` (`actor::require` `:100-110`).
@@ -73,7 +68,7 @@ An agent's ask, answer, resolve, claim and status move are recorded under the hu
 - a structured event key (option 3);
 - per-human identity in the browser (the SPA still writes as the server's actor).
 
-## Design (default option 1)
+## Design (option 1)
 **The text form** (`by`, `assignee`, status history: one grammar):
 - `agent:<agent>` when the principal is unknown;
 - `agent:<agent> for <principal>` when the git name is known.
@@ -91,7 +86,7 @@ An agent's ask, answer, resolve, claim and status move are recorded under the hu
 - It is cached with the git half per root. Detection reads the env once per process.
 
 **The server never detects:**
-- New `ActorSource::Server`, set at `server/mod.rs:163`. It resolves `TICKET_ACTOR` and git like `Process` but skips steps 2 and 4: an SPA click is the human.
+- New `ActorSource::Server`, set at `server/mod.rs:221`. It resolves `TICKET_ACTOR` and git like `Process` but skips steps 2 and 4: an SPA click is the human.
 - If the server's `TICKET_ACTOR` starts with `agent:`, `serve` prints one stderr `warning: TICKET_ACTOR names an agent; web UI writes will be recorded as it` and honors it (explicit beats implicit).
 
 **Hermetic worlds:**
@@ -100,14 +95,16 @@ An agent's ask, answer, resolve, claim and status move are recorded under the hu
 - `tests/common/world.rs` already clears the env. Add one test with `.env("CLAUDECODE","1")` asserting the composed actor, and one with `TICKET_AGENT=""` asserting the plain name.
 
 **Docs for agents:**
-- `src/skill/SKILL.md:155-158`: "Your identity is `TICKET_ACTOR`, else the detected agent plus your human's git name (`agent:claude for Ada`). Set `TICKET_AGENT=<name>` if you are not detected, or `TICKET_ACTOR` for several agents in one checkout."
+- **Several agents use `TICKET_AGENT`, not `TICKET_ACTOR`** (plan review, 2026-11-23). Today the skill says `TICKET_ACTOR="agent-auth"` for several agents in one checkout, and "give each implementer its own `TICKET_ACTOR`" for streams. `TICKET_ACTOR` is used verbatim, so those agents would still read as humans. `TICKET_AGENT=auth` gives `agent:auth for Ada`: an agent, distinct per implementer, with the human kept.
+  - `src/skill/SKILL.md`, rule 1: "Your identity is the detected agent plus your human's git name (`agent:claude for Ada`). Set `TICKET_AGENT=<name>` to a name of your own when several agents share one checkout, or when you are not detected. `TICKET_ACTOR` overrides everything and is used verbatim."
+  - `src/skill/SKILL.md`, streams, step 4: "Give each implementer its own `TICKET_AGENT`".
 - The managed block (`project/managed_block.rs`) gains one sentence. Its text is pinned: update the expected block in its tests and the installed copies through `ticket init`'s idempotent rewrite, per SPEC §8.
 
 **The SPA:**
 - `spa/src/lib/actor.ts` `parseActor(s?: string): { kind: "agent" | "human" | "unknown"; name: string; principal: string | null }`, pure.
 - `components/ActorLabel.svelte` renders `agent · claude, on behalf of Boyd`, `agent · claude`, or the plain name.
-- It is used by TCK-paa6's asked, decided and clarify lines, the inbox rows (TCK-t8a2), the Detail question cards, and comment authors where shown (TCK-0137).
-- Until this lands, the panel shows `asked_by` raw. If paa6 is already in, this ticket swaps the raw text for `ActorLabel`.
+- It is used wherever an actor is printed: `DecisionPanel.svelte` (asked, answered, clarify), `QuestionOutcome.svelte` (answered by), `QuestionPage.svelte` (edited by), the inbox rows on `/:code/q` and `/q`, the Detail question cards, and comment authors where shown (TCK-0137).
+- The panel shows `asked_by` raw today (`DecisionPanel.svelte`): swap it for `ActorLabel`. The macOS app shows no actor, so it does not change.
 
 ## Contract impact
 - SPEC §4.1 *Actor*: the resolution order with agent detection, `TICKET_AGENT`, the `agent:<a> for <p>` form, and the server exclusion.
@@ -126,6 +123,7 @@ An agent's ask, answer, resolve, claim and status move are recorded under the hu
 5. Existing log lines and eids are byte-identical after the upgrade, and older binaries read new lines without conflict (no new key).
 6. The SPA shows "agent · claude, on behalf of Ada" for such questions, and plain names otherwise.
 7. Hermetic suites produce identical output whether or not they run under Claude Code.
+8. Two implementers following the skill (`TICKET_AGENT=auth`, `TICKET_AGENT=ui`) claim, ask and answer as two different agents, and the SPA shows both as agents.
 
 ## Test plan
 - **Rust:**
@@ -149,3 +147,5 @@ An agent's ask, answer, resolve, claim and status move are recorded under the hu
 - **A visible change for agent-made claims:** `assignee` becomes `agent:claude for Ada`, and `ticket next --claim` holders read that way. That is accurate, but plan or claim comparisons between a human and their agent now differ (they were equal as "Ada"). Call it out in the CHANGELOG.
 - **Detector drift:** harnesses rename env vars. One table, documented sources, and `TICKET_AGENT` as the escape hatch.
 - **A false positive:** a human typing in a terminal launched from inside Claude Code is recorded as the agent. That is acceptable, and `TICKET_AGENT=` opts out.
+
+> File and line references date from 2026-11-16 unless they say otherwise; find the symbol, not the line.

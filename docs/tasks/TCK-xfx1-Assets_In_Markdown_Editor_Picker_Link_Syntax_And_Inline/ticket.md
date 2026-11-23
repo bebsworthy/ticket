@@ -30,6 +30,9 @@ rank: 6094848
 >
 > 5. **Embedding.** Inline display inside description / spec / comments / questions (images, SVG, mermaid, HTML preview cards), not just in the assets panel; local-path images in question markdown upload as assets (TCK-vhsa).
 
+## Decided (2026-11-23)
+- **q-1dqx34f:** a link alone on its line embeds; a link inside a sentence stays a link with a kind chip.
+
 ## Problem
 
 Getting an asset into a document today takes three steps:
@@ -53,7 +56,7 @@ TCK-vhsa (local-path images in questions) is done. It is not part of this ticket
 - Viewer hand-off from embeds.
 
 **Out:**
-- The reference *form* itself. TCK-33rh keeps `assets/<file>` and makes former names resolve (q-zs4442w default; see Risks).
+- The reference *form* itself. TCK-33rh keeps `assets/<file>` and makes former names resolve (q-zs4442w).
 - The CLI `reference` string. That is TCK-4wqq's "reference by kind", so it must agree with this ticket.
 - The viewer itself (TCK-97s7).
 - Slash menu and `#` autocomplete (TCK-se8x).
@@ -87,10 +90,10 @@ TCK-vhsa (local-path images in questions) is done. It is not part of this ticket
 - A card is placed *after* the paragraph, so the link stays where it is.
 - The HTML card does not hold a live iframe. That keeps pages with many mockups cheap.
 - Inline hosts (`MarkdownView inline`: question titles and option titles) show chips only, never cards.
-- A click on an asset image or card calls the host's `onOpen(aid)`, which opens TCK-97s7's `AssetViewerDialog` (its props as specified there: `{ticketId, assets, index, assetUrls, scheme, onClose, actions?}`) at that asset. In Detail, `onOpen` is 97s7's `openAsset` (the `?asset=` query). The question page and the inbox each mount their own lazy dialog with the same props. A click on a non-asset image or a mermaid fence keeps the `Lightbox`.
+- A click on an asset image or card calls the host's `onOpen(aid)`, which opens TCK-97s7's `AssetViewerDialog` (its props as specified there: `{ticketId, assets, index, assetUrls, scheme, onClose, actions?}`) at that asset. In Detail, `onOpen` is 97s7's `openAsset` (the `?asset=` query). The question page and the inbox (`QuestionsInbox.svelte`, so `/q` too) each mount their own lazy dialog with the same props. On `/q` the rows and URLs are the row's own project's. A click on a non-asset image or a mermaid fence keeps the `Lightbox`.
 - A click on an asset **link** (in a sentence, or a standalone link's text) keeps the TCK-nmah behavior (q-a513ak4): it opens the byte route in a new tab, which now previews by kind (4wqq). The chip is decoration only.
 - Chips, cards and the picker take their label and glyph from TCK-97s7's `lib/assetKind.ts` (`KIND_META`); this ticket adds no kind helper.
-- Hosts take a new `assets?: Map<string, AssetRow>` prop next to `assetUrls`. `assetUrls.ts` gains `assetIndex(assets)` beside `assetUrlMap` (`assetUrls.ts:19`). Like `assetUrlMap` after TCK-33rh, it maps current names first and then the former names (`AssetRow.former_names`) of live assets. The detail view, the question page and the inbox already hold the rows (`Detail.svelte:166`, `QuestionPage.svelte:101-108`, `Questions.svelte:106`).
+- Hosts take a new `assets?: Map<string, AssetRow>` prop next to `assetUrls`. `assetUrls.ts` gains `assetIndex(assets)` beside `assetUrlMap` (`assetUrls.ts:19`). Like `assetUrlMap` after TCK-33rh, it maps current names first and then the former names (`AssetRow.former_names`) of live assets. The detail view, the question page and the inbox already hold the rows (`Detail.svelte:166`, `QuestionPage.svelte:101-108`, `QuestionsInbox.svelte`, which serves both `/:code/q` and `/q`).
 
 **Picker.**
 - New `spa/src/components/AssetPicker.svelte`: a bits-ui `Popover` anchored to an "Asset" button.
@@ -105,7 +108,8 @@ TCK-vhsa (local-path images in questions) is done. It is not part of this ticket
 - Mounted on:
   - the description/spec source (`Detail.svelte:1433`, in the edit toolbar);
   - the comment composer and thread edit (`CommentableDoc.svelte:519`, `:600`);
-  - the question free answer (`QuestionDecision.svelte:195`, on the detail Q&A and the question page; the inbox row's ticket is known).
+  - the question text box (`DecisionPanel.svelte`, `data-testid="q-box-text"`: the answer, note and clarify modes), which the detail page, the question page, the project inbox and `/q` share.
+  - On `/q` (TCK-st5d) the ticket belongs to the row's own project, not the route's: the picker's asset list, the upload and the byte URLs all take that project's code.
 - It is hidden when the ticket is deleted (`readonly`).
 
 **Paste and drop into an editor.**
@@ -127,14 +131,14 @@ TCK-vhsa (local-path images in questions) is done. It is not part of this ticket
 
 ## Order and contract numbers
 
-Family merge order, with blockers in brackets: 1 TCK-payc → 2 TCK-4wqq → 3 TCK-5kha [4wqq] → 4 TCK-33rh [4wqq] → 5 TCK-97s7 [4wqq] → 6 TCK-8n07 [payc, 33rh] → 7 TCK-sf0w [33rh, 97s7] → 8 TCK-xfx1 [33rh, 97s7, sf0w]. 97s7 may run in parallel with 5kha and 33rh, and 8n07 in parallel with 97s7 and sf0w.
+Done: TCK-payc, TCK-4wqq, TCK-5kha, TCK-97s7. What is left: TCK-rcvp → TCK-5yyv → TCK-33rh, then TCK-8n07 in parallel with TCK-sf0w → TCK-xfx1. TCK-rcvp goes first because log lines are never rewritten, so the new asset log should name agents correctly from its first line.
 
-Every ticket takes **the next free number at merge**, never one written in a spec: the SPEC version (0.9.25 today), `MD_FMT_VERSION` (15 today, `render/mod.rs:200`) and `STORAGE_SCHEMA_VERSION` (21 today, `consts.rs:41`). This ticket goes last and moves only the SPEC version (expected 0.9.33). It is blocked by TCK-33rh, TCK-97s7 and TCK-sf0w (sf0w owns the upload queue and the panel paste handler this ticket hooks into).
+Every ticket takes **the next free number at merge**, never one written in a spec. On 2026-11-23 they were SPEC 0.9.41, `MD_FMT_VERSION` 18 and `STORAGE_SCHEMA_VERSION` 21. This ticket goes last and moves only the SPEC version.
 
 ## Acceptance criteria
 
 1. The picker, paste and drop insert `![…](assets/x.png)` / `![…](assets/x.svg)` for image kinds and `[…](assets/x.ext)` otherwise. The bytes equal the server's `reference`.
-2. They work in the description/spec editor, the comment composer, the comment edit and the question answer. The detail page never uploads a pasted file twice.
+2. They work in the description/spec editor, the comment composer, the comment edit and the question answer, on `/q` included (the upload goes to the row's own project). The detail page never uploads a pasted file twice.
 3. A standalone `.mmd` link renders a diagram, `.svg` an image, `.html` a preview card and `.json` a file card. This holds on the description, spec, editor preview, comments, question context/options and the question page. In a sentence, each renders a link with a chip.
 4. Cards open the viewer at that asset.
 5. Comment anchors over an embedded link's text still create, resolve and re-anchor. The vitest leaf map reports no mismatch.
@@ -167,7 +171,7 @@ Every ticket takes **the next free number at merge**, never one written in a spe
 
 ## Risks and open points
 
-- **Stable references (TCK-33rh, merged before this).** 33rh keeps `assets/<file>` and resolves former names (q-zs4442w default). If that question picks an id form instead, the change lands in 33rh and 4wqq's `asset_reference`; here only `referenceWithLabel` and the parsers at `render.ts:219`/`:247` follow.
 - **The kind names and the server `reference`** come from TCK-4wqq.
-- **The embed rule is a product call** (q-1dqx34f). The spec proceeds on standalone-link embedding.
 - **Live editor preview:** embeds fetch `.mmd` text. Use the hg07 300 ms delay while the preview is dirty, plus a per-URL text cache keyed by the asset's sha256.
+
+> File and line references date from 2026-11-16 unless they say otherwise; find the symbol, not the line.

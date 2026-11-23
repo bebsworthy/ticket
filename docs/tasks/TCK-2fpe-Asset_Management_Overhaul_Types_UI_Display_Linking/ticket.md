@@ -38,14 +38,15 @@ Bug first: asset URLs open in the wrong project — TCK-nmah. Agent nudge for st
 
 Split into child tickets before implementing; agree the UI with a mockup (and attach it — see TCK-5kha).
 
-## Children and implementation order (specced 2026-11-16)
-Blockers are in brackets. Each child takes the next free `MD_FMT_VERSION`, `STORAGE_SCHEMA_VERSION` and SPEC number at merge.
+## Children and implementation order (specced 2026-11-16, reviewed 2026-11-23)
+Each child takes the next free `MD_FMT_VERSION`, `STORAGE_SCHEMA_VERSION` and SPEC number at merge.
 
-1. **TCK-payc**: data-loss fix. Sync deletes a live asset file when a removed asset shares its name.
-2. **TCK-4wqq**: media types. Kind, detection, serving headers, and the reference syntax per kind.
-3. **TCK-5kha** [4wqq]: agent nudge. The skill rule and the `brief` assets section.
-4. **TCK-33rh** [4wqq]: editing. Replace, caption, rename, versions, `assets.jsonl`, hash ids, schema v22.
-5. **TCK-97s7** [4wqq]: `AssetViewer` / `AssetViewerDialog`, preview by kind.
-6. **TCK-8n07** [payc, 33rh]: import and sync. Rename detection, conflicts C1–C5, cross-branch merges.
-7. **TCK-sf0w** [33rh, 97s7]: panel redesign (mockup pending approval). It also owns the text-asset editor and the versions UI.
-8. **TCK-xfx1** [33rh, 97s7, sf0w]: assets in markdown. The picker, paste and drop into editors, inline embeds.
+**Done:** TCK-payc (data-loss fix), TCK-4wqq (media types), TCK-5kha (agent nudge), TCK-97s7 (viewer and previews).
+
+**Left, in order** (blockers in brackets; TCK-rcvp lands before all of them, so the asset log names agents correctly from its first line):
+
+1. **TCK-5yyv** [4wqq]: the asset log `assets.jsonl`, hash ids, the family's only migration. Split from TCK-33rh on 2026-11-23.
+2. **TCK-33rh** [5yyv]: editing. Replace, caption, rename, versions, former names.
+3. **TCK-8n07** [payc, 33rh]: import and sync. Rename detection, conflicts C1–C5, cross-branch merges. Parallel with 4 and 5.
+4. **TCK-sf0w** [33rh, 97s7]: panel redesign (**mockup still waiting for approval, q-6t0902h**). It also owns the text-asset editor and the versions UI.
+5. **TCK-xfx1** [33rh, 97s7, sf0w]: assets in markdown. The picker, paste and drop into editors, inline embeds.

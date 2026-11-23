@@ -32,6 +32,10 @@ rank: 6029312
 
 (Epic TCK-2fpe, 2026-11-14.)
 
+## Decided (2026-11-23)
+- **q-emmywsy:** remove is one click with an 8-second Undo toast.
+- **Still open:** the mockup (q-6t0902h). Do not start before it is approved.
+
 ## Problem
 
 `spa/src/components/AssetsPanel.svelte` (380 lines, TCK-0088) is a 2-column `auto-fill minmax(120px)` grid squeezed into the ~270px detail sidebar (`Detail.svelte:1791`; the peek drawer reuses Detail with `embedded`, whose `.side` stacks under the body, `Detail.svelte:1877-1887`). Audited in a dev world (screenshots `today-*.png`):
@@ -77,7 +81,7 @@ Mockup: `sf0w-mockup.html` (to be attached once approved). Eleven states: empty,
 - `AssetTextEditor.svelte`, lazy-loaded: *Edit text* in the menu and the viewer actions, offered when `isTextKind(kind)` and the ticket is not read-only. It is a dialog with a monospace `<textarea>` (no new dependency), loaded with 97s7's `fetchAssetText` (a file over 1 MiB opens read-only with "download to edit"). Save PUTs the UTF-8 bytes with `If-Match`; a 412 offers Reload / Overwrite. Esc with unsaved changes asks first. Mermaid and markdown get a live preview through `AssetViewer` with `view: "rendered"`.
 - Paste: `pasteAttach` (`Detail.svelte:171-188`) moves into the panel's queue; it **skips** when the event target is an editable element (input, textarea, contenteditable) so xfx1 can own paste-into-editor; unnamed clipboard files get an extension from `file.type` (`pasted-<stamp>.<ext>`).
 - Name clash: before upload, a file whose sanitized name equals a live asset's filename prompts *Replace as vN+1* (→ `PUT …/{aid}` with `If-Match` of that asset's `sha256`) / *Keep both* (→ normal upload, server dedupes `-2`) / *Skip*.
-- Remove with undo (recommended default, q-emmywsy): the row dims, a toast `Removed <name>` with **Undo** (the existing `toast(text, actions)` at `Detail.svelte:344` gains an action) stays 8s; the DELETE is sent when the toast expires, on another removal, or on `pagehide`/route leave. Undo cancels the pending timer. No server change. **Undo does not use TCK-33rh's `asset.restore`:** that op has no CLI or API route (only TCK-8n07's sync resolution emits it, when the bytes are on disk), and a `DELETE` removes the mirror file, so a server-side undo would need the old bytes kept (q-1x44yw9, default: git history only).
+- Remove with undo (q-emmywsy): the row dims, a toast `Removed <name>` with **Undo** (the existing `toast(text, actions)` at `Detail.svelte:344` gains an action) stays 8s; the DELETE is sent when the toast expires, on another removal, or on `pagehide`/route leave (with `keepalive: true`, or the browser drops it). Undo cancels the pending timer. No server change. **Undo does not use TCK-33rh's `asset.restore`:** that op has no CLI or API route (only TCK-8n07's sync resolution emits it, when the bytes are on disk), and a `DELETE` removes the mirror file, so a server-side undo would need the old bytes kept (q-1x44yw9: git history only, plus a local copy on replace).
 - Mutations still call `invalidate` for the ticket family; SSE `asset` events refresh as today.
 
 ### API used (TCK-33rh's shapes; all under `/api/projects/{CODE}/tasks/{ID}/assets`)
@@ -88,23 +92,23 @@ Mockup: `sf0w-mockup.html` (to be attached once approved). Eleven states: empty,
 | caption | `PATCH …/{aid}` `{caption: string \| null}` | `null` clears; an absent key changes nothing (33rh's double option) |
 | rename | `PATCH …/{aid}` `{filename}` | 409 `conflict` on a taken name, shown inline under the input |
 | replace, text save | `PUT …/{aid}`, raw bytes, `If-Match: "<sha256 the user saw>"` | XHR, so progress shows. 412 `{current_sha256}`: "Changed since you opened it — Replace anyway / Cancel"; *anyway* re-sends with the new sha |
-| versions | `GET …/{aid}/versions` | Metadata only: old bytes live in git history (q-1x44yw9 default) |
+| versions | `GET …/{aid}/versions` | Metadata only: old bytes live in git history (q-1x44yw9) |
 | remove | `DELETE …/{aid}` | Sent after the undo window (above) |
 
-`AssetRow` fields read here: `kind`, `reference` (4wqq); `version`, `updated_at`, `former_names` (33rh). The client functions go in `spa/src/api/assets.ts` (`assetReplace`, `assetRename`, `assetVersions`; `assetSetCaption` gains the double-option body).
+`AssetRow` fields read here: `kind`, `reference` (4wqq); `version`, `updated_at`, `former_names` (TCK-5yyv). The client functions go in `spa/src/api/assets.ts` (`assetReplace`, `assetRename`, `assetVersions`; `assetSetCaption` gains the double-option body).
 
 ## Contract impact
 
 - SPEC §7 "Assets panel" bullet rewritten (list rows, kinds, progress/error rows, clash prompt, rename/replace, undo, keyboard, mobile); SPEC version bump + CHANGELOG line.
-- No CLI, help, markdown-output, schema or event change: no goldens, `MD_FMT_VERSION`, `STORAGE_SCHEMA_VERSION` or `LOG_VERSION` move (those belong to 33rh/4wqq).
+- No CLI, help, markdown-output, schema or event change: no goldens, `MD_FMT_VERSION`, `STORAGE_SCHEMA_VERSION` or `LOG_VERSION` move (those belong to TCK-5yyv, TCK-33rh and TCK-4wqq).
 - SPEC §7 also gains the versions list and the text editor.
 - New design tokens `--tk-kind-*`. Initial-JS budget (≤ 300 KB gzip) holds; no new dependency.
 
 ## Order and contract numbers
 
-Family merge order, with blockers in brackets: 1 TCK-payc → 2 TCK-4wqq → 3 TCK-5kha [4wqq] → 4 TCK-33rh [4wqq] → 5 TCK-97s7 [4wqq] → 6 TCK-8n07 [payc, 33rh] → 7 TCK-sf0w [33rh, 97s7] → 8 TCK-xfx1 [33rh, 97s7, sf0w]. 97s7 may run in parallel with 5kha and 33rh, and 8n07 in parallel with 97s7 and sf0w.
+Done: TCK-payc, TCK-4wqq, TCK-5kha, TCK-97s7. What is left: TCK-rcvp → TCK-5yyv → TCK-33rh, then TCK-8n07 in parallel with TCK-sf0w → TCK-xfx1. TCK-rcvp goes first because log lines are never rewritten, so the new asset log should name agents correctly from its first line.
 
-Every ticket takes **the next free number at merge**, never one written in a spec: the SPEC version (0.9.25 today), `MD_FMT_VERSION` (15 today, `render/mod.rs:200`) and `STORAGE_SCHEMA_VERSION` (21 today, `consts.rs:41`). This ticket moves only the SPEC version (expected 0.9.32).
+Every ticket takes **the next free number at merge**, never one written in a spec. On 2026-11-23 they were SPEC 0.9.41, `MD_FMT_VERSION` 18 and `STORAGE_SCHEMA_VERSION` 21. This ticket moves only the SPEC version.
 
 ## Acceptance criteria
 
@@ -117,10 +121,10 @@ Every ticket takes **the next free number at merge**, never one written in a spe
 7. Replace uploads a new version; the chip increments.
 8. Remove hides the row with an 8s Undo toast; Undo restores without a server write; otherwise one DELETE is sent.
 9. Row click / Enter opens `AssetViewerDialog` on that asset; ←/→ navigate; Esc returns focus to the row.
-13. *Versions (n)* lists every version (33rh's `GET …/versions`). A text asset opens in the editor; Save makes a new version; a stale save gets the 412 prompt and writes nothing unless *Overwrite*.
-10. Keyboard: one Tab stop for the list, ↑/↓, Enter, `c`, F2, `.`, Delete; menu is `role="menu"` with arrow keys; shortcuts never fire inside an input and don't trigger Detail's global keys.
-11. Read-only ticket: no add, drop, paste, caption, rename, replace or remove.
-12. At 390px and in the peek drawer: no horizontal scroll, ≥ 40px targets, bottom-sheet menu. Light and dark both legible (kind tokens ≥ 3:1 on surface).
+10. *Versions (n)* lists every version (33rh's `GET …/versions`). A text asset opens in the editor; Save makes a new version; a stale save gets the 412 prompt and writes nothing unless *Overwrite*.
+11. Keyboard: one Tab stop for the list, ↑/↓, Enter, `c`, F2, `.`, Delete; menu is `role="menu"` with arrow keys; shortcuts never fire inside an input and don't trigger Detail's global keys.
+12. Read-only ticket: no add, drop, paste, caption, rename, replace or remove.
+13. At 390px and in the peek drawer: no horizontal scroll, ≥ 40px targets, bottom-sheet menu. Light and dark both legible (kind tokens ≥ 3:1 on surface).
 
 ## Test plan
 
@@ -135,7 +139,9 @@ Every ticket takes **the next free number at merge**, never one written in a spe
 ## Risks and open points
 
 - **Mockup approval** (question filed). The layout section is a proposal.
-- **Undo vs confirm** (q-emmywsy). Deferred delete means a tab killed during the 8s keeps the asset: a safe failure.
+- **Undo** (q-emmywsy). Deferred delete means a tab killed during the 8s keeps the asset: a safe failure.
 - **Blockers:** TCK-33rh (routes and `AssetRow` fields above) and TCK-97s7 (`AssetViewerDialog` props, `assetKind.ts`, `fetchAssetText`) both merge first, so there is no fallback path.
 - **SVG thumbnails** are a plain `<img>` of the byte route: TCK-4wqq serves SVG inline as `image/svg+xml` (today it is forced to attachment, `server/api.rs:2038-2047`). SVG as an image never runs script.
 - Thumbnail of a large image loads the full bytes; acceptable at the 16 MiB cap, revisit if lists grow.
+
+> File and line references date from 2026-11-16 unless they say otherwise; find the symbol, not the line.
